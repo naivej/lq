@@ -98,7 +98,8 @@ export function resolveLyxSetting(setting: string, platform = process.platform, 
 
 export function startLyx(executable: string, file: string, spawnFn: typeof spawn = spawn): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawnFn(executable, ["-r", file], { detached: true, windowsHide: true, stdio: "ignore" });
+    // Keep windowsHide false: on Windows, SW_HIDE hides LyX's own GUI window.
+    const child = spawnFn(executable, ["-r", file], { detached: true, windowsHide: false, stdio: "ignore" });
     child.once("error", reject);
     child.once("spawn", () => { child.unref(); resolve(); });
   });

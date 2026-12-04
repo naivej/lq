@@ -165,13 +165,13 @@ describe("Open in LyX action", () => {
 });
 
 describe("LyX process launch", () => {
-  it("uses separate arguments, hidden window, no shell, and resolves on spawn", async () => {
+  it("uses separate arguments, visible GUI window, no shell, and resolves on spawn", async () => {
     const child = Object.assign(new EventEmitter(), { unref: () => { unrefed = true; } });
     let unrefed = false;
     const fake = ((exe: string, args: string[], options: object) => {
       assert.equal(exe, BIN);
       assert.deepEqual(args, ["-r", DOC]);
-      assert.deepEqual(options, { detached: true, windowsHide: true, stdio: "ignore" });
+      assert.deepEqual(options, { detached: true, windowsHide: false, stdio: "ignore" });
       queueMicrotask(() => child.emit("spawn"));
       return child as unknown as ChildProcess;
     }) as typeof spawn;
