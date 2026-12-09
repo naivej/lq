@@ -475,7 +475,7 @@ fn extract_all_text_ert_and_inset_placeholder() {
         "\\begin_layout Standard\n\\begin_inset ERT\nstatus open\n\\begin_layout Plain Layout\n\\foo\n\\end_layout\n\\end_inset\n\\end_layout\n",
     );
     let t = extract_all_text(&doc, layout, usize::MAX, false);
-    assert!(t.contains(" inset[ERT] ") || t.contains("\\foo"));
+    assert_eq!(t, " inset[ERT] ");
 }
 
 #[test]

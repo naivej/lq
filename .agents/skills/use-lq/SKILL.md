@@ -60,7 +60,7 @@ Work inside Git when possible: stage before mutating, review the staged diff. Th
 
 `Section` and `Standard` layouts are siblings under the body, not parent-child. For a section range, anchor on unique heading text and put `:first` before the `~`: `:contains()` is recursive, so a common heading word can anchor on an unintended node and expand the range. `:until()` is exclusive of its boundary, so the bare `~ layout:until(layout[Section])` form is safe once the anchor is unique; prefer the scoped `layout[Standard]:until(...)` form for paragraph ranges.
 
-Bare `text` takes no bracket argument (`text[...]` is rejected) and excludes private-note prose; `text:change(...)` and `text:property(...)` are the state-oriented views and can see note prose. An inset's content: `inset[...]` is the full raw content (parameters, `status`, prose); `inset[...] layout[...] --text-only` is the prose alone; a note's prose is `inset[Note Note] layout[Plain Layout] --text-only`.
+Bare `text` selects visible text. Use `text:change(...)` and `text:property(...)` to select by change state or style, including note prose. In a parent `read --text-only`, look for values beside inset markers, for example `inset[CommandInset ref] (sec:intro)`. Nested collapsible insets (footnotes, notes, floats, etc.) show only their marker. Read their prose directly with `inset[Foot] layout[Plain Layout]` or a similar selector. Use plain `read` on `inset[...]` for its saved parameters and children.
 
 Token discipline for large documents: prefer `--count` over `--text-only` when a selector may match many nodes; use `dump --toc` instead of a full CST dump; use a unique anchor and `:first` rather than post-processing a large result in context; narrow a large `.bib` with `lq bib --search`, not a full dump.
 
@@ -81,7 +81,7 @@ The goal is the minimum footprint: read the exact phrase first, then replace onl
 
 Pinning the location:
 
-1. **Pin the paragraph first with a unique phrase.** `lq read file.lyx "layout:contains(<unique phrase>)" --text-only`, adding `:first` or `:nth-match(n)` when the phrase repeats. `--find` then operates inside that paragraph only — never inside its nested insets.
+1. **Pin the paragraph first with a unique phrase.** `lq read file.lyx "layout:contains(<unique phrase>)" --text-only`, adding `:first` or `:nth-match(n)` when the phrase repeats. `--find` also searches readable child paragraphs, such as bare table cells. For prose inside a footnote, select `inset[Foot]` or its inner layout directly.
 2. **A short substring is usually unique once the scope is one paragraph.** `12345` → `12435` by replacing just `34` with `43`:
 
    ```bash

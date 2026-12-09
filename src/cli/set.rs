@@ -7,8 +7,8 @@ use super::mutate::{
     set_prop_value, set_text,
 };
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::query::build_scope_predicate;
-use crate::text_utils::{TextRegion, region_at};
+use crate::query::{build_scope_predicate, selector_note_scope};
+use crate::text_utils::{TextRegion, prose_owners, region_at};
 use crate::tracked_changes::{
     ChangeKind, apply_cross_node_replace, ensure_tracking_changes_in_header,
     flatten_nested_changes, has_tracked_changes, parse_change_marker, resolve_author_id,
@@ -61,6 +61,7 @@ pub fn run_set(
     let new_value = env.rest.join(" ");
     let selector = env.selector.expect("invariant: set requires a selector");
     let scope = build_scope_predicate(selector).unwrap_or(None);
+    let note_scope = selector_note_scope(selector).unwrap_or(false);
 
     let mut total_find_matches = 0usize;
     let mut find_nodes_with_hits = 0usize;
@@ -106,8 +107,12 @@ pub fn run_set(
             }
             NodeKind::Block { tag, .. } => {
                 let tag = tag.clone();
+                let mut owners = Vec::new();
+                if find_str.is_some() {
+                    owners = prose_owners(doc, node, !note_scope);
+                }
                 if tag == "inset" {
-                    if env.track_changes {
+                    if env.track_changes && owners.is_empty() {
                         return Err(CliError::new(
                             "TRACKING_ERROR",
                             "Cannot track changes inside inset parameters — LyX does not track them either.\n\
@@ -121,37 +126,47 @@ Alternatives:\n  - Delete the old inset + insert a new one (both operations are 
 Use one of:\n  --find <substring>   surgical replacement of a parameter value (stays on one line; requires tracking off)\n  --replace-all        deliberate full replacement — wipes ALL children, including LatexCommand\n  --raw-file           for complete structural rewrites via insert",
                         ));
                     }
+                    if find_str.is_some()
+                        && !env.track_changes
+                        && !crate::table::is_tabular(doc, node)
+                    {
+                        owners.insert(0, node);
+                    }
                 }
                 if let Some(ref find) = find_str {
-                    let inherited = env.traversal.get(&node);
-                    let result = apply_cross_node_replace(
-                        doc,
-                        node,
-                        find,
-                        &new_value,
-                        env.track_changes,
-                        tc_aid,
-                        &tc_ts,
-                        scope.as_ref(),
-                        inherited,
-                    );
-                    let new_children = if env.track_changes {
-                        flatten_nested_changes(doc, &result.new_children)
-                    } else {
-                        result.new_children
-                    };
-                    total_find_matches += result.match_count;
-                    total_deleted_hits += result.deleted_hit_count;
-                    total_crossed_inset += result.crossed_inset_count;
-                    if result.match_count > 0 {
-                        find_nodes_with_hits += 1;
-                        add_count(
-                            &mut find_per_node,
-                            &node_label(doc, node),
-                            result.match_count,
+                    let mut hits = 0;
+                    for owner in owners {
+                        if !processed_parents.insert(owner) {
+                            continue;
+                        }
+                        let result = apply_cross_node_replace(
+                            doc,
+                            owner,
+                            find,
+                            &new_value,
+                            env.track_changes,
+                            tc_aid,
+                            &tc_ts,
+                            scope.as_ref(),
+                            env.traversal.get(&owner),
                         );
+                        hits += result.match_count;
+                        total_deleted_hits += result.deleted_hit_count;
+                        total_crossed_inset += result.crossed_inset_count;
+                        if result.match_count > 0 {
+                            let children = if env.track_changes {
+                                flatten_nested_changes(doc, &result.new_children)
+                            } else {
+                                result.new_children
+                            };
+                            doc.set_children(owner, children);
+                        }
                     }
-                    doc.set_children(node, new_children);
+                    if hits > 0 {
+                        total_find_matches += hits;
+                        find_nodes_with_hits += 1;
+                        add_count(&mut find_per_node, &node_label(doc, node), hits);
+                    }
                 } else if env.track_changes {
                     let children = doc.node(node).children.clone();
                     if has_tracked_changes(doc, &children) || !replace_all {
@@ -337,7 +352,7 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
     if let Some(ref find) = find_str {
         if total_find_matches == 0 {
             let mut msg = format!(
-                "--find '{find}' matched no occurrences within the targeted nodes. Run 'lq read {} \"{selector}\" --text-only' to inspect their text.",
+                "--find '{find}' matched no occurrences within the targeted nodes. Run 'lq read {} \"{selector}\" --text-only' to inspect their text. Select a footnote or other collapsible inset directly to search its prose.",
                 env.file_path
             );
             if total_crossed_inset > 0 {
@@ -345,7 +360,6 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                     " The phrase spans an inset (citation/footnote) — matches cannot cross an inset; split the phrase or use full 'set' to replace the whole text.",
                 );
             }
-            let note_scope = crate::query::selector_note_scope(selector).unwrap_or(false);
             if !note_scope && phrase_only_in_invisible_content(doc, find) {
                 msg.push_str(
                     " The phrase exists only inside a private note (Note/Comment) — add ':note' to the selector to target note prose.",

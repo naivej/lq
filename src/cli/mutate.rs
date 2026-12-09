@@ -7,7 +7,7 @@ use crate::paths::StatePaths;
 use crate::query::{ScopePredicate, ScopeState};
 use crate::registry::validate_inset_type;
 use crate::text_utils::{TextRegion, TextSegment, is_invisible_inset, traversal_region};
-use crate::tracked_changes::{extract_all_text, get_header};
+use crate::tracked_changes::{extract_all_text, extract_children_text, get_header};
 use crate::undo::{SnapshotEntry, commit_mutation};
 use std::collections::HashMap;
 use std::path::Path;
@@ -52,36 +52,35 @@ pub fn node_label(doc: &Document, node: NodeId) -> String {
     }
 }
 
+/// Extra bytes read past `max_len` so trimming leading/trailing spaces (e.g.
+/// inline inset markers) and checking UTF-8 truncation still detect overflow.
+const EXCERPT_OVERREAD_BYTES: usize = 4;
+
 pub fn brief_text(doc: &Document, node: NodeId, max_len: usize) -> String {
-    let raw = extract_all_text(doc, node, max_len + 1, false);
-    let text = raw.trim();
-    if text.len() <= max_len {
-        text.to_string()
-    } else {
-        let mut end = max_len;
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}...", &text[..end])
-    }
+    truncate_excerpt(
+        &extract_all_text(doc, node, max_len + EXCERPT_OVERREAD_BYTES, false),
+        max_len,
+    )
 }
 
 pub fn brief_children_text(doc: &Document, children: &[NodeId], max_len: usize) -> String {
-    let mut raw = String::new();
-    for &c in children {
-        if raw.len() > max_len {
-            break;
-        }
-        raw.push_str(&extract_all_text(doc, c, max_len + 1 - raw.len(), false));
-    }
+    truncate_excerpt(
+        &extract_children_text(
+            doc,
+            children.iter().copied(),
+            max_len + EXCERPT_OVERREAD_BYTES,
+            false,
+        ),
+        max_len,
+    )
+}
+
+fn truncate_excerpt(raw: &str, max_len: usize) -> String {
     let text = raw.trim();
     if text.len() <= max_len {
         text.to_string()
     } else {
-        let mut end = max_len;
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = text.floor_char_boundary(max_len);
         format!("{}...", &text[..end])
     }
 }

@@ -1051,36 +1051,7 @@ fn take_equation_number(ctx: &mut RenderCtx<'_>, deleted: bool) -> String {
     ctx.equation.to_string()
 }
 
-pub(crate) fn formula_source(ast: &Document, block: NodeId) -> String {
-    let args = inset_kind(ast, block);
-    let from_args = if args.starts_with("Formula") && args.len() > "Formula".len() {
-        args["Formula".len()..].trim().to_string()
-    } else {
-        String::new()
-    };
-    let mut parts = Vec::new();
-    for &c in &ast.node(block).children {
-        match &ast.node(c).kind {
-            NodeKind::Text { text } => parts.push(text.clone()),
-            NodeKind::Property { key, value } => {
-                if let Some(v) = value {
-                    parts.push(format!("\\{key} {v}"));
-                } else {
-                    parts.push(format!("\\{key}"));
-                }
-            }
-            _ => {}
-        }
-    }
-    let from_children = parts.join("\n").trim().to_string();
-    if !from_args.is_empty() && !from_children.is_empty() {
-        format!("{from_args}\n{from_children}")
-    } else if !from_args.is_empty() {
-        from_args
-    } else {
-        from_children
-    }
-}
+pub(crate) use crate::text_utils::formula_source;
 
 pub(crate) fn take_formula_numbers(
     src: &str,

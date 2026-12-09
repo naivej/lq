@@ -1,0 +1,152 @@
+#LyX 2.5 created this file. For more info see https://www.lyx.org/
+\lyxformat 643
+\begin_document
+\begin_header
+\textclass article
+\language english
+\end_header
+\begin_body
+
+\begin_layout Standard
+Host shared.
+\begin_inset Formula $\left[0,1\right]$
+\end_inset
+
+\begin_inset Formula
+$$x^2$$
+\end_inset
+
+\begin_inset CommandInset citation
+LatexCommand cite
+key "key1,key2"
+\end_inset
+
+\begin_inset CommandInset ref
+LatexCommand ref
+reference "sec:sample"
+\end_inset
+
+\begin_inset CommandInset label
+LatexCommand label
+name "sec:sample"
+\end_inset
+
+\begin_inset Graphics
+	filename Help/clipart/reference.png
+\end_inset
+
+\begin_inset Foot
+status collapsed
+
+\begin_layout Plain Layout
+Footnote shared.
+\end_layout
+
+\end_inset
+
+\begin_inset ERT
+status collapsed
+
+\begin_layout Plain Layout
+status open
+\end_layout
+
+\end_inset
+
+Base
+\begin_inset script superscript
+
+\begin_layout Plain Layout
+Script prose
+\end_layout
+
+\end_inset
+
+Tail
+\begin_inset Tabular
+<lyxtabular version="3" rows="1" columns="2">
+<features tabularvalignment="middle">
+<column alignment="left" valignment="top">
+<column alignment="left" valignment="top">
+<row>
+<cell alignment="left" valignment="top" usebox="none">
+\begin_inset Text
+
+\begin_layout Plain Layout
+First cell
+\end_layout
+
+\begin_layout Plain Layout
+Cell paragraph
+\begin_inset CommandInset ref
+LatexCommand ref
+reference "sec:sample"
+\end_inset
+
+\end_layout
+
+\end_inset
+</cell>
+<cell alignment="left" valignment="top" usebox="none">
+\begin_inset Text
+
+\begin_layout Plain Layout
+Second cell
+\end_layout
+
+\end_inset
+</cell>
+</row>
+</lyxtabular>
+
+\end_inset
+
+\end_layout
+
+\begin_layout Standard
+Next paragraph.
+\begin_inset Float table
+placement document
+wide false
+sideways false
+status open
+
+\begin_layout Plain Layout
+\begin_inset Caption Standard
+
+\begin_layout Plain Layout
+Hidden caption
+\end_layout
+
+\end_inset
+
+\end_layout
+
+\begin_layout Plain Layout
+\begin_inset Tabular
+<lyxtabular version="3" rows="1" columns="1">
+<features tabularvalignment="middle">
+<column alignment="left" valignment="top">
+<row>
+<cell alignment="left" valignment="top" usebox="none">
+\begin_inset Text
+
+\begin_layout Plain Layout
+Floated cell
+\end_layout
+
+\end_inset
+</cell>
+</row>
+</lyxtabular>
+
+\end_inset
+
+\end_layout
+
+\end_inset
+
+\end_layout
+
+\end_body
+\end_document

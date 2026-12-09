@@ -4,7 +4,8 @@ use super::common::{CliError, assert_no_selector_mistakes, print_json, push_warn
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::{build_traversal_state_index, query};
 use crate::text_utils::{
-    TextRegion, TraversalState, advance_traversal_state, enter_traversal_state, traversal_region,
+    TextRegion, TraversalState, advance_traversal_state, enter_traversal_state, is_paragraph_block,
+    separate_paragraph, traversal_region,
 };
 use crate::tracked_changes::{
     annotate_changes_with_state, extract_all_text, is_change_closer, is_change_opener,
@@ -55,7 +56,9 @@ fn append_contextual_children(
     open: &mut TextRegion,
 ) {
     let mut state = enter_traversal_state(inherited);
+    let mut after_paragraph = false;
     for &child in &doc.node(node).children {
+        let start = out.len();
         match &doc.node(child).kind {
             NodeKind::Property { key, value } if is_change_opener(key) || is_change_closer(key) => {
                 set_inline_region(out, open, TextRegion::Current);
@@ -71,6 +74,12 @@ fn append_contextual_children(
                 out.push_str(&extract_all_text(doc, child, usize::MAX, false));
             }
         }
+        separate_paragraph(
+            out,
+            start,
+            is_paragraph_block(doc, child),
+            &mut after_paragraph,
+        );
     }
 }
 
@@ -97,6 +106,7 @@ fn contextual_text(doc: &Document, node: NodeId, state: Option<&TraversalState>)
 }
 
 fn text_of_node(doc: &Document, id: NodeId, traversal: &HashMap<NodeId, TraversalState>) -> String {
+    let prefix = block_prefix(doc, id);
     if let NodeKind::Block { tag, .. } = &doc.node(id).kind
         && tag == "inset"
     {
@@ -110,7 +120,7 @@ fn text_of_node(doc: &Document, id: NodeId, traversal: &HashMap<NodeId, Traversa
             })
             .collect();
         if !layouts.is_empty() {
-            return layouts
+            let prose = layouts
                 .into_iter()
                 .map(|layout| {
                     let args = match &doc.node(layout).kind {
@@ -124,11 +134,18 @@ fn text_of_node(doc: &Document, id: NodeId, traversal: &HashMap<NodeId, Traversa
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
+            return format!("{prefix} {prose}");
         }
+        return contextual_text(doc, id, traversal.get(&id))
+            .trim()
+            .to_string();
     }
-    contextual_text(doc, id, traversal.get(&id))
-        .trim()
-        .to_string()
+    let text = contextual_text(doc, id, traversal.get(&id));
+    if prefix.is_empty() {
+        text.trim().to_string()
+    } else {
+        format!("{prefix} {}", text.trim())
+    }
 }
 
 fn js_utf16_len(s: &str) -> usize {
@@ -174,15 +191,9 @@ pub fn run_read(
     if text_only {
         let mut texts = Vec::new();
         for &node in &nodes {
-            let prefix = block_prefix(ast, node);
             let text = text_of_node(ast, node, &traversal);
-            let combined = if prefix.is_empty() {
-                text
-            } else {
-                format!("{prefix} {text}")
-            };
-            if !combined.is_empty() {
-                texts.push(combined);
+            if !text.is_empty() {
+                texts.push(text);
             }
         }
         let output = format!("{}\n", texts.join("\n\n"));

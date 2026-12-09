@@ -4,18 +4,18 @@ use super::common::{
     CliError, UserConfig, print_json, push_warning, read_utf8_file, resolve_document_layout_roots,
 };
 use super::mutate::{
-    MutationEnv, OpenRegion, alloc_block, alloc_prop, alloc_text, assert_tracking_header,
-    block_args, block_tag, brief_text, commit_and_refresh, find_node_context, is_invisible_block,
-    match_span_in_scope, node_label, now_ts, open_region_info, phrase_only_in_invisible_content,
-    set_prop_value, validate_raw_insets,
+    MutationEnv, NodeContext, OpenRegion, alloc_block, alloc_prop, alloc_text,
+    assert_tracking_header, block_args, block_tag, brief_text, commit_and_refresh,
+    find_node_context, is_invisible_block, match_span_in_scope, node_label, now_ts,
+    open_region_info, phrase_only_in_invisible_content, set_prop_value, validate_raw_insets,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::parser::parse;
-use crate::query::{build_scope_predicate, selector_note_scope};
+use crate::query::{ScopePredicate, build_scope_predicate, selector_note_scope};
 use crate::schema::{extract_document_layout_context, get_schema_for_class};
 use crate::text_utils::{
-    ConcatOpts, TextRegion, advance_change_depths, concatenate_text_nodes, map_pos_to_segment,
-    traversal_region,
+    ConcatOpts, TextRegion, advance_change_depths, concatenate_text_nodes, direct_text_matches,
+    map_pos_to_segment, prose_owners, traversal_region,
 };
 use crate::tracked_changes::{
     ChangeKind, ensure_tracking_changes_in_header, is_change_closer, is_change_opener,
@@ -291,6 +291,7 @@ pub fn run_insert(
         ensure_tracking_changes_in_header(doc);
     }
 
+    let split_scope = build_scope_predicate(selector).unwrap_or(None);
     if position == "split-after"
         && nodes.len() > 1
         && nodes
@@ -304,12 +305,12 @@ pub fn run_insert(
             split_match
                 .as_deref()
                 .expect("invariant: split-after match string is set"),
+            split_scope.as_ref(),
         )?;
     }
 
     let mut inserted_count = 0usize;
     let mut inserted_blocks = 0usize;
-    let split_scope = build_scope_predicate(selector).unwrap_or(None);
 
     for &target in nodes {
         let (target_parent, ctx) = if position == "prepend"
@@ -349,51 +350,29 @@ pub fn run_insert(
         if position == "split-after"
             && let Some(target_block) = target_parent
         {
-            let split_note_scope = selector_note_scope(selector).unwrap_or(false)
-                || is_invisible_block(doc, target_block)
-                || ctx
-                    .as_ref()
-                    .is_some_and(|c| c.ancestors.iter().any(|&a| is_invisible_block(doc, a)));
-            let top_is_layout = block_tag(doc, target_block) != Some("inset");
-            let inherited = env.traversal.get(&target_block).cloned();
-            let opts = ConcatOpts {
-                recurse_layouts: true,
-                top_level_is_layout: top_is_layout,
-                include_deleted: true,
-                inherited_state: inherited,
-                skip_invisible_notes: !split_note_scope,
-            };
-            let (segments, full_text) = concatenate_text_nodes(doc, target_block, &opts);
             let needle = split_match
                 .as_deref()
                 .expect("invariant: split-after match string is set");
-            let mut total_matches = 0usize;
-            let mut match_start = usize::MAX;
-            let mut pos = 0;
-            while let Some(found) = full_text[pos..].find(needle) {
-                let abs = pos + found;
-                let me = abs + needle.len();
-                if split_scope
-                    .as_ref()
-                    .is_none_or(|s| match_span_in_scope(&segments, abs, me, s))
-                {
-                    total_matches += 1;
-                    if match_start == usize::MAX {
-                        match_start = abs;
-                    }
-                }
-                pos = abs + needle.len();
-            }
-            if total_matches == 0 {
-                let mut msg =
-                    format!("split-after: substring '{needle}' not found in matched block.");
-                if !split_note_scope && phrase_only_in_invisible_content(doc, needle) {
+            let matches = find_split_matches(
+                doc,
+                target_block,
+                ctx.as_ref(),
+                env,
+                needle,
+                split_scope.as_ref(),
+            );
+            let Some(point) = matches.first else {
+                let mut msg = format!(
+                    "split-after: substring '{needle}' not found within a single paragraph or cell in the matched block. To edit inside a footnote or other collapsible inset, select it or its paragraph directly."
+                );
+                if !matches.note_scope && phrase_only_in_invisible_content(doc, needle) {
                     msg.push_str(
                         " It exists only inside a private note (Note/Comment) — add ':note' to the selector to target note prose.",
                     );
                 }
                 return Err(CliError::new("SPLIT_NO_MATCH", msg));
-            }
+            };
+            let total_matches = matches.count;
             if total_matches > 1 {
                 return Err(CliError::new(
                     "SPLIT_AMBIGUOUS",
@@ -402,13 +381,9 @@ pub fn run_insert(
                     ),
                 ));
             }
-            let split_pos = match_start + needle.len();
-            let (seg_idx, offset) =
-                map_pos_to_segment(&segments, if split_pos > 0 { split_pos - 1 } else { 0 });
-            let split_offset = offset + 1;
-            let split_segment = &segments[seg_idx];
-            let split_child_idx = split_segment.child_index;
-            let owner = split_segment.owner.unwrap_or(target_block);
+            let split_offset = point.offset;
+            let split_child_idx = point.child_index;
+            let owner = point.owner;
             let split_text = match &doc.node(doc.node(owner).children[split_child_idx]).kind {
                 NodeKind::Text { text } => text.clone(),
                 _ => String::new(),
@@ -427,7 +402,7 @@ pub fn run_insert(
             doc.set_children(owner, kids);
             split_parent = Some(owner);
             split_text_idx = split_child_idx;
-            split_region = traversal_region(&segments[seg_idx].state);
+            split_region = point.region;
             split_region_info = if split_region != TextRegion::Current {
                 open_region_info(doc, owner, split_text_idx)
             } else {
@@ -766,49 +741,80 @@ pub fn run_insert(
     Ok(())
 }
 
+struct SplitPoint {
+    owner: NodeId,
+    child_index: usize,
+    offset: usize,
+    region: TextRegion,
+}
+
+struct SplitMatches {
+    count: usize,
+    first: Option<SplitPoint>,
+    note_scope: bool,
+}
+
+fn find_split_matches(
+    doc: &Document,
+    target: NodeId,
+    ctx: Option<&NodeContext>,
+    env: &MutationEnv<'_>,
+    needle: &str,
+    scope: Option<&ScopePredicate>,
+) -> SplitMatches {
+    let selector = env.selector.unwrap_or("");
+    let note_scope = selector_note_scope(selector).unwrap_or(false)
+        || is_invisible_block(doc, target)
+        || ctx.is_some_and(|c| c.ancestors.iter().any(|&a| is_invisible_block(doc, a)));
+    let mut matches = SplitMatches {
+        count: 0,
+        first: None,
+        note_scope,
+    };
+    for owner in prose_owners(doc, target, !note_scope) {
+        let opts = ConcatOpts {
+            include_deleted: true,
+            inherited_state: env.traversal.get(&owner).cloned(),
+            ..ConcatOpts::default()
+        };
+        let (segments, text) = concatenate_text_nodes(doc, owner, &opts);
+        for (span, crossed_block) in direct_text_matches(doc, owner, &segments, &text, needle) {
+            if crossed_block
+                || scope.is_some_and(|s| !match_span_in_scope(&segments, span.start, span.end, s))
+            {
+                continue;
+            }
+            matches.count += 1;
+            matches.first.get_or_insert_with(|| {
+                let (seg_idx, offset) = map_pos_to_segment(&segments, span.end - 1);
+                SplitPoint {
+                    owner,
+                    child_index: segments[seg_idx].child_index,
+                    offset: offset + 1,
+                    region: traversal_region(&segments[seg_idx].state),
+                }
+            });
+        }
+    }
+    matches
+}
+
 fn pre_scan_split(
     doc: &Document,
     nodes: &[NodeId],
     env: &MutationEnv<'_>,
     needle: &str,
+    scope: Option<&ScopePredicate>,
 ) -> Result<(), CliError> {
-    let selector = env.selector.unwrap_or("");
-    let split_scope = build_scope_predicate(selector).unwrap_or(None);
     let mut k = 0usize;
     let mut m = 0usize;
     let mut z = 0usize;
     let mut any_note_scope = false;
     for &target in nodes {
         let ctx = find_node_context(doc, target);
-        let note_scope = selector_note_scope(selector).unwrap_or(false)
-            || is_invisible_block(doc, target)
-            || ctx
-                .as_ref()
-                .is_some_and(|c| c.ancestors.iter().any(|&a| is_invisible_block(doc, a)));
-        any_note_scope = any_note_scope || note_scope;
-        let top_is_layout = block_tag(doc, target) != Some("inset");
-        let inherited = env.traversal.get(&target).cloned();
-        let opts = ConcatOpts {
-            recurse_layouts: true,
-            top_level_is_layout: top_is_layout,
-            include_deleted: true,
-            inherited_state: inherited,
-            skip_invisible_notes: !note_scope,
-        };
-        let (segments, full_text) = concatenate_text_nodes(doc, target, &opts);
-        let mut total = 0usize;
-        let mut pos = 0;
-        while let Some(found) = full_text[pos..].find(needle) {
-            let abs = pos + found;
-            let me = abs + needle.len();
-            if split_scope
-                .as_ref()
-                .is_none_or(|s| match_span_in_scope(&segments, abs, me, s))
-            {
-                total += 1;
-            }
-            pos = abs + needle.len();
-        }
+        let matches = find_split_matches(doc, target, ctx.as_ref(), env, needle, scope);
+        any_note_scope |= matches.note_scope;
+        let total = matches.count;
         if total == 0 {
             z += 1;
         } else if total == 1 {

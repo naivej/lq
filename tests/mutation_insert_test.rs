@@ -856,7 +856,7 @@ footnote text
     let result = env.run(&[
         "insert",
         path_arg(&file),
-        "layout[Standard]:first",
+        "inset[Foot]",
         "split-after",
         "footnote text",
         "--text",
@@ -924,7 +924,7 @@ fn f3_split_after_on_inset_foot_reaches_the_nested_plain_layout_text() {
 }
 
 #[test]
-fn f3_split_after_on_layout_standard_reaches_nested_footnote_text() {
+fn f3_split_after_on_layout_standard_stops_at_nested_footnote() {
     let env = MutationSession::new();
     let file = env.write_lyx("temp_f3_layout_split.lyx", FOOTNOTE_BODY, "");
     let result = env.run(&[
@@ -936,16 +936,9 @@ fn f3_split_after_on_layout_standard_reaches_nested_footnote_text() {
         "--text",
         " INS",
     ]);
-    assert_eq!(
-        result["matched_nodes"],
-        json!(1),
-        "split-after on the layout must succeed"
-    );
+    assert_eq!(code(&result), "SPLIT_NO_MATCH");
     let text = fs::read_to_string(&file).unwrap();
-    assert!(
-        text.find("A footnote").unwrap() < text.find(" INS").unwrap(),
-        "inserted text must land inside the footnote"
-    );
+    assert!(!text.contains(" INS"));
 }
 
 #[test]

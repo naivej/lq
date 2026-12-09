@@ -353,8 +353,9 @@ Local and global state are strictly separated: each scope owns its own `config.j
 ```text
 Content  — matching / extracting text
   Surfaces: :contains(), bare text, --find, split-after, --text-only
-  Default:  visible-only: private-note prose is excluded unless the
-            selector is note-scoped.
+  Default:  visible-only: note-scoped selectors can locate private
+            note prose. Select the note or its layout directly to
+            read or edit its paragraph.
 
 State  — matching change regions / styles
   Surfaces: :change(), :property()
@@ -419,9 +420,9 @@ Inset data has two kinds:
             HelpSection {
                 heading: "Working with insets",
                 body: r#"- Data: seen by bare `text` and `:contains()`; edited by `--find` on the inset itself. Selectors test presence only, so a `:not()` inner selector also matches data.
-- Prose: select it with `inset[Foot] layout[Plain Layout]`, or reach it with `:contains()` and the state predicates. `set`, `set --find`, `split-after`, and `delete` work there, and tracked change markers wrap the layout's prose, not the inset itself.
-- Data and prose: both visible in `read`/`dump`. Use `--replace-all` for a full rewrite, or `delete` + `insert --raw-file` for a structural replacement.
-- `set --find` from a surrounding layout stops at the whole inset, so it never reaches prose or data inside; `insert split-after` descends into an inset only to reach a nested layout's prose, never the data.
+- Select `inset[Foot]` or `inset[Foot] layout[Plain Layout]` to edit footnote prose with `set --find` or `insert split-after`. For a full paragraph edit, select the inner layout.
+- `read --text-only` shows a marker for each nested inset and adds readable values where available, such as `inset[CommandInset ref] (sec:intro)`. Collapsible insets, such as footnotes, notes, and floats, show only their marker.
+- From a surrounding layout, `set --find` and `insert split-after` skip nested collapsible insets (such as footnotes, notes, and floats). Both can search a caption, superscript, or bare table cell within the target. Each match must fit within one paragraph and stay on one side of any nested inset.
 - An inline formula is a whole-inset unit: `\begin_inset Formula $...$` keeps its payload on the opening line, not in text nodes, so `--find` cannot reach it and `--replace-all` rewrites only the children, not that line. Replace it with `delete` + `insert --raw-file`."#,
             },
             HelpSection {
@@ -674,7 +675,7 @@ Text and property nodes have no descendants, so they always pass.
 
 Example: `text:note` selects the text nodes inside a private note, and `layout:note:contains(some phrase)` selects the note-scoped layouts whose text contains the phrase.
 
-A `:note` part also makes its `,` group note-scoped on the content axis: content matching — `set --find` and `split-after` included — sees note prose, so `text, text:note` is "visible text + note text". An explicit `inset[Note ...]` path (e.g. `inset[Note Note] layout[Plain Layout]`) is equally note-scoped."#,
+A `:note` part makes its `,` group note-scoped, so `text, text:note` selects both visible and note text. To use `set --find` or `split-after` on a note's paragraph, select the note or its layout directly (e.g. `inset[Note Note] layout[Plain Layout]`)."#,
             },
             HelpSection {
                 heading: "Tracked-state and style filters",
@@ -744,7 +745,7 @@ Scope composition follows the selector:
 - comma-separated arms form a union;
 - chained predicates form an intersection;
 - an unscoped arm means that arm can see all text;
-- a `:note` part makes its scope see private-note prose; a target inside a note is in scope regardless.
+- a `:note` part lets the selector locate private-note prose. Target the note or its inner layout to search the paragraph.
 
 Examples: `text:change(current), text:change(deleted)` includes current and deleted text but excludes inserted text; `text:change(current):property(emph)` requires both the current region and active emphasis."#,
             },
@@ -1055,9 +1056,12 @@ The command does not mutate the file."#,
               For text nodes, this counts individual text runs, not paragraphs.
   --text-only Output the text content of each matched node with structural
               annotations, separated by a double newline. Matched block nodes
-              get a tag[args] prefix, insets appear as inline markers
-              (e.g. inset[Foot]), and tracked changes appear as
-              '\change_deleted{...}' / '\change_inserted{...}'."#,
+              get a tag[args] prefix. Adjacent paragraphs inside a match
+              are separated by a newline. Nested collapsible insets (such as
+              footnotes, notes, and floats) show a marker such as inset[Foot].
+              Other insets can show a value such as
+              inset[CommandInset ref] (sec:intro). Tracked text keeps its
+              '\change_deleted{...}' and '\change_inserted{...}' markers."#,
             },
             HelpSection {
                 heading: "Large output",
@@ -1199,8 +1203,9 @@ float, or from a longtable's Caption Standard cell (not Caption Unnumbered)."#,
   lq set <file> <selector> <new text> --find <substring>  Replace all case-sensitive occurrences of
                                                           <substring> within the matched nodes' content.
                                                           Can match across text-node boundaries (e.g.
-                                                          tracked change or style) but cannot cross
-                                                          an inset.
+                                                          tracked change or style) within one paragraph.
+                                                          Skips nested collapsible insets (such as
+                                                          footnotes, notes, and floats).
   lq set <file> <selector> <new text> --replace-all       Replace ALL children of the target block,
                                                           not just text nodes."#,
             },
@@ -1312,11 +1317,13 @@ With tracking on, editing inset metadata is rejected."#,
                                     exact, case-sensitive <match> substring and
                                     insert at that point. The <match> must appear
                                     exactly once in the matched prose; a missing
-                                    or repeated match is rejected. Reaches prose
-                                    recursively in nested layouts, including
-                                    tracked changes but excluding private notes
-                                    unless note-scoped; inset metadata stays
-                                    opaque."#,
+                                    or repeated match is rejected. Each match
+                                    must fit within one paragraph. The search
+                                    includes tracked text and skips nested
+                                    collapsible insets (such as footnotes,
+                                    notes, and floats). Select a footnote or
+                                    its paragraph directly to insert inside
+                                    it."#,
             },
         ],
         further_reading: &[

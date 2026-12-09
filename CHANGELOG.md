@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+Feature
+- Show reference labels, citation keys, formulas, graphics filenames, and readable table cells in `read --text-only` and mutation excerpts. Separate consecutive paragraphs with a newline.
+
+Fix
+- Make `set --find` and `insert split-after` search within one paragraph or table cell at a time. Select a footnote or its paragraph directly to edit its text.
+
 ## 0.9.0
 
 Feature

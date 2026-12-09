@@ -2,6 +2,7 @@
 
 use crate::ast::{Document, NodeId, NodeKind};
 use std::collections::HashMap;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextRegion {
@@ -23,6 +24,219 @@ pub fn invisible_inset_type(tag: &str, args: Option<&str>) -> Option<&'static st
 
 pub fn is_invisible_inset(tag: &str, args: Option<&str>) -> bool {
     invisible_inset_type(tag, args).is_some()
+}
+
+pub(crate) fn inset_args(doc: &Document, node: NodeId) -> Option<&str> {
+    match &doc.node(node).kind {
+        NodeKind::Block { tag, args, .. } if tag == "inset" => {
+            Some(args.as_deref().unwrap_or("").trim())
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn inset_kind(args: &str) -> &str {
+    if args.split_whitespace().next() == Some("Formula") {
+        "Formula"
+    } else {
+        args
+    }
+}
+
+pub(crate) fn has_status_param(doc: &Document, inset: NodeId) -> bool {
+    let Some(args) = inset_args(doc, inset) else {
+        return false;
+    };
+    if inset_kind(args) == "Formula" {
+        return false;
+    }
+    for &child in &doc.node(inset).children {
+        match &doc.node(child).kind {
+            NodeKind::Block { .. } => break,
+            NodeKind::Text { text } => {
+                let line = text.trim();
+                if args == "ERT" && line.starts_with("\\begin_layout") {
+                    break;
+                }
+                if matches!(line, "status open" | "status collapsed") {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub(crate) fn formula_source(doc: &Document, node: NodeId) -> String {
+    let args = inset_args(doc, node).unwrap_or("");
+    let from_args = args.strip_prefix("Formula").unwrap_or("").trim();
+    let mut parts = Vec::new();
+    for &child in &doc.node(node).children {
+        match &doc.node(child).kind {
+            NodeKind::Text { text } => parts.push(text.clone()),
+            NodeKind::Property { key, value } => {
+                if let Some(value) = value {
+                    parts.push(format!("\\{key} {value}"));
+                } else {
+                    parts.push(format!("\\{key}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let children = parts.join("\n");
+    match (from_args, children.trim()) {
+        ("", content) | (content, "") => content.to_string(),
+        (args, content) => format!("{args}\n{content}"),
+    }
+}
+
+pub(crate) fn is_paragraph_block(doc: &Document, node: NodeId) -> bool {
+    matches!(&doc.node(node).kind, NodeKind::Block { tag, .. } if matches!(tag.as_str(), "layout" | "deeper"))
+}
+
+pub(crate) fn separate_paragraph(
+    out: &mut String,
+    start: usize,
+    is_paragraph: bool,
+    after_paragraph: &mut bool,
+) {
+    if out[start..].trim().is_empty() {
+        return;
+    }
+    if is_paragraph && *after_paragraph {
+        let end = out[..start].trim_end().len();
+        out.replace_range(end..start, "\n");
+    }
+    *after_paragraph = is_paragraph;
+}
+
+fn inset_param<'a>(doc: &'a Document, node: NodeId, key: &str) -> Option<&'a str> {
+    for &child in &doc.node(node).children {
+        match &doc.node(child).kind {
+            NodeKind::Block { .. } => break,
+            NodeKind::Text { text } => {
+                if let Some(value) = text.trim().strip_prefix(key)
+                    && value.starts_with(char::is_whitespace)
+                {
+                    let value = value.trim();
+                    let value = value
+                        .strip_prefix('"')
+                        .and_then(|v| v.strip_suffix('"'))
+                        .unwrap_or(value);
+                    return (!value.is_empty()).then_some(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn tabular_excerpt(
+    doc: &Document,
+    tabular: NodeId,
+    max_len: usize,
+    extract_prose: fn(&Document, NodeId, usize) -> String,
+) -> String {
+    let mut grid = String::new();
+    let mut first_cell = true;
+    let mut new_row = false;
+    for &child in &doc.node(tabular).children {
+        if grid.len() >= max_len {
+            break;
+        }
+        match &doc.node(child).kind {
+            NodeKind::Text { text } if text.trim_start().starts_with("<row") => new_row = true,
+            _ if inset_args(doc, child) == Some("Text") => {
+                if !first_cell {
+                    grid.push_str(if new_row { "; " } else { " | " });
+                }
+                grid.push_str(extract_prose(doc, child, max_len.saturating_sub(grid.len())).trim());
+                new_row = false;
+                first_cell = false;
+            }
+            _ => {}
+        }
+    }
+    grid
+}
+
+pub(crate) fn inset_excerpt(
+    doc: &Document,
+    node: NodeId,
+    args: &str,
+    max_len: usize,
+    extract_prose: fn(&Document, NodeId, usize) -> String,
+) -> String {
+    let kind = inset_kind(args);
+    let mut label = format!(" inset[{kind}]");
+    if label.len() < max_len && !has_status_param(doc, node) {
+        let param = |key| inset_param(doc, node, key).unwrap_or("");
+        let remaining = max_len - label.len();
+        let value = match kind {
+            "Formula" => formula_source(doc, node),
+            "CommandInset ref" => param("reference").into(),
+            "CommandInset label" => param("name").into(),
+            "CommandInset citation" | "CommandInset bibitem" => param("key").into(),
+            "CommandInset include" | "Graphics" => param("filename").into(),
+            "CommandInset bibtex" => param("bibfiles").into(),
+            "CommandInset nomencl" => param("symbol").into(),
+            "CommandInset href" => {
+                let (name, target) = (param("name"), param("target"));
+                if !target.is_empty() && !name.is_empty() && name != target {
+                    format!("{name} -> {target}")
+                } else {
+                    target.into()
+                }
+            }
+            "Tabular" => tabular_excerpt(doc, node, remaining, extract_prose),
+            _ => extract_prose(doc, node, remaining),
+        };
+        let value = value.trim();
+        if !value.is_empty() {
+            label.push_str(" (");
+            label.push_str(value);
+            label.push(')');
+        }
+    }
+    label.push(' ');
+    let end = label.floor_char_boundary(label.len().min(max_len));
+    label.truncate(end);
+    label
+}
+
+/// Each owner is searched independently. Insets contribute child paragraphs only.
+pub(crate) fn prose_owners(
+    doc: &Document,
+    target: NodeId,
+    skip_private_notes: bool,
+) -> Vec<NodeId> {
+    fn walk(doc: &Document, node: NodeId, skip_private_notes: bool, owners: &mut Vec<NodeId>) {
+        for &child in &doc.node(node).children {
+            match &doc.node(child).kind {
+                NodeKind::Block { tag, args, .. } => match tag.as_str() {
+                    "layout" => owners.push(child),
+                    "deeper" => {}
+                    "inset"
+                        if !has_status_param(doc, child)
+                            && !(skip_private_notes
+                                && is_invisible_inset(tag, args.as_deref())) => {}
+                    _ => continue,
+                },
+                _ => continue,
+            }
+            walk(doc, child, skip_private_notes, owners);
+        }
+    }
+
+    let mut owners = Vec::new();
+    if inset_args(doc, target).is_none() {
+        owners.push(target);
+    }
+    walk(doc, target, skip_private_notes, &mut owners);
+    owners
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -310,6 +524,37 @@ pub fn map_pos_to_segment(segments: &[TextSegment], pos: usize) -> (usize, usize
     (segments.len() - 1, last.text.len())
 }
 
+/// Search one owner's direct text, reporting hits interrupted by a child block.
+pub(crate) fn direct_text_matches<'a>(
+    doc: &'a Document,
+    owner: NodeId,
+    segments: &'a [TextSegment],
+    text: &'a str,
+    needle: &'a str,
+) -> impl Iterator<Item = (Range<usize>, bool)> + 'a {
+    let mut pos = 0;
+    std::iter::from_fn(move || {
+        if needle.is_empty() {
+            return None;
+        }
+        let start = pos + text[pos..].find(needle)?;
+        let end = start + needle.len();
+        let (first, _) = map_pos_to_segment(segments, start);
+        let (last, _) = map_pos_to_segment(segments, end - 1);
+        let crossed_block = doc.node(owner).children
+            [segments[first].child_index..segments[last].child_index]
+            .iter()
+            .any(|&child| matches!(doc.node(child).kind, NodeKind::Block { .. }));
+        // A rejected boundary hit must not hide a valid hit starting just after it.
+        pos = if crossed_block {
+            text.ceil_char_boundary(start + 1)
+        } else {
+            end
+        };
+        Some((start..end, crossed_block))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,6 +580,41 @@ mod tests {
         );
         assert!(!is_invisible_inset("inset", Some("Note Greyedout")));
         assert!(!is_invisible_inset("layout", Some("Note Note")));
+    }
+
+    #[test]
+    fn status_must_be_an_inset_parameter() {
+        for (snippet, expected) in [
+            (
+                "\\begin_inset Float table\nwide false\n status open \n\\end_inset",
+                true,
+            ),
+            (
+                "\\begin_inset Flex Code\nstatus collapsed\n\\end_inset",
+                true,
+            ),
+            (
+                "\\begin_inset script superscript\n\\begin_layout Plain Layout\nstatus open\n\\end_layout\nstatus collapsed\n\\end_inset",
+                false,
+            ),
+            ("\\begin_inset Formula\nstatus open\n\\end_inset", false),
+            (
+                "\\begin_inset ERT\n\\begin_layout Plain Layout\nstatus open\n\\end_layout\n\\end_inset",
+                false,
+            ),
+            (
+                "\\begin_inset ERT\nstatus collapsed\n\\begin_layout Plain Layout\nstatus open\n\\end_layout\n\\end_inset",
+                true,
+            ),
+            ("\\begin_layout Standard\nstatus open\n\\end_layout", false),
+        ] {
+            let doc = parse(snippet, true).unwrap();
+            assert_eq!(
+                has_status_param(&doc, doc.node(doc.root()).children[0]),
+                expected,
+                "{snippet}"
+            );
+        }
     }
 
     #[test]

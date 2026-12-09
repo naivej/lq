@@ -5,8 +5,9 @@ use crate::query::{ScopePredicate, ScopeState};
 use crate::registry::is_inline_style_key;
 use crate::text_utils::{
     ConcatOpts, TextRegion, TextSegment, TraversalState, advance_change_depths,
-    advance_traversal_state, concatenate_text_nodes, create_traversal_state, enter_traversal_state,
-    map_pos_to_segment, traversal_change, traversal_region,
+    advance_traversal_state, concatenate_text_nodes, create_traversal_state, direct_text_matches,
+    enter_traversal_state, inset_args, inset_excerpt, is_paragraph_block, separate_paragraph,
+    traversal_change, traversal_region,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -409,47 +410,68 @@ pub fn extract_all_text(doc: &Document, node: NodeId, max_len: usize, in_marker:
                 String::new()
             }
         }
-        NodeKind::Block { tag, args, .. } => {
-            let tag = tag.clone();
-            let args = args.clone();
-            if tag == "inset" {
-                let args = args.as_deref().unwrap_or("").trim().to_string();
-                if args == "ERT" || args.starts_with("ERT ") {
-                    let mut raw = String::new();
-                    for &child in &doc.node(node).children {
-                        if let NodeKind::Text { text } = &doc.node(child).kind {
-                            raw.push_str(text);
-                            if raw.len() >= max_len {
-                                break;
-                            }
-                        }
-                    }
-                    return take_prefix(&raw, max_len);
-                }
-                let label = format!(" inset[{args}] ");
-                return take_prefix(&label, max_len);
-            }
-            let children = doc.node(node).children.clone();
-            let mut result = String::new();
-            let mut marker_open = in_marker;
-            for child in children {
-                let remaining = max_len.saturating_sub(result.len());
-                if remaining == 0 {
-                    break;
-                }
-                result.push_str(&extract_all_text(doc, child, remaining, marker_open));
-                if let NodeKind::Property { key, .. } = &doc.node(child).kind {
-                    if is_change_opener(key) {
-                        marker_open = true;
-                    } else if is_change_closer(key) {
-                        marker_open = false;
-                    }
-                }
-            }
-            result
-        }
+        NodeKind::Block { .. } => match inset_args(doc, node) {
+            Some(args) => inset_excerpt(doc, node, args, max_len, inset_prose),
+            None => extract_children_text(
+                doc,
+                doc.node(node).children.iter().copied(),
+                max_len,
+                in_marker,
+            ),
+        },
         NodeKind::Document => String::new(),
     }
+}
+
+pub(crate) fn extract_children_text(
+    doc: &Document,
+    children: impl IntoIterator<Item = NodeId>,
+    max_len: usize,
+    in_marker: bool,
+) -> String {
+    let mut result = String::new();
+    let mut after_paragraph = false;
+    let mut marker_open = in_marker;
+    for child in children {
+        let remaining = max_len.saturating_sub(result.len());
+        if remaining == 0 {
+            break;
+        }
+        let start = result.len();
+        let text = extract_all_text(doc, child, remaining, marker_open);
+        let end = text.floor_char_boundary(text.len().min(remaining));
+        result.push_str(&text[..end]);
+        separate_paragraph(
+            &mut result,
+            start,
+            is_paragraph_block(doc, child),
+            &mut after_paragraph,
+        );
+        if result.len() > max_len {
+            result.truncate(result.floor_char_boundary(max_len));
+        }
+        if let NodeKind::Property { key, .. } = &doc.node(child).kind {
+            if is_change_opener(key) {
+                marker_open = true;
+            } else if is_change_closer(key) {
+                marker_open = false;
+            }
+        }
+    }
+    if !in_marker && marker_open && result.len() < max_len {
+        result.push('}');
+    }
+    result
+}
+
+fn inset_prose(doc: &Document, node: NodeId, max_len: usize) -> String {
+    let layouts = doc
+        .node(node)
+        .children
+        .iter()
+        .copied()
+        .filter(|&child| is_paragraph_block(doc, child));
+    extract_children_text(doc, layouts, max_len, false)
 }
 
 /// True when a text node is a Tabular `<row>` / `<column>` line with `change=`.
@@ -932,22 +954,6 @@ pub fn has_layout_ancestor(doc: &Document, node: NodeId, root: NodeId) -> bool {
     walk(doc, &doc.node(root).children, false, node).unwrap_or(false)
 }
 
-fn segments_cross_inset(
-    doc: &Document,
-    children: &[NodeId],
-    seg_a: &TextSegment,
-    seg_b: &TextSegment,
-) -> bool {
-    let start = seg_a.child_index + 1;
-    let end = seg_b.child_index;
-    if start >= end {
-        return false;
-    }
-    children[start..end]
-        .iter()
-        .any(|&id| matches!(doc.node(id).kind, NodeKind::Block { .. }))
-}
-
 struct SegRegion {
     deleted: bool,
     inserted: bool,
@@ -1119,14 +1125,7 @@ pub fn apply_cross_node_replace(
         };
     }
 
-    let mut match_starts = Vec::new();
-    let mut pos = 0;
-    while let Some(found) = full_text[pos..].find(find_str) {
-        let abs = pos + found;
-        match_starts.push(abs);
-        pos = abs + find_str.len();
-    }
-    if match_starts.is_empty() {
+    if !full_text.contains(find_str) {
         return CrossNodeReplace {
             new_children: children,
             match_count: 0,
@@ -1171,22 +1170,19 @@ pub fn apply_cross_node_replace(
     let mut valid_count = 0usize;
     let mut deleted_hit_count = 0usize;
     let mut crossed_inset_count = 0usize;
-    for ms in match_starts {
-        let me = ms + find_str.len();
-        let (s_idx, _) = map_pos_to_segment(&segments, ms);
-        let (e_idx, _) = map_pos_to_segment(&segments, if me > 0 { me - 1 } else { 0 });
-        if segments_cross_inset(doc, &children, &segments[s_idx], &segments[e_idx]) {
+    for (span, crossed_block) in direct_text_matches(doc, parent, &segments, &full_text, find_str) {
+        if crossed_block {
             crossed_inset_count += 1;
             continue;
         }
         if let Some(scope) = scope {
-            if !match_in_scope(&segments, &seg_regions, ms, me, scope) {
+            if !match_in_scope(&segments, &seg_regions, span.start, span.end, scope) {
                 continue;
             }
-        } else if range_touches_deleted(&segments, &seg_regions, ms, me) {
+        } else if range_touches_deleted(&segments, &seg_regions, span.start, span.end) {
             deleted_hit_count += 1;
         }
-        is_matched[ms..me].fill(true);
+        is_matched[span].fill(true);
         valid_count += 1;
     }
     if valid_count == 0 {
