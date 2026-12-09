@@ -1,13 +1,13 @@
 //! Tracked-change machinery for LyX's flat change model (Deno `tracked_changes.ts`).
 
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::query::{ScopePredicate, ScopeState};
+use crate::query::ScopePredicate;
 use crate::registry::is_inline_style_key;
 use crate::text_utils::{
     ConcatOpts, TextRegion, TextSegment, TraversalState, advance_change_depths,
     advance_traversal_state, concatenate_text_nodes, create_traversal_state, direct_text_matches,
-    enter_traversal_state, inset_args, inset_excerpt, is_paragraph_block, separate_paragraph,
-    traversal_change, traversal_region,
+    enter_traversal_state, inset_args, inset_excerpt, is_paragraph_block, map_pos_to_segment,
+    separate_paragraph, traversal_change, traversal_region,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -954,142 +954,281 @@ pub fn has_layout_ancestor(doc: &Document, node: NodeId, root: NodeId) -> bool {
     walk(doc, &doc.node(root).children, false, node).unwrap_or(false)
 }
 
-struct SegRegion {
-    deleted: bool,
-    inserted: bool,
-    author: i32,
-    ts: String,
-    props: HashMap<String, Option<String>>,
+pub(crate) struct TrimmedEdit<'a> {
+    pub prefix_bytes: usize,
+    pub old_mid: &'a str,
+    pub new_mid: &'a str,
+    pub suffix_bytes: usize,
 }
 
-fn match_in_scope(
-    segments: &[TextSegment],
-    seg_regions: &[SegRegion],
-    ms: usize,
-    me: usize,
-    scope: &ScopePredicate,
-) -> bool {
+pub(crate) fn trim_common_affixes<'a>(old: &'a str, new: &'a str) -> TrimmedEdit<'a> {
+    let prefix_bytes = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let suffix_bytes = old[prefix_bytes..]
+        .chars()
+        .rev()
+        .zip(new[prefix_bytes..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    TrimmedEdit {
+        prefix_bytes,
+        old_mid: &old[prefix_bytes..old.len() - suffix_bytes],
+        new_mid: &new[prefix_bytes..new.len() - suffix_bytes],
+        suffix_bytes,
+    }
+}
+
+pub(crate) struct InsetPlacement {
+    pub offset: usize,
+    pub ambiguous: bool,
+}
+
+/// Map an inset's accepted-text offset into the new paragraph.
+pub(crate) fn place_inset_in_rewrite(edit: &TrimmedEdit<'_>, offset: usize) -> InsetPlacement {
+    let old_end = edit.prefix_bytes + edit.old_mid.len();
+    let new_end = edit.prefix_bytes + edit.new_mid.len();
+    let old_len = old_end + edit.suffix_bytes;
+    let new_len = new_end + edit.suffix_bytes;
+    let (offset, ambiguous) = if offset == 0 {
+        (0, false)
+    } else if offset == old_len {
+        (new_len, false)
+    } else if offset <= edit.prefix_bytes {
+        (offset, false)
+    } else if offset >= old_end {
+        (new_end + (offset - old_end), false)
+    } else {
+        (new_len, true)
+    };
+    InsetPlacement { offset, ambiguous }
+}
+
+pub(crate) fn rewrite_layout_text(
+    doc: &mut Document,
+    layout: NodeId,
+    new_text: &str,
+    tracking: Option<(i32, &str)>,
+    inherited: Option<&TraversalState>,
+) -> (Vec<NodeId>, usize) {
+    let opts = ConcatOpts {
+        inherited_state: inherited.cloned(),
+        ..ConcatOpts::default()
+    };
+    let (_, old_text) = concatenate_text_nodes(doc, layout, &opts);
+    if old_text == new_text {
+        return (doc.node(layout).children.clone(), 0);
+    }
+    let edit = trim_common_affixes(&old_text, new_text);
+    let middle_start = edit.prefix_bytes;
+    let middle_end = middle_start + edit.old_mid.len();
+    let inserted = tracking.map_or(RegionState::Current, |(author, ts)| RegionState::Inserted {
+        author,
+        ts: ts.to_string(),
+    });
+    let mut replacement = (!edit.new_mid.is_empty()).then_some(edit.new_mid);
+    let mut insert_replacement = |atoms: &mut Vec<Atom>| {
+        if let Some(text) = replacement.take() {
+            atoms.push(Atom::Text(text.to_string(), inserted.clone()));
+        }
+    };
+
     let mut offset = 0;
-    for (j, seg) in segments.iter().enumerate() {
-        let seg_start = offset;
-        let seg_end = offset + seg.text.len();
-        if seg_end > ms && seg_start < me {
-            let region = if seg_regions[j].deleted {
-                ScopeState::Deleted
-            } else if seg_regions[j].inserted {
-                ScopeState::Inserted
-            } else {
-                ScopeState::Current
-            };
-            if !scope.matches(region, &seg_regions[j].props) {
-                return false;
+    let mut atoms = Vec::new();
+    let mut moved = Vec::new();
+    let mut moved_count = 0;
+    let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
+    for &child in &doc.node(layout).children {
+        match &doc.node(child).kind {
+            NodeKind::Property { key, value } => {
+                advance_traversal_state(&mut state, key, value.as_deref());
+                let obsolete_style = tracking.is_none()
+                    && is_inline_style_key(key)
+                    && edit.prefix_bytes == 0
+                    && edit.suffix_bytes == 0
+                    && traversal_region(&state) != TextRegion::Deleted;
+                if !is_change_opener(key) && !is_change_closer(key) && !obsolete_style {
+                    if tracking.is_none()
+                        && is_inline_style_key(key)
+                        && value.as_deref() == Some("default")
+                        && matches!(
+                            atoms.last(),
+                            Some(Atom::Property(prev))
+                                if matches!(&doc.node(*prev).kind, NodeKind::Property { key: prev_key, .. } if prev_key == key)
+                        )
+                    {
+                        atoms.pop();
+                    } else {
+                        atoms.push(Atom::Property(child));
+                    }
+                }
             }
+            NodeKind::Block { .. } => {
+                let region = region_state(&state);
+                if matches!(region, RegionState::Deleted { .. }) {
+                    atoms.push(Atom::Existing(child, region));
+                    continue;
+                }
+                let placement = place_inset_in_rewrite(&edit, offset);
+                if placement.ambiguous {
+                    moved.push(Atom::Existing(child, region));
+                    moved_count += 1;
+                    continue;
+                }
+                if placement.offset > middle_start {
+                    insert_replacement(&mut atoms);
+                }
+                if offset != 0 && offset == old_text.len() {
+                    atoms.append(&mut moved);
+                }
+                atoms.push(Atom::Existing(child, region));
+            }
+            NodeKind::Text { text } => {
+                let region = region_state(&state);
+                if matches!(region, RegionState::Deleted { .. }) || text.is_empty() {
+                    atoms.push(Atom::Text(text.clone(), region));
+                    continue;
+                }
+                let end = offset + text.len();
+                let prefix_end = middle_start.clamp(offset, end);
+                let suffix_start = middle_end.clamp(offset, end);
+                if prefix_end > offset {
+                    atoms.push(Atom::Text(
+                        text[..prefix_end - offset].to_string(),
+                        region.clone(),
+                    ));
+                }
+                if let Some((author, ts)) = tracking
+                    && prefix_end < suffix_start
+                    && !matches!(region, RegionState::Inserted { author: owner, .. } if owner == author)
+                {
+                    atoms.push(Atom::Text(
+                        text[prefix_end - offset..suffix_start - offset].to_string(),
+                        RegionState::Deleted {
+                            author,
+                            ts: ts.to_string(),
+                        },
+                    ));
+                }
+                if suffix_start < end {
+                    insert_replacement(&mut atoms);
+                    atoms.push(Atom::Text(
+                        text[suffix_start - offset..].to_string(),
+                        region,
+                    ));
+                }
+                offset = end;
+            }
+            NodeKind::Document => {}
         }
-        offset = seg_end;
     }
-    true
+    insert_replacement(&mut atoms);
+    atoms.append(&mut moved);
+    (write_atoms(doc, atoms), moved_count)
 }
 
-fn range_touches_deleted(
-    segments: &[TextSegment],
-    seg_regions: &[SegRegion],
-    ms: usize,
-    me: usize,
-) -> bool {
+struct EditSpan<'a> {
+    start: usize,
+    end: usize,
+    start_child: usize,
+    insert: &'a str,
+}
+
+fn range_touches_deleted(segments: &[TextSegment], start: usize, end: usize) -> bool {
     let mut offset = 0;
-    for (j, seg) in segments.iter().enumerate() {
-        let seg_start = offset;
-        let seg_end = offset + seg.text.len();
-        if seg_end > ms && seg_start < me && seg_regions[j].deleted {
-            return true;
-        }
-        offset = seg_end;
-    }
-    false
-}
-
-fn property_strictly_inside_match(
-    doc: &Document,
-    children: &[NodeId],
-    segments: &[TextSegment],
-    seg_start_offsets: &[usize],
-    is_matched: &[bool],
-    child_index: usize,
-) -> bool {
-    let mut before_idx = None;
-    for k in (0..child_index).rev() {
-        if matches!(doc.node(children[k]).kind, NodeKind::Text { .. }) {
-            before_idx = Some(k);
-            break;
-        }
-    }
-    let mut after_idx = None;
-    for (k, &id) in children.iter().enumerate().skip(child_index + 1) {
-        if matches!(doc.node(id).kind, NodeKind::Text { .. }) {
-            after_idx = Some(k);
-            break;
-        }
-    }
-    let (Some(before_idx), Some(after_idx)) = (before_idx, after_idx) else {
-        return false;
-    };
-    let mut seg_before = None;
-    let mut seg_after = None;
-    for (j, seg) in segments.iter().enumerate() {
-        if seg.child_index == before_idx {
-            seg_before = Some(j);
-        }
-        if seg.child_index == after_idx {
-            seg_after = Some(j);
-        }
-    }
-    let (Some(seg_before), Some(seg_after)) = (seg_before, seg_after) else {
-        return false;
-    };
-    if seg_after != seg_before + 1 {
-        return false;
-    }
-    let boundary = seg_start_offsets[seg_after];
-    if boundary == 0 || boundary >= is_matched.len() {
-        return false;
-    }
-    is_matched[boundary - 1] && is_matched[boundary]
+    segments.iter().any(|segment| {
+        let next = offset + segment.text.len();
+        let touches =
+            next > start && offset < end && traversal_region(&segment.state) == TextRegion::Deleted;
+        offset = next;
+        touches
+    })
 }
 
 #[derive(Clone, Debug)]
 pub struct CrossNodeReplace {
     pub new_children: Vec<NodeId>,
     pub match_count: usize,
-    pub deleted_hit_count: usize,
     pub crossed_inset_count: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OutState {
-    U,
-    D,
-    I,
-}
-
 enum Atom {
-    Text {
-        text: String,
-        state: OutState,
-        author: i32,
-        ts: String,
-    },
-    Prop {
-        node: NodeId,
-    },
-    Block {
-        node: NodeId,
-        state: OutState,
-        author: i32,
-        ts: String,
-    },
+    Text(String, RegionState),
+    Existing(NodeId, RegionState),
+    Property(NodeId),
 }
 
-#[allow(clippy::too_many_arguments)] // Deno applyCrossNodeReplace positional args
+fn region_state(state: &TraversalState) -> RegionState {
+    let (author, ts) = traversal_change(state);
+    match traversal_region(state) {
+        TextRegion::Current => RegionState::Current,
+        TextRegion::Deleted => RegionState::Deleted { author, ts },
+        TextRegion::Inserted => RegionState::Inserted { author, ts },
+    }
+}
+
+pub(crate) fn rewrite_tracked_text_node(
+    doc: &mut Document,
+    parent: NodeId,
+    child_index: usize,
+    new_value: &str,
+    author_id: i32,
+    ts: &str,
+    inherited: Option<&TraversalState>,
+) -> Vec<NodeId> {
+    let opts = ConcatOpts {
+        include_deleted: true,
+        inherited_state: inherited.cloned(),
+        ..ConcatOpts::default()
+    };
+    let (segments, _) = concatenate_text_nodes(doc, parent, &opts);
+    let (position, segment) = segments
+        .iter()
+        .enumerate()
+        .find(|(_, seg)| seg.child_index == child_index)
+        .expect("direct text is present in its parent's segments");
+    let offset: usize = segments[..position].iter().map(|seg| seg.text.len()).sum();
+    let trimmed = trim_common_affixes(&segment.text, new_value);
+    let (start, end, insert) = if traversal_region(&segment.state) == TextRegion::Deleted {
+        (offset, offset + segment.text.len(), new_value)
+    } else {
+        (
+            offset + trimmed.prefix_bytes,
+            offset + segment.text.len() - trimmed.suffix_bytes,
+            trimmed.new_mid,
+        )
+    };
+    let edit = EditSpan {
+        start,
+        end,
+        start_child: child_index,
+        insert,
+    };
+    let inserted = RegionState::Inserted {
+        author: author_id,
+        ts: ts.to_string(),
+    };
+    let deleted = RegionState::Deleted {
+        author: author_id,
+        ts: ts.to_string(),
+    };
+    let atoms = replace_matched_text(
+        doc,
+        &doc.node(parent).children,
+        &segments,
+        &[edit],
+        inherited,
+        &inserted,
+        &deleted,
+    );
+    write_atoms(doc, atoms)
+}
+
+#[allow(clippy::too_many_arguments)] // Public editing interface.
 pub fn apply_cross_node_replace(
     doc: &mut Document,
     parent: NodeId,
@@ -1101,413 +1240,266 @@ pub fn apply_cross_node_replace(
     scope: Option<&ScopePredicate>,
     inherited_state: Option<&TraversalState>,
 ) -> CrossNodeReplace {
-    let children = doc.node(parent).children.clone();
-    if find_str.is_empty() {
-        return CrossNodeReplace {
-            new_children: children,
-            match_count: 0,
-            deleted_hit_count: 0,
-            crossed_inset_count: 0,
-        };
-    }
+    let include_deleted = scope.is_some_and(ScopePredicate::includes_deleted);
     let opts = ConcatOpts {
-        include_deleted: true,
+        include_deleted,
         inherited_state: inherited_state.cloned(),
         ..ConcatOpts::default()
     };
     let (segments, full_text) = concatenate_text_nodes(doc, parent, &opts);
-    if segments.is_empty() || full_text.is_empty() {
-        return CrossNodeReplace {
-            new_children: children,
-            match_count: 0,
-            deleted_hit_count: 0,
-            crossed_inset_count: 0,
-        };
-    }
-
-    if !full_text.contains(find_str) {
-        return CrossNodeReplace {
-            new_children: children,
-            match_count: 0,
-            deleted_hit_count: 0,
-            crossed_inset_count: 0,
-        };
-    }
-
-    let default_state = create_traversal_state();
-    let inherited = inherited_state.unwrap_or(&default_state);
-    let mut seg_regions = Vec::new();
+    let mut edits = Vec::new();
+    let mut crossed_inset_count = 0;
+    let trimmed = trim_common_affixes(find_str, new_value);
+    let in_scope = |start, end| scope.is_none_or(|scope| scope.matches_span(&segments, start, end));
+    for (span, crossed_block) in
+        direct_text_matches(doc, parent, &segments, &full_text, find_str, in_scope)
     {
-        let mut state = enter_traversal_state(inherited);
-        let mut seg = 0;
-        for (i, &c) in children.iter().enumerate() {
-            match &doc.node(c).kind {
-                NodeKind::Property { key, value }
-                    if is_change_opener(key)
-                        || is_change_closer(key)
-                        || is_inline_style_key(key) =>
-                {
-                    advance_traversal_state(&mut state, key, value.as_deref());
-                }
-                NodeKind::Text { .. } if seg < segments.len() && segments[seg].child_index == i => {
-                    let region = traversal_region(&state);
-                    let (author, ts) = traversal_change(&state);
-                    seg_regions.push(SegRegion {
-                        deleted: region == crate::text_utils::TextRegion::Deleted,
-                        inserted: region == crate::text_utils::TextRegion::Inserted,
-                        author,
-                        ts,
-                        props: state.properties.clone(),
-                    });
-                    seg += 1;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let mut is_matched = vec![false; full_text.len()];
-    let mut valid_count = 0usize;
-    let mut deleted_hit_count = 0usize;
-    let mut crossed_inset_count = 0usize;
-    for (span, crossed_block) in direct_text_matches(doc, parent, &segments, &full_text, find_str) {
         if crossed_block {
             crossed_inset_count += 1;
             continue;
         }
-        if let Some(scope) = scope {
-            if !match_in_scope(&segments, &seg_regions, span.start, span.end, scope) {
-                continue;
-            }
-        } else if range_touches_deleted(&segments, &seg_regions, span.start, span.end) {
-            deleted_hit_count += 1;
-        }
-        is_matched[span].fill(true);
-        valid_count += 1;
-    }
-    if valid_count == 0 {
-        return CrossNodeReplace {
-            new_children: children,
-            match_count: 0,
-            deleted_hit_count,
-            crossed_inset_count,
-        };
-    }
-
-    let mut seg_start_offsets = Vec::new();
-    {
-        let mut acc = 0;
-        for s in &segments {
-            seg_start_offsets.push(acc);
-            acc += s.text.len();
-        }
-    }
-
-    let mut atoms: Vec<Atom> = Vec::new();
-    let mut concat_pos = 0;
-    let mut seg_idx = 0;
-    let mut in_match = false;
-    let mut pending_props: Vec<NodeId> = Vec::new();
-    let mut open_traversal_state = enter_traversal_state(inherited);
-    let open_state = |st: &TraversalState| match traversal_region(st) {
-        crate::text_utils::TextRegion::Deleted => OutState::D,
-        crate::text_utils::TextRegion::Inserted => OutState::I,
-        crate::text_utils::TextRegion::Current => OutState::U,
-    };
-
-    for (i, &child) in children.iter().enumerate() {
-        if seg_idx < segments.len() && segments[seg_idx].child_index == i {
-            let seg = &segments[seg_idx];
-            let seg_start = concat_pos;
-            let seg_text = &seg.text;
-            let seg_region = &seg_regions[seg_idx];
-
-            if !tracked && !seg_text.is_empty() {
-                let mut in_place_text: Option<String> = None;
-                let mut needs_standard_path = false;
-                let mut k = 0;
-                while k < seg_text.len() {
-                    let gp = seg_start + k;
-                    if is_matched[gp] {
-                        let mut re = k;
-                        while re < seg_text.len() && is_matched[seg_start + re] {
-                            re += 1;
-                            while re < seg_text.len() && !seg_text.is_char_boundary(re) {
-                                re += 1;
-                            }
-                        }
-                        if re - k != find_str.len() {
-                            needs_standard_path = true;
-                            break;
-                        }
-                        in_place_text = Some(match in_place_text {
-                            None => format!("{}{new_value}", &seg_text[..k]),
-                            Some(s) => s + new_value,
-                        });
-                        k = re;
-                    } else {
-                        let mut re = k;
-                        while re < seg_text.len() && !is_matched[seg_start + re] {
-                            re += 1;
-                            while re < seg_text.len() && !seg_text.is_char_boundary(re) {
-                                re += 1;
-                            }
-                        }
-                        if let Some(ref mut s) = in_place_text {
-                            s.push_str(&seg_text[k..re]);
-                        }
-                        k = re;
-                    }
-                }
-                if !needs_standard_path && let Some(in_place_text) = in_place_text {
-                    let (author, ts) = traversal_change(&open_traversal_state);
-                    atoms.push(Atom::Text {
-                        text: in_place_text,
-                        state: open_state(&open_traversal_state),
-                        author,
-                        ts,
-                    });
-                    concat_pos += seg_text.len();
-                    seg_idx += 1;
-                    continue;
-                }
-            }
-
-            if seg_text.is_empty() {
-                if in_match {
-                    in_match = false;
-                    for p in pending_props.drain(..) {
-                        atoms.push(Atom::Prop { node: p });
-                    }
-                }
-                atoms.push(Atom::Text {
-                    text: String::new(),
-                    state: OutState::U,
-                    author: 0,
-                    ts: String::new(),
-                });
-                concat_pos += seg_text.len();
-                seg_idx += 1;
-                continue;
-            }
-
-            let mut char_idx = 0;
-            while char_idx < seg_text.len() {
-                let global_pos = seg_start + char_idx;
-                if is_matched[global_pos] {
-                    let mut run_end = char_idx;
-                    while run_end < seg_text.len() && is_matched[seg_start + run_end] {
-                        run_end += 1;
-                    }
-                    while run_end < seg_text.len() && !seg_text.is_char_boundary(run_end) {
-                        run_end += 1;
-                    }
-                    let run_text = &seg_text[char_idx..run_end];
-                    if !in_match {
-                        in_match = true;
-                        if tracked {
-                            atoms.push(Atom::Text {
-                                text: new_value.to_string(),
-                                state: OutState::I,
-                                author: author_id,
-                                ts: ts.to_string(),
-                            });
-                        } else {
-                            atoms.push(Atom::Text {
-                                text: new_value.to_string(),
-                                state: OutState::U,
-                                author: 0,
-                                ts: String::new(),
-                            });
-                        }
-                    }
-                    if tracked && !(seg_region.inserted && seg_region.author == author_id) {
-                        if seg_region.deleted {
-                            atoms.push(Atom::Text {
-                                text: run_text.to_string(),
-                                state: OutState::D,
-                                author: seg_region.author,
-                                ts: seg_region.ts.clone(),
-                            });
-                        } else {
-                            atoms.push(Atom::Text {
-                                text: run_text.to_string(),
-                                state: OutState::D,
-                                author: author_id,
-                                ts: ts.to_string(),
-                            });
-                        }
-                    }
-                    char_idx = run_end;
-                } else {
-                    if in_match {
-                        in_match = false;
-                        for p in pending_props.drain(..) {
-                            atoms.push(Atom::Prop { node: p });
-                        }
-                    }
-                    let mut run_end = char_idx;
-                    while run_end < seg_text.len() && !is_matched[seg_start + run_end] {
-                        run_end += 1;
-                    }
-                    while run_end < seg_text.len() && !seg_text.is_char_boundary(run_end) {
-                        run_end += 1;
-                    }
-                    let (author, tsv) = traversal_change(&open_traversal_state);
-                    atoms.push(Atom::Text {
-                        text: seg_text[char_idx..run_end].to_string(),
-                        state: open_state(&open_traversal_state),
-                        author,
-                        ts: tsv,
-                    });
-                    char_idx = run_end;
-                }
-            }
-
-            concat_pos += seg_text.len();
-            seg_idx += 1;
+        let touches_deleted =
+            include_deleted && range_touches_deleted(&segments, span.start, span.end);
+        let (start, end, insert) = if tracked && !touches_deleted && find_str != new_value {
+            (
+                span.start + trimmed.prefix_bytes,
+                span.end - trimmed.suffix_bytes,
+                trimmed.new_mid,
+            )
         } else {
-            match &doc.node(child).kind {
-                NodeKind::Property { key, value }
-                    if is_change_opener(key) || is_change_closer(key) =>
-                {
-                    advance_traversal_state(&mut open_traversal_state, key, value.as_deref());
-                    continue;
-                }
-                NodeKind::Block { .. } if in_match => {
-                    in_match = false;
-                    for p in pending_props.drain(..) {
-                        atoms.push(Atom::Prop { node: p });
+            (span.start, span.end, new_value)
+        };
+        // For an insertion after shared text, use that text's side of a formatting or inset boundary.
+        let anchor = if start == end && start > span.start {
+            start - 1
+        } else {
+            start
+        };
+        let (segment, _) = map_pos_to_segment(&segments, anchor);
+        edits.push(EditSpan {
+            start,
+            end,
+            start_child: segments[segment].child_index,
+            insert,
+        });
+    }
+
+    let children = doc.node(parent).children.clone();
+    let match_count = edits.len();
+    let new_children = if edits.is_empty() {
+        children
+    } else {
+        let inserted = if tracked {
+            RegionState::Inserted {
+                author: author_id,
+                ts: ts.to_string(),
+            }
+        } else {
+            RegionState::Current
+        };
+        let deleted = RegionState::Deleted {
+            author: author_id,
+            ts: ts.to_string(),
+        };
+        let atoms = replace_matched_text(
+            doc,
+            &children,
+            &segments,
+            &edits,
+            inherited_state,
+            &inserted,
+            &deleted,
+        );
+        write_atoms(doc, atoms)
+    };
+    CrossNodeReplace {
+        new_children,
+        match_count,
+        crossed_inset_count,
+    }
+}
+
+fn replace_matched_text(
+    doc: &Document,
+    children: &[NodeId],
+    segments: &[TextSegment],
+    edits: &[EditSpan<'_>],
+    inherited: Option<&TraversalState>,
+    inserted: &RegionState,
+    deleted: &RegionState,
+) -> Vec<Atom> {
+    let tracked = matches!(inserted, RegionState::Inserted { .. });
+    let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
+    let mut atoms = Vec::new();
+    let mut offset = 0;
+    let mut seg_idx = 0;
+    let mut edit_idx = 0;
+    for (i, &child) in children.iter().enumerate() {
+        match &doc.node(child).kind {
+            NodeKind::Property { key, value } if is_change_opener(key) || is_change_closer(key) => {
+                advance_traversal_state(&mut state, key, value.as_deref());
+            }
+            NodeKind::Property { .. } => {
+                let inside_edit = edits
+                    .get(edit_idx)
+                    .is_some_and(|e| e.start < offset && offset < e.end);
+                if inside_edit {
+                    // A property bordering skipped text can still affect its formatting.
+                    let before = segments[seg_idx - 1].child_index;
+                    let after = segments[seg_idx].child_index;
+                    if !children[before + 1..after]
+                        .iter()
+                        .any(|&id| matches!(doc.node(id).kind, NodeKind::Text { .. }))
+                    {
+                        continue;
                     }
                 }
-                _ => {}
+                atoms.push(Atom::Property(child));
             }
-            if matches!(doc.node(child).kind, NodeKind::Property { .. }) {
-                if property_strictly_inside_match(
-                    doc,
-                    &children,
-                    &segments,
-                    &seg_start_offsets,
-                    &is_matched,
-                    i,
-                ) {
+            NodeKind::Block { .. } => atoms.push(Atom::Existing(child, region_state(&state))),
+            NodeKind::Text { text } => {
+                let original = region_state(&state);
+                if !segments
+                    .get(seg_idx)
+                    .is_some_and(|seg| seg.child_index == i)
+                {
+                    atoms.push(Atom::Existing(child, original));
                     continue;
                 }
-                if in_match {
-                    pending_props.push(child);
+                seg_idx += 1;
+                let end = offset + text.len();
+                if edits.get(edit_idx).is_none_or(|edit| edit.start_child > i) {
+                    atoms.push(Atom::Existing(child, original));
+                    offset = end;
                     continue;
                 }
+                let atom_start = atoms.len();
+                let mut cursor = offset;
+                while let Some(edit) = edits.get(edit_idx).filter(|edit| edit.start_child <= i) {
+                    let from = edit.start.max(cursor);
+                    if cursor < from {
+                        atoms.push(Atom::Text(
+                            text[cursor - offset..from - offset].to_string(),
+                            original.clone(),
+                        ));
+                    }
+                    if edit.start_child == i && !edit.insert.is_empty() {
+                        let change = if tracked { inserted } else { &original };
+                        atoms.push(Atom::Text(edit.insert.to_string(), change.clone()));
+                    }
+                    cursor = edit.end.min(end);
+                    if tracked
+                        && from < cursor
+                        && !matches!((&original, inserted),
+                            (RegionState::Inserted { author: old, .. }, RegionState::Inserted { author: new, .. })
+                            if old == new)
+                    {
+                        let change = if matches!(original, RegionState::Deleted { .. }) {
+                            &original
+                        } else {
+                            deleted
+                        };
+                        atoms.push(Atom::Text(
+                            text[from - offset..cursor - offset].to_string(),
+                            change.clone(),
+                        ));
+                    }
+                    if edit.end > end {
+                        break;
+                    }
+                    edit_idx += 1;
+                }
+                if cursor < end || text.is_empty() {
+                    atoms.push(Atom::Text(
+                        text[cursor - offset..].to_string(),
+                        original.clone(),
+                    ));
+                }
+                if !tracked && atoms.len() > atom_start + 1 {
+                    // A parameter line or single prose run stays on one physical line.
+                    let joined = atoms
+                        .drain(atom_start..)
+                        .map(|atom| match atom {
+                            Atom::Text(text, _) => text,
+                            _ => unreachable!("only text is emitted for a text node"),
+                        })
+                        .collect();
+                    atoms.push(Atom::Text(joined, original));
+                }
+                offset = end;
             }
-            if matches!(doc.node(child).kind, NodeKind::Block { .. }) {
-                let (author, tsv) = traversal_change(&open_traversal_state);
-                atoms.push(Atom::Block {
-                    node: child,
-                    state: open_state(&open_traversal_state),
-                    author,
-                    ts: tsv,
-                });
-            } else {
-                atoms.push(Atom::Prop { node: child });
-            }
+            NodeKind::Document => {}
         }
     }
+    atoms
+}
 
-    if in_match {
-        for p in pending_props.drain(..) {
-            atoms.push(Atom::Prop { node: p });
-        }
-    }
-
+fn write_atoms(doc: &mut Document, atoms: Vec<Atom>) -> Vec<NodeId> {
     let mut result = Vec::new();
-    let mut cur_state = OutState::U;
-    let mut cur_author = -1i32;
-
+    let mut current = RegionState::Current;
+    let mut opener = None;
     for atom in atoms {
-        match atom {
-            Atom::Text {
-                text,
-                state,
-                author,
-                ts,
-            } => {
-                if text.is_empty() {
-                    result.push(doc.alloc(NodeKind::Text { text }));
-                    continue;
-                }
-                emit_transition(
-                    doc,
-                    &mut result,
-                    &mut cur_state,
-                    &mut cur_author,
-                    state,
-                    author,
-                    &ts,
-                );
-                result.push(doc.alloc(NodeKind::Text { text }));
-            }
-            Atom::Block {
-                node,
-                state,
-                author,
-                ts,
-            } => {
-                emit_transition(
-                    doc,
-                    &mut result,
-                    &mut cur_state,
-                    &mut cur_author,
-                    state,
-                    author,
-                    &ts,
-                );
+        let (node, region) = match atom {
+            Atom::Property(node) => {
                 result.push(node);
+                continue;
             }
-            Atom::Prop { node } => result.push(node),
+            Atom::Text(text, _) if text.is_empty() => {
+                result.push(doc.alloc(NodeKind::Text { text }));
+                continue;
+            }
+            Atom::Text(text, state) => (doc.alloc(NodeKind::Text { text }), state),
+            Atom::Existing(node, _) if matches!(&doc.node(node).kind, NodeKind::Text { text } if text.is_empty()) =>
+            {
+                result.push(node);
+                continue;
+            }
+            Atom::Existing(node, state) => (node, state),
+        };
+
+        if let (
+            RegionState::Inserted {
+                author: previous,
+                ts: old_ts,
+            },
+            RegionState::Inserted { author, ts },
+        ) = (&current, &region)
+            && previous == author
+        {
+            if js_int_gt(ts, old_ts)
+                && let Some(marker) = opener
+            {
+                doc.node_mut(marker).kind = NodeKind::Property {
+                    key: "change_inserted".into(),
+                    value: Some(format!("{author} {ts}")),
+                };
+                current = region;
+            }
+        } else if current != region {
+            let (key, value) = match &region {
+                RegionState::Current => ("change_unchanged", None),
+                RegionState::Inserted { author, ts } => {
+                    ("change_inserted", Some(format!("{author} {ts}")))
+                }
+                RegionState::Deleted { author, ts } => {
+                    ("change_deleted", Some(format!("{author} {ts}")))
+                }
+            };
+            let marker = doc.alloc(NodeKind::Property {
+                key: key.into(),
+                value,
+            });
+            result.push(marker);
+            opener = Some(marker);
+            current = region;
         }
+        result.push(node);
     }
-    if cur_state != OutState::U {
+    if current != RegionState::Current {
         result.push(doc.alloc(NodeKind::Property {
             key: "change_unchanged".into(),
             value: None,
         }));
     }
-
-    CrossNodeReplace {
-        new_children: result,
-        match_count: valid_count,
-        deleted_hit_count,
-        crossed_inset_count,
-    }
-}
-
-fn emit_transition(
-    doc: &mut Document,
-    result: &mut Vec<NodeId>,
-    cur_state: &mut OutState,
-    cur_author: &mut i32,
-    state: OutState,
-    author: i32,
-    tsv: &str,
-) {
-    if state == OutState::U {
-        if *cur_state != OutState::U {
-            result.push(doc.alloc(NodeKind::Property {
-                key: "change_unchanged".into(),
-                value: None,
-            }));
-            *cur_state = OutState::U;
-        }
-    } else if !(*cur_state == state && *cur_author == author) {
-        let key = if state == OutState::D {
-            "change_deleted"
-        } else {
-            "change_inserted"
-        };
-        result.push(doc.alloc(NodeKind::Property {
-            key: key.into(),
-            value: Some(format!("{author} {tsv}")),
-        }));
-        *cur_state = state;
-        *cur_author = author;
-    }
+    result
 }

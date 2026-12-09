@@ -7,12 +7,14 @@ use super::mutate::{
     set_prop_value, set_text,
 };
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::query::{build_scope_predicate, selector_note_scope};
-use crate::text_utils::{TextRegion, prose_owners, region_at};
+use crate::query::{ScopePredicate, mutation_scopes, selector_note_scope};
+use crate::text_utils::{
+    REJECTED_TEXT_HINT, TextRegion, prose_owners, region_at, rejected_text_contains,
+};
 use crate::tracked_changes::{
-    ChangeKind, apply_cross_node_replace, ensure_tracking_changes_in_header,
-    flatten_nested_changes, has_tracked_changes, parse_change_marker, resolve_author_id,
-    scan_region_end, wrap_in_change_markers,
+    ChangeKind, apply_cross_node_replace, apply_tracked_delete_to_children,
+    ensure_tracking_changes_in_header, resolve_author_id, rewrite_layout_text,
+    rewrite_tracked_text_node, trim_common_affixes, wrap_in_change_markers,
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
@@ -60,12 +62,13 @@ pub fn run_set(
     }
     let new_value = env.rest.join(" ");
     let selector = env.selector.expect("invariant: set requires a selector");
-    let scope = build_scope_predicate(selector).unwrap_or(None);
+    let scopes = mutation_scopes(doc, selector, nodes)
+        .map_err(|e| CliError::new("INVALID_SELECTOR", e.message))?;
     let note_scope = selector_note_scope(selector).unwrap_or(false);
 
     let mut total_find_matches = 0usize;
     let mut find_nodes_with_hits = 0usize;
-    let mut total_deleted_hits = 0usize;
+    let mut rejected_text_match = false;
     let mut total_crossed_inset = 0usize;
     let mut find_per_node: Vec<(String, usize)> = Vec::new();
 
@@ -87,6 +90,8 @@ pub fn run_set(
     };
 
     for &node in nodes {
+        let scope = scopes.get(&node);
+        let include_deleted = scope.is_some_and(ScopePredicate::includes_deleted);
         match &doc.node(node).kind.clone() {
             NodeKind::Property { value, key } => {
                 let key = key.clone();
@@ -147,19 +152,16 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                             env.track_changes,
                             tc_aid,
                             &tc_ts,
-                            scope.as_ref(),
+                            scope,
                             env.traversal.get(&owner),
                         );
                         hits += result.match_count;
-                        total_deleted_hits += result.deleted_hit_count;
                         total_crossed_inset += result.crossed_inset_count;
                         if result.match_count > 0 {
-                            let children = if env.track_changes {
-                                flatten_nested_changes(doc, &result.new_children)
-                            } else {
-                                result.new_children
-                            };
-                            doc.set_children(owner, children);
+                            doc.set_children(owner, result.new_children);
+                        } else if !include_deleted {
+                            rejected_text_match |=
+                                rejected_text_contains(doc, owner, find, env.traversal.get(&owner));
                         }
                     }
                     if hits > 0 {
@@ -167,55 +169,49 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                         find_nodes_with_hits += 1;
                         add_count(&mut find_per_node, &node_label(doc, node), hits);
                     }
-                } else if env.track_changes {
-                    let children = doc.node(node).children.clone();
-                    if has_tracked_changes(doc, &children) || !replace_all {
-                        let rebuilt =
-                            build_tracked_full_replace(doc, &children, &new_value, tc_aid, &tc_ts);
-                        doc.set_children(node, rebuilt);
-                    } else {
-                        let has_wipe = children.iter().any(|&n| match &doc.node(n).kind {
-                            NodeKind::Text { text } => !text.is_empty(),
-                            _ => true,
-                        });
-                        let wrapped_del = if has_wipe {
-                            let w = wrap_in_change_markers(
-                                doc,
-                                &children,
-                                ChangeKind::Deleted,
-                                tc_aid,
-                                &tc_ts,
-                            );
-                            w[..w.len() - 1].to_vec()
-                        } else {
-                            Vec::new()
-                        };
-                        let new_text = alloc_text(doc, &new_value);
-                        let wrapped_ins = wrap_in_change_markers(
+                } else if replace_all {
+                    let new_text = alloc_text(doc, &new_value);
+                    let children = if env.track_changes {
+                        let old = doc.node(node).children.clone();
+                        let mut rewritten = apply_tracked_delete_to_children(
                             doc,
-                            &[new_text],
-                            ChangeKind::Inserted,
+                            &old,
+                            |doc, node| !matches!(&doc.node(node).kind, NodeKind::Text { text } if text.is_empty()),
                             tc_aid,
                             &tc_ts,
+                            true,
                         );
-                        let mut out = wrapped_del;
-                        out.extend(wrapped_ins);
-                        doc.set_children(node, out);
-                    }
-                } else if replace_all {
-                    let t = alloc_text(doc, &new_value);
-                    doc.set_children(node, vec![t]);
+                        if !new_value.is_empty() {
+                            rewritten.extend(wrap_in_change_markers(
+                                doc,
+                                &[new_text],
+                                ChangeKind::Inserted,
+                                tc_aid,
+                                &tc_ts,
+                            ));
+                        }
+                        rewritten
+                    } else {
+                        vec![new_text]
+                    };
+                    doc.set_children(node, children);
                 } else {
-                    let insets: Vec<NodeId> = doc
-                        .node(node)
-                        .children
-                        .iter()
-                        .copied()
-                        .filter(|&c| matches!(doc.node(c).kind, NodeKind::Block { .. }))
-                        .collect();
-                    let mut kids = vec![alloc_text(doc, &new_value)];
-                    kids.extend(insets);
-                    doc.set_children(node, kids);
+                    let tracking = env.track_changes.then_some((tc_aid, tc_ts.as_str()));
+                    let (children, moved) = rewrite_layout_text(
+                        doc,
+                        node,
+                        &new_value,
+                        tracking,
+                        env.traversal.get(&node),
+                    );
+                    doc.set_children(node, children);
+                    if moved > 0 {
+                        let label = node_label(doc, node);
+                        let insets = if moved == 1 { "inset" } else { "insets" };
+                        push_warning(format!(
+                            "Moved {moved} {insets} to the end of {label} because the surrounding text changed."
+                        ));
+                    }
                 }
             }
             NodeKind::Text { text } => {
@@ -230,6 +226,10 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                     TextRegion::Current
                 };
                 if let Some(ref find) = find_str {
+                    if node_region == TextRegion::Deleted && !include_deleted {
+                        rejected_text_match |= text.contains(find);
+                        continue;
+                    }
                     if let Some((parent, _)) = parent_ctx
                         && node_region != TextRegion::Current
                     {
@@ -243,22 +243,19 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                                 env.track_changes,
                                 tc_aid,
                                 &tc_ts,
-                                scope.as_ref(),
+                                scope,
                                 inherited,
                             );
-                            let new_children = if env.track_changes {
-                                flatten_nested_changes(doc, &result.new_children)
-                            } else {
-                                result.new_children
-                            };
                             total_find_matches += result.match_count;
-                            total_deleted_hits += result.deleted_hit_count;
                             total_crossed_inset += result.crossed_inset_count;
                             if result.match_count > 0 {
                                 find_nodes_with_hits += 1;
                                 add_count(&mut find_per_node, "text", result.match_count);
+                                doc.set_children(parent, result.new_children);
+                            } else if !include_deleted {
+                                rejected_text_match |=
+                                    rejected_text_contains(doc, parent, find, inherited);
                             }
-                            doc.set_children(parent, new_children);
                         }
                     } else {
                         let count = count_occurrences(&text, find);
@@ -293,54 +290,30 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                     }
                 } else if env.track_changes
                     && let Some((parent, _)) = parent_ctx
-                    && node_region == TextRegion::Current
                 {
-                    let kids = doc.node(parent).children.clone();
-                    if let Some(idx) = kids.iter().position(|&id| id == node) {
+                    let Some(idx) = doc.node(parent).children.iter().position(|&id| id == node)
+                    else {
+                        continue;
+                    };
+                    let children = if node_region == TextRegion::Current {
                         let replacement = build_tracked_direct_text_replacement(
                             doc, &text, None, &new_value, tc_aid, &tc_ts,
                         );
-                        let mut new_kids = kids;
-                        new_kids.splice(idx..idx + 1, replacement.nodes);
-                        doc.set_children(parent, new_kids);
-                    }
-                } else if env.track_changes
-                    && let Some((parent, _)) = parent_ctx
-                    && node_region != TextRegion::Current
-                {
-                    let kids = doc.node(parent).children.clone();
-                    if let Some(idx) = kids.iter().position(|&id| id == node) {
-                        if text.is_empty() {
-                            let replacement = build_tracked_direct_text_replacement(
-                                doc, &text, None, &new_value, tc_aid, &tc_ts,
-                            );
-                            let mut new_kids = kids;
-                            new_kids.splice(idx..idx + 1, replacement.nodes);
-                            doc.set_children(parent, new_kids);
-                        } else {
-                            let tmp = doc.alloc(NodeKind::Block {
-                                tag: "_set_tmp".into(),
-                                args: None,
-                                is_begin_variant: true,
-                            });
-                            doc.set_children(tmp, vec![node]);
-                            let result = apply_cross_node_replace(
-                                doc,
-                                tmp,
-                                &text,
-                                &new_value,
-                                true,
-                                tc_aid,
-                                &tc_ts,
-                                scope.as_ref(),
-                                node_state,
-                            );
-                            let flat = flatten_nested_changes(doc, &result.new_children);
-                            let mut new_kids = kids;
-                            new_kids.splice(idx..idx + 1, flat);
-                            doc.set_children(parent, new_kids);
-                        }
-                    }
+                        let mut children = doc.node(parent).children.clone();
+                        children.splice(idx..idx + 1, replacement.nodes);
+                        children
+                    } else {
+                        rewrite_tracked_text_node(
+                            doc,
+                            parent,
+                            idx,
+                            &new_value,
+                            tc_aid,
+                            &tc_ts,
+                            env.traversal.get(&parent),
+                        )
+                    };
+                    doc.set_children(parent, children);
                 } else {
                     set_text(doc, node, &new_value);
                 }
@@ -365,6 +338,9 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                     " The phrase exists only inside a private note (Note/Comment) — add ':note' to the selector to target note prose.",
                 );
             }
+            if rejected_text_match {
+                msg.push_str(REJECTED_TEXT_HINT);
+            }
             return Err(CliError::new("NO_MATCH", msg));
         }
         let plural = if total_find_matches == 1 { "" } else { "s" };
@@ -376,15 +352,9 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let mut find_msg = format!(
+        let find_msg = format!(
             "--find matched {total_find_matches} occurrence{plural} of '{find}' across {find_nodes_with_hits} node(s): {node_list}. To target a specific occurrence, use a longer unique substring (include surrounding words)."
         );
-        if total_deleted_hits > 0 {
-            let del_plural = if total_deleted_hits == 1 { "" } else { "s" };
-            find_msg.push_str(&format!(
-                " {total_deleted_hits} occurrence{del_plural} matched inside \\change_deleted (rejected text) — the replacement is inserted as a new tracked change adjacent to the deletion; scope with :change(current|inserted|deleted) to target a region."
-            ));
-        }
         push_warning(find_msg);
     }
 
@@ -421,103 +391,6 @@ fn add_count(find_per_node: &mut Vec<(String, usize)>, key: &str, count: usize) 
     }
 }
 
-fn build_tracked_full_replace(
-    doc: &mut Document,
-    children: &[NodeId],
-    new_value: &str,
-    tc_aid: i32,
-    tc_ts: &str,
-) -> Vec<NodeId> {
-    let mut reauthor: Vec<NodeId> = Vec::new();
-    let mut preserved: Vec<NodeId> = Vec::new();
-    let mut insets: Vec<NodeId> = Vec::new();
-    let mut i = 0;
-    while i < children.len() {
-        let c = children[i];
-        if let NodeKind::Property { key, .. } = &doc.node(c).kind
-            && crate::tracked_changes::is_change_opener(key)
-        {
-            let key = key.clone();
-            let scanned = scan_region_end(doc, children, i + 1, &key, true);
-            if scanned.closer.is_none() && scanned.next_opener.is_none() {
-                reauthor.push(c);
-                i += 1;
-                continue;
-            }
-            let region_end = scanned
-                .closer
-                .or(scanned.next_opener)
-                .unwrap_or(children.len());
-            let next_start = scanned
-                .closer
-                .map(|c| c + 1)
-                .or(scanned.next_opener)
-                .unwrap_or(i + 1);
-            if key == "change_deleted" {
-                preserved.push(c);
-                preserved.extend_from_slice(&children[i + 1..region_end]);
-                if let Some(closer) = scanned.closer {
-                    preserved.push(children[closer]);
-                } else {
-                    preserved.push(alloc_unchanged(doc));
-                }
-                i = next_start;
-            } else {
-                let author = match &doc.node(c).kind {
-                    NodeKind::Property { value, .. } => {
-                        parse_change_marker(value.as_deref()).author_id
-                    }
-                    _ => 0,
-                };
-                if author == tc_aid {
-                    i = next_start;
-                } else {
-                    for &k in &children[i + 1..region_end] {
-                        if matches!(doc.node(k).kind, NodeKind::Block { .. }) {
-                            insets.push(k);
-                        } else {
-                            reauthor.push(k);
-                        }
-                    }
-                    i = next_start;
-                }
-            }
-        } else if matches!(doc.node(c).kind, NodeKind::Block { .. }) {
-            insets.push(c);
-            i += 1;
-        } else {
-            reauthor.push(c);
-            i += 1;
-        }
-    }
-    let reauthor_wrap = if reauthor.is_empty() {
-        Vec::new()
-    } else {
-        wrap_in_change_markers(doc, &reauthor, ChangeKind::Deleted, tc_aid, tc_ts)
-    };
-    let new_text = alloc_text(doc, new_value);
-    let new_value_wrap =
-        wrap_in_change_markers(doc, &[new_text], ChangeKind::Inserted, tc_aid, tc_ts);
-    let share_closer = !reauthor.is_empty() && preserved.is_empty();
-    let mut out = Vec::new();
-    if share_closer && !reauthor_wrap.is_empty() {
-        out.extend_from_slice(&reauthor_wrap[..reauthor_wrap.len() - 1]);
-    } else {
-        out.extend(reauthor_wrap);
-    }
-    out.extend(preserved);
-    out.extend(new_value_wrap);
-    out.extend(insets);
-    out
-}
-
-fn alloc_unchanged(doc: &mut Document) -> NodeId {
-    doc.alloc(NodeKind::Property {
-        key: "change_unchanged".into(),
-        value: None,
-    })
-}
-
 struct DirectReplace {
     nodes: Vec<NodeId>,
     match_count: usize,
@@ -531,57 +404,40 @@ fn build_tracked_direct_text_replacement(
     author_id: i32,
     ts: &str,
 ) -> DirectReplace {
-    let Some(find) = find_str else {
-        let old = alloc_text(doc, text);
-        let new = alloc_text(doc, new_value);
-        let mut nodes = wrap_in_change_markers(doc, &[old], ChangeKind::Deleted, author_id, ts);
-        nodes.extend(wrap_in_change_markers(
-            doc,
-            &[new],
-            ChangeKind::Inserted,
-            author_id,
-            ts,
-        ));
-        return DirectReplace {
-            nodes,
-            match_count: 0,
-        };
+    let find = find_str.unwrap_or(text);
+    let trimmed = trim_common_affixes(find, new_value);
+    let (prefix, old, new) = if find_str.is_some() && find == new_value {
+        (0, find, new_value)
+    } else {
+        (trimmed.prefix_bytes, trimmed.old_mid, trimmed.new_mid)
+    };
+    let matches = if find_str.is_some() {
+        text.match_indices(find)
+            .map(|(offset, _)| offset)
+            .collect::<Vec<_>>()
+    } else {
+        vec![0]
     };
     let mut nodes = Vec::new();
     let mut cursor = 0;
-    let mut match_count = 0;
-    while let Some(found) = text[cursor..].find(find) {
-        let match_start = cursor + found;
-        if match_start > cursor {
-            nodes.push(alloc_text(doc, &text[cursor..match_start]));
+    for &offset in &matches {
+        let start = offset + prefix;
+        if start > cursor {
+            nodes.push(alloc_text(doc, &text[cursor..start]));
         }
-        let old = alloc_text(doc, &text[match_start..match_start + find.len()]);
-        nodes.extend(wrap_in_change_markers(
-            doc,
-            &[old],
-            ChangeKind::Deleted,
-            author_id,
-            ts,
-        ));
-        let new = alloc_text(doc, new_value);
-        nodes.extend(wrap_in_change_markers(
-            doc,
-            &[new],
-            ChangeKind::Inserted,
-            author_id,
-            ts,
-        ));
-        cursor = match_start + find.len();
-        match_count += 1;
+        for (content, kind) in [(old, ChangeKind::Deleted), (new, ChangeKind::Inserted)] {
+            if !content.is_empty() {
+                let node = alloc_text(doc, content);
+                nodes.extend(wrap_in_change_markers(doc, &[node], kind, author_id, ts));
+            }
+        }
+        cursor = start + old.len();
     }
-    if match_count == 0 {
-        return DirectReplace {
-            nodes: vec![alloc_text(doc, text)],
-            match_count: 0,
-        };
-    }
-    if cursor < text.len() {
+    if cursor < text.len() || nodes.is_empty() {
         nodes.push(alloc_text(doc, &text[cursor..]));
     }
-    DirectReplace { nodes, match_count }
+    DirectReplace {
+        nodes,
+        match_count: if find_str.is_some() { matches.len() } else { 0 },
+    }
 }

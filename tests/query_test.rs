@@ -713,6 +713,39 @@ fn report_42_f2_inherited_style_state_reaches_nested_inset_prose() {
 }
 
 #[test]
+fn contains_matches_accepted_and_original_prose_without_joining_changes() {
+    let ast = parse_lyx(
+        "#LyX 2.5 created this file.\n\\begin_document\n\\begin_body\n\
+         \\begin_layout Standard\nThe \n\\change_inserted 1 10\nmiddle two columns\n\
+         \\change_deleted 2 20\nmiddle column\n\\change_unchanged\n of Table 2\n\\end_layout\n\
+         \\end_body\n\\end_document",
+    );
+    for phrase in [
+        "The middle two columns of Table",
+        "The middle column of Table",
+    ] {
+        assert_eq!(q(&ast, &format!("layout:contains('{phrase}')")).len(), 1);
+    }
+    assert!(q(&ast, "layout:contains('columnsmiddle')").is_empty());
+}
+
+#[test]
+fn contains_searches_nested_insets_as_separate_spans() {
+    let ast = parse_lyx(
+        "#LyX 2.5 created this file.\n\\begin_document\n\\begin_body\n\
+         \\begin_layout Standard\nBefore \n\\change_deleted 1 10\n\
+         \\begin_inset Foot\nstatus collapsed\n\\begin_layout Plain Layout\nNested prose\n\
+         \\end_layout\n\\end_inset\n\\change_unchanged\nAfter\n\\end_layout\n\
+         \\end_body\n\\end_document",
+    );
+    assert!(q(&ast, "layout[Standard]:contains('Before After')").is_empty());
+    assert_eq!(
+        q(&ast, "layout[Standard]:contains('Nested prose')").len(),
+        1
+    );
+}
+
+#[test]
 fn dl99_bare_contains_excludes_private_note_prose() {
     let ast = dl99_ast();
     assert_eq!(q(&ast, "layout:contains('PRIVATE SECRET')").len(), 0);

@@ -551,13 +551,11 @@ Authors are matched by name: an existing `\author <id> "<name>"` line with an op
             },
             HelpSection {
                 heading: "Editing tracked text",
-                body: r#"Mutations see all text by default, including rejected text. This makes locating and editing consistent: a selector can locate a node by text and `--find` can operate on the same text. `:change()` then narrows the operation when the same phrase occurs in multiple regions: `lq set document.lyx "text:change(current)" "new phrase" --find "old phrase"`.
+                body: r#"`set --find` and `insert split-after` search accepted text by default. Accepted text includes unchanged text and pending insertions. Add `:change(deleted)` to the selector to target rejected text.
 
 Tracked changes are flat: LyX cannot represent one change region nested inside another. When a replacement targets text inside `change_deleted`, `lq` therefore preserves the rejected text and inserts the replacement as an adjacent new tracked change instead of nesting it inside the deleted region. The rejected region keeps its original author, so another author's replay undo removes only their own adjacent insertion and cannot silently resurrect the rejection. When a replacement instead targets text inside another author's `change_inserted` region, the consumed insert becomes the editor's deletion — matching LyX, which overwrites the insert's attribution at edit time. Replaying that deletion restores the consumed text as plain current text, so the original author's later replay in the same span can re-add text.
 
-Tracked full-text `set` (plain or `--replace-all`) follows LyX's per-position overwrite model rather than wiping the children: rejected regions survive, same-author pending insertions are consumed, and another author's pending insertions are re-authored as the current author's deletions.
-
-A tracked plain `set` keeps the inline properties around the replaced text inside `\change_deleted`, so rejecting the change restores the original formatting; an untracked one drops them, leaving no dead markup."#,
+Tracked `set` keeps the common beginning and end of the old and new text outside the change marks. An identical `--find` replacement marks the full phrase for review. Plain `set` keeps existing deletions and preserves insets. With `--replace-all`, existing insets are also marked for deletion."#,
             },
             HelpSection {
                 heading: "Tracked deletions",
@@ -653,7 +651,7 @@ Pseudo-classes fall into two kinds.
                 heading: "Content and note filters",
                 body: r#"`:contains(text)`
 
-`:contains()` searches recursively and case-sensitively through descendant text, including inset metadata and tracked changes, to locate a layout by text. A private note's content is found only when the selector is note-scoped.
+`:contains()` searches descendant text case-sensitively, including inset metadata. A phrase can appear in the accepted text or in the original text with pending changes rejected. Each paragraph and nested inset is searched separately. A private note's content is found only when the selector is note-scoped.
 
 Example: `layout[Standard]:contains(some phrase)` selects the Standard paragraphs whose text contains the phrase.
 
@@ -744,7 +742,7 @@ Scope composition follows the selector:
 
 - comma-separated arms form a union;
 - chained predicates form an intersection;
-- an unscoped arm means that arm can see all text;
+- each arm searches accepted text by default and requires `:change(deleted)` to search rejected text;
 - a `:note` part lets the selector locate private-note prose. Target the note or its inner layout to search the paragraph.
 
 Examples: `text:change(current), text:change(deleted)` includes current and deleted text but excludes inserted text; `text:change(current):property(emph)` requires both the current region and active emphasis."#,
@@ -1195,19 +1193,18 @@ float, or from a longtable's Caption Standard cell (not Caption Unnumbered)."#,
             },
             HelpSection {
                 heading: "Usage",
-                body: r#"  lq set <file> <selector> <new text>                     Replace each matched node's content and
-                                                          inline properties:
-                                                          a layout's direct text (insets preserved),
-                                                          a text node's whole text, or a property's
-                                                          value.
+                body: r#"  lq set <file> <selector> <new text>                     Replace a layout's direct text, a text
+                                                          node's whole text, or a property value.
+                                                          Insets in a layout are preserved.
   lq set <file> <selector> <new text> --find <substring>  Replace all case-sensitive occurrences of
-                                                          <substring> within the matched nodes' content.
+                                                          <substring> in the matched nodes' accepted text.
                                                           Can match across text-node boundaries (e.g.
                                                           tracked change or style) within one paragraph.
                                                           Skips nested collapsible insets (such as
-                                                          footnotes, notes, and floats).
+                                                          footnotes, notes, and floats). Add
+                                                          :change(deleted) to edit rejected text.
   lq set <file> <selector> <new text> --replace-all       Replace ALL children of the target block,
-                                                          not just text nodes."#,
+                                                          including its insets."#,
             },
             HelpSection {
                 heading: "Arguments",
@@ -1217,7 +1214,10 @@ float, or from a longtable's Caption Standard cell (not Caption Unnumbered)."#,
             },
             HelpSection {
                 heading: "Safety",
-                body: r#"A default `set` on an inset is rejected because it would destroy the inset's
+                body: r#"When a layout rewrite covers the text on both sides of an inset, `set`
+moves it to the end of the paragraph and reports a warning.
+
+A default `set` on an inset is rejected because it would destroy the inset's
 structure (e.g. wiping `LatexCommand` and `name` lines).
 With tracking on, editing inset metadata is rejected."#,
             },
@@ -1319,11 +1319,12 @@ With tracking on, editing inset metadata is rejected."#,
                                     exactly once in the matched prose; a missing
                                     or repeated match is rejected. Each match
                                     must fit within one paragraph. The search
-                                    includes tracked text and skips nested
+                                    uses accepted text and skips nested
                                     collapsible insets (such as footnotes,
                                     notes, and floats). Select a footnote or
                                     its paragraph directly to insert inside
-                                    it."#,
+                                    it. Add :change(deleted) to target rejected
+                                    text."#,
             },
         ],
         further_reading: &[

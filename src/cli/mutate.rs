@@ -4,9 +4,8 @@ use super::common::{CliError, ParsedArgs, push_warning};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::StatePaths;
-use crate::query::{ScopePredicate, ScopeState};
 use crate::registry::validate_inset_type;
-use crate::text_utils::{TextRegion, TextSegment, is_invisible_inset, traversal_region};
+use crate::text_utils::is_invisible_inset;
 use crate::tracked_changes::{extract_all_text, extract_children_text, get_header};
 use crate::undo::{SnapshotEntry, commit_mutation};
 use std::collections::HashMap;
@@ -186,35 +185,6 @@ pub fn count_occurrences(text: &str, find_str: &str) -> usize {
         pos += found + find_str.len();
     }
     count
-}
-
-pub fn region_to_scope(region: TextRegion) -> ScopeState {
-    match region {
-        TextRegion::Deleted => ScopeState::Deleted,
-        TextRegion::Inserted => ScopeState::Inserted,
-        TextRegion::Current => ScopeState::Current,
-    }
-}
-
-pub fn match_span_in_scope(
-    segments: &[TextSegment],
-    ms: usize,
-    me: usize,
-    scope: &ScopePredicate,
-) -> bool {
-    let mut offset = 0;
-    for seg in segments {
-        let seg_start = offset;
-        let seg_end = offset + seg.text.len();
-        if seg_end > ms && seg_start < me {
-            let region = region_to_scope(traversal_region(&seg.state));
-            if !scope.matches(region, &seg.state.properties) {
-                return false;
-            }
-        }
-        offset = seg_end;
-    }
-    true
 }
 
 pub fn is_core_node(doc: &Document, node: NodeId) -> bool {

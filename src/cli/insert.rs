@@ -6,16 +6,17 @@ use super::common::{
 use super::mutate::{
     MutationEnv, NodeContext, OpenRegion, alloc_block, alloc_prop, alloc_text,
     assert_tracking_header, block_args, block_tag, brief_text, commit_and_refresh,
-    find_node_context, is_invisible_block, match_span_in_scope, node_label, now_ts,
-    open_region_info, phrase_only_in_invisible_content, set_prop_value, validate_raw_insets,
+    find_node_context, is_invisible_block, node_label, now_ts, open_region_info,
+    phrase_only_in_invisible_content, set_prop_value, validate_raw_insets,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::parser::parse;
-use crate::query::{ScopePredicate, build_scope_predicate, selector_note_scope};
+use crate::query::{ScopePredicate, mutation_scopes, selector_note_scope};
 use crate::schema::{extract_document_layout_context, get_schema_for_class};
 use crate::text_utils::{
-    ConcatOpts, TextRegion, advance_change_depths, concatenate_text_nodes, direct_text_matches,
-    map_pos_to_segment, prose_owners, traversal_region,
+    ConcatOpts, REJECTED_TEXT_HINT, TextRegion, advance_change_depths, concatenate_text_nodes,
+    direct_text_matches, map_pos_to_segment, prose_owners, rejected_text_contains,
+    traversal_region,
 };
 use crate::tracked_changes::{
     ChangeKind, ensure_tracking_changes_in_header, is_change_closer, is_change_opener,
@@ -23,6 +24,7 @@ use crate::tracked_changes::{
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
+use std::collections::HashMap;
 
 const CITE_CMDS: &[&str] = &[
     "cite",
@@ -291,7 +293,12 @@ pub fn run_insert(
         ensure_tracking_changes_in_header(doc);
     }
 
-    let split_scope = build_scope_predicate(selector).unwrap_or(None);
+    let split_scopes = if position == "split-after" {
+        mutation_scopes(doc, selector, nodes)
+            .map_err(|e| CliError::new("INVALID_SELECTOR", e.message))?
+    } else {
+        HashMap::new()
+    };
     if position == "split-after"
         && nodes.len() > 1
         && nodes
@@ -305,7 +312,7 @@ pub fn run_insert(
             split_match
                 .as_deref()
                 .expect("invariant: split-after match string is set"),
-            split_scope.as_ref(),
+            &split_scopes,
         )?;
     }
 
@@ -359,7 +366,7 @@ pub fn run_insert(
                 ctx.as_ref(),
                 env,
                 needle,
-                split_scope.as_ref(),
+                split_scopes.get(&target),
             );
             let Some(point) = matches.first else {
                 let mut msg = format!(
@@ -370,6 +377,9 @@ pub fn run_insert(
                         " It exists only inside a private note (Note/Comment) — add ':note' to the selector to target note prose.",
                     );
                 }
+                if matches.rejected_text_match {
+                    msg.push_str(REJECTED_TEXT_HINT);
+                }
                 return Err(CliError::new("SPLIT_NO_MATCH", msg));
             };
             let total_matches = matches.count;
@@ -377,7 +387,7 @@ pub fn run_insert(
                 return Err(CliError::new(
                     "SPLIT_AMBIGUOUS",
                     format!(
-                        "split-after: substring '{needle}' appears {total_matches} times in matched block (including rejected \\change_deleted text). Scope with :change(current|inserted|deleted), or use a more specific selector or a longer match string."
+                        "split-after: substring '{needle}' appears {total_matches} times in the matched block. Scope with :change(current|inserted|deleted), or use a more specific selector or a longer match string."
                     ),
                 ));
             }
@@ -752,6 +762,7 @@ struct SplitMatches {
     count: usize,
     first: Option<SplitPoint>,
     note_scope: bool,
+    rejected_text_match: bool,
 }
 
 fn find_split_matches(
@@ -770,18 +781,23 @@ fn find_split_matches(
         count: 0,
         first: None,
         note_scope,
+        rejected_text_match: false,
     };
+    let include_deleted = scope.is_some_and(ScopePredicate::includes_deleted);
     for owner in prose_owners(doc, target, !note_scope) {
+        let inherited = env.traversal.get(&owner);
         let opts = ConcatOpts {
-            include_deleted: true,
-            inherited_state: env.traversal.get(&owner).cloned(),
+            include_deleted,
+            inherited_state: inherited.cloned(),
             ..ConcatOpts::default()
         };
         let (segments, text) = concatenate_text_nodes(doc, owner, &opts);
-        for (span, crossed_block) in direct_text_matches(doc, owner, &segments, &text, needle) {
-            if crossed_block
-                || scope.is_some_and(|s| !match_span_in_scope(&segments, span.start, span.end, s))
-            {
+        let in_scope =
+            |start, end| scope.is_none_or(|scope| scope.matches_span(&segments, start, end));
+        for (span, crossed_block) in
+            direct_text_matches(doc, owner, &segments, &text, needle, in_scope)
+        {
+            if crossed_block {
                 continue;
             }
             matches.count += 1;
@@ -795,6 +811,9 @@ fn find_split_matches(
                 }
             });
         }
+        if matches.count == 0 && !include_deleted {
+            matches.rejected_text_match |= rejected_text_contains(doc, owner, needle, inherited);
+        }
     }
     matches
 }
@@ -804,19 +823,22 @@ fn pre_scan_split(
     nodes: &[NodeId],
     env: &MutationEnv<'_>,
     needle: &str,
-    scope: Option<&ScopePredicate>,
+    scopes: &HashMap<NodeId, ScopePredicate>,
 ) -> Result<(), CliError> {
     let mut k = 0usize;
     let mut m = 0usize;
     let mut z = 0usize;
     let mut any_note_scope = false;
+    let mut rejected_text_match = false;
     for &target in nodes {
         let ctx = find_node_context(doc, target);
-        let matches = find_split_matches(doc, target, ctx.as_ref(), env, needle, scope);
+        let matches =
+            find_split_matches(doc, target, ctx.as_ref(), env, needle, scopes.get(&target));
         any_note_scope |= matches.note_scope;
         let total = matches.count;
         if total == 0 {
             z += 1;
+            rejected_text_match |= matches.rejected_text_match;
         } else if total == 1 {
             k += 1;
         } else {
@@ -842,13 +864,16 @@ fn pre_scan_split(
         parts.join(" and ")
     };
     let mut msg = format!(
-        "split-after: the selector matched {} blocks; the substring '{needle}' {occurrence} (tracked changes included). split-after only proceeds when the substring appears exactly once in every matched block.",
+        "split-after: the selector matched {} blocks. The substring '{needle}' {occurrence} in the selected text. split-after only proceeds when the substring appears exactly once in every matched block.",
         nodes.len()
     );
     if z > 0 && !any_note_scope && phrase_only_in_invisible_content(doc, needle) {
         msg.push_str(
             " It exists only inside a private note (Note/Comment) — add ':note' to the selector to target note prose.",
         );
+    }
+    if rejected_text_match {
+        msg.push_str(REJECTED_TEXT_HINT);
     }
     Err(CliError::new(
         if z > 0 {

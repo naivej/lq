@@ -1312,7 +1312,7 @@ This is bad text
     let result = env.run(&[
         "insert",
         path_arg(&file),
-        "layout[Standard]",
+        "layout[Standard]:change(deleted)",
         "split-after",
         "This",
         "--text",
@@ -1321,7 +1321,7 @@ This is bad text
     assert_eq!(
         result["matched_nodes"],
         json!(1),
-        "split-after reaches rejected text under see-all"
+        "split-after reaches rejected text with explicit scope"
     );
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("NEW"), "payload inserted");
@@ -1429,7 +1429,7 @@ fn dl121_block_split_after_inside_a_deleted_region_keeps_the_continuation_delete
     let result = env.run(&[
         "insert",
         path_arg(&file),
-        "layout[Standard]",
+        "layout[Standard]:change(deleted)",
         "split-after",
         "edit",
         "--footnote",
@@ -1507,7 +1507,7 @@ fn dl122_f1_block_split_after_at_the_end_of_a_deleted_region_shares_the_regions_
     let result = env.run(&[
         "insert",
         path_arg(&file),
-        "layout[Standard]",
+        "layout[Standard]:change(deleted)",
         "split-after",
         "edit",
         "--footnote",
@@ -1562,7 +1562,7 @@ fn dl122_f1_split_after_at_the_end_of_a_region_with_no_trailing_closer_keeps_the
 }
 
 #[test]
-fn dl90_split_after_split_ambiguous_resolved_by_change_deleted() {
+fn split_after_uses_the_live_occurrence_unless_rejected_text_is_requested() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx(
         "temp_dl90_splitamb.lyx",
@@ -1576,7 +1576,7 @@ and
         AUTHOR_ALICE,
     );
     let p = path_arg(&file);
-    let ambiguous = env.run(&[
+    let accepted = env.run(&[
         "insert",
         p,
         "layout[Standard]",
@@ -1585,15 +1585,9 @@ and
         "--text",
         " X",
     ]);
-    assert_eq!(
-        code(&ambiguous),
-        "SPLIT_AMBIGUOUS",
-        "phrase in both regions is ambiguous without scoping"
-    );
-    assert!(
-        message(&ambiguous).contains(":change"),
-        "error names the escape hatch"
-    );
+    assert_eq!(accepted["matched_nodes"], json!(1), "{accepted}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.find(" X").unwrap() < text.find("\\change_deleted").unwrap());
     let scoped = env.run(&[
         "insert",
         p,
@@ -1601,17 +1595,59 @@ and
         "split-after",
         "and",
         "--text",
-        " X",
+        " Y",
     ]);
     assert_eq!(
         scoped["matched_nodes"],
         json!(1),
         "scoped split-after succeeds"
     );
-    assert!(
-        fs::read_to_string(&file).unwrap().contains(" X"),
-        "payload inserted in the rejected region"
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.find(" Y").unwrap() > text.find("\\change_deleted").unwrap());
+}
+
+#[test]
+fn split_after_can_cross_deleted_text_and_hints_at_a_deleted_only_match() {
+    let env = MutationSession::tracked("Bob");
+    let file = env.write_lyx(
+        "accepted_split.lyx",
+        r"\begin_layout Standard
+The start
+\change_deleted 1 1700000000
+old wording
+\change_unchanged
+ new wording continues.
+\end_layout
+",
+        AUTHOR_ALICE,
     );
+    let p = path_arg(&file);
+    let missing = env.run(&[
+        "insert",
+        p,
+        "layout[Standard]",
+        "split-after",
+        "old wording",
+        "--ref",
+        "sec:intro",
+    ]);
+    assert_eq!(code(&missing), "SPLIT_NO_MATCH");
+    assert!(message(&missing).contains(":change(deleted)"), "{missing}");
+    let inserted = env.run(&[
+        "insert",
+        p,
+        "layout[Standard]",
+        "split-after",
+        "The start new wording",
+        "--ref",
+        "sec:intro",
+    ]);
+    assert_eq!(inserted["matched_nodes"], json!(1), "{inserted}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\\change_deleted 1 1700000000\nold wording\n\\change_unchanged"));
+    let reference = text.find("\\begin_inset CommandInset ref").unwrap();
+    assert!(text.find("\n new wording\n").unwrap() < reference);
+    assert!(reference < text.find(" continues.").unwrap());
 }
 
 #[test]
@@ -1636,7 +1672,7 @@ fn dl108_multi_target_no_match_reports_the_aggregate_breakdown() {
     assert!(msg.contains("matched 3 blocks"));
     assert!(msg.contains("appears exactly once in 1 of them"));
     assert!(msg.contains("in none of the others"));
-    assert!(msg.contains("(tracked changes included)"));
+    assert!(msg.contains("in the selected text"));
     assert!(msg.contains("appears exactly once in every matched block"));
     assert!(
         !fs::read_to_string(&file).unwrap().contains('!'),
@@ -1666,7 +1702,7 @@ fn dl108_phrase_in_every_block_once_in_some_and_multiple_times_in_others() {
     assert!(msg.contains("matched 3 blocks"));
     assert!(msg.contains("appears exactly once in 2 of them"));
     assert!(msg.contains("multiple times in 1"));
-    assert!(msg.contains("(tracked changes included)"));
+    assert!(msg.contains("in the selected text"));
     assert!(msg.contains("appears exactly once in every matched block"));
     assert!(
         !fs::read_to_string(&file).unwrap().contains('!'),

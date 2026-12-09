@@ -1115,15 +1115,13 @@ fn brief_line_prose(s: &str) -> String {
 }
 
 fn cell_prose(doc: &Document, layout: NodeId) -> String {
-    let mut parts: Vec<String> = Vec::new();
+    let mut prose = String::new();
     let mut d_depth = 0i32;
     let mut i_depth = 0i32;
     for &c in &doc.node(layout).children {
         match &doc.node(c).kind {
             NodeKind::Text { text } if d_depth == 0 => {
-                if !text.is_empty() {
-                    parts.push(text.clone());
-                }
+                prose.push_str(text);
             }
             NodeKind::Property { key, .. } if is_change_opener(key) || is_change_closer(key) => {
                 let d = advance_change_depths(key, d_depth, i_depth);
@@ -1134,7 +1132,7 @@ fn cell_prose(doc: &Document, layout: NodeId) -> String {
             _ => {}
         }
     }
-    parts.join("\n").replace('\n', " ")
+    prose.replace('\n', " ")
 }
 
 fn alloc_text(doc: &mut Document, text: &str) -> NodeId {

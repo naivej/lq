@@ -9,9 +9,9 @@ How far a mutation reaches. Ask four separate questions before an operation — 
 
 ## Per-command reach
 
-- `:contains()` and `:change()`/`:property()` inspect descendant prose; inset metadata stays opaque.
+- `:contains()` can locate a block by accepted or original descendant text. Each paragraph or inset is searched separately.
 - `read --text-only` and mutation excerpts display values beside markers such as `inset[CommandInset citation] (key1,key2)`. Nested collapsible insets (footnotes, notes, floats, etc.) display only their marker. Bare `inset[Tabular]` displays cell text.
-- `set --find` and `insert split-after` can match across styled or tracked text runs within one paragraph. A nested inset interrupts the match. They can search wholly inside a caption, superscript, or bare table cell, and skip nested collapsible insets. Select a footnote, float, or note directly, or select its inner paragraph, to edit its prose.
+- `set --find` and `insert split-after` can match across styled text and pending insertions within one paragraph. A nested inset interrupts the match. They can search wholly inside a caption, superscript, or bare table cell, and skip nested collapsible insets. Select a footnote, float, or note directly, or select its inner paragraph, to edit its prose.
 - To change a phrase interrupted by an inset, use separate operations on either side. To edit a command inset's parameters, select the command inset itself and use `set --find` with tracking off.
 - `delete` removes a selected structural subtree; tracked deletion has atomic-inset restrictions.
 - `lq undo <file>` restores the last snapshot by saved paths; selector replay scans only direct children of matched blocks. A Tabular match reverts row/column `change=`; a cell layout match reverts `\change_*`.

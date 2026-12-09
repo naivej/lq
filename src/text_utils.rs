@@ -379,19 +379,13 @@ pub struct TextSegment {
 }
 
 pub fn advance_change_depths(key: &str, deleted_depth: i32, inserted_depth: i32) -> (i32, i32) {
-    if key == "change_deleted" {
-        return (deleted_depth + 1, 0);
+    // Each LyX marker sets the active change for subsequent text in this paragraph.
+    match key {
+        "change_deleted" => (1, 0),
+        "change_inserted" => (0, 1),
+        "change_unchanged" => (0, 0),
+        _ => (deleted_depth, inserted_depth),
     }
-    if key == "change_inserted" {
-        return (0, inserted_depth + 1);
-    }
-    if inserted_depth > 0 {
-        return (deleted_depth, inserted_depth - 1);
-    }
-    if deleted_depth > 0 {
-        return (deleted_depth - 1, inserted_depth);
-    }
-    (deleted_depth, inserted_depth)
 }
 
 fn is_change_marker_key(key: &str) -> bool {
@@ -524,6 +518,35 @@ pub fn map_pos_to_segment(segments: &[TextSegment], pos: usize) -> (usize, usize
     (segments.len() - 1, last.text.len())
 }
 
+pub(crate) const REJECTED_TEXT_HINT: &str = " The phrase exists in \\change_deleted text. Add ':change(deleted)' to the selector to target rejected text.";
+
+pub(crate) fn rejected_text_contains(
+    doc: &Document,
+    owner: NodeId,
+    needle: &str,
+    inherited: Option<&TraversalState>,
+) -> bool {
+    let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
+    let mut span = String::new();
+    for &child in &doc.node(owner).children {
+        match &doc.node(child).kind {
+            NodeKind::Property { key, value } => {
+                advance_traversal_state(&mut state, key, value.as_deref());
+            }
+            NodeKind::Text { text } if traversal_region(&state) == TextRegion::Deleted => {
+                span.push_str(text);
+            }
+            _ => {
+                if span.contains(needle) {
+                    return true;
+                }
+                span.clear();
+            }
+        }
+    }
+    span.contains(needle)
+}
+
 /// Search one owner's direct text, reporting hits interrupted by a child block.
 pub(crate) fn direct_text_matches<'a>(
     doc: &'a Document,
@@ -531,27 +554,33 @@ pub(crate) fn direct_text_matches<'a>(
     segments: &'a [TextSegment],
     text: &'a str,
     needle: &'a str,
+    in_scope: impl Fn(usize, usize) -> bool + 'a,
 ) -> impl Iterator<Item = (Range<usize>, bool)> + 'a {
     let mut pos = 0;
     std::iter::from_fn(move || {
-        if needle.is_empty() {
-            return None;
+        loop {
+            if needle.is_empty() {
+                return None;
+            }
+            let start = pos + text[pos..].find(needle)?;
+            let end = start + needle.len();
+            let (first, _) = map_pos_to_segment(segments, start);
+            let (last, _) = map_pos_to_segment(segments, end - 1);
+            let crossed_block = doc.node(owner).children
+                [segments[first].child_index..segments[last].child_index]
+                .iter()
+                .any(|&child| matches!(doc.node(child).kind, NodeKind::Block { .. }));
+            let span = start..end;
+            if !crossed_block && in_scope(start, end) {
+                pos = end;
+                return Some((span, false));
+            }
+            // A hit outside the scope can overlap a valid hit starting just after it.
+            pos = text.ceil_char_boundary(start + 1);
+            if crossed_block {
+                return Some((span, true));
+            }
         }
-        let start = pos + text[pos..].find(needle)?;
-        let end = start + needle.len();
-        let (first, _) = map_pos_to_segment(segments, start);
-        let (last, _) = map_pos_to_segment(segments, end - 1);
-        let crossed_block = doc.node(owner).children
-            [segments[first].child_index..segments[last].child_index]
-            .iter()
-            .any(|&child| matches!(doc.node(child).kind, NodeKind::Block { .. }));
-        // A rejected boundary hit must not hide a valid hit starting just after it.
-        pos = if crossed_block {
-            text.ceil_char_boundary(start + 1)
-        } else {
-            end
-        };
-        Some((start..end, crossed_block))
     })
 }
 

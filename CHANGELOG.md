@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.2
+
+Feature
+- Trim unchanged leading and trailing text from tracked `set` changes (both plain `set` and `set --find`) so only the modified characters are marked as changed, even when a longer `--find` phrase is used to disambiguate a match.
+- Preserve inset positions beside unchanged text during plain `set` paragraph rewrites. When a rewrite covers both sides of an inset, move it to the end of the paragraph and report a warning.
+
+Fix
+- Match either accepted or original text with `:contains()` without concatenating inserted and deleted text across a change boundary. Search accepted text by default in `set --find` and `insert split-after`; add `:change(deleted)` to target rejected text.
+- Mark existing insets as deleted during a tracked `set --replace-all` so accepting the change removes them.
+
 ## 0.9.1
 
 Feature

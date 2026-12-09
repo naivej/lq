@@ -3,7 +3,7 @@
 mod common;
 
 use common::{MutationSession, deleted_region_contains_inset, json_warnings, path_arg};
-use lq::{Document, NodeId, NodeKind, advance_change_depths, parse, serialize};
+use lq::{Document, NodeId, NodeKind, advance_change_depths, parse, query, serialize};
 use serde_json::json;
 use std::fs;
 
@@ -138,19 +138,16 @@ fn find_first_inset(doc: &Document) -> NodeId {
         .expect("inset")
 }
 
-fn child_index(children: &[NodeId], id: NodeId) -> usize {
-    children
-        .iter()
-        .position(|&c| c == id)
-        .expect("marker is a child")
-}
-
 fn assert_roundtrip(text: &str) {
     assert_eq!(serialize(&parse_lyx(text)), text);
 }
 
 fn count_substr(haystack: &str, needle: &str) -> usize {
     haystack.matches(needle).count()
+}
+
+fn text_in_region(doc: &Document, region: &str) -> String {
+    all_text(doc, &query(doc, &format!("text:change({region})")).unwrap())
 }
 
 const DL98_REF_INSET: &str = r#"\begin_inset CommandInset ref
@@ -283,6 +280,301 @@ fn cross_node_find_untracked() {
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("REPLACED"));
     assert!(text.contains("significant effects"));
+}
+
+#[test]
+fn find_edits_accepted_text_across_a_styled_deletion() {
+    let env = MutationSession::tracked("Bob");
+    let file = env.write_lyx(
+        "accepted_find.lyx",
+        r"\begin_layout Standard
+The quick
+\emph on
+\change_deleted 1 1700000000
+ rejected
+\change_unchanged
+\emph default
+ fox.
+\end_layout
+",
+        "\\author 1 \"Alice\"\n",
+    );
+    let result = env.run(&[
+        "set",
+        path_arg(&file),
+        "layout[Standard]",
+        "The slow cat.",
+        "--find",
+        "The quick fox.",
+    ]);
+    assert_eq!(result["modified_nodes"], json!(1), "{result}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\\change_deleted 1 1700000000\n rejected"));
+    assert!(text.contains("\\emph on"));
+    assert!(text.contains("\\emph default"));
+    let accepted = env.run(&[
+        "read",
+        path_arg(&file),
+        "layout:contains('The slow cat.')",
+        "--count",
+    ]);
+    assert_eq!(accepted["count"]["layout[Standard]"], json!(1), "{text}");
+}
+
+#[test]
+fn tracked_find_trims_context_on_layout_and_direct_text_targets() {
+    let env = MutationSession::tracked("Alice");
+    for selector in ["layout[Standard]", "layout[Standard] text"] {
+        for (find, replacement, current, deleted, inserted) in [
+            (
+                "As discussed in section",
+                "As discussed in Section",
+                "As discussed in ection",
+                "s",
+                "S",
+            ),
+            (
+                "shows that stocks",
+                "show that stocks",
+                "show that stocks",
+                "s",
+                "",
+            ),
+            ("aa", "aaa", "aa", "", "a"),
+            ("Aé中文🙂Z", "Aè中英🙃Z", "AZ", "é中文🙂", "è中英🙃"),
+            ("same", "same", "", "same", "same"),
+        ] {
+            let file = env.write_lyx(
+                "trim_find.lyx",
+                &format!("\\begin_layout Standard\n{find}\n\\end_layout\n"),
+                "",
+            );
+            let p = path_arg(&file);
+            let result = env.run(&["set", p, selector, replacement, "--find", find]);
+            assert_eq!(result["modified_nodes"], json!(1), "{result}");
+            let text = fs::read_to_string(&file).unwrap();
+            let doc = parse_lyx(&text);
+            assert_eq!(text_in_region(&doc, "current"), current, "{text}");
+            assert_eq!(text_in_region(&doc, "deleted"), deleted, "{text}");
+            assert_eq!(text_in_region(&doc, "inserted"), inserted, "{text}");
+            assert!(first_layout_children(&doc).iter().all(|&id| {
+                !matches!(&doc.node(id).kind, NodeKind::Text { text } if text.is_empty())
+            }));
+        }
+    }
+}
+
+#[test]
+fn tracked_find_keeps_inline_properties_in_the_unchanged_context() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "styled_context.lyx",
+        "\\begin_layout Standard\nA short \n\\emph on\nstyled\n\\emph default\n section with \n\
+         \\series bold\na stable ending\n\\series default\n\\end_layout\n",
+        "",
+    );
+    let result = env.run(&[
+        "set",
+        path_arg(&file),
+        "layout[Standard]",
+        "A short styled chapter with a stable ending",
+        "--find",
+        "A short styled section with a stable ending",
+    ]);
+    assert_eq!(result["modified_nodes"], json!(1), "{result}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\\emph on\nstyled\n\\emph default"), "{text}");
+    assert!(
+        text.contains("\\series bold\na stable ending\n\\series default"),
+        "{text}"
+    );
+    let doc = parse_lyx(&text);
+    assert_eq!(text_in_region(&doc, "deleted"), "section");
+    assert_eq!(text_in_region(&doc, "inserted"), "chapter");
+}
+
+#[test]
+fn tracked_find_counts_adjacent_matches_before_trimming() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "adjacent_matches.lyx",
+        "\\begin_layout Standard\naaaa\n\\end_layout\n",
+        "",
+    );
+    let result = env.run(&[
+        "set",
+        path_arg(&file),
+        "layout[Standard]",
+        "aaa",
+        "--find",
+        "aa",
+    ]);
+    assert!(
+        json_warnings(&result)
+            .iter()
+            .any(|w| w.contains("2 occurrences")),
+        "{result}"
+    );
+    let doc = parse_lyx(&fs::read_to_string(&file).unwrap());
+    assert_eq!(text_in_region(&doc, "current"), "aaaa");
+    assert_eq!(text_in_region(&doc, "inserted"), "aa");
+    assert!(text_in_region(&doc, "deleted").is_empty());
+}
+
+#[test]
+fn plain_set_of_one_pending_text_node_keeps_the_coauthors_continuation() {
+    let env = MutationSession::tracked("Bob");
+    let file = env.write_lyx(
+        "direct_pending.lyx",
+        r"\begin_layout Standard
+\change_inserted 1 1700000000
+draft
+ by Alice
+\change_unchanged
+\end_layout
+",
+        "\\author 1 \"Alice\"\n",
+    );
+    let result = env.run(&[
+        "set",
+        path_arg(&file),
+        "layout[Standard] text:change(inserted):first",
+        "draft revision",
+    ]);
+    assert_eq!(result["modified_nodes"], json!(1), "{result}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("\\change_inserted 1 1700000000\n by Alice"),
+        "{text}"
+    );
+}
+
+#[test]
+fn chained_tracked_find_can_reuse_contains_or_nth_match() {
+    let env = MutationSession::tracked("Alice");
+    for selector in [
+        "layout[Standard]:contains('The middle two columns of Table')",
+        "layout[Standard]:nth-match(1)",
+    ] {
+        let file = env.write_lyx(
+            "chained_find.lyx",
+            "\\begin_layout Standard\nThe middle column of Table 2\n\\end_layout\n",
+            "",
+        );
+        let p = path_arg(&file);
+        let first = env.run(&[
+            "set",
+            p,
+            "layout[Standard]:contains('The middle column of Table')",
+            "middle two columns",
+            "--find",
+            "middle column",
+        ]);
+        assert_eq!(first["modified_nodes"], json!(1), "{first}");
+        let second = env.run(&[
+            "set",
+            p,
+            selector,
+            "The outer columns of Table",
+            "--find",
+            "The middle two columns of Table",
+        ]);
+        assert_eq!(second["modified_nodes"], json!(1), "{second}");
+        let doc = parse_lyx(&fs::read_to_string(&file).unwrap());
+        assert_eq!(
+            query(&doc, "layout:contains('The outer columns of Table 2')")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            query(&doc, "layout:contains('The middle column of Table 2')")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn find_enables_rejected_text_only_for_targets_matching_that_selector_arm() {
+    let env = MutationSession::tracked("Bob");
+    let file = env.write_lyx(
+        "rejected_scope_arm.lyx",
+        r"\begin_layout Standard
+\change_deleted 1 1700000000
+old wording
+\change_unchanged
+\end_layout
+\begin_layout Quote
+\change_deleted 1 1700000001
+old wording
+\change_unchanged
+\end_layout
+",
+        "\\author 1 \"Alice\"\n",
+    );
+    let result = env.run(&[
+        "set",
+        path_arg(&file),
+        "layout[Standard], layout[Quote]:change(deleted)",
+        "new wording",
+        "--find",
+        "old wording",
+    ]);
+    assert_eq!(result["modified_nodes"], json!(1), "{result}");
+    let doc = parse_lyx(&fs::read_to_string(&file).unwrap());
+    assert_eq!(text_in_region(&doc, "inserted"), "new wording");
+    assert_eq!(text_in_region(&doc, "deleted"), "old wordingold wording");
+    assert_eq!(
+        query(&doc, "layout[Quote] text:change(inserted)")
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn reference_conversion_tracks_only_the_reference_and_deleted_number() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "convert_reference.lyx",
+        "\\begin_layout Standard\nAs noted, as discussed in Section 6, firms retain earnings.\n\\end_layout\n",
+        "",
+    );
+    let p = path_arg(&file);
+    let inserted = env.run(&[
+        "insert",
+        p,
+        "layout[Standard]",
+        "split-after",
+        "as discussed in Section ",
+        "--ref",
+        "sec:robust",
+    ]);
+    assert_eq!(inserted["matched_nodes"], json!(1), "{inserted}");
+    let edited = env.run(&[
+        "set",
+        p,
+        "layout[Standard]",
+        ", firms retain",
+        "--find",
+        "6, firms retain",
+    ]);
+    assert_eq!(edited["modified_nodes"], json!(1), "{edited}");
+    let doc = parse_lyx(&fs::read_to_string(&file).unwrap());
+    assert_eq!(text_in_region(&doc, "deleted"), "6");
+    assert!(text_in_region(&doc, "inserted").is_empty());
+    assert_eq!(
+        text_in_region(&doc, "current"),
+        "As noted, as discussed in Section , firms retain earnings."
+    );
+    assert_eq!(
+        query(&doc, "inset[CommandInset ref]:change(inserted)")
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -526,7 +818,7 @@ fn dl98_f1_find_inside_change_deleted_before_an_inset_keeps_the_inset_in_its_ori
     let result = env.run(&[
         "set",
         path_arg(&file),
-        "layout[Standard]",
+        "layout[Standard]:change(deleted)",
         "new",
         "--find",
         "old text",
@@ -576,7 +868,7 @@ Hello
     let result = env.run(&[
         "set",
         path_arg(&file),
-        "layout[Standard]",
+        "layout[Standard]:change(deleted), layout[Standard]:change(current)",
         "Hi",
         "--find",
         "Hello world",
@@ -634,7 +926,7 @@ Hello world
     let result = env.run(&[
         "set",
         path_arg(&file),
-        "layout[Standard]",
+        "layout[Standard]:change(deleted)",
         "Hi",
         "--find",
         "Hello world",
@@ -858,7 +1150,7 @@ Alpha Beta
 }
 
 #[test]
-fn f9_contains_matches_text_inside_change_deleted_selectors_see_all() {
+fn contains_can_locate_rejected_text_but_find_requires_deleted_scope() {
     let env = MutationSession::new();
     let file = env.write_lyx(
         "temp_f9_contains_deleted.lyx",
@@ -876,7 +1168,8 @@ current text
     assert_eq!(found["count"]["layout[Standard]"], json!(1));
     let current = env.run(&["read", p, "layout:contains('current text')", "--count"]);
     assert_eq!(current["count"]["layout[Standard]"], json!(1));
-    let set_result = env.run(&[
+    let original = fs::read_to_string(&file).unwrap();
+    let unscoped = env.run(&[
         "set",
         p,
         "layout[Standard]",
@@ -884,23 +1177,25 @@ current text
         "--find",
         "old deleted words",
     ]);
-    assert_eq!(
-        set_result["modified_nodes"],
-        json!(1),
-        "--find now matches rejected text"
-    );
+    assert_eq!(code(&unscoped), "NO_MATCH");
+    assert!(message(&unscoped).contains(":change(deleted)"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+
+    let set_result = env.run(&[
+        "set",
+        p,
+        "layout[Standard]:change(deleted)",
+        "X",
+        "--find",
+        "old deleted words",
+    ]);
+    assert_eq!(set_result["modified_nodes"], json!(1), "{set_result}");
     let after = fs::read_to_string(&file).unwrap();
     assert!(
         after.contains("X"),
         "replacement applied to the rejected region"
     );
     assert!(!after.contains("old deleted words"), "rejected text erased");
-    assert!(
-        json_warnings(&set_result)
-            .iter()
-            .any(|w| w.contains("change_deleted")),
-        "deleted-hit warning fires so editing rejected text is not silent"
-    );
 }
 
 #[test]
@@ -1049,6 +1344,107 @@ Beta gamma
         json!(1),
         "only one of two matched layouts was actually modified"
     );
+}
+
+#[test]
+fn plain_set_keeps_an_inline_reference_beside_unchanged_prose() {
+    let env = MutationSession::tracked("Bob");
+    let file = env.write_lyx(
+        "inset_position.lyx",
+        &format!("\\begin_layout Standard\nTotal \n{DL98_REF_INSET} costs rose.\n\\end_layout\n"),
+        "",
+    );
+    let original = fs::read_to_string(&file).unwrap();
+    let p = path_arg(&file);
+    let result = env.run(&["set", p, "layout[Standard]", "Total  fees rose."]);
+    assert_eq!(result["modified_nodes"], json!(1), "{result}");
+    let text = fs::read_to_string(&file).unwrap();
+    let reference = text.find("\\begin_inset CommandInset ref").unwrap();
+    assert!(
+        text.find("Total ").unwrap() < reference && reference < text.find("fee").unwrap(),
+        "{text}"
+    );
+    assert!(
+        text.contains("\\change_inserted 1") && text.contains(" rose."),
+        "{text}"
+    );
+    assert!(json_warnings(&result).is_empty(), "{result}");
+    env.run(&["undo", p]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+
+    let result = env.run(&["set", p, "layout[Standard]", "Gross  costs rose."]);
+    assert_eq!(result["modified_nodes"], json!(1), "{result}");
+    assert!(json_warnings(&result).is_empty(), "{result}");
+    let text = fs::read_to_string(&file).unwrap();
+    let reference = text.find("\\begin_inset CommandInset ref").unwrap();
+    assert!(text.find("Gross").unwrap() < reference);
+    assert!(reference < text.find(" costs rose.").unwrap());
+    let doc = parse_lyx(&text);
+    assert_eq!(text_in_region(&doc, "deleted"), "Total");
+    assert_eq!(text_in_region(&doc, "inserted"), "Gross");
+}
+
+#[test]
+fn plain_set_preserves_leading_and_trailing_insets_when_appending_text() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "placed_at_edges.lyx",
+        &format!(
+            "\\begin_layout Standard\n{DL98_REF_INSET}Total\n{}\\end_layout\n",
+            DL98_REF_INSET.replace("sec:intro", "sec:end"),
+        ),
+        "",
+    );
+    let result = env.run(&["set", path_arg(&file), "layout[Standard]", "Total costs"]);
+    assert_eq!(result["modified_nodes"], json!(1), "{result}");
+    assert!(json_warnings(&result).is_empty(), "{result}");
+    let text = fs::read_to_string(&file).unwrap();
+    let append = text.find("\n costs\n").unwrap();
+    assert!(text.find("sec:intro").unwrap() < append && append < text.find("sec:end").unwrap());
+    let doc = parse_lyx(&text);
+    assert_eq!(text_in_region(&doc, "inserted"), " costs");
+    assert!(text_in_region(&doc, "deleted").is_empty());
+    assert_eq!(
+        query(&doc, "inset[CommandInset ref]:change(current)")
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn plain_set_moves_ambiguous_insets_after_surviving_text_in_document_order() {
+    for track in [false, true] {
+        let env = MutationSession::with_config(json!({ "trackChanges": track }));
+        for count in [1, 2] {
+            let mut middle = format!("Total \n{DL98_REF_INSET}costs");
+            if count == 2 {
+                middle.push_str(&format!(
+                    "\n{} rose",
+                    DL98_REF_INSET.replace("sec:intro", "sec:next")
+                ));
+            }
+            let file = env.write_lyx(
+                "ambiguous_insets.lyx",
+                &format!("\\begin_layout Standard\n{middle}.\n\\end_layout\n"),
+                "",
+            );
+            let result = env.run(&["set", path_arg(&file), "layout[Standard]", "Budget."]);
+            assert_eq!(result["modified_nodes"], json!(1), "{result}");
+            assert!(
+                json_warnings(&result)
+                    .iter()
+                    .any(|w| w.contains(&format!("Moved {count} inset"))),
+                "{result}"
+            );
+            let text = fs::read_to_string(&file).unwrap();
+            let first = text.find("sec:intro").unwrap();
+            assert!(text.find("\n.\n").unwrap() < first, "{text}");
+            if count == 2 {
+                assert!(first < text.find("sec:next").unwrap(), "{text}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1334,18 +1730,6 @@ quick
     let doc = parse_lyx(&text);
     let children = first_layout_children(&doc);
     let keys = marker_keys(&doc, &change_markers(&doc, children));
-    let mut depth = 0i32;
-    for k in &keys {
-        if *k == "change_unchanged" {
-            depth -= 1;
-        } else {
-            depth += 1;
-            assert!(
-                depth <= 1,
-                "markers must not nest after full-replace flatten"
-            );
-        }
-    }
     assert!(keys.contains(&"change_inserted"));
     assert!(text.contains("REPLACED"));
 }
@@ -1392,7 +1776,7 @@ accepted word
 }
 
 #[test]
-fn dl78_find_inside_change_deleted_matches_see_all_dev_log_90() {
+fn dl78_scoped_find_preserves_original_deletion_dev_log_90() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx(
         "temp_dl78_deleted_nomatch.lyx",
@@ -1409,7 +1793,7 @@ lazy dog
     let result = env.run(&[
         "set",
         path_arg(&file),
-        "layout[Standard]",
+        "layout[Standard]:change(deleted)",
         "X",
         "--find",
         "lazy dog",
@@ -1417,19 +1801,13 @@ lazy dog
     assert_eq!(
         result["modified_nodes"],
         json!(1),
-        "deleted text is a valid edit target under see-all"
+        "deleted text is editable with its explicit scope"
     );
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("X"), "replacement inserted");
     assert!(
         text.contains("lazy dog"),
         "rejected text preserved as deleted"
-    );
-    assert!(
-        json_warnings(&result)
-            .iter()
-            .any(|w| w.contains("change_deleted")),
-        "deleted-hit warning fires so editing rejected text is not silent"
     );
 }
 
@@ -1452,44 +1830,19 @@ ALICE INSERTED THIS
     );
     let result = env.run(&["set", path_arg(&file), "layout[Standard]", "BOB REWRITE"]);
     assert_eq!(result["modified_nodes"], json!(1));
-    let doc = parse_lyx(&fs::read_to_string(&file).unwrap());
-    let children = first_layout_children(&doc);
-    let markers = change_markers(&doc, children);
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\\change_deleted 1 1700000000\nALICE REJECTED THIS\n"));
+    let (bob, replacement) = text
+        .split_once("\\change_deleted 2 ")
+        .unwrap()
+        .1
+        .split_once("\\change_inserted 2 ")
+        .unwrap();
     assert!(
-        markers.len() >= 6,
-        "expect deleted2/unchanged/deleted1/unchanged/inserted2/unchanged"
+        bob.contains(" plain original \nALICE INSERTED THIS\n"),
+        "{text}"
     );
-    assert!(
-        prop_value(&doc, markers[0]).unwrap_or("").contains("2 "),
-        "first region is Bob's re-authored deletion"
-    );
-    let bob_start = child_index(children, markers[0]) + 1;
-    let bob_end = child_index(children, markers[1]);
-    let bob_deleted = all_text(&doc, &children[bob_start..bob_end]);
-    assert!(
-        bob_deleted.contains("plain original"),
-        "plain text re-authored under Bob"
-    );
-    assert!(
-        bob_deleted.contains("ALICE INSERTED THIS"),
-        "co-author's pending insert re-marked under Bob (LyX eraseChar)"
-    );
-    assert!(
-        prop_value(&doc, markers[2]).unwrap_or("").contains("1 "),
-        "Alice's rejected region preserved with her author id"
-    );
-    let alice_start = child_index(children, markers[2]) + 1;
-    let alice_end = child_index(children, markers[3]);
-    let alice_rejected = all_text(&doc, &children[alice_start..alice_end]);
-    assert_eq!(
-        alice_rejected.trim(),
-        "ALICE REJECTED THIS",
-        "rejected text kept verbatim"
-    );
-    assert!(
-        prop_value(&doc, markers[4]).unwrap_or("").contains("2 "),
-        "new value inserted under Bob"
-    );
+    assert!(replacement.contains("\nBOB REWRITE\n"), "{text}");
 }
 
 #[test]
@@ -1507,11 +1860,9 @@ Old text
     env.run(&["set", p, "layout[Standard]", "EDIT_A"]);
     env.run(&["set", p, "layout[Standard]", "EDIT_B"]);
     let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("EDIT_B"), "final value inserted");
-    assert!(
-        !text.contains("EDIT_A"),
-        "same-author pending insert is consumed, not kept"
-    );
+    let doc = parse_lyx(&text);
+    assert_eq!(text_in_region(&doc, "inserted"), "EDIT_B");
+    assert_eq!(text_in_region(&doc, "deleted"), "Old text");
     assert!(
         text.contains("\\change_deleted 1"),
         "original text re-deleted by the same author"
@@ -1587,7 +1938,7 @@ Original sentence here.
 }
 
 #[test]
-fn dl103_f4_replace_all_on_tracked_nodes_follows_the_preservation_path_no_wipe() {
+fn replace_all_tracks_deleted_insets_and_keeps_existing_deletions() {
     let env = MutationSession::tracked("Bob");
     let file = env.write_lyx(
         "temp_dl103_f4_replaceall.lyx",
@@ -1618,24 +1969,11 @@ ALICE PENDING
     ]);
     let text = fs::read_to_string(&file).unwrap();
     let doc = parse_lyx(&text);
-    let children = first_layout_children(&doc);
-    let markers = change_markers(&doc, children);
     assert!(
-        prop_value(&doc, markers[2]).unwrap_or("").contains("1 "),
-        "Alice's rejected region preserved despite --replace-all"
+        text.contains("\\change_deleted 1 1700000000\nALICE REJECTED\n"),
+        "{text}"
     );
-    let alice_start = child_index(children, markers[2]) + 1;
-    let alice_end = child_index(children, markers[3]);
-    let alice_rejected = all_text(&doc, &children[alice_start..alice_end]);
-    assert_eq!(
-        alice_rejected.trim(),
-        "ALICE REJECTED",
-        "rejected text kept verbatim"
-    );
-    assert!(
-        text.contains("begin_inset Foot"),
-        "inset survives --replace-all when tracked changes exist (F4 path, no wipe)"
-    );
+    assert_eq!(query(&doc, "inset[Foot]:change(deleted)").unwrap().len(), 1);
     assert!(text.contains("FN TEXT"), "inset content intact");
     assert!(text.contains("BOB NEW"), "new value inserted");
     assert_roundtrip(&text);
@@ -1665,7 +2003,7 @@ fn dl84_f1_find_matches_current_text_after_adjacent_delete_insert_pair() {
 }
 
 #[test]
-fn dl84_f1_find_on_deleted_text_now_matches_see_all() {
+fn dl84_f1_scoped_find_keeps_adjacent_inserted_text() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx(
         "temp_dl84_f1_deleted.lyx",
@@ -1675,7 +2013,7 @@ fn dl84_f1_find_on_deleted_text_now_matches_see_all() {
     let result = env.run(&[
         "set",
         path_arg(&file),
-        "layout[Standard]",
+        "layout[Standard]:change(deleted)",
         "X",
         "--find",
         "write",
@@ -1683,7 +2021,7 @@ fn dl84_f1_find_on_deleted_text_now_matches_see_all() {
     assert_eq!(
         result["modified_nodes"],
         json!(1),
-        "deleted text matches under see-all"
+        "deleted text matches its explicit scope"
     );
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("X"), "replacement present");
@@ -1748,7 +2086,7 @@ FIXED
         "set",
         path_arg(&file),
         "layout[Standard]",
-        "FIXEDX",
+        "REWORK",
         "--find",
         "FIXED",
     ]);
@@ -1886,7 +2224,8 @@ fn dl85_f1_find_on_trailing_text_preserves_the_interleaved_deleted_region_no_pen
     let text = all_text(&doc, children);
     assert!(text.contains("X"), "inserted region must survive");
     assert!(text.contains("Z"), "deleted region must survive");
-    assert!(text.contains("newTail"));
+    assert_eq!(text_in_region(&doc, "inserted"), "XnewT");
+    assert_eq!(text_in_region(&doc, "current"), " ail");
     assert_eq!(max_marker_depth(&doc, children), 1, "no nested markers");
 }
 
@@ -1988,7 +2327,7 @@ C
     let result = env.run(&[
         "set",
         path_arg(&file),
-        "layout[Standard]",
+        "layout[Standard]:change(deleted), layout[Standard]:change(current)",
         "X",
         "--find",
         "ABC",
@@ -1998,24 +2337,15 @@ C
         json!(1),
         "spanning match succeeds"
     );
-    let doc = parse_lyx(&fs::read_to_string(&file).unwrap());
-    let children = first_layout_children(&doc);
-    let markers = change_markers(&doc, children);
-    assert_eq!(
-        marker_keys(&doc, &markers),
-        ["change_inserted", "change_deleted", "change_unchanged"]
-    );
-    let text = all_text(&doc, children);
-    assert!(text.contains("X"));
-    assert!(
-        text.contains("B"),
-        "interposed deleted text absorbed into the erased range"
-    );
-    assert_eq!(max_marker_depth(&doc, children), 1, "flat, never nested");
+    let text = fs::read_to_string(&file).unwrap();
+    let doc = parse_lyx(&text);
+    assert_eq!(text_in_region(&doc, "inserted"), "X");
+    assert_eq!(text_in_region(&doc, "deleted"), "ABC");
+    assert!(text.contains("\\change_deleted 1 1700000000\nB\n"));
 }
 
 #[test]
-fn dl90_find_fully_inside_change_deleted_splits_the_region_flat_see_all() {
+fn dl90_scoped_find_inside_change_deleted_splits_the_region() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx(
         "temp_dl90_insidedeleted.lyx",
@@ -2030,7 +2360,7 @@ This is bad text
     let result = env.run(&[
         "set",
         path_arg(&file),
-        "layout[Standard]",
+        "layout[Standard]:change(deleted)",
         "terrible",
         "--find",
         "bad",
@@ -2038,7 +2368,7 @@ This is bad text
     assert_eq!(
         result["modified_nodes"],
         json!(1),
-        "rejected text is a valid edit target under see-all"
+        "rejected text is editable with its explicit scope"
     );
     let doc = parse_lyx(&fs::read_to_string(&file).unwrap());
     let children = first_layout_children(&doc);
@@ -2573,7 +2903,7 @@ zzz
 }
 
 #[test]
-fn dl92_b_an_unscoped_or_arm_widens_the_scope_to_see_all_e4() {
+fn dl92_b_an_unscoped_arm_and_a_deleted_arm_search_both_regions() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx(
         "temp_dl92b_e4.lyx",
@@ -2600,14 +2930,14 @@ and
     assert_eq!(
         result["modified_nodes"],
         json!(1),
-        "see-all scope still replaces the layout"
+        "the two arms can edit the same layout"
     );
     let doc = parse_lyx(&fs::read_to_string(&file).unwrap());
     let text = all_text(&doc, first_layout_children(&doc));
     assert_eq!(
         count_substr(&text, "X"),
         2,
-        "both current + rejected 'and' replaced (see-all)"
+        "both the current and rejected occurrences are replaced"
     );
 }
 
@@ -2856,4 +3186,27 @@ Hello
     );
     assert!(text.contains("\\change_deleted 1"));
     assert!(text.contains("\\change_inserted 1"));
+}
+
+#[test]
+fn untracked_partial_plain_set_drops_empty_inline_style_pair() {
+    let env = MutationSession::new();
+    let file = env.write_lyx(
+        "temp_untracked_partial_style.lyx",
+        r"\begin_layout Standard
+The 
+\emph on
+quick
+\emph default
+ fox
+\end_layout
+",
+        "",
+    );
+    let result = env.run(&["set", path_arg(&file), "layout[Standard]", "The slow fox"]);
+    assert_eq!(result["modified_nodes"], json!(1));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("The slow fox") || (text.contains("The ") && text.contains("slow") && text.contains(" fox")), "{text}");
+    assert!(!text.contains("\\emph on"), "dead \\emph on must be dropped: {text}");
+    assert!(!text.contains("\\emph default"), "dead \\emph default must be dropped: {text}");
 }

@@ -348,7 +348,14 @@ fn dl106_b1_bobs_find_inside_alices_change_deleted_keeps_alices_author_bobs_repl
         "\\author 1 \"Alice\"\n",
     );
     let p = path_arg(&file);
-    let set_result = env.run(&["set", p, "layout[Standard]", "Hi", "--find", "Hello world"]);
+    let set_result = env.run(&[
+        "set",
+        p,
+        "layout[Standard]:change(deleted)",
+        "Hi",
+        "--find",
+        "Hello world",
+    ]);
     assert_eq!(set_result["modified_nodes"], json!(1));
     let text = fs::read_to_string(&file).unwrap();
     assert!(
@@ -401,14 +408,7 @@ fn dl127_f1_cross_author_replay_of_an_edit_inside_another_authors_insert_matches
     );
     let p = path_arg(&file);
 
-    let step1 = env.run(&[
-        "set",
-        p,
-        "layout[Standard]",
-        "very quick",
-        "--find",
-        "quick",
-    ]);
+    let step1 = env.run(&["set", p, "layout[Standard]", "speedy", "--find", "quick"]);
     assert_eq!(step1["modified_nodes"], json!(1));
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("\\change_inserted 1"), "Alice's insert");
@@ -421,7 +421,7 @@ fn dl127_f1_cross_author_replay_of_an_edit_inside_another_authors_insert_matches
         "layout[Standard]",
         "extremely quick",
         "--find",
-        "very quick",
+        "speedy",
     ]);
     assert_eq!(step2["modified_nodes"], json!(1));
     let text = fs::read_to_string(&file).unwrap();
@@ -450,13 +450,11 @@ fn dl127_f1_cross_author_replay_of_an_edit_inside_another_authors_insert_matches
         text.contains("\\change_deleted 1"),
         "Alice's deletion survives Bob's replay"
     );
-    let very_quick_pos = text.find("very quick");
+    let speedy_pos = text.find("speedy");
     let del_alice = text.find("\\change_deleted 1");
     assert!(
-        very_quick_pos.is_some()
-            && del_alice.is_some()
-            && very_quick_pos.unwrap() < del_alice.unwrap(),
-        "'very quick' must be CURRENT text sitting before Alice's surviving deletion"
+        speedy_pos.is_some() && del_alice.is_some() && speedy_pos.unwrap() < del_alice.unwrap(),
+        "'speedy' must be CURRENT text sitting before Alice's surviving deletion"
     );
 
     set_author(&env, "Alice");
@@ -472,7 +470,7 @@ fn dl127_f1_cross_author_replay_of_an_edit_inside_another_authors_insert_matches
     );
     assert_eq!(
         text_nodes(&doc, layout),
-        vec!["The ", "very quick", "quick", " brown fox"],
+        vec!["The ", "speedy", "quick", " brown fox"],
         "final text-node sequence equals LyX's reject chain (Rule-0 conformance pin)"
     );
 }

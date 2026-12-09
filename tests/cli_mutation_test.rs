@@ -67,7 +67,13 @@ fn cli_set_with_track_changes() {
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("\\change_deleted"));
     assert!(text.contains("\\change_inserted"));
-    assert!(text.contains("Tracked Title"));
+    let accepted = env.run(&[
+        "read",
+        path_arg(&file),
+        "layout[Title]:contains('Tracked Title')",
+        "--count",
+    ]);
+    assert_eq!(accepted["count"]["layout[Title]"], json!(1), "{text}");
     assert!(text.contains("\\tracking_changes true"));
     assert!(
         regex_author_lq_user(&text),

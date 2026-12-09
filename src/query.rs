@@ -3,7 +3,7 @@
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
 use crate::text_utils::{
-    ConcatOpts, TextRegion, TraversalState, clone_traversal_state, concatenate_text_nodes,
+    TextRegion, TextSegment, TraversalState, advance_traversal_state, clone_traversal_state,
     create_traversal_state, enter_traversal_state, invisible_inset_type, is_invisible_inset,
     traversal_region,
 };
@@ -458,32 +458,38 @@ fn is_block(doc: &Document, id: NodeId) -> bool {
     matches!(doc.node(id).kind, NodeKind::Block { .. })
 }
 
-fn node_contains_text(doc: &Document, node: NodeId, search: &str, note_scope: bool) -> bool {
-    match &doc.node(node).kind {
-        NodeKind::Text { text } => text.contains(search),
-        NodeKind::Block { .. } => {
-            let opts = ConcatOpts {
-                include_deleted: true,
-                ..ConcatOpts::default()
-            };
-            let (_, full) = concatenate_text_nodes(doc, node, &opts);
-            if full.contains(search) {
-                return true;
-            }
-            for &child in &doc.node(node).children {
-                if let NodeKind::Block { tag, args, .. } = &doc.node(child).kind {
-                    if !note_scope && is_invisible_inset(tag, args.as_deref()) {
-                        continue;
-                    }
-                    if node_contains_text(doc, child, search, note_scope) {
-                        return true;
-                    }
-                }
-            }
-            false
-        }
-        _ => false,
+fn node_contains_text(
+    doc: &Document,
+    node: NodeId,
+    search: &str,
+    note_scope: bool,
+    inherited: &TraversalState,
+    excluded: TextRegion,
+) -> bool {
+    if traversal_region(inherited) == excluded {
+        return false;
     }
+    let mut state = enter_traversal_state(inherited);
+    let mut span = String::new();
+    for &child in &doc.node(node).children {
+        match &doc.node(child).kind {
+            NodeKind::Text { text } if traversal_region(&state) != excluded => span.push_str(text),
+            NodeKind::Property { key, value } => {
+                advance_traversal_state(&mut state, key, value.as_deref());
+            }
+            NodeKind::Block { tag, args, .. } => {
+                if span.contains(search)
+                    || ((note_scope || !is_invisible_inset(tag, args.as_deref()))
+                        && node_contains_text(doc, child, search, note_scope, &state, excluded))
+                {
+                    return true;
+                }
+                span.clear();
+            }
+            _ => {}
+        }
+    }
+    span.contains(search)
 }
 
 pub fn build_traversal_state_index(
@@ -526,6 +532,7 @@ pub fn build_traversal_state_index(
 
 const INACTIVE_PROPERTY_VALUES: &[&str] = &["default", "off", "no", "inherit"];
 
+#[derive(Clone)]
 struct PropertyArg {
     key: String,
     value: Option<String>,
@@ -708,6 +715,7 @@ pub fn is_valid_nth_match_formula(raw: &str) -> bool {
     parse_nth_match_formula(raw).is_some()
 }
 
+#[derive(Clone)]
 enum StatePred {
     Change(ScopeState),
     Property(PropertyArg),
@@ -720,46 +728,105 @@ pub struct ScopePredicate {
 impl ScopePredicate {
     pub fn matches(&self, region: ScopeState, props: &HashMap<String, Option<String>>) -> bool {
         self.groups.iter().any(|g| {
-            g.iter().all(|p| match p {
-                StatePred::Change(want) => region == *want,
-                StatePred::Property(prop) => {
-                    let active = props.get(&prop.key).and_then(|v| v.as_deref());
-                    matches_property(active, prop)
-                }
-            })
+            (region != ScopeState::Deleted || requests_deleted(g))
+                && g.iter().all(|p| match p {
+                    StatePred::Change(want) => region == *want,
+                    StatePred::Property(prop) => {
+                        let active = props.get(&prop.key).and_then(|v| v.as_deref());
+                        matches_property(active, prop)
+                    }
+                })
         })
+    }
+
+    pub(crate) fn includes_deleted(&self) -> bool {
+        self.groups.iter().any(|group| requests_deleted(group))
+    }
+
+    pub(crate) fn matches_span(&self, segments: &[TextSegment], start: usize, end: usize) -> bool {
+        let mut offset = 0;
+        for segment in segments {
+            let next = offset + segment.text.len();
+            if next > start && offset < end {
+                let region = match traversal_region(&segment.state) {
+                    TextRegion::Current => ScopeState::Current,
+                    TextRegion::Inserted => ScopeState::Inserted,
+                    TextRegion::Deleted => ScopeState::Deleted,
+                };
+                if !self.matches(region, &segment.state.properties) {
+                    return false;
+                }
+            }
+            offset = next;
+        }
+        true
     }
 }
 
-pub fn build_scope_predicate(selector_str: &str) -> Result<Option<ScopePredicate>, QueryError> {
-    let groups = parse_selector(selector_str)?;
-    let mut group_preds: Vec<Vec<StatePred>> = Vec::new();
-    let mut has_state = false;
-    for group in groups {
-        let mut part_preds = Vec::new();
-        for part in group {
-            for p in part.pseudos {
-                if p.name == PseudoName::Change
-                    && let Some(ref arg) = p.arg_raw
-                {
-                    has_state = true;
-                    part_preds.push(StatePred::Change(parse_change_arg(arg)?));
-                } else if p.name == PseudoName::Property
-                    && let Some(ref arg) = p.arg_raw
-                {
-                    has_state = true;
-                    part_preds.push(StatePred::Property(parse_property_arg(arg)?));
-                }
+fn requests_deleted(group: &[StatePred]) -> bool {
+    group
+        .iter()
+        .any(|p| matches!(p, StatePred::Change(ScopeState::Deleted)))
+}
+
+fn group_scope(group: &[SelectorPart]) -> Result<Vec<StatePred>, QueryError> {
+    let mut predicates = Vec::new();
+    for part in group {
+        for p in &part.pseudos {
+            if p.name == PseudoName::Change
+                && let Some(ref arg) = p.arg_raw
+            {
+                predicates.push(StatePred::Change(parse_change_arg(arg)?));
+            } else if p.name == PseudoName::Property
+                && let Some(ref arg) = p.arg_raw
+            {
+                predicates.push(StatePred::Property(parse_property_arg(arg)?));
             }
         }
-        group_preds.push(part_preds);
     }
-    if !has_state {
-        return Ok(None);
+    Ok(predicates)
+}
+
+pub fn build_scope_predicate(selector_str: &str) -> Result<Option<ScopePredicate>, QueryError> {
+    let groups = parse_selector(selector_str)?
+        .iter()
+        .map(|group| group_scope(group))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(groups
+        .iter()
+        .any(|group| !group.is_empty())
+        .then_some(ScopePredicate { groups }))
+}
+
+pub(crate) fn mutation_scopes(
+    doc: &Document,
+    selector: &str,
+    nodes: &[NodeId],
+) -> Result<HashMap<NodeId, ScopePredicate>, QueryError> {
+    let groups = parse_selector(selector)?;
+    let predicates = groups
+        .iter()
+        .map(|group| group_scope(group))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut scopes = HashMap::new();
+    if predicates.iter().all(Vec::is_empty) {
+        return Ok(scopes);
     }
-    Ok(Some(ScopePredicate {
-        groups: group_preds,
-    }))
+    let matched = if groups.len() == 1 {
+        vec![nodes.to_vec()]
+    } else {
+        query_groups(doc, &groups)?
+    };
+    for (group, targets) in predicates.into_iter().zip(matched) {
+        for target in targets {
+            scopes
+                .entry(target)
+                .or_insert_with(|| ScopePredicate { groups: Vec::new() })
+                .groups
+                .push(group.clone());
+        }
+    }
+    Ok(scopes)
 }
 
 pub fn selector_note_scope(selector_str: &str) -> Result<bool, QueryError> {
@@ -968,7 +1035,14 @@ fn match_node(
                             return Ok(false);
                         }
                     }
-                    if !node_contains_text(doc, node, &val, note_scope) {
+                    let default = create_traversal_state();
+                    let state = state_index.get(&node).unwrap_or(&default);
+                    if ![TextRegion::Deleted, TextRegion::Inserted]
+                        .into_iter()
+                        .any(|excluded| {
+                            node_contains_text(doc, node, &val, note_scope, state, excluded)
+                        })
+                    {
                         return Ok(false);
                     }
                 }
@@ -1380,6 +1454,15 @@ struct AnchorEntry {
 
 pub fn query(doc: &Document, selector_str: &str) -> Result<Vec<NodeId>, QueryError> {
     let groups = parse_selector(selector_str)?;
+    let mut seen = HashSet::new();
+    Ok(query_groups(doc, &groups)?
+        .into_iter()
+        .flatten()
+        .filter(|id| seen.insert(*id))
+        .collect())
+}
+
+fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, QueryError> {
     let root = doc.root();
     let root_children = doc.node(root).children.clone();
     let state_index = build_traversal_state_index(doc, root);
@@ -1407,10 +1490,9 @@ pub fn query(doc: &Document, selector_str: &str) -> Result<Vec<NodeId>, QueryErr
         None
     };
 
-    let mut final_results: Vec<NodeId> = Vec::new();
-    let mut seen: HashSet<NodeId> = HashSet::new();
+    let mut results = Vec::new();
 
-    for group in &groups {
+    for group in groups {
         let mut current_nodes: Vec<NodeId> = root_children.clone();
         let mut sibling_anchors: Vec<NodeId> = Vec::new();
         let note_scope = group_note_scope(group);
@@ -1602,14 +1684,10 @@ pub fn query(doc: &Document, selector_str: &str) -> Result<Vec<NodeId>, QueryErr
             }
         }
 
-        for node in current_nodes {
-            if seen.insert(node) {
-                final_results.push(node);
-            }
-        }
+        results.push(current_nodes);
     }
 
-    Ok(final_results)
+    Ok(results)
 }
 
 #[allow(clippy::too_many_arguments)] // Deno :until nearest-anchor walk

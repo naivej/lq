@@ -97,7 +97,7 @@ When every occurrence should change — a terminology or style pass over a secti
 
 ## Draft review and paragraph-level revision
 
-Review at the paragraph scale: read a section range (`layout[Section]:contains(Intro):first ~ layout[Standard]:until(layout[Section]) --text-only`) so prose, structure, and tracked markers stay together. Rewrite a paragraph with a tracked `set` on the layout — old paragraph in `change_deleted`, new in `change_inserted`, insets preserved — and use `--replace-all` only for deliberate structural rewrites. Because the review pass has its own `--author-name`, `lq undo file.lyx "<section selector>"` later reverts exactly the reviewer's edits and leaves the author's tracked changes intact; `lq read file.lyx "text:change(current), text:change(deleted)" --text-only` shows the diff-style review view. The tracked-change rules this workflow leans on live in `references/Tracked_changes.md`.
+Read a section range with `layout[Section]:contains(Intro):first ~ layout[Standard]:until(layout[Section]) --text-only` to see prose and change marks together. Use tracked `set` on the layout to review the changed text and keep the insets. Replay the reviewer's changes with `lq undo file.lyx "<section selector>"` while configured with the reviewer's author name. See [Tracked changes](references/Tracked_changes.md) for rejected text, inset placement, and undo.
 
 # Reference
 
