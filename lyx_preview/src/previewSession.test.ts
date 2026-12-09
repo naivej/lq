@@ -156,6 +156,9 @@ describe("formatChangeTime", () => {
     assert.equal(formatChangeTime("0"), "");
     assert.equal(formatChangeTime(""), "");
     assert.equal(formatChangeTime("nope"), "");
+    assert.equal(formatChangeTime("1723984400abc"), "");
+    assert.equal(formatChangeTime("1.5"), "");
+    assert.equal(formatChangeTime("8640000000001"), "");
   });
 });
 

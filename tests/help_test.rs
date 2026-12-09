@@ -221,6 +221,49 @@ fn rich_always_ansi_stripped_equals_text() {
     }
 }
 
+#[test]
+fn no_markdown_bold_markers_in_help_bodies() {
+    for p in all_pages() {
+        for s in p.sections {
+            assert!(
+                !s.body.contains("**"),
+                "{} / '{}' contains markdown '**' bold markers (help renderer is plain prose + backticks)",
+                p.id,
+                s.heading
+            );
+        }
+    }
+}
+
+#[test]
+fn every_cli_command_has_help_page_and_documents_every_typed_flag() {
+    for &cmd in lq::KNOWN_COMMANDS {
+        let page = find_by_alias(cmd)
+            .unwrap_or_else(|| panic!("CLI command '{cmd}' has no commands/{cmd} help page"));
+        let rendered = render_page_text(page);
+        let words: std::collections::HashSet<_> = rendered
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .collect();
+        for flag in lq::command_flag_names(cmd) {
+            let needle = format!("--{flag}");
+            assert!(
+                words.contains(needle.as_str()),
+                "help page '{}' does not mention typed flag '{needle}'",
+                page.id
+            );
+        }
+    }
+    for p in all_pages() {
+        if let Some(alias) = alias_of(p.id) {
+            assert!(
+                lq::KNOWN_COMMANDS.contains(&alias),
+                "help page '{}' declares alias '{alias}' not present in KNOWN_COMMANDS",
+                p.id
+            );
+        }
+    }
+}
+
 fn collect_escapes(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = s;

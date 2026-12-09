@@ -11,11 +11,20 @@ use std::time::SystemTime;
 
 static MAX_CACHE_ENTRIES: AtomicUsize = AtomicUsize::new(50);
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_MAX_CACHE_ENTRIES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn set_max_cache_entries(n: usize) {
     MAX_CACHE_ENTRIES.store(n, Ordering::Relaxed);
 }
 
 pub(crate) fn max_cache_entries() -> usize {
+    #[cfg(test)]
+    if let Some(n) = TEST_MAX_CACHE_ENTRIES.with(std::cell::Cell::get) {
+        return n;
+    }
     MAX_CACHE_ENTRIES.load(Ordering::Relaxed)
 }
 
@@ -287,15 +296,20 @@ mod tests {
     #[test]
     fn cache_disabled_is_miss() {
         let _guard = TEST_LOCK.lock().unwrap();
-        let prev = max_cache_entries();
-        set_max_cache_entries(0);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_MAX_CACHE_ENTRIES.with(|slot| slot.set(None));
+            }
+        }
+        let _reset = Reset;
+        TEST_MAX_CACHE_ENTRIES.with(|slot| slot.set(Some(0)));
         let src = "\\begin_layout Standard\nx\n\\end_layout";
         let doc = parse(src, true).unwrap();
         let (root, state) = temp_state();
         let h = hash_text(src);
         set_cached_ast(&h, &doc, &state);
         assert!(get_cached_ast(Path::new("x.lyx"), &state, Some(&h)).is_none());
-        set_max_cache_entries(prev);
         let _ = fs::remove_dir_all(root);
     }
 }

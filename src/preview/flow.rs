@@ -523,7 +523,8 @@ pub(crate) fn render_flow_items(
             } else {
                 String::new()
             };
-            let deleted_only = inner.contains(r#"class="change-deleted"#)
+            let deleted_only = rendered_tags(&inner)
+                .any(|tag| tag_has_class(tag, "change-deleted"))
                 && !layout_content_kinds(ctx.doc(), item.node).non_deleted;
             let deleted_class = if deleted_only { " change-deleted" } else { "" };
             let id = mapping::take_owner_id(ctx, None);
@@ -657,39 +658,36 @@ fn restore_counters(ctx: &mut RenderCtx<'_>, snap: CounterSnap) {
 }
 
 fn is_break_chrome_only(html: &str) -> bool {
-    let trimmed = html.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if !trimmed.contains(r#"class="lyx-pagebreak"#)
-        && !trimmed.contains(r#"class="lyx-separator"#)
-        && !trimmed.contains(r#"class="lyx-vspace"#)
-    {
-        return false;
-    }
-    let mut stripped = trimmed.to_string();
-    stripped = strip_div_class(&stripped, "lyx-pagebreak");
-    stripped = strip_div_class(&stripped, "lyx-separator");
-    stripped = strip_div_class(&stripped, "lyx-vspace");
-    stripped.trim().is_empty()
-}
-
-fn strip_div_class(html: &str, class: &str) -> String {
-    let mut out = String::new();
-    let mut rest = html;
-    let open = format!(r#"<div class="{class}"#);
-    while let Some(start) = rest.find(&open) {
-        out.push_str(&rest[..start]);
-        let after = &rest[start..];
-        if let Some(end) = after.find("</div>") {
-            rest = &after[end + 6..];
-        } else {
-            rest = "";
-            break;
+    let classes = ["lyx-pagebreak", "lyx-separator", "lyx-vspace"];
+    let mut rest = html.trim();
+    while rest.starts_with("<div ") {
+        let Some((tag, body)) = rest.split_once('>') else {
+            return false;
+        };
+        if !classes.iter().any(|class| tag_has_class(tag, class)) {
+            return false;
+        }
+        let Some((_, tail)) = body.split_once("</div>") else {
+            return false;
+        };
+        rest = tail.trim_start();
+        if rest.is_empty() {
+            return true;
         }
     }
-    out.push_str(rest);
-    out
+    false
+}
+
+fn rendered_tags(html: &str) -> impl Iterator<Item = &str> {
+    html.split('<')
+        .skip(1)
+        .filter_map(|part| part.split_once('>').map(|(tag, _)| tag))
+}
+
+fn tag_has_class(tag: &str, class: &str) -> bool {
+    tag.split_once(" class=\"")
+        .and_then(|(_, value)| value.split_once('"'))
+        .is_some_and(|(value, _)| value.split_ascii_whitespace().any(|token| token == class))
 }
 
 fn is_skippable_flow(item: &FlowItem, ctx: &mut RenderCtx<'_>) -> bool {
@@ -1231,4 +1229,30 @@ fn replace_the_counters(fmt: &str, with: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod class_tests {
+    use super::{is_break_chrome_only, tag_has_class};
+
+    #[test]
+    fn class_matching_uses_whole_tokens() {
+        let tag = r#"div id="mark" class="body change-deleted change-author-1""#;
+        assert!(tag_has_class(tag, "change-deleted"));
+        assert!(!tag_has_class(tag, "change"));
+        assert!(!tag_has_class(
+            r#"div data-class="change-deleted""#,
+            "change-deleted"
+        ));
+    }
+
+    #[test]
+    fn break_chrome_checks_all_classes_and_keeps_content() {
+        let breaks = r#"<div class="break lyx-pagebreak"></div> <div class="lyx-vspace"></div>"#;
+        assert!(is_break_chrome_only(breaks));
+        assert!(!is_break_chrome_only(
+            r#"<div class="lyx-vspace-label">Text</div>"#
+        ));
+        assert!(!is_break_chrome_only(&format!("{breaks}<p>Text</p>")));
+    }
 }

@@ -26,9 +26,16 @@ pub struct CliError {
 
 impl CliError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        let code = code.into();
+        let message = message.into();
+        debug_assert!(!code.trim().is_empty(), "CliError code must be non-empty");
+        debug_assert!(
+            !message.trim().is_empty(),
+            "CliError message must be non-empty"
+        );
         Self {
-            code: code.into(),
-            message: message.into(),
+            code,
+            message,
             details: Map::new(),
         }
     }
@@ -393,6 +400,7 @@ fn clear_warnings() {
     warnings_lock().clear();
 }
 
+#[allow(clippy::print_stdout)]
 pub fn print_json(mut data: Value) {
     let warnings = take_warnings();
     if let Value::Object(ref mut m) = data {

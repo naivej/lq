@@ -29,6 +29,21 @@ export default tseslint.config(
       ],
       "no-unsanitized/method": "error",
       "no-unsanitized/property": "error",
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "CallExpression[callee.name='parseInt']",
+          message: "parseInt is prefix-only; validate full token with /^\\d+$/ and use Number().",
+        },
+        {
+          selector: "CallExpression[callee.object.name='Number'][callee.property.name='parseInt']",
+          message: "Number.parseInt is prefix-only; validate full token with /^\\d+$/ and use Number().",
+        },
+        {
+          selector: "CallExpression[callee.property.name='includes'][arguments.0.value=/class=\"/]",
+          message: "Do not match HTML class attributes with exact class=\"...\" substrings.",
+        },
+      ],
     },
   },
 );

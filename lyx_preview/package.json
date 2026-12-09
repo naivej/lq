@@ -137,10 +137,6 @@
         {
           "command": "lyx-preview.viewClean",
           "when": "false"
-        },
-        {
-          "command": "lyx-preview.changeView",
-          "when": "false"
         }
       ]
     },
@@ -175,7 +171,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "lint": "eslint .",
-    "test": "npm run compile && node --test out/fsPath.test.js out/previewSession.test.js out/outlineProvider.test.js out/lqRunner.test.js out/lqEnsure.test.js out/webview.test.js out/liveSelection.test.js out/previewRoster.test.js out/previewPanels.test.js out/lyxOpen.test.js out/extensionHost.test.js",
+    "test": "npm run compile && node --test out/fsPath.test.js out/packaging.test.js out/previewSession.test.js out/outlineProvider.test.js out/lqRunner.test.js out/lqEnsure.test.js out/webview.test.js out/liveSelection.test.js out/previewRoster.test.js out/previewPanels.test.js out/lyxOpen.test.js out/extensionHost.test.js",
     "vscode:prepublish": "npm run compile",
     "package": "vsce package --no-dependencies"
   },

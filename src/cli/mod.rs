@@ -34,11 +34,16 @@ use mutate::{
 };
 use std::path::PathBuf;
 
-const KNOWN_COMMANDS: &[&str] = &[
+pub const KNOWN_COMMANDS: &[&str] = &[
     "init", "dump", "bib", "schema", "read", "preview", "table", "set", "delete", "insert", "undo",
 ];
 const MUTATION_COMMANDS: &[&str] = &["set", "delete", "insert", "undo"];
 const READ_COMMANDS: &[&str] = &["dump", "bib", "schema", "read", "table"];
+
+/// Long flag names declared in the typed flag spec for `command`.
+pub fn command_flag_names(command: &str) -> Vec<&'static str> {
+    spec_for(command).iter().map(|d| d.name).collect()
+}
 
 fn parse_rich_flag(value: Option<&str>) -> Result<RichMode, CliError> {
     match value {
@@ -53,6 +58,7 @@ fn parse_rich_flag(value: Option<&str>) -> Result<RichMode, CliError> {
     }
 }
 
+#[allow(clippy::print_stdout)]
 fn print_help_page(page: &crate::help::HelpPage, rich: RichMode) {
     // Deno `console.log` always appends a newline after the already-terminated page.
     println!("{}", render_page(page, rich));

@@ -277,9 +277,11 @@ export function parseLiveStdout(stdout: string): LiveRender {
 
 /** Format a LyX change timestamp (unix seconds) as local `YYYY-MM-DD HH:MM`. */
 export function formatChangeTime(ts: string): string {
-  const n = Number.parseInt(ts, 10);
-  if (!Number.isFinite(n) || n <= 0) return "";
+  if (!/^\d+$/.test(ts)) return "";
+  const n = Number(ts);
+  if (!Number.isSafeInteger(n) || n <= 0) return "";
   const d = new Date(n * 1000);
+  if (!Number.isFinite(d.getTime())) return "";
   const pad = (x: number): string => String(x).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }

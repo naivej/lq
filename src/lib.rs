@@ -1,4 +1,5 @@
 //! LyX document toolkit library (Rust rewrite of the former Deno `lq` sources).
+#![cfg_attr(not(test), deny(clippy::print_stdout))]
 
 mod ast;
 mod bib;
@@ -90,6 +91,8 @@ pub use undo::{
     CommitResult, SnapshotEntry, SnapshotFile, SnapshotMode, clear_snapshot, collect_snapshots,
     commit_mutation, find_node_path, load_snapshot, node_at_path, save_snapshot,
 };
+
+pub use cli::{KNOWN_COMMANDS, command_flag_names};
 
 pub fn run_cli(args: &[String]) {
     cli::run_cli(args);

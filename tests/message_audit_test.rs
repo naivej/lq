@@ -1,13 +1,12 @@
 //! S12 message audit: help pointers in the catalog and diagnostics resolve.
 
-use lq::{HELP_PAGES, find_by_reach, find_page};
+use lq::{HELP_PAGES, KNOWN_COMMANDS, find_by_reach, find_page};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const KNOWN_COMMANDS: &[&str] = &[
-    "init", "dump", "bib", "schema", "read", "preview", "table", "set", "delete", "insert", "undo",
-    "help",
-];
+fn is_known_command(cmd: &str) -> bool {
+    cmd == "help" || KNOWN_COMMANDS.contains(&cmd)
+}
 
 #[test]
 fn further_reading_already_covered_by_help_test() {
@@ -60,7 +59,7 @@ fn diagnostic_help_pointers_resolve() {
             }
             cmd_hits += 1;
             assert!(
-                KNOWN_COMMANDS.contains(&cmd),
+                is_known_command(cmd),
                 "{} cites unknown 'lq {cmd} --help'",
                 path.display()
             );
