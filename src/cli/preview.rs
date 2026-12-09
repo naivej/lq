@@ -2,8 +2,10 @@
 
 use super::common::{CliError, UserConfig, print_json, push_warning};
 use crate::ast::Document;
+use crate::paths::StatePaths;
 use crate::preview::{
-    DIAG_PREVIEW_RECOVERED, LiveDiagnostic, PREVIEW_INCOMPLETE_WARNING, build_live_response,
+    DIAG_PREVIEW_RECOVERED, LiveDiagnostic, PREVIEW_INCOMPLETE_WARNING,
+    build_live_response_with_raster_dir,
 };
 use std::path::Path;
 
@@ -13,16 +15,19 @@ pub fn run_preview(
     text: &str,
     text_hash: &str,
     config: &UserConfig,
+    state: &StatePaths,
     structure_recovered: bool,
 ) -> Result<(), CliError> {
     let overlay = config.layouts_dir.as_deref().map(Path::new);
-    match build_live_response(
+    let raster_dir = state.cache.join("raster");
+    match build_live_response_with_raster_dir(
         Path::new(file_path),
         ast,
         text,
         overlay,
         None,
         Some(text_hash),
+        Some(&raster_dir),
     ) {
         Ok(mut result) => {
             if structure_recovered {

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { dirname } from "node:path";
 import { AdapterError, parseLiveStdout, type LiveRender } from "./previewSession";
 
 export const DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
@@ -13,7 +14,7 @@ export type PreviewChild = ChildProcess & {
 export type SpawnFn = (
   command: string,
   args: string[],
-  options: { windowsHide: boolean; stdio: ["ignore", "pipe", "pipe"] },
+  options: { cwd: string; windowsHide: boolean; stdio: ["ignore", "pipe", "pipe"] },
 ) => PreviewChild;
 
 /**
@@ -39,6 +40,7 @@ export function runLivePreview(
     let child;
     try {
       child = spawnFn(lqPath, ["preview", filePath], {
+        cwd: dirname(filePath),
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
       });

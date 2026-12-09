@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0
+
+Feature
+- Added `lq --version` and `lq -V` to print the CLI version.
+
+Maintainance
+- Removed the disk parse cache (`.lq/cache/*.cst`), which was slower than parsing `.lyx` files directly. `--max-cache-entries` now applies only to Preview's image cache (`cache/raster/*.png`).
+
+Fix
+- Fixed Preview state resolution so `lq preview` reads `config.json` and `cache/raster/` from the same `.lq` state root as other commands, and LyX Preview runs `lq preview` from the document's directory so project-local settings apply.
+
 ## 0.8.7
 
 - Fixed default paragraph alignment in Preview so ordinary paragraphs use LyX's justified default.

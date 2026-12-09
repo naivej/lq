@@ -3,7 +3,8 @@
 mod common;
 
 use common::{
-    IsolatedHome, MutationSession, WorkDir, json_stdout, path_arg, run_cli, run_cli_with,
+    IsolatedHome, MutationSession, WorkDir, json_stdout, path_arg, run_cli, run_cli_no_home,
+    run_cli_with,
 };
 use serde_json::json;
 use std::fs;
@@ -23,6 +24,64 @@ fn template_file(work: &WorkDir) -> std::path::PathBuf {
     let dest = work.path().join("doc.lyx");
     fs::copy(common::fixtures_root().join("my_template.lyx"), &dest).unwrap();
     dest
+}
+
+#[test]
+fn version_flags_report_the_running_binary_version_without_state() {
+    let work = WorkDir::new();
+    for flag in ["--version", "-V"] {
+        let out = run_cli_no_home(&[flag], work.path());
+        assert_eq!(out.code, 0, "{}", out.stdout);
+        assert_eq!(out.stdout, concat!("lq ", env!("CARGO_PKG_VERSION"), "\n"));
+        assert!(out.stderr.is_empty());
+    }
+    assert!(!work.path().join(".lq").exists());
+}
+
+#[test]
+fn help_takes_precedence_over_version() {
+    let work = WorkDir::new();
+    let help = run_cli_no_home(&["--help"], work.path());
+    assert_eq!(help.code, 0);
+    assert!(help.stdout.contains("lq --version"));
+    for args in [["--version", "--help"], ["-h", "--version"]] {
+        let out = run_cli_no_home(&args, work.path());
+        assert_eq!(out.code, 0);
+        assert_eq!(out.stdout, help.stdout);
+    }
+}
+
+#[test]
+fn version_flags_reject_values_and_are_top_level_only() {
+    let work = WorkDir::new();
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &["--version=x"],
+            "'--version' does not take a value. Run 'lq --version'.",
+        ),
+        (
+            &["-V=x"],
+            "'--version' does not take a value. Run 'lq --version'.",
+        ),
+        (
+            &["--version", "extra"],
+            "Unexpected argument 'extra' for '--version'. Run 'lq --version'.",
+        ),
+        (
+            &["-V", "extra"],
+            "Unexpected argument 'extra' for '--version'. Run 'lq --version'.",
+        ),
+        (
+            &["read", "f.lyx", "--version"],
+            "Unknown flag for 'read': --version.",
+        ),
+    ];
+    for (args, message) in cases {
+        let out = run_cli_no_home(args, work.path());
+        assert_eq!(out.code, 1, "{args:?}");
+        assert_eq!(err_code(&out), "INVALID_FLAG", "{args:?}");
+        assert!(err_message(&out).starts_with(message), "{}", out.stdout);
+    }
 }
 
 #[test]

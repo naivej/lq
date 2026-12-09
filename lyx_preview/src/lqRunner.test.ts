@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { runLivePreview, type SpawnFn } from "./lqRunner";
 import { AdapterError, LIVE_CONTRACT, emptyNavigate } from "./previewSession";
@@ -60,13 +60,20 @@ function writeFake(dir: string, name: string, js: string): SpawnFn {
 }
 
 describe("runLivePreview", () => {
-  it("resolves a valid preview payload", async () => {
+  it("resolves a valid preview payload and runs in the document's directory", async () => {
     const dir = tempDir();
     try {
-      const lq = writeFake(dir, "ok", `process.stdout.write(${JSON.stringify(VALID_PAYLOAD)});\n`);
-      const render = await runLivePreview("fake", "C:/tmp/a.lyx", 5000, undefined, undefined, undefined, lq);
+      const file = join(dir, "a.lyx");
+      let seenCwd: string | undefined;
+      const base = writeFake(dir, "ok", `process.stdout.write(${JSON.stringify(VALID_PAYLOAD)});\n`);
+      const lq: SpawnFn = (command, args, options) => {
+        seenCwd = options.cwd;
+        return base(command, args, options);
+      };
+      const render = await runLivePreview("fake", file, 5000, undefined, undefined, undefined, lq);
       assert.equal(render.contract, LIVE_CONTRACT);
       assert.equal(render.outline[0]?.text, "Intro");
+      assert.equal(seenCwd, dirname(file));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -77,7 +84,7 @@ describe("runLivePreview", () => {
     try {
       const lq = writeFake(dir, "slow", "setTimeout(function () { process.exit(0); }, 5000);\n");
       const ac = new AbortController();
-      const promise = runLivePreview("fake", "C:/tmp/a.lyx", 30000, ac.signal, undefined, undefined, lq);
+      const promise = runLivePreview("fake", join(tmpdir(), "a.lyx"), 30000, ac.signal, undefined, undefined, lq);
       setTimeout(() => ac.abort(), 100);
       await assert.rejects(promise, isAdapterError("CANCELLED"));
     } finally {
@@ -92,7 +99,7 @@ describe("runLivePreview", () => {
       const ac = new AbortController();
       ac.abort();
       await assert.rejects(
-        runLivePreview("fake", "C:/tmp/a.lyx", 30000, ac.signal, undefined, undefined, lq),
+        runLivePreview("fake", join(tmpdir(), "a.lyx"), 30000, ac.signal, undefined, undefined, lq),
         isAdapterError("CANCELLED"),
       );
     } finally {
@@ -105,7 +112,7 @@ describe("runLivePreview", () => {
     try {
       const lq = writeFake(dir, "slow", "setTimeout(function () { process.exit(0); }, 5000);\n");
       await assert.rejects(
-        runLivePreview("fake", "C:/tmp/a.lyx", 200, undefined, undefined, undefined, lq),
+        runLivePreview("fake", join(tmpdir(), "a.lyx"), 200, undefined, undefined, undefined, lq),
         adapterMessage("TIMEOUT", /timeoutMs/, /large/),
       );
     } finally {
@@ -122,7 +129,7 @@ describe("runLivePreview", () => {
         "for (var i = 0; i < 200; i++) process.stdout.write('x'.repeat(100) + '\\n');\n",
       );
       await assert.rejects(
-        runLivePreview("fake", "C:/tmp/a.lyx", 5000, undefined, 64, 64, lq),
+        runLivePreview("fake", join(tmpdir(), "a.lyx"), 5000, undefined, 64, 64, lq),
         adapterMessage("OUTPUT_LIMIT", /protect memory/, /smaller document/),
       );
     } finally {
@@ -139,7 +146,7 @@ describe("runLivePreview", () => {
         "for (var i = 0; i < 200; i++) process.stderr.write('x'.repeat(100) + '\\n');\n",
       );
       await assert.rejects(
-        runLivePreview("fake", "C:/tmp/a.lyx", 5000, undefined, 16 * 1024 * 1024, 64, lq),
+        runLivePreview("fake", join(tmpdir(), "a.lyx"), 5000, undefined, 16 * 1024 * 1024, 64, lq),
         adapterMessage("OUTPUT_LIMIT", /protect memory/, /smaller document/),
       );
     } finally {
@@ -149,7 +156,7 @@ describe("runLivePreview", () => {
 
   it("rejects with MISSING_BINARY naming both settings", async () => {
     await assert.rejects(
-      runLivePreview(join(tmpdir(), "no-such-lq-binary"), "C:/tmp/a.lyx", 5000),
+      runLivePreview(join(tmpdir(), "no-such-lq-binary"), join(tmpdir(), "a.lyx"), 5000),
       adapterMessage("MISSING_BINARY", /lyx-preview\.lqPath/, /unmanagedLqPath/),
     );
   });

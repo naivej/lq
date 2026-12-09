@@ -1,8 +1,7 @@
 //! Typed flags, JSON envelope, selector guards.
 
 use crate::ast::Document;
-use crate::cache::{get_cached_ast, hash_text, set_cached_ast};
-use crate::parser::parse;
+use crate::parser::{parse, parse_recovering};
 use crate::paths::{StatePaths, TextReadError, read_text_file};
 use crate::query::{Combinator, PseudoName, is_valid_nth_match_formula, parse_selector};
 use crate::schema::{LayoutSearchOptions, LayoutSearchResolved, resolve_layout_search_paths};
@@ -531,7 +530,7 @@ pub fn resolve_document_layout_roots(config: &UserConfig) -> LayoutSearchResolve
 pub struct LoadedLyx {
     pub ast: Document,
     pub text: String,
-    pub hash: String,
+    pub structure_recovered: bool,
 }
 
 /// Read a path as UTF-8. Missing/unreadable → `FILE_NOT_FOUND`. Existing but
@@ -548,20 +547,21 @@ pub fn read_utf8_file(file_path: &str, missing_message: &str) -> Result<String, 
     }
 }
 
-pub fn load_lyx_full(file_path: &str, state: &StatePaths) -> Result<LoadedLyx, CliError> {
+pub fn load_lyx_full(file_path: &str, recover_structure: bool) -> Result<LoadedLyx, CliError> {
     let text = read_utf8_file(file_path, &format!("Could not read file: {file_path}"))?;
-    let hash = hash_text(&text);
-    if let Some(cached) = get_cached_ast(Path::new(file_path), state, Some(&hash)) {
-        return Ok(LoadedLyx {
-            ast: cached,
-            text,
-            hash,
-        });
-    }
-    let ast = match parse(&text, false) {
-        Ok(ast) => ast,
+    let (ast, structure_recovered) = match parse(&text, false) {
+        Ok(ast) => (ast, false),
+        Err(_) if recover_structure => {
+            let recovered = parse_recovering(&text)
+                .map_err(|error| CliError::new("PARSE_ERROR", error.message))?;
+            let structure_recovered = recovered.structure_recovered();
+            (recovered.document, structure_recovered)
+        }
         Err(error) => return Err(CliError::new("PARSE_ERROR", error.message)),
     };
-    set_cached_ast(&hash, &ast, state);
-    Ok(LoadedLyx { ast, text, hash })
+    Ok(LoadedLyx {
+        ast,
+        text,
+        structure_recovered,
+    })
 }

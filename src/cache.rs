@@ -1,7 +1,6 @@
-//! Parse cache (Deno `cache.ts`). CST JSON is rust-owned; not a user-visible surface.
+//! Preview raster cache and shared hashing and undo snapshot helpers.
 
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::paths::StatePaths;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -42,58 +41,8 @@ pub(crate) fn hash_file(path: &Path) -> std::io::Result<String> {
     Ok(hash_bytes(&data))
 }
 
-fn cache_path(hash: &str, state: &StatePaths) -> PathBuf {
-    state.cache.join(format!("{hash}.cst"))
-}
-
-pub(crate) fn get_cached_ast(
-    file_path: &Path,
-    state: &StatePaths,
-    content_hash: Option<&str>,
-) -> Option<Document> {
-    if max_cache_entries() == 0 {
-        return None;
-    }
-    let hash = match content_hash {
-        Some(h) => h.to_string(),
-        None => hash_file(file_path).ok()?,
-    };
-    let json = crate::paths::read_text_file(&cache_path(&hash, state)).ok()?;
-    let value: Value = serde_json::from_str(&json).ok()?;
-    document_from_json(&value)
-}
-
-pub(crate) fn set_cached_ast(hash: &str, ast: &Document, state: &StatePaths) {
-    if max_cache_entries() == 0 {
-        return;
-    }
-    let _ = set_cached_ast_inner(hash, ast, state);
-}
-
-fn set_cached_ast_inner(hash: &str, ast: &Document, state: &StatePaths) -> std::io::Result<()> {
-    fs::create_dir_all(&state.cache)?;
-    let dest = cache_path(hash, state);
-    let tmp = dest.with_extension("cst.tmp");
-    let json = serde_json::to_string(&document_to_json(ast)).map_err(std::io::Error::other)?;
-    fs::write(&tmp, json)?;
-    if dest.exists() {
-        let _ = fs::remove_file(&dest);
-    }
-    fs::rename(&tmp, &dest)?;
-    prune_cache(&state.cache);
-    Ok(())
-}
-
-fn prune_cache(dir: &Path) {
-    prune_dir_by_ext(dir, "cst");
-}
-
-/// Prune `cache/raster/*.png` to `max_cache_entries` (031, independent of `.cst`).
+/// Prune `cache/raster/*.png` to `max_cache_entries`.
 pub(crate) fn prune_raster_dir(dir: &Path) {
-    prune_dir_by_ext(dir, "png");
-}
-
-fn prune_dir_by_ext(dir: &Path, ext: &str) {
     let max = max_cache_entries();
     let Ok(rd) = fs::read_dir(dir) else {
         return;
@@ -101,7 +50,7 @@ fn prune_dir_by_ext(dir: &Path, ext: &str) {
     let mut entries: Vec<(PathBuf, Option<SystemTime>)> = Vec::new();
     for ent in rd.flatten() {
         let path = ent.path();
-        if path.extension().and_then(|s| s.to_str()) != Some(ext) {
+        if path.extension().and_then(|s| s.to_str()) != Some("png") {
             continue;
         }
         if !path.is_file() {
@@ -118,13 +67,6 @@ fn prune_dir_by_ext(dir: &Path, ext: &str) {
     for (path, _) in entries.into_iter().take(excess) {
         let _ = fs::remove_file(path);
     }
-}
-
-fn document_to_json(doc: &Document) -> Value {
-    json!({
-        "type": "document",
-        "children": doc.node(doc.root()).children.iter().map(|&id| node_to_json(doc, id)).collect::<Vec<_>>(),
-    })
 }
 
 pub(crate) fn node_to_json(doc: &Document, id: NodeId) -> Value {
@@ -172,20 +114,6 @@ fn document_to_json_at(doc: &Document, id: NodeId) -> Value {
         "type": "document",
         "children": doc.node(id).children.iter().map(|&c| node_to_json(doc, c)).collect::<Vec<_>>(),
     })
-}
-
-fn document_from_json(value: &Value) -> Option<Document> {
-    if value.get("type")?.as_str()? != "document" {
-        return None;
-    }
-    let children = value.get("children")?.as_array()?;
-    let mut doc = Document::new();
-    let root = doc.root();
-    for child in children {
-        let id = node_from_json(&mut doc, child)?;
-        doc.push_child(root, id);
-    }
-    Some(doc)
 }
 
 pub(crate) fn node_from_json(doc: &mut Document, value: &Value) -> Option<NodeId> {
@@ -237,34 +165,6 @@ pub(crate) fn node_from_json(doc: &mut Document, value: &Value) -> Option<NodeId
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::StateScope;
-    use crate::parse;
-    use crate::paths::StatePaths;
-    use crate::serialize;
-    use std::path::PathBuf;
-    use std::sync::Mutex;
-
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn temp_state() -> (PathBuf, StatePaths) {
-        let root = std::env::temp_dir().join(format!(
-            "lq_cache_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        let state = StatePaths {
-            scope: StateScope::Local,
-            config: root.join("config.json"),
-            cache: root.join("cache"),
-            undo: root.join("undo"),
-            root: root.clone(),
-        };
-        (root, state)
-    }
 
     #[test]
     fn hash_text_sha256_abc() {
@@ -275,27 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_round_trip_serialize() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let src = "\\begin_layout Standard\nHello\n\\end_layout";
-        let doc = parse(src, true).unwrap();
-        let json = serde_json::to_string(&document_to_json(&doc)).unwrap();
-        let value: Value = serde_json::from_str(&json).unwrap();
-        let rebuilt = document_from_json(&value).unwrap_or_else(|| {
-            panic!("rebuild failed for {json}");
-        });
-        assert_eq!(serialize(&rebuilt), serialize(&doc), "in-memory json");
-        let (root, state) = temp_state();
-        let h = hash_text(src);
-        set_cached_ast_inner(&h, &doc, &state).unwrap();
-        let loaded = get_cached_ast(Path::new("unused.lyx"), &state, Some(&h)).unwrap();
-        assert_eq!(serialize(&loaded), serialize(&doc));
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn cache_disabled_is_miss() {
-        let _guard = TEST_LOCK.lock().unwrap();
+    fn raster_pruning_caps_pngs_and_preserves_other_files() {
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -303,13 +183,29 @@ mod tests {
             }
         }
         let _reset = Reset;
-        TEST_MAX_CACHE_ENTRIES.with(|slot| slot.set(Some(0)));
-        let src = "\\begin_layout Standard\nx\n\\end_layout";
-        let doc = parse(src, true).unwrap();
-        let (root, state) = temp_state();
-        let h = hash_text(src);
-        set_cached_ast(&h, &doc, &state);
-        assert!(get_cached_ast(Path::new("x.lyx"), &state, Some(&h)).is_none());
-        let _ = fs::remove_dir_all(root);
+        TEST_MAX_CACHE_ENTRIES.with(|slot| slot.set(Some(2)));
+        let raster = std::env::temp_dir().join(format!(
+            "lq_raster_prune_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&raster).unwrap();
+        for name in ["one.png", "two.png", "three.png", "pending.png.tmp"] {
+            fs::write(raster.join(name), []).unwrap();
+        }
+
+        prune_raster_dir(&raster);
+
+        let pngs = fs::read_dir(&raster)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "png"))
+            .count();
+        assert_eq!(pngs, 2);
+        assert!(raster.join("pending.png.tmp").is_file());
+        fs::remove_dir_all(raster).unwrap();
     }
 }

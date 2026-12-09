@@ -77,11 +77,12 @@ pub static HELP_PAGES: &[HelpPage] = &[
 4. Serialize: converts the modified CST back into a `.lyx` file with lossless fidelity."#,
             },
             HelpSection {
-                heading: "Help commands",
+                heading: "Help and version",
                 body: r#"- `lq help` - this page; it is also the page map below.
 - `lq help <page>` - open one help page, such as `lq help cst` or `lq help read`.
 - `lq <command> --help` - command-specific help alias for the corresponding command page.
 - `lq help --rich=auto|always|never` - control ANSI styling; the default is `auto`.
+- `lq --version` or `lq -V` - print the `lq` version.
 - Flags are typed: a boolean flag takes no value; unknown flags and extra arguments are errors."#,
             },
         ],
@@ -304,26 +305,23 @@ Selecting the layout sees the paragraph as a mixed structural unit; selecting `t
         sections: &[
             HelpSection {
                 heading: "State",
-                body: r#""State" is `lq`'s persistent bookkeeping for a working area: the configuration, the parsed-document cache, and the undo snapshots, all stored together under a `.lq` directory (the state root). Every invocation selects one state, and the selected state contains three artifacts:
+                body: r#""State" is `lq`'s persistent bookkeeping for a working area: configuration, Preview's image cache, and undo snapshots, all stored under a `.lq` directory (the state root).
 
 ```text
-<state root>/.lq/config.json  # lq configuration
-<state root>/.lq/cache/       # the parsed-document cache, keyed by the
-                              # file-content SHA-256 hash, so unchanged
-                              # documents are not re-parsed.
-<state root>/.lq/undo/        # the mutation snapshots used to restore the
-                              # last mutation.
+<state root>/.lq/config.json    # lq configuration
+<state root>/.lq/cache/raster/  # rasterized figures cached by Preview
+<state root>/.lq/undo/          # mutation snapshots used to restore the last edit
 ```
 
-State selection starts at the current working directory: the nearest ancestor containing a `.lq` directory supplies local `config.json`, `cache/`, and `undo/`. A manually created empty local `.lq` is enough to activate local defaults. If no marker exists, `lq` uses the global `~/.lq` directory in the user's home folder; the global home directory itself is not treated as a local project marker.
+State selection starts at the current working directory: the nearest ancestor containing a `.lq` directory supplies local `config.json`, `cache/raster/`, and `undo/`. A manually created empty `.lq` is enough to activate local defaults. If no project marker exists, `lq` uses the global `~/.lq` directory in the user's home folder; the home directory itself is not treated as a local project marker.
 
-Local and global state are completely separated: each scope owns its own `config.json`, `cache/`, and `undo/`, with no merging, sharing, or mixing between them."#,
+Local and global state are strictly separated: each scope owns its own `config.json`, `cache/raster/`, and `undo/`, with no merging, sharing, or fallback between them."#,
             },
             HelpSection {
                 heading: "Supporting-state behavior",
-                body: r#"The cache and undo snapshots are conveniences, not the document. Neither can change a command's results:
+                body: r#"The image cache and undo snapshots are conveniences, not the document. Neither can change a command's results:
 
-- Cache — the cache is write-through: after a mutation, it is updated with the new CST, so even back-to-back edits hit the cache after the first parse. A miss or failure only means the file is parsed again; the outcome is identical, and there is nothing to fix. A local cache miss never falls back to global state.
+- Preview image cache — Preview caches rasterized figures as PNGs so repeated renders skip conversion. A miss or cache failure simply re-converts the figure, and a local miss never falls back to global state. Use `lq init --max-cache-entries` to cap or disable it.
 - Undo snapshots — `lq undo <file>` restores the last mutation from a snapshot. Saving is best-effort: a mutation is committed even when the snapshot cannot be saved, and the later `undo` reports `UNDO_SNAPSHOT_UNAVAILABLE`. When the snapshot cannot be saved, that mutation's JSON includes a warning. It never falls back to replay on its own; replay requires an explicit selector (`lq undo <file> <selector>`). If the file was changed externally since the snapshot, pass a selector to replay tracked changes instead."#,
             },
         ],
@@ -809,9 +807,8 @@ Examples: `text:change(current), text:change(deleted)` includes current and dele
                             Default: on.
   --author-name <name>      Author name recorded on new tracked changes.
                             Default: "lq user".
-  --max-cache-entries <n>   Cap for parse trees (cache/*.cst) and for Magick
-                            figure rasters (cache/raster/*.png), each counted
-                            separately. 0 disables both. Must be a complete
+  --max-cache-entries <n>   Cap on cached Preview images (cache/raster/*.png).
+                            0 disables the cache. Must be a complete
                             non-negative integer. Default: 50."#,
             },
             HelpSection {

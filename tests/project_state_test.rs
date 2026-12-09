@@ -147,7 +147,7 @@ fn dl127_f5b_init_in_a_config_less_local_scope_does_not_warn() {
 }
 
 #[test]
-fn cli_local_cache_and_undo_stay_isolated_from_global_state() {
+fn cli_local_undo_stays_isolated_from_global_state() {
     let project = WorkDir::new();
     fs::create_dir_all(project.path().join(".lq")).unwrap();
     fs::write(
@@ -182,28 +182,14 @@ fn cli_local_cache_and_undo_stay_isolated_from_global_state() {
     );
     assert_eq!(read.code, 0, "{}", read.stdout);
 
-    let local_cache = project.path().join(".lq/cache");
-    let cst: Vec<_> = fs::read_dir(&local_cache)
-        .unwrap()
-        .filter(|e| {
-            e.as_ref()
-                .ok()
-                .and_then(|e| e.path().extension().map(|x| x == "cst"))
-                .unwrap_or(false)
-        })
-        .collect();
-    assert_eq!(cst.len(), 1, "local cache should have one .cst");
-    assert!(
-        !home.path().join(".lq/cache").is_dir(),
-        "global cache must not be created"
-    );
-
     let set = run_cli_with(
         &["set", path_arg(&file), "layout[Title]", "Local edit"],
         &home,
         project.path(),
     );
     assert_eq!(set.code, 0, "{}", set.stdout);
+    assert!(project.path().join(".lq/undo").is_dir());
+    assert!(!home.path().join(".lq/undo").exists());
     let after = parse_cli_json(&run_cli_with(
         &["read", path_arg(&file), "layout[Title]", "--text-only"],
         &home,
@@ -222,5 +208,70 @@ fn cli_local_cache_and_undo_stay_isolated_from_global_state() {
     assert!(
         fs::read_to_string(&file).unwrap().contains("\nTitle\n"),
         "title restored"
+    );
+    assert!(!project.path().join(".lq/cache").exists());
+    assert!(!home.path().join(".lq/cache").exists());
+}
+
+#[test]
+fn cli_preview_uses_cwd_state_for_raster_cache() {
+    let project = WorkDir::new();
+    let layouts = project.path().join("layouts");
+    fs::create_dir_all(&layouts).unwrap();
+    fs::write(
+        layouts.join("article.layout"),
+        "Format 104\nStyle Standard\nEnd\n",
+    )
+    .unwrap();
+    let cwd_raster = project.path().join(".lq").join("cache").join("raster");
+    fs::create_dir_all(&cwd_raster).unwrap();
+    fs::write(
+        project.path().join(".lq/config.json"),
+        serde_json::json!({
+            "layoutsDir": layouts.to_string_lossy(),
+            "maxCacheEntries": 50
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let doc_dir = WorkDir::new();
+    let eps = doc_dir.path().join("fig.eps");
+    let eps_bytes = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n";
+    fs::write(&eps, eps_bytes).unwrap();
+    let cache_name = format!("{}-d120-p0c.png", lq::hash_text(eps_bytes));
+
+    let doc_raster = doc_dir.path().join(".lq").join("cache").join("raster");
+    fs::create_dir_all(&doc_raster).unwrap();
+    let cwd_png = cwd_raster.join(&cache_name);
+    let doc_png = doc_raster.join(&cache_name);
+    let fake_png = [
+        0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0,
+        0, 0, 10, 0, 0, 0, 10,
+    ];
+    fs::write(&cwd_png, fake_png).unwrap();
+    fs::write(&doc_png, fake_png).unwrap();
+
+    let doc = doc_dir.path().join("paper.lyx");
+    fs::write(
+        &doc,
+        "#LyX 2.5 created this file.\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\\begin_layout Standard\n\\begin_inset Graphics\n\tfilename fig.eps\n\n\\end_inset\n\n\\end_layout\n\\end_body\n\\end_document\n",
+    )
+    .unwrap();
+
+    let home = IsolatedHome::new();
+    let out = run_cli_with(&["preview", path_arg(&doc)], &home, project.path());
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    let v = json_stdout(&out);
+    let html = v["html"].as_str().unwrap_or("");
+    let cwd_png_str = cwd_png.to_string_lossy();
+    let doc_png_str = doc_png.to_string_lossy();
+    assert!(
+        html.contains(cwd_png_str.as_ref()),
+        "expected cwd raster cache {cwd_png_str} in html: {html}"
+    );
+    assert!(
+        !html.contains(doc_png_str.as_ref()),
+        "must not read document-dir raster cache {doc_png_str}: {html}"
     );
 }

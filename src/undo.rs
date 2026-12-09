@@ -1,7 +1,7 @@
 //! Pre-mutation snapshots (Deno `undo.ts`). CLI `undo` command is S10.
 
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::cache::{hash_text, node_from_json, node_to_json, set_cached_ast};
+use crate::cache::{hash_text, node_from_json, node_to_json};
 use crate::paths::{StatePaths, read_text_file};
 use crate::serializer::serialize;
 use crate::tracked_changes::get_header;
@@ -340,6 +340,5 @@ pub fn commit_mutation(
     let post_hash = hash_text(&new_file_text);
     let snapshot_ok = save_snapshot(doc, file_path, pre_snapshots, &post_hash, state).is_ok();
     fs::write(file_path, new_file_text)?;
-    set_cached_ast(&post_hash, doc, state);
     Ok(CommitResult { snapshot_ok })
 }

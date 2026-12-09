@@ -276,30 +276,23 @@ fn schema_invalid_utf8_nested_inc_warns_and_falls_back() {
 }
 
 #[test]
-fn invalid_utf8_cache_file_is_a_miss() {
+fn legacy_parse_cache_is_ignored_and_untouched() {
     let env = MutationSession::new();
-    let file = env.template("cache_miss.lyx");
-    let first = env.run(&["read", path_arg(&file), "layout[Title]"]);
-    assert!(first.get("code").is_none(), "{first}");
+    let file = env.template("legacy_cache.lyx");
     let cache = env.home.path().join(".lq/cache");
-    let mut found = false;
-    if cache.is_dir() {
-        for ent in fs::read_dir(&cache).unwrap() {
-            let path = ent.unwrap().path();
-            if path.extension().and_then(|s| s.to_str()) == Some("cst") {
-                fs::write(&path, [0xffu8, 0xfe]).unwrap();
-                found = true;
-            }
-        }
-    }
-    assert!(found, "expected a cache .cst after read");
-    let second = env.run(&["read", path_arg(&file), "layout[Title]"]);
-    assert!(second.get("code").is_none(), "{second}");
-    assert!(
-        json_warnings(&second)
-            .iter()
-            .all(|w| !w.to_ascii_lowercase().contains("utf-8")),
-        "{:?}",
-        json_warnings(&second)
-    );
+    fs::create_dir(&cache).unwrap();
+    let original = fs::read_to_string(&file).unwrap();
+    let legacy = cache.join(format!("{}.cst", lq::hash_text(&original)));
+    let cached = r#"{"type":"document","children":[]}"#;
+    fs::write(&legacy, cached).unwrap();
+
+    let read = env.run(&["read", path_arg(&file), "layout[Title]", "--count"]);
+    assert_eq!(read["count"]["layout[Title]"], 1, "{read}");
+    let set = env.run(&["set", path_arg(&file), "layout[Title]", "Edited title"]);
+    assert_eq!(set["modified_nodes"], 1, "{set}");
+    let undo = env.run(&["undo", path_arg(&file)]);
+    assert_eq!(undo["method"], "snapshot", "{undo}");
+
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), cached);
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
 }

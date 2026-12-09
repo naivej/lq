@@ -5,7 +5,7 @@ use super::mutate::{
     MutationEnv, alloc_prop, brief_children_text, commit_and_refresh, warn_refresh_post,
 };
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::cache::{hash_file, hash_text, node_to_json, set_cached_ast};
+use crate::cache::{hash_file, node_to_json};
 use crate::serializer::serialize;
 use crate::table::{is_tabular, replay_table_lines};
 use crate::tracked_changes::{
@@ -328,8 +328,6 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
                     format!("Failed to write file: {e}"),
                 ));
             }
-            let post_hash = hash_text(&new_text);
-            set_cached_ast(&post_hash, doc, env.state);
             clear_snapshot_for_file(Path::new(env.file_path), &current_hash, env.state);
             warn_refresh_post(env.file_path, env.refresh);
             let changes: Vec<_> = restored_labels

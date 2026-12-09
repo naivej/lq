@@ -711,6 +711,26 @@ pub fn build_live_response(
     system_layouts_dir: Option<&Path>,
     disk_hash: Option<&str>,
 ) -> Result<LiveRenderResult, PreviewError> {
+    build_live_response_with_raster_dir(
+        file_path,
+        ast,
+        text,
+        overlay_layouts_dir,
+        system_layouts_dir,
+        disk_hash,
+        None,
+    )
+}
+
+pub(crate) fn build_live_response_with_raster_dir(
+    file_path: &Path,
+    ast: &Document,
+    text: &str,
+    overlay_layouts_dir: Option<&Path>,
+    system_layouts_dir: Option<&Path>,
+    disk_hash: Option<&str>,
+    raster_dir: Option<&Path>,
+) -> Result<LiveRenderResult, PreviewError> {
     let resolved = resolve_path(file_path);
     let rendered = render_live_html(
         ast,
@@ -719,7 +739,7 @@ pub fn build_live_response(
             layouts_dir: None,
             overlay_layouts_dir: overlay_layouts_dir.map(Path::to_path_buf),
             system_layouts_dir: system_layouts_dir.map(Path::to_path_buf),
-            raster_dir: None,
+            raster_dir: raster_dir.map(Path::to_path_buf),
         },
     )?;
     let hash = match disk_hash {
