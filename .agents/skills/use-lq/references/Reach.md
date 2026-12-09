@@ -36,4 +36,4 @@ Choose the selection scale deliberately — the smallest scale that expresses th
 
 ## Private notes
 
-Leave `Note Note` and `Note Comment` alone unless the task concerns them. Content matching hides their prose by default; state predicates and structural selectors can still see them; `Note Greyedout` is visible output and is not private. Opt in with `:note` or an explicit note path. See `lq help private-notes`.
+For prose search and substring edits inside a private note or inactive branch, use `lq help private-notes` to choose an explicit scope. Include each enclosing hidden inset in the selector.

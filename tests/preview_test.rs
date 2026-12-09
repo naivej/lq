@@ -343,6 +343,90 @@ fn live_renderer_included_paragraphs_keep_master_alignment_settings() {
 }
 
 #[test]
+fn live_renderer_included_branches_use_master_definitions_with_child_fallback() {
+    let work = WorkDir::new();
+    fs::write(
+        work.path().join("article.layout"),
+        "Style Standard\nAlign Block\nEnd\n",
+    )
+    .unwrap();
+    let child = mini_lyx(
+        "\\textclass article\n\\branch shared\n\\selected 0\n\\end_branch\n\\branch child-only\n\\selected 1\n\\end_branch\n",
+        r#"\begin_layout Standard
+\begin_inset Branch shared
+inverted 0
+status open
+
+\begin_layout Plain Layout
+Master-enabled body text.
+\end_layout
+
+\end_inset
+
+\begin_inset Phantom Phantom
+status open
+
+\begin_layout Plain Layout
+\begin_inset Branch shared
+inverted 0
+status open
+
+\begin_layout Plain Layout
+Master-enabled phantom text.
+\end_layout
+
+\end_inset
+
+\end_layout
+
+\end_inset
+
+\begin_inset Branch child-only
+inverted 0
+status open
+
+\begin_layout Plain Layout
+Child-enabled body text.
+\end_layout
+
+\end_inset
+
+\end_layout
+"#,
+    );
+    fs::write(work.path().join("child.lyx"), child).unwrap();
+    for master_selected in [0, 1] {
+        let parent = mini_lyx(
+            &format!(
+                "\\textclass article\n\\branch shared\n\\selected {master_selected}\n\\end_branch\n"
+            ),
+            r#"\begin_layout Standard
+\begin_inset CommandInset include
+LatexCommand input
+filename "child.lyx"
+\end_inset
+\end_layout
+"#,
+        );
+        let parent_path = work.path().join("parent.lyx");
+        fs::write(&parent_path, &parent).unwrap();
+        let result = render_live_html(
+            &parse(&parent, false).unwrap(),
+            LiveRenderOptions {
+                layouts_dir: Some(work.path().to_path_buf()),
+                file_path: Some(parent_path),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for text in ["Master-enabled body text.", "Master-enabled phantom text."] {
+            assert_eq!(result.html.contains(text), master_selected == 1, "{text}");
+        }
+        assert!(result.html.contains("Child-enabled body text."));
+    }
+}
+
+#[test]
 fn live_renderer_copy_style_replaces_prior_alignment() {
     let html = alignment_html(
         "",

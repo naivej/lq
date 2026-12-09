@@ -146,6 +146,29 @@ pub const READ_SPEC: &[FlagDef] = &[
     },
 ];
 
+pub const FIND_SPEC: &[FlagDef] = &[
+    FlagDef {
+        name: "regex",
+        kind: FlagKind::Switch,
+    },
+    FlagDef {
+        name: "ignore-case",
+        kind: FlagKind::Switch,
+    },
+    FlagDef {
+        name: "word",
+        kind: FlagKind::Switch,
+    },
+    FlagDef {
+        name: "count",
+        kind: FlagKind::Switch,
+    },
+    FlagDef {
+        name: "scope",
+        kind: FlagKind::Value,
+    },
+];
+
 pub const SET_SPEC: &[FlagDef] = &[
     FlagDef {
         name: "replace-all",
@@ -217,15 +240,6 @@ fn lookup_kind(spec: &[FlagDef], name: &str) -> Option<FlagKind> {
     spec.iter().find(|d| d.name == name).map(|d| d.kind)
 }
 
-fn lone_dash_dash_error(command_name: &str) -> CliError {
-    CliError::new(
-        "INVALID_FLAG",
-        format!(
-            "'--' is not valid here. Pass the selector as the next argument after the file (e.g. 'lq read FILE SELECTOR'). Run 'lq {command_name} --help'."
-        ),
-    )
-}
-
 fn unknown_long_flag(command_name: &str, key: &str, peeked_value: Option<&str>) -> CliError {
     if command_name != "init" && INIT_ONLY_FLAGS.contains(&key) {
         if let Some(value) = peeked_value.filter(|v| !v.is_empty() && !v.starts_with("--")) {
@@ -267,12 +281,10 @@ pub fn parse_typed(
     while i < args.len() {
         let a = &args[i];
         if a == "--" {
-            return Err(lone_dash_dash_error(command_name));
+            out.positional.extend_from_slice(&args[i + 1..]);
+            break;
         }
         if let Some(rest) = a.strip_prefix("--") {
-            if rest.is_empty() {
-                return Err(lone_dash_dash_error(command_name));
-            }
             if let Some((key, value)) = rest.split_once('=') {
                 match lookup_kind(spec, key) {
                     Some(FlagKind::Switch) => {
@@ -337,6 +349,10 @@ pub fn scan_help_flags(args: &[String]) -> Result<HelpScan, CliError> {
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
+        if a == "--" {
+            remainder.extend_from_slice(&args[i..]);
+            break;
+        }
         if a == "--help" || a == "-h" {
             show_help = true;
         } else if a.starts_with("--help=") {

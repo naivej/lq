@@ -202,7 +202,7 @@ fn find_does_not_consume_replace_all() {
 }
 
 #[test]
-fn lone_dash_dash_is_rejected() {
+fn double_dash_allows_a_positional_selector() {
     let home = IsolatedHome::new();
     let work = WorkDir::new();
     let file = template_file(&work);
@@ -211,23 +211,20 @@ fn lone_dash_dash_is_rejected() {
         &home,
         work.path(),
     );
-    assert_eq!(err_code(&out), "INVALID_FLAG");
-    assert!(err_message(&out).contains("'--' is not valid here"));
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    assert_eq!(common::parse_cli_json(&out)["count"], 1);
 }
 
 #[test]
-fn set_dash_dash_find_is_rejected() {
+fn set_double_dash_treats_options_and_help_as_text() {
     let env = MutationSession::new();
     let file = env.template("set_endopt.lyx");
-    let result = env.run(&["set", path_arg(&file), "layout[Title]", "--", "--find"]);
-    assert_eq!(result["code"], "INVALID_FLAG");
-    assert!(
-        result["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("'--' is not valid here"),
-        "{result}"
-    );
+    for value in ["--find", "--help", "-h", "--rich", "--"] {
+        let result = env.run(&["set", path_arg(&file), "layout[Title]", "--", value]);
+        assert!(result.get("code").is_none(), "{result}");
+        let read = env.run(&["read", path_arg(&file), "layout[Title]", "--text-only"]);
+        assert!(read["text"].as_str().unwrap().contains(value), "{read}");
+    }
 }
 
 #[test]

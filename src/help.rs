@@ -83,7 +83,8 @@ pub static HELP_PAGES: &[HelpPage] = &[
 - `lq <command> --help` - command-specific help alias for the corresponding command page.
 - `lq help --rich=auto|always|never` - control ANSI styling; the default is `auto`.
 - `lq --version` or `lq -V` - print the `lq` version.
-- Flags are typed: a boolean flag takes no value; unknown flags and extra arguments are errors."#,
+- Flags are typed. A boolean flag takes no value. Unknown flags and extra arguments are errors.
+- Pass `--` before positional arguments that look like flags (such as `--help`, `---`, or `-h`). Negative numbers such as `-0.0292` work without `--`."#,
             },
         ],
         further_reading: &[],
@@ -342,45 +343,25 @@ Local and global state are strictly separated: each scope owns its own `config.j
     },
     HelpPage {
         id: "concepts/private-notes",
-        title: "note visibility on the content/state/structure axes",
+        title: "private notes and inactive branches",
         sections: &[
             HelpSection {
-                heading: "Visibility rule across three axes",
-                body: r#"LyX private notes `Note Note` and `Note Comment` are source content that is retained in the `.lyx` file and CST but omitted from the visible document output, including generated PDF.
+                heading: "Content hidden from PDF",
+                body: r#"LyX keeps `Note Note`, `Note Comment`, and inactive branches in the saved file and leaves them out of document output such as PDF. An inverted branch contributes output when its branch is deselected. `Note Greyedout` and active branches contribute output.
 
-`lq`'s visibility rule has three axes, with every surface living on exactly one axis:
-
-```text
-Content  — matching / extracting text
-  Surfaces: :contains(), bare text, --find, split-after, --text-only
-  Default:  visible-only: note-scoped selectors can locate private
-            note prose. Select the note or its layout directly to
-            read or edit its paragraph.
-
-State  — matching change regions / styles
-  Surfaces: :change(), :property()
-  Default:  always visible: state predicates see note prose (a deleted
-            note's text is still :change(deleted)).
-
-Structure  — locating nodes / lossless views
-  Surfaces: structural tags, ~, read/dump CST, --toc
-  Default:  lossless: note nodes stay present; the TOC never surfaces
-            note headings or note text.
-```"#,
+Bare `text`, `:contains()`, `lq find`, `set --find`, and `insert split-after` skip hidden prose by default. Structural selectors include hidden insets and their contents in saved-file order. `:change()` and `:property()` inspect hidden source by change state or style. Preview lets you open a private note from its disclosure."#,
             },
             HelpSection {
-                heading: "Opting into note prose",
-                body: "Leave private notes alone unless the operation explicitly concerns them. To opt into note prose on the content axis, make the selector note-scoped using a `:note` part or an explicit `inset[Note ...]` path (e.g. `inset[Note Note] layout[Plain Layout]`); note-scope is per `,` group, so `text, text:note` is \"visible text + note text\".",
-            },
-            HelpSection {
-                heading: "Greyedout notes",
-                body: "`Note Greyedout` is visible output and is not excluded by the private-note rule, so `:note(Greyedout)` is rejected.",
+                heading: "Including hidden prose",
+                body: r#"For a prose search or substring edit, include a private note with `:note` or an explicit `inset[Note ...]` path. Include an inactive branch with `inset[Branch <name>]`. For nested hidden insets, include each enclosing inset in the selector. `inset[Branch draft] inset[Note Note] layout[Plain Layout]` reaches a private note inside the inactive `draft` branch.
+
+Each comma-separated selector group opts in separately. `text, text:note` finds visible text and private note text. The same rule applies to `lq find --scope`."#,
             },
         ],
         further_reading: &[
             FurtherReading {
                 page: "concepts/selectors",
-                hint: "content, state, and structure axes",
+                hint: "selector filters and scope",
             },
             FurtherReading {
                 page: "concepts/insets",
@@ -400,7 +381,7 @@ Structure  — locating nodes / lossless views
             },
             FurtherReading {
                 page: "concepts/tracked-changes",
-                hint: "state axis and note prose",
+                hint: "tracked changes in hidden content",
             },
         ],
     },
@@ -648,10 +629,10 @@ Pseudo-classes fall into two kinds.
 - Positional filters `:first`, `:last`, `:nth-match()`, `:adjacent()`, and `:until()` filter the matched sequence and apply in the order written, so chaining order matters."#,
             },
             HelpSection {
-                heading: "Content and note filters",
+                heading: "Content and visibility filters",
                 body: r#"`:contains(text)`
 
-`:contains()` searches descendant text case-sensitively, including inset metadata. A phrase can appear in the accepted text or in the original text with pending changes rejected. Each paragraph and nested inset is searched separately. A private note's content is found only when the selector is note-scoped.
+`:contains()` searches descendant text case-sensitively, including inset metadata. A phrase can appear in the accepted text or in the original text with pending changes rejected. Each paragraph and nested inset is searched separately. Use an explicit note or branch selector to include content hidden from PDF.
 
 Example: `layout[Standard]:contains(some phrase)` selects the Standard paragraphs whose text contains the phrase.
 
@@ -680,7 +661,7 @@ A `:note` part makes its `,` group note-scoped, so `text, text:note` selects bot
                 body: r#"`:change(region)`
 
 `:change(current|inserted|deleted)` filters nodes by tracked-change region: text nodes match their own region, and layouts and insets match when they sit in the parent's region or contain text in the requested region, including prose inside nested layouts of an atomically tracked inset.
-Private-note prose is visible.
+This filter can select prose inside a private note or an inactive branch.
 Property nodes and inset metadata do not match.
 
 Example: `layout:change(deleted), inset:change(deleted)` selects the layouts and insets that sit in the deleted region or contain deleted text.
@@ -691,7 +672,7 @@ Example: `layout:change(deleted), inset:change(deleted)` selects the layouts and
 
 `:property(key[=value])` filters nodes under an inline style state: text nodes match by their own style, and layouts and insets match when they sit in the parent's style span or contain styled text, including prose inside nested layouts.
 Without `=value`, any non-default value for the key matches; with `=value`, the comparison is case-insensitive and exact.
-Private-note prose is visible.
+This filter can select prose inside a private note or an inactive branch.
 Change markers and inset metadata do not match.
 
 Example: `text:property(emph)` filters the text that is currently emphasized.
@@ -903,10 +884,10 @@ version auto-detected at runtime."#,
                 heading: "Arguments",
                 body: r#"  <file>      The path to the .lyx file.
   <selector>  A CSS-like selector.
-              Omit or structural selectors: dump the CST from root or matched structural nodes.
-              Tracked changes are annotated, private-note nodes are visible.
-              Bare text selector: dump the matched text nodes, excluding
-              private-note prose unless note-scoped."#,
+              Omit the selector to dump the full CST, including hidden insets.
+              With a selector, dump the matched nodes with tracked changes
+              annotated. A bare text selector skips prose hidden from PDF.
+              Structural selectors include the saved nodes in file order."#,
             },
             HelpSection {
                 heading: "Options",
@@ -998,6 +979,8 @@ The command does not mutate the file."#,
 - ERT appears as an escaped 'ERT' chip; Note/Comment appear as click-disclosable
   private notes; Greyedout is a collapsed chip. These appear in Preview only (native
   XHTML omits them).
+- Preview hides inactive branches and skips hidden insets when collecting
+  headings and navigation entries.
 - Formulas use a TeX→MathML subset with escaped fallback; they are not executed.
 - Unknown insets become an escaped, marked fallback plus a diagnostic.
 - Mapping tokens are emitted on supported owners (HTML id/data-ref).
@@ -1033,14 +1016,12 @@ The command does not mutate the file."#,
             },
             HelpSection {
                 heading: "Usage",
-                body: r#"  lq read <file> <selector>             Structural selectors: return the matched
-                                        CST nodes with the match count; tracked
-                                        text is annotated, private-note nodes are
-                                        visible. Bare text selector: return the
-                                        matched text nodes, excluding private-note
-                                        prose unless note-scoped.
-  lq read <file> <selector> [options]   Options alter the output as described
-                                        below."#,
+                body: r#"  lq read <file> <selector> [options]
+
+Return the matched CST nodes with a count and tracked-change annotations.
+A bare text selector skips prose hidden from PDF. Include an explicit note
+or branch path to read its text. Structural selectors use saved-file order
+and include nodes inside hidden insets."#,
             },
             HelpSection {
                 heading: "Arguments",
@@ -1080,6 +1061,66 @@ narrower selector or `--count` for large documents."#,
             FurtherReading {
                 page: "concepts/private-notes",
                 hint: "visible and note content",
+            },
+        ],
+    },
+    HelpPage {
+        id: "commands/find",
+        title: "search accepted prose and return paragraph selectors",
+        sections: &[
+            HelpSection {
+                heading: "Usage",
+                body: r#"  lq find <file> <pattern> [options]
+
+Search for a literal phrase in accepted text (unchanged text and pending insertions).
+For example, `lq find paper.lyx 'Column (3)'` searches for the parentheses as typed.
+Use `--regex` for a pattern such as `columns?\s*\([0-9]+\)`. Use `--` before a
+pattern such as `---` or `--help`."#,
+            },
+            HelpSection {
+                heading: "Options",
+                body: r#"  --regex             Interpret the pattern as a regular expression.
+  --ignore-case       Match without regard to case.
+  --word              Use LyX whole-word boundaries, including apostrophes and hyphens.
+  --count             Count matching paragraphs once each.
+  --scope <selector>  Search matching layouts and ERT insets or their descendants.
+                      Use explicit note or branch selectors to include hidden content."#,
+            },
+            HelpSection {
+                heading: "Search text",
+                body: r#"Search includes headings, table cells, captions, footnotes, and decoded ERT.
+Private notes, comments, and inactive branches are omitted by default.
+Each match fits within one paragraph or ERT inset and stays on one side
+of any inset other than character insets such as quotes and spaces.
+Formulas, reference keys, table markup, and generated inset labels are excluded.
+Empty patterns are errors. Empty regular expression matches are skipped."#,
+            },
+            HelpSection {
+                heading: "Results and edits",
+                body: r#"`paragraphs` contains an `at` selector, `text`, and `matches` for each result
+in document order. Each match has zero-based character offsets into `text`,
+with `end` exclusive. A search with no hits succeeds with an empty
+`paragraphs` array, or `count: 0` with `--count`.
+
+Pass `at` to `lq read` to reopen that paragraph or ERT inset in the same saved
+revision. To edit prose, use that selector and choose a unique literal phrase in
+the paragraph. `set --find` and `insert split-after` search again for the
+case-sensitive substring. `set --find` replaces every literal occurrence
+in its edit scope, including an occurrence inside a longer word."#,
+            },
+        ],
+        further_reading: &[
+            FurtherReading {
+                page: "concepts/private-notes",
+                hint: "scope hidden notes and branches",
+            },
+            FurtherReading {
+                page: "commands/read",
+                hint: "open a search result by selector",
+            },
+            FurtherReading {
+                page: "commands/set",
+                hint: "replace a literal phrase in the selected paragraph",
             },
         ],
     },
@@ -1137,7 +1178,7 @@ Omit n and selector when the file has exactly one table."#,
                 heading: "Arguments",
                 body: r#"  <file>      The path to the .lyx file.
   <n>         File-order index of every Tabular, including unnumbered and
-              change-deleted tables.
+              change-deleted tables and tables inside hidden insets.
   <selector>  A CSS-like selector. A cell, caption, float, or host paragraph
               finds the table(s) it belongs to. Listing keeps every match; a
               mutation needs exactly one table. Such a selector can be found

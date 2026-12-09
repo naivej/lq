@@ -1,10 +1,11 @@
 //! Native LyX tables: `--table` / `--data` text, catalog, and grid edits.
 
+use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::preview::QueryIndex;
-use crate::preview::mapping::{build_query_index, is_path_prefix_inset, layout_host_selector};
 use crate::query::query;
-use crate::text_utils::{TextRegion, TraversalState, advance_change_depths, traversal_region};
+use crate::text_utils::{
+    TextRegion, TraversalState, advance_change_depths, inset_args, traversal_region,
+};
 use crate::tracked_changes::{
     ChangeKind, is_change_closer, is_change_opener, wrap_in_change_markers,
 };
@@ -374,7 +375,7 @@ fn catalog_row(
     let (data, merges, nested) = grid_data(doc, &grid);
     let marks = grid_changes(doc, &grid);
     let kind = table_kind(doc, tabular, parents);
-    let at = table_at(doc, tabular, parents, index);
+    let at = node_selector(doc, tabular, index);
     let (caption, label) = caption_and_label(doc, tabular, parents);
     let region = table_region(tabular, traversal);
     Ok((
@@ -520,49 +521,6 @@ fn layout_prose(doc: &Document, caption_inset: NodeId) -> String {
     cell_prose(doc, layout)
 }
 
-fn table_at(
-    doc: &Document,
-    tabular: NodeId,
-    parents: &HashMap<NodeId, NodeId>,
-    index: &QueryIndex,
-) -> String {
-    let host = host_layout(doc, tabular, parents);
-    let name = block_args(doc, host).unwrap_or("").trim();
-    let prefix = innermost_path_prefix(doc, host, parents);
-    let host_sel = layout_host_selector(doc, host, name, prefix, index);
-    let host_tabs = descendant_tabulars(doc, host);
-    let suffix = if host_tabs.len() == 1 {
-        "inset[Tabular]".to_string()
-    } else {
-        let k = host_tabs.iter().position(|&t| t == tabular).unwrap_or(0) + 1;
-        format!("inset[Tabular]:nth-match({k})")
-    };
-    format!("{host_sel} {suffix}")
-}
-
-fn host_layout(doc: &Document, tabular: NodeId, parents: &HashMap<NodeId, NodeId>) -> NodeId {
-    let start = enclosing_float_table(doc, tabular, parents).unwrap_or(tabular);
-    let mut cur = start;
-    while let Some(&p) = parents.get(&cur) {
-        if is_layout(doc, p) && !is_cell_layout(doc, p, parents) {
-            return p;
-        }
-        cur = p;
-    }
-    tabular
-}
-
-fn is_cell_layout(doc: &Document, layout: NodeId, parents: &HashMap<NodeId, NodeId>) -> bool {
-    let mut cur = layout;
-    while let Some(&p) = parents.get(&cur) {
-        if is_tabular(doc, p) {
-            return inset_args(doc, cur) == Some("Text");
-        }
-        cur = p;
-    }
-    false
-}
-
 fn enclosing_float_table(
     doc: &Document,
     tabular: NodeId,
@@ -571,23 +529,6 @@ fn enclosing_float_table(
     let mut cur = tabular;
     while let Some(&p) = parents.get(&cur) {
         if inset_args(doc, p) == Some("Float table") {
-            return Some(p);
-        }
-        cur = p;
-    }
-    None
-}
-
-fn innermost_path_prefix(
-    doc: &Document,
-    host: NodeId,
-    parents: &HashMap<NodeId, NodeId>,
-) -> Option<NodeId> {
-    let mut cur = host;
-    while let Some(&p) = parents.get(&cur) {
-        if let Some(kind) = inset_args(doc, p)
-            && is_path_prefix_inset(kind)
-        {
             return Some(p);
         }
         cur = p;
@@ -622,20 +563,6 @@ fn is_layout(doc: &Document, id: NodeId) -> bool {
 
 fn is_block(doc: &Document, id: NodeId) -> bool {
     matches!(doc.node(id).kind, NodeKind::Block { .. })
-}
-
-fn inset_args(doc: &Document, id: NodeId) -> Option<&str> {
-    match &doc.node(id).kind {
-        NodeKind::Block { tag, args, .. } if tag == "inset" => args.as_deref().map(str::trim),
-        _ => None,
-    }
-}
-
-fn block_args(doc: &Document, id: NodeId) -> Option<&str> {
-    match &doc.node(id).kind {
-        NodeKind::Block { args, .. } => args.as_deref(),
-        _ => None,
-    }
 }
 
 fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> {

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.3
+
+Feature
+- Search accepted prose with `lq find FILE PATTERN`. Use `--regex` for regular expressions and `--scope` to search a section or inset. Results include selectors and character offsets for each hit.
+- Use `--` before positional text such as `---` or `--help`.
+
+Fix
+- Skip inactive branches along with private notes and comments in prose search and substring edits. Use an explicit note or branch path to include their prose.
+- Generate reusable selectors for search results, tables, and Preview using full saved-file order.
+
 ## 0.9.2
 
 Feature

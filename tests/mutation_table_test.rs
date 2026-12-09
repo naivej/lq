@@ -693,7 +693,7 @@ fn catalog_wraps_one_table_and_lists_two() {
 }
 
 #[test]
-fn catalog_at_is_host_plus_tabular_and_query_hits() {
+fn catalog_at_addresses_the_tabular_inset() {
     let env = MutationSession::new();
     let file = env.write_lyx("t.lyx", PARA, HEADER);
     env.run(&[
@@ -706,8 +706,7 @@ fn catalog_at_is_host_plus_tabular_and_query_hits() {
     ]);
     let cat = env.run(&["table", path_arg(&file)]);
     let at = cat["tables"][0]["at"].as_str().unwrap();
-    assert!(at.starts_with("layout[Standard]:nth-match("), "{at}");
-    assert!(at.ends_with("inset[Tabular]"), "{at}");
+    assert_eq!(at, "inset[Tabular]:nth-match(1)");
     let slice = env.run(&["table", path_arg(&file), at]);
     assert_eq!(slice["tables"].as_array().unwrap().len(), 1);
     let doc = parse(&read_file(&file), false).unwrap();
@@ -716,15 +715,22 @@ fn catalog_at_is_host_plus_tabular_and_query_hits() {
 }
 
 #[test]
-fn catalog_note_hosted_at_uses_note_prefix() {
+fn catalog_keeps_hidden_tables_in_saved_file_order() {
     let env = MutationSession::new();
-    let file = env.write_lyx("t.lyx", &note_table(), HEADER);
+    let body = format!("{}{}", note_table(), two_tables_one_para());
+    let file = env.write_lyx("t.lyx", &body, HEADER);
     let cat = env.run(&["table", path_arg(&file)]);
+    assert_eq!(cat["tables"].as_array().unwrap().len(), 3);
     let at = cat["tables"][0]["at"].as_str().unwrap();
-    assert!(at.contains("inset[Note Note]"), "{at}");
-    assert!(at.contains("layout[Plain Layout]"), "{at}");
-    assert!(at.ends_with("inset[Tabular]"), "{at}");
-    assert!(!at.starts_with("layout[Standard]"), "{at}");
+    assert_eq!(at, "inset[Note Note]:nth-match(1) inset[Tabular]");
+    assert_eq!(
+        env.run(&["table", path_arg(&file), "inset[Tabular]:nth-match(1)"])["tables"][0]["at"],
+        at
+    );
+    assert_eq!(
+        env.run(&["table", path_arg(&file), "2"])["tables"][0]["at"],
+        "inset[Tabular]:nth-match(2)"
+    );
 }
 
 #[test]

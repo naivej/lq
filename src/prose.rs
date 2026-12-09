@@ -1,0 +1,343 @@
+//! Accepted text with searchable spans and their source nodes.
+
+use crate::ast::{Document, NodeId, NodeKind};
+use crate::text_utils::{
+    TextRegion, TraversalState, advance_traversal_state, document_branches, enter_traversal_state,
+    inset_args, inset_excerpt, is_non_output_inset, special_char_spans, traversal_region,
+};
+use std::collections::HashMap;
+use std::ops::Range;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SourceSlice {
+    pub node: NodeId,
+    /// Unicode scalar positions in the projection's text.
+    pub chars: Range<usize>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SearchableRun {
+    pub bytes: Range<usize>,
+    pub chars: Range<usize>,
+    pub sources: Vec<SourceSlice>,
+}
+
+#[derive(Debug, Default)]
+pub struct ProseProjection {
+    pub text: String,
+    pub runs: Vec<SearchableRun>,
+    characters: usize,
+    continue_run: bool,
+}
+
+impl ProseProjection {
+    fn append_text(&mut self, node: NodeId, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let start_byte = self.text.len();
+        let start_char = self.characters;
+        self.append(text);
+        let bytes = start_byte..self.text.len();
+        let chars = start_char..self.characters;
+        let source = SourceSlice {
+            node,
+            chars: chars.clone(),
+        };
+        if self.continue_run
+            && let Some(run) = self.runs.last_mut()
+        {
+            run.bytes.end = bytes.end;
+            run.chars.end = chars.end;
+            if let Some(last) = run.sources.last_mut()
+                && last.node == node
+            {
+                last.chars.end = source.chars.end;
+            } else {
+                run.sources.push(source);
+            }
+        } else {
+            self.runs.push(SearchableRun {
+                bytes,
+                chars,
+                sources: vec![source],
+            });
+        }
+        self.continue_run = true;
+    }
+
+    fn append(&mut self, text: &str) {
+        self.characters += text.chars().count();
+        self.text.push_str(text);
+    }
+
+    fn append_lyx_text(&mut self, node: NodeId, text: &str) {
+        let mut cursor = 0;
+        for (start, end, name) in special_char_spans(text) {
+            self.append_text(node, &text[cursor..start]);
+            self.append_text(node, quick_find_special_char(&name));
+            cursor = end;
+        }
+        self.append_text(node, &text[cursor..]);
+    }
+}
+
+pub struct Prose<'a> {
+    doc: &'a Document,
+    branches: HashMap<String, bool>,
+}
+
+impl<'a> Prose<'a> {
+    pub fn new(doc: &'a Document) -> Self {
+        Self {
+            doc,
+            branches: document_branches(doc),
+        }
+    }
+
+    /// Project one layout or ERT inset. Nested layouts are separate search targets.
+    pub fn project(&self, node: NodeId, inherited: &TraversalState) -> ProseProjection {
+        if traversal_region(inherited) == TextRegion::Deleted {
+            return ProseProjection::default();
+        }
+        if inset_args(self.doc, node) == Some("ERT") {
+            return project_ert(self.doc, node);
+        }
+        let mut projection = ProseProjection::default();
+        let mut state = enter_traversal_state(inherited);
+        for &child in &self.doc.node(node).children {
+            let accepted = traversal_region(&state) != TextRegion::Deleted;
+            match &self.doc.node(child).kind {
+                NodeKind::Text { text } if accepted => projection.append_lyx_text(child, text),
+                NodeKind::Property { key, value } => {
+                    if accepted {
+                        match key.as_str() {
+                            "SpecialChar" => projection.append_text(
+                                child,
+                                quick_find_special_char(value.as_deref().unwrap_or("")),
+                            ),
+                            "backslash" => projection.append_text(child, "\\"),
+                            _ => {}
+                        }
+                    }
+                    advance_traversal_state(&mut state, key, value.as_deref());
+                }
+                NodeKind::Block { tag, .. } if tag == "inset" => {
+                    let kind = inset_args(self.doc, child).unwrap_or("");
+                    if let Some(character) = quick_find_inset_char(kind) {
+                        if accepted {
+                            projection.append_text(child, character);
+                        }
+                    } else {
+                        projection.continue_run = false;
+                        if !accepted {
+                            continue;
+                        }
+                        let hidden = is_non_output_inset(self.doc, child, &self.branches);
+                        projection.append(&inset_excerpt(
+                            self.doc,
+                            child,
+                            kind,
+                            usize::MAX,
+                            |_, owner, budget| {
+                                if hidden {
+                                    String::new()
+                                } else {
+                                    self.inset_prose(owner, &state, budget)
+                                }
+                            },
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        projection
+    }
+
+    fn inset_prose(&self, inset: NodeId, inherited: &TraversalState, limit: usize) -> String {
+        let mut text = String::new();
+        let mut state = enter_traversal_state(inherited);
+        for &child in &self.doc.node(inset).children {
+            if text.len() >= limit {
+                break;
+            }
+            let layout = match &self.doc.node(child).kind {
+                NodeKind::Property { key, value } => {
+                    advance_traversal_state(&mut state, key, value.as_deref());
+                    continue;
+                }
+                NodeKind::Block { tag, .. } if tag == "layout" || tag == "deeper" => {
+                    tag == "layout"
+                }
+                _ => continue,
+            };
+            if traversal_region(&state) == TextRegion::Deleted {
+                continue;
+            }
+            let prose = if layout {
+                self.project(child, &state).text
+            } else {
+                self.inset_prose(child, &state, limit - text.len())
+            };
+            if !prose.is_empty() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&prose);
+            }
+        }
+        text
+    }
+}
+
+fn quick_find_inset_char(kind: &str) -> Option<&'static str> {
+    if let Some(code) = kind.strip_prefix("Quotes ") {
+        Some(if code.ends_with('s') { "'" } else { "\"" })
+    } else if kind == "space" || kind.starts_with("space ") {
+        Some(" ")
+    } else {
+        None
+    }
+}
+
+fn quick_find_special_char(name: &str) -> &str {
+    match name {
+        "hyphenation" | "softhyphen" | "allowbreak" | "ligaturebreak" | "noboundary"
+        | "noboundry" => "",
+        "endofsentence" => ".",
+        "ldots" | "dots" => "…",
+        "menuseparator" | "menu-separator" => "->",
+        "slash" | "breakableslash" => "/",
+        "nobreakdash" => "‑",
+        "endash" => "–",
+        "emdash" => "—",
+        "LaTeX2e" => "LaTeX2ε",
+        _ => name,
+    }
+}
+
+pub(crate) fn project_ert(doc: &Document, node: NodeId) -> ProseProjection {
+    let mut projection = ProseProjection::default();
+    let mut started = false;
+    let mut inside_layout = false;
+    for &child in &doc.node(node).children {
+        let NodeKind::Text { text } = &doc.node(child).kind else {
+            continue;
+        };
+        if text.starts_with("\\begin_layout ") {
+            if started {
+                projection.append_text(child, "\n");
+            }
+            started = true;
+            inside_layout = true;
+        } else if text == "\\end_layout" {
+            inside_layout = false;
+        } else if inside_layout {
+            let text = if text == "\\backslash" { "\\" } else { text };
+            projection.append_text(child, text);
+        }
+    }
+    projection
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SentenceExcerpt {
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Return a bounded sentence excerpt with the target's offsets in the excerpt.
+pub fn extract_sentence_excerpt(
+    prose: &ProseProjection,
+    target: Range<usize>,
+    max_chars: usize,
+) -> Option<SentenceExcerpt> {
+    let chars: Vec<_> = prose.text.chars().collect();
+    if target.start > target.end || target.end > chars.len() || target.len() > max_chars {
+        return None;
+    }
+    let sentence_end = |i: usize| {
+        matches!(chars[i], '.' | '?' | '!' | '\n' | '。' | '？' | '！')
+            && chars.get(i + 1).is_none_or(|next| next.is_whitespace())
+    };
+    let mut start = (0..target.start)
+        .rfind(|&i| sentence_end(i))
+        .map_or(0, |i| i + 1);
+    let end_search_start = target.end.saturating_sub(1).max(target.start);
+    let mut end = (end_search_start..chars.len())
+        .find(|&i| sentence_end(i))
+        .map_or(chars.len(), |i| i + 1);
+    while start < target.start && chars[start].is_whitespace() {
+        start += 1;
+    }
+    while end > target.end && chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    if end - start > max_chars {
+        let left_context = (max_chars - target.len()) / 2;
+        start = target
+            .start
+            .saturating_sub(left_context)
+            .clamp(start, end - max_chars);
+        end = start + max_chars;
+    }
+    Some(SentenceExcerpt {
+        text: chars[start..end].iter().collect(),
+        start: target.start - start,
+        end: target.end - start,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{build_traversal_state_index, parse, query};
+
+    #[test]
+    fn accepted_run_maps_each_slice_to_its_source_node() {
+        let doc = parse(
+            include_str!("../tests/fixtures/Synthetic/find_accepted_prose.lyx"),
+            false,
+        )
+        .unwrap();
+        let nodes = query(&doc, "layout[Standard]:contains('Tracked accepted phrase')").unwrap();
+        assert_eq!(nodes.len(), 1);
+        let states = build_traversal_state_index(&doc, doc.root());
+        let projection = Prose::new(&doc).project(nodes[0], &states[&nodes[0]]);
+        let run = &projection.runs[0];
+        assert_eq!(run.chars, 0..24);
+        assert_eq!(run.sources[0].chars, 0..7);
+        assert_eq!(run.sources[1].chars, 7..23);
+        assert!(matches!(&doc.node(run.sources[1].node).kind,
+            NodeKind::Text { text } if text == " accepted phrase"));
+    }
+
+    #[test]
+    fn excerpt_retains_unicode_offsets_when_bounded() {
+        let text = "Earlier sentence. Café 🙂 has the label. Later sentence.";
+        let prose = ProseProjection {
+            text: text.into(),
+            ..ProseProjection::default()
+        };
+        let start = text[..text.find("label").unwrap()].chars().count();
+        let span = start..start + 5;
+        let excerpt = extract_sentence_excerpt(&prose, span.clone(), 40).unwrap();
+        assert_eq!(excerpt.text, "Café 🙂 has the label.");
+        let through_period = span.start..span.end + 1;
+        let excerpt = extract_sentence_excerpt(&prose, through_period, 60).unwrap();
+        assert_eq!(excerpt.text, "Café 🙂 has the label.");
+        let excerpt = extract_sentence_excerpt(&prose, span, 8).unwrap();
+        assert_eq!(excerpt.text.chars().count(), 8);
+        assert_eq!(
+            excerpt
+                .text
+                .chars()
+                .skip(excerpt.start)
+                .take(excerpt.end - excerpt.start)
+                .collect::<String>(),
+            "label"
+        );
+    }
+}

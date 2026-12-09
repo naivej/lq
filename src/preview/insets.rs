@@ -5,9 +5,8 @@ use super::flow::{self, flatten_flow};
 use super::graphics;
 use super::mapping::{
     self, AUTHOR_COLOR_COUNT, SKIP_LAYOUT_PROPS, TITLE_MARKS, argument_text, collect_blocks,
-    emit_token, find_property, flex_native_class, inset_kind, inset_owner_selector, layout_slug,
-    mapping_attrs, take_owner_id, with_caption_layout, with_cell_layout, with_flex_layout,
-    with_layout, xml_id,
+    emit_token, find_property, flex_native_class, inset_kind, layout_slug, mapping_attrs,
+    owner_selector, take_owner_id, with_layout, xml_id,
 };
 use super::{
     FloatListEntry, LabelKind, LiveChangeEntry, LiveChangeType, LiveNavEntry, LiveTokenVia,
@@ -22,8 +21,8 @@ use crate::parser::parse;
 use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
 use crate::text_utils::{
-    TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
-    enter_traversal_state, is_invisible_inset, traversal_region,
+    TextRegion, TraversalState, advance_traversal_state, create_traversal_state, document_branches,
+    enter_traversal_state, is_non_output_inset, traversal_region,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -530,7 +529,7 @@ pub(crate) fn render_inset(
     let prev_inset = ctx.current_inset_selector.take();
     let prev_node = ctx.current_inset_node;
     ctx.current_inset_node = Some(block);
-    ctx.current_inset_selector = Some(inset_owner_selector(ctx, block));
+    ctx.current_inset_selector = Some(owner_selector(ctx, block));
     let html = render_inset_body(block, &kind, parent_state, ctx, prev_node);
     ctx.current_inset_selector = prev_inset;
     ctx.current_inset_node = prev_node;
@@ -570,7 +569,7 @@ fn render_inset_body(
         let inner = render_inset_layouts(block, parent_state, ctx);
         return wrap_disclosure(ctx, cls, label, &inner, None);
     }
-    if is_invisible_inset("inset", Some(kind)) {
+    if is_non_output_inset(ctx.doc(), block, ctx.branches()) {
         return String::new();
     }
     if kind == "Note Greyedout" || kind.starts_with("Note Greyedout") {
@@ -653,7 +652,7 @@ fn render_inset_body(
                 let ast = ctx.doc();
                 let n = mapping::nomencl_text(ast, block);
                 if n.is_empty() {
-                    collect_visible_text(ast, block)
+                    collect_visible_text(ctx, block)
                 } else {
                     n
                 }
@@ -663,7 +662,7 @@ fn render_inset_body(
         return String::new();
     }
     if kind == "Phantom" || kind.starts_with("Phantom ") {
-        let text = collect_visible_text(ctx.doc(), block);
+        let text = collect_visible_text(ctx, block);
         return wrap_plain_text_marker(ctx, "phantom", &phantom_summary_label(kind), &text);
     }
     if kind == "Info" || kind.starts_with("Info ") {
@@ -686,7 +685,7 @@ fn render_inset_body(
         return render_listings(block, parent_state, ctx);
     }
     if kind == "External" || kind.starts_with("External ") || kind == "Graphics" {
-        return render_graphics(block, ctx, owner_parent);
+        return render_graphics(block, ctx);
     }
     if kind == "Caption" || kind.starts_with("Caption ") {
         let type_ = caption_type_from_kind(kind);
@@ -695,11 +694,10 @@ fn render_inset_body(
             .is_some_and(|p| is_caption_owner_inset(&inset_kind(ctx.doc(), p)))
             && !nested.is_empty()
         {
-            let owner = owner_parent.expect("invariant: caption owner");
             nested
                 .iter()
                 .map(|item| {
-                    with_caption_layout(ctx, owner, block, item, |ctx, selector| {
+                    with_layout(ctx, item, |ctx, selector| {
                         let id = take_owner_id(ctx, None);
                         emit_token(ctx, &id, selector);
                         let body = render_layout_inline(item.node, ctx, false, Some(parent_state));
@@ -960,9 +958,6 @@ fn render_inset_body(
         return render_float_list(kind, ctx);
     }
     if let Some(name) = kind.strip_prefix("Branch ") {
-        if !branch_produces_output(block, ctx) {
-            return String::new();
-        }
         let name = name.trim();
         let name = if name.is_empty() { "Branch" } else { name };
         let inner = render_inset_layouts(block, parent_state, ctx);
@@ -980,7 +975,7 @@ fn render_inset_body(
         "UNKNOWN_INSET",
         &format!("Unknown inset '{kind}' rendered as an escaped fallback."),
     );
-    let fallback = collect_visible_text(ctx.doc(), block);
+    let fallback = collect_visible_text(ctx, block);
     format!(
         r#"<span class="unknown-inset">{}</span>"#,
         escape_live_html(&fallback)
@@ -1297,11 +1292,10 @@ fn render_nomencl_argument(
         k == "Nomenclature" || k.starts_with("Nomenclature ")
     });
     let inner = if owner_ok && !nested.is_empty() {
-        let owner = owner_parent.expect("invariant: owner_ok");
         nested
             .iter()
             .map(|item| {
-                with_caption_layout(ctx, owner, block, item, |ctx, selector| {
+                with_layout(ctx, item, |ctx, selector| {
                     let id = take_owner_id(ctx, None);
                     emit_token(ctx, &id, selector);
                     let body = render_layout_inline(item.node, ctx, false, Some(parent_state));
@@ -1356,33 +1350,32 @@ fn index_macro_summary_label(kind: &str) -> &'static str {
 }
 
 fn ert_plain_text(ast: &Document, block: NodeId) -> String {
-    let mut out = String::new();
-    for &c in &ast.node(block).children {
-        let NodeKind::Text { text } = &ast.node(c).kind else {
-            continue;
-        };
-        if text.is_empty() || mapping::is_status_line(text) {
-            continue;
-        }
-        if text.starts_with("\\begin_layout") || text.starts_with("\\end_layout") {
-            continue;
-        }
-        if text == "\\backslash" {
-            out.push('\\');
-            continue;
-        }
-        out.push_str(text);
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::prose::project_ert(ast, block)
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-pub(crate) fn collect_visible_text(ast: &Document, block: NodeId) -> String {
+pub(crate) fn collect_visible_text(ctx: &RenderCtx<'_>, block: NodeId) -> String {
     let mut out = String::new();
-    walk_visible(ast, block, &mut create_traversal_state(), &mut out);
+    walk_visible(
+        ctx.doc(),
+        block,
+        &mut create_traversal_state(),
+        &mut out,
+        ctx.branches(),
+    );
     out
 }
 
-fn walk_visible(ast: &Document, id: NodeId, state: &mut TraversalState, out: &mut String) {
+fn walk_visible(
+    ast: &Document,
+    id: NodeId,
+    state: &mut TraversalState,
+    out: &mut String,
+    branches: &HashMap<String, bool>,
+) {
     for &c in &ast.node(id).children {
         match &ast.node(c).kind {
             NodeKind::Property { key, value } => {
@@ -1403,7 +1396,7 @@ fn walk_visible(ast: &Document, id: NodeId, state: &mut TraversalState, out: &mu
                 if tag == "inset" {
                     let kind = args.as_deref().unwrap_or("").trim();
                     if kind == "ERT"
-                        || is_invisible_inset(tag, args.as_deref())
+                        || is_non_output_inset(ast, c, branches)
                         || kind == "Index"
                         || kind.starts_with("Index ")
                         || kind.starts_with("IndexMacro")
@@ -1414,7 +1407,7 @@ fn walk_visible(ast: &Document, id: NodeId, state: &mut TraversalState, out: &mu
                     }
                 }
                 let mut child = enter_traversal_state(state);
-                walk_visible(ast, c, &mut child, out);
+                walk_visible(ast, c, &mut child, out, branches);
             }
             _ => {}
         }
@@ -1875,7 +1868,7 @@ fn render_tabular(block: NodeId, parent_state: &TraversalState, ctx: &mut Render
             let Some(id) = cells.get(i).copied() else {
                 continue;
             };
-            let plain = collect_visible_text(ctx.doc(), id);
+            let plain = collect_visible_text(ctx, id);
             if let Some(pos) = plain.find(&point) {
                 left = left.max(plain[..pos].chars().count());
                 right = right.max(plain[pos..].chars().count());
@@ -1956,7 +1949,7 @@ fn render_tabular(block: NodeId, parent_state: &TraversalState, ctx: &mut Render
         let point = decimal_point_of(c);
         let cell = cells.get(i).copied();
         let plain = cell
-            .map(|id| collect_visible_text(ctx.doc(), id))
+            .map(|id| collect_visible_text(ctx, id))
             .unwrap_or_default();
         let has_decimal = decimal_col && plain.contains(&point);
         let align = if has_decimal {
@@ -2139,19 +2132,10 @@ fn render_tabular(block: NodeId, parent_state: &TraversalState, ctx: &mut Render
             .map(|id| flatten_flow(ctx.doc(), &ctx.doc().node(id).children, 0))
             .unwrap_or_default();
         let first = nested.first();
-        let td_selector = if let (Some(first), Some(cell)) = (first, cell) {
-            mapping::cell_layout_selector(ctx, block, cell, first.node, &first.layout)
+        let td_selector = if let Some(first) = first {
+            owner_selector(ctx, first.node)
         } else if let Some(cell) = cell {
-            format!(
-                "{} {} layout[Plain Layout]",
-                inset_owner_selector(ctx, block),
-                mapping::scoped_nth_match(
-                    "inset",
-                    "Text",
-                    cell,
-                    &mapping::descendant_insets_named(ctx.doc(), block, "Text")
-                )
-            )
+            owner_selector(ctx, cell)
         } else {
             ctx.current_inset_selector
                 .clone()
@@ -2160,7 +2144,7 @@ fn render_tabular(block: NodeId, parent_state: &TraversalState, ctx: &mut Render
         let id = take_owner_id(ctx, None);
         emit_token(ctx, &id, &td_selector);
         let mut inner = cell
-            .map(|cell| render_cell(cell, parent_state, ctx, block))
+            .map(|cell| render_cell(cell, parent_state, ctx))
             .unwrap_or_default();
         if has_decimal {
             let (left_ch, right_ch) = decimal_widths[c];
@@ -2317,12 +2301,7 @@ fn find_tags(meta: &str, tag: &str) -> Vec<String> {
     out
 }
 
-fn render_cell(
-    block: NodeId,
-    parent_state: &TraversalState,
-    ctx: &mut RenderCtx<'_>,
-    tabular: NodeId,
-) -> String {
+fn render_cell(block: NodeId, parent_state: &TraversalState, ctx: &mut RenderCtx<'_>) -> String {
     let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
     if nested.is_empty() {
         let children = ctx.doc().node(block).children.clone();
@@ -2334,7 +2313,7 @@ fn render_cell(
     nested
         .iter()
         .map(|item| {
-            with_cell_layout(ctx, tabular, block, item, |ctx, selector| {
+            with_layout(ctx, item, |ctx, selector| {
                 let id = take_owner_id(ctx, None);
                 emit_token(ctx, &id, selector);
                 let inner = render_layout_inline(item.node, ctx, false, Some(parent_state));
@@ -2352,12 +2331,12 @@ fn render_cell(
 fn render_flex_inline(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
     if nested.is_empty() {
-        return escape_live_html(&collect_visible_text(ctx.doc(), block));
+        return escape_live_html(&collect_visible_text(ctx, block));
     }
     nested
         .iter()
         .map(|item| {
-            with_flex_layout(ctx, block, item, |ctx, selector| {
+            with_layout(ctx, item, |ctx, selector| {
                 let id = take_owner_id(ctx, None);
                 emit_token(ctx, &id, selector);
                 format!(
@@ -2403,8 +2382,8 @@ fn render_info(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     let type_ = find_property(ctx.doc(), block, "type")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let arg = find_property(ctx.doc(), block, "arg")
-        .unwrap_or_else(|| collect_visible_text(ctx.doc(), block));
+    let arg =
+        find_property(ctx.doc(), block, "arg").unwrap_or_else(|| collect_visible_text(ctx, block));
     if type_ == "icon" {
         if arg.is_empty() {
             return String::new();
@@ -2689,7 +2668,7 @@ pub(crate) fn note_float_list_entry(
     }
     let text = captions
         .iter()
-        .map(|&c| collect_visible_text(ctx.doc(), c))
+        .map(|&c| collect_visible_text(ctx, c))
         .collect::<Vec<_>>()
         .join(" ");
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2767,16 +2746,16 @@ fn render_caption_inline(
             .unwrap_or_else(create_traversal_state);
         return render_children(&children, &mut state, ctx);
     }
-    let Some(owner) = owner else {
+    if owner.is_none() {
         return nested
             .iter()
             .map(|item| render_layout_inline(item.node, ctx, false, parent_state))
             .collect();
-    };
+    }
     nested
         .iter()
         .map(|item| {
-            with_caption_layout(ctx, owner, block, item, |ctx, selector| {
+            with_layout(ctx, item, |ctx, selector| {
                 let id = take_owner_id(ctx, None);
                 emit_token(ctx, &id, selector);
                 let inner = render_layout_inline(item.node, ctx, false, parent_state);
@@ -3218,7 +3197,7 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     let include_selector = ctx
         .current_inset_selector
         .clone()
-        .unwrap_or_else(|| inset_owner_selector(ctx, block));
+        .unwrap_or_else(|| owner_selector(ctx, block));
     let parent_file = ctx.foreign.as_ref().map(|f| f.file.clone()).or_else(|| {
         ctx.file_path
             .as_ref()
@@ -3233,7 +3212,9 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     };
     let child_file = std::path::absolute(&resolved).unwrap_or(resolved.clone());
     let child_hash = hash_text(&child_text);
-    let child_index = mapping::build_query_index(&child_ast, child_ast.root());
+    let child_index = crate::address::build_query_index(&child_ast, child_ast.root());
+    let mut branches = document_branches(&child_ast);
+    branches.extend(ctx.master_branches.clone());
     ctx.include_stack.push(resolved_s);
     let prev_foreign = ctx.foreign.take();
     let prev_inset = ctx.current_inset_selector.take();
@@ -3245,6 +3226,7 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         disk_hash: child_hash,
         via,
         query_index: child_index,
+        branches,
         ast: child_ast,
     });
     let body = find_body(ctx.doc());
@@ -3392,24 +3374,7 @@ fn graphic_box_style(
     format!(r#" style="width: {css_w}px""#)
 }
 
-fn graphics_owner_selector(
-    ctx: &RenderCtx<'_>,
-    block: NodeId,
-    owner_parent: Option<NodeId>,
-) -> String {
-    let kind = inset_kind(ctx.doc(), block);
-    if let Some(owner) = owner_parent {
-        let ok = inset_kind(ctx.doc(), owner);
-        if ok.starts_with("Float ") || ok.starts_with("Wrap ") {
-            let pool = mapping::descendant_insets_named(ctx.doc(), owner, &kind);
-            let part = mapping::scoped_nth_match("inset", &kind, block, &pool);
-            return format!("{} {part}", inset_owner_selector(ctx, owner));
-        }
-    }
-    inset_owner_selector(ctx, block)
-}
-
-fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>, owner_parent: Option<NodeId>) -> String {
+fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     let filename = find_property(ctx.doc(), block, "filename").unwrap_or_default();
     let base = Path::new(&filename)
         .file_name()
@@ -3462,7 +3427,7 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>, owner_parent: Option<
     } else {
         String::new()
     };
-    let sel = graphics_owner_selector(ctx, block, owner_parent);
+    let sel = owner_selector(ctx, block);
     let id = take_owner_id(ctx, None);
     emit_token(ctx, &id, &sel);
     format!(
@@ -3719,7 +3684,14 @@ pub(crate) fn collect_nomencl_entry(block: NodeId, ctx: &mut RenderCtx<'_>) -> N
     let mut symbol = String::new();
     let mut desc = String::new();
     let mut prefix = String::new();
-    collect_nomencl_walk(ctx.doc(), block, &mut symbol, &mut desc, &mut prefix);
+    collect_nomencl_walk(
+        ctx.doc(),
+        block,
+        &mut symbol,
+        &mut desc,
+        &mut prefix,
+        ctx.branches(),
+    );
     symbol = symbol.split_whitespace().collect::<Vec<_>>().join(" ");
     NomenclEntry {
         symbol,
@@ -3739,6 +3711,7 @@ fn collect_nomencl_walk(
     symbol: &mut String,
     desc: &mut String,
     prefix: &mut String,
+    branches: &HashMap<String, bool>,
 ) {
     for &c in &ast.node(id).children {
         match &ast.node(c).kind {
@@ -3760,16 +3733,16 @@ fn collect_nomencl_walk(
                     continue;
                 }
                 if kind == "ERT"
-                    || is_invisible_inset(tag, args.as_deref())
+                    || is_non_output_inset(ast, c, branches)
                     || kind == "Index"
                     || kind.starts_with("Index ")
                     || kind.starts_with("IndexMacro")
                 {
                     continue;
                 }
-                collect_nomencl_walk(ast, c, symbol, desc, prefix);
+                collect_nomencl_walk(ast, c, symbol, desc, prefix, branches);
             }
-            NodeKind::Block { .. } => collect_nomencl_walk(ast, c, symbol, desc, prefix),
+            NodeKind::Block { .. } => collect_nomencl_walk(ast, c, symbol, desc, prefix, branches),
             _ => {}
         }
     }
@@ -3782,7 +3755,15 @@ pub(crate) fn collect_index_entry(block: NodeId, ctx: &mut RenderCtx<'_>) -> sup
     let mut terms = Vec::new();
     let mut see = String::new();
     let mut sort = String::new();
-    collect_index_walk(ctx.doc(), block, &mut term, &mut terms, &mut see, &mut sort);
+    collect_index_walk(
+        ctx.doc(),
+        block,
+        &mut term,
+        &mut terms,
+        &mut see,
+        &mut sort,
+        ctx.branches(),
+    );
     let t = term.split_whitespace().collect::<Vec<_>>().join(" ");
     if !t.is_empty() {
         terms.push(t);
@@ -3807,6 +3788,7 @@ fn collect_index_walk(
     terms: &mut Vec<String>,
     see: &mut String,
     sort: &mut String,
+    branches: &HashMap<String, bool>,
 ) {
     let flush = |term: &mut String, terms: &mut Vec<String>| {
         let t = term.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -3841,14 +3823,14 @@ fn collect_index_walk(
                     continue;
                 }
                 if kind == "ERT"
-                    || is_invisible_inset(tag, args.as_deref())
+                    || is_non_output_inset(ast, c, branches)
                     || mapping::is_omitted_inset_kind(kind)
                 {
                     continue;
                 }
-                collect_index_walk(ast, c, term, terms, see, sort);
+                collect_index_walk(ast, c, term, terms, see, sort, branches);
             }
-            NodeKind::Block { .. } => collect_index_walk(ast, c, term, terms, see, sort),
+            NodeKind::Block { .. } => collect_index_walk(ast, c, term, terms, see, sort, branches),
             _ => {}
         }
     }
@@ -4001,7 +3983,7 @@ fn render_ipa_deco(
     if mark.is_empty() {
         return format!(r#"<span class="ipa-deco">{inner}</span>"#);
     }
-    let plain: String = collect_visible_text(ctx.doc(), block)
+    let plain: String = collect_visible_text(ctx, block)
         .chars()
         .filter(|c| !c.is_whitespace())
         .collect();
@@ -4016,19 +3998,6 @@ fn render_ipa_deco(
         );
     }
     format!(r#"<span class="ipa-deco">{inner}{mark}</span>"#)
-}
-
-pub(crate) fn branch_produces_output(block: NodeId, ctx: &RenderCtx<'_>) -> bool {
-    let kind = inset_kind(ctx.doc(), block);
-    let name = kind.strip_prefix("Branch ").map(str::trim).unwrap_or("");
-    let selected = if name.is_empty() {
-        false
-    } else {
-        ctx.branches.get(name).copied().unwrap_or(false)
-    };
-    let inverted_raw = find_property(ctx.doc(), block, "inverted").unwrap_or_else(|| "0".into());
-    let inverted = inverted_raw.trim() == "1" || inverted_raw.eq_ignore_ascii_case("true");
-    selected != inverted
 }
 
 fn is_overlay_flex(name: &str) -> bool {
@@ -4179,7 +4148,7 @@ fn render_flex_default(
     if name.eq_ignore_ascii_case("S/R expression") || name.eq_ignore_ascii_case("Sweave Options") {
         return format!(
             r#"<code class="flex {slug}">{}</code>"#,
-            escape_live_html(&collect_visible_text(ctx.doc(), block))
+            escape_live_html(&collect_visible_text(ctx, block))
         );
     }
     if is_field_flex(name) {
@@ -4196,7 +4165,7 @@ fn render_flex_default(
         );
     }
     if name == "Email" {
-        let text = collect_visible_text(ctx.doc(), block).trim().to_string();
+        let text = collect_visible_text(ctx, block).trim().to_string();
         let href = if text.contains('@') {
             format!("mailto:{text}")
         } else {
@@ -4278,13 +4247,13 @@ fn render_flex_default(
     if kind.starts_with("Flex Structure Tree") {
         return format!(
             r#"<pre class="structure-tree">{}</pre>"#,
-            escape_live_html(&collect_visible_text(ctx.doc(), block))
+            escape_live_html(&collect_visible_text(ctx, block))
         );
     }
     if kind.starts_with("Flex LilyPond") {
         return format!(
             r#"<pre class="lilypond">{}</pre>"#,
-            escape_live_html(&collect_visible_text(ctx.doc(), block))
+            escape_live_html(&collect_visible_text(ctx, block))
         );
     }
     if kind.starts_with("Flex ChessBoard") {
@@ -4303,7 +4272,7 @@ fn render_flex_default(
     if kind.starts_with("Flex URL") || kind == "Flex URL" {
         let url = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0)
             .iter()
-            .map(|item| collect_visible_text(ctx.doc(), item.node))
+            .map(|item| collect_visible_text(ctx, item.node))
             .collect::<String>()
             .trim()
             .to_string();

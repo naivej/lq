@@ -11,7 +11,7 @@ mod index;
 mod insets;
 pub(crate) mod mapping;
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId};
 use crate::bib::Citation;
 use crate::bind::{
     ShortcutMap, bind_dir_from_layouts, images_dir_from_layouts, load_shortcut_map_merged,
@@ -664,10 +664,9 @@ pub fn render_live_html(
         change_seq: 0,
         author_slots: HashMap::new(),
         tokens: Vec::new(),
-        query_index: mapping::build_query_index(ast, ast.root()),
+        query_index: crate::address::build_query_index(ast, ast.root()),
         tok_seq: 0,
         current_layout_selector: None,
-        current_layout_node: None,
         current_inset_selector: None,
         current_inset_node: None,
         foreign: None,
@@ -675,7 +674,7 @@ pub fn render_live_html(
         bibitem: 0,
         include_stack: Vec::new(),
         subeq: None,
-        branches: index::document_branches(ast),
+        master_branches: crate::text_utils::document_branches(ast),
         par_indent: mapping::document_par_indent(ast),
         cite_settings: cite::document_cite_settings(ast),
         cite_engine: None,
@@ -772,26 +771,12 @@ pub(crate) fn build_live_response_with_raster_dir(
     })
 }
 
-pub(crate) struct QueryIndexEntry {
-    pub name: String,
-    pub global_n: usize,
-}
-
-pub(crate) struct QueryIndex {
-    pub by_id: HashMap<NodeId, QueryIndexEntry>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub(crate) enum QueryTag {
-    Layout,
-    Inset,
-}
-
 pub(crate) struct ForeignInclude {
     pub file: String,
     pub disk_hash: String,
     pub via: LiveTokenVia,
-    pub query_index: QueryIndex,
+    pub query_index: crate::address::QueryIndex,
+    pub branches: HashMap<String, bool>,
     pub ast: Document,
 }
 
@@ -889,10 +874,9 @@ pub(crate) struct RenderCtx<'a> {
     pub change_seq: u32,
     pub author_slots: HashMap<i32, u32>,
     pub tokens: Vec<LiveToken>,
-    pub query_index: QueryIndex,
+    pub query_index: crate::address::QueryIndex,
     pub tok_seq: u32,
     pub current_layout_selector: Option<String>,
-    pub current_layout_node: Option<NodeId>,
     pub current_inset_selector: Option<String>,
     pub current_inset_node: Option<NodeId>,
     pub foreign: Option<ForeignInclude>,
@@ -900,7 +884,7 @@ pub(crate) struct RenderCtx<'a> {
     pub bibitem: u32,
     pub include_stack: Vec<String>,
     pub subeq: Option<SubeqState>,
-    pub branches: HashMap<String, bool>,
+    pub master_branches: HashMap<String, bool>,
     pub par_indent: bool,
     pub cite_settings: cite::CiteSettings,
     pub cite_engine: Option<cite::CiteEngine>,
@@ -912,6 +896,13 @@ impl RenderCtx<'_> {
         match &self.foreign {
             Some(f) => &f.ast,
             None => self.ast,
+        }
+    }
+
+    pub(crate) fn branches(&self) -> &HashMap<String, bool> {
+        match &self.foreign {
+            Some(f) => &f.branches,
+            None => &self.master_branches,
         }
     }
 }
@@ -935,24 +926,7 @@ fn article_par_attrs(ast: &Document, indent: bool) -> String {
     }
 }
 
-pub(crate) fn find_body(ast: &Document) -> Vec<NodeId> {
-    let root_kids = &ast.node(ast.root()).children;
-    let doc = root_kids
-        .iter()
-        .copied()
-        .find(|&id| matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "document"));
-    let search = doc
-        .map(|id| ast.node(id).children.as_slice())
-        .unwrap_or(root_kids);
-    if let Some(body) = search
-        .iter()
-        .copied()
-        .find(|&id| matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "body"))
-    {
-        return ast.node(body).children.clone();
-    }
-    search.to_vec()
-}
+pub(crate) use crate::text_utils::find_body;
 
 #[derive(Debug)]
 struct LoadedLayoutHtml {

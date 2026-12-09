@@ -1,6 +1,7 @@
 //! LyX document toolkit library (Rust rewrite of the former Deno `lq` sources).
 #![cfg_attr(not(test), deny(clippy::print_stdout))]
 
+mod address;
 mod ast;
 mod bib;
 mod bind;
@@ -15,6 +16,7 @@ mod math_alphanum;
 mod parser;
 mod paths;
 mod preview;
+mod prose;
 mod query;
 mod registry;
 mod schema;
@@ -57,6 +59,9 @@ pub use preview::{
     build_live_response, count_lines, decode_entities, detect_line_ending, find_magick, format_sem,
     normalize_reader_html, preview_missing_class_warning, raster_magick_args, render_live_html,
     semantic_equal, validate_live_response,
+};
+pub use prose::{
+    Prose, ProseProjection, SearchableRun, SentenceExcerpt, SourceSlice, extract_sentence_excerpt,
 };
 pub use query::{
     Combinator, PseudoClass, PseudoName, QueryError, ScopePredicate, ScopeState, Selector,

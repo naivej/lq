@@ -10,7 +10,7 @@ use crate::latex_math::{MathMacroMap, parse_newcommands};
 use crate::paths::{TextReadError, read_text_file};
 use crate::text_utils::{
     TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
-    is_invisible_inset,
+    is_non_output_inset,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -51,35 +51,6 @@ fn walk_authors(ast: &Document, id: NodeId, out: &mut HashMap<i32, String>) {
             }
         }
         walk_authors(ast, c, out);
-    }
-}
-
-pub(crate) fn document_branches(ast: &Document) -> HashMap<String, bool> {
-    let mut out = HashMap::new();
-    walk_branches(ast, ast.root(), &mut out);
-    out
-}
-
-fn walk_branches(ast: &Document, id: NodeId, out: &mut HashMap<String, bool>) {
-    for &c in &ast.node(id).children {
-        if let NodeKind::Block { tag, args, .. } = &ast.node(c).kind
-            && tag == "branch"
-        {
-            let name = args.as_deref().unwrap_or("").trim().to_string();
-            let mut selected = false;
-            for &p in &ast.node(c).children {
-                if let NodeKind::Property { key, value } = &ast.node(p).kind
-                    && key == "selected"
-                    && value.as_deref() == Some("1")
-                {
-                    selected = true;
-                }
-            }
-            if !name.is_empty() {
-                out.insert(name, selected);
-            }
-        }
-        walk_branches(ast, c, out);
     }
 }
 
@@ -235,10 +206,7 @@ fn walk_index(
             continue;
         }
         let kind = inset_kind(ctx.doc(), id);
-        if is_invisible_inset(&tag, args.as_deref()) || kind == "ERT" {
-            continue;
-        }
-        if kind.starts_with("Branch ") && !insets::branch_produces_output(id, ctx) {
+        if is_non_output_inset(ctx.doc(), id, ctx.branches()) || kind == "ERT" {
             continue;
         }
         if kind.starts_with("Float ") || kind.starts_with("Wrap ") {
@@ -275,7 +243,7 @@ fn walk_index(
                 format!("{prefix} {taken}")
             } else {
                 caps.iter()
-                    .map(|&c| insets::collect_visible_text(ctx.doc(), c))
+                    .map(|&c| insets::collect_visible_text(ctx, c))
                     .collect::<Vec<_>>()
                     .join(" ")
                     .split_whitespace()

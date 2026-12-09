@@ -1,186 +1,17 @@
 //! Query-order mapping tokens (DL135).
 
 use super::{
-    FlowItem, ForeignInclude, LiveDiagnostic, LiveToken, LiveTokenBundle, QueryIndex,
-    QueryIndexEntry, QueryTag, RenderCtx, escape_live_html,
+    FlowItem, ForeignInclude, LiveDiagnostic, LiveToken, LiveTokenBundle, RenderCtx,
+    escape_live_html,
 };
+use crate::address::{QueryIndex, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
-use std::collections::HashMap;
-
-pub(crate) fn args_match_selector(node_args: Option<&str>, arg_exact: &str) -> bool {
-    let Some(node_args) = node_args else {
-        return false;
-    };
-    let trimmed = node_args.trim();
-    let first = trimmed.split_whitespace().next().unwrap_or("");
-    trimmed == arg_exact || first == arg_exact
-}
-
-pub(crate) fn build_query_index(ast: &Document, root: NodeId) -> QueryIndex {
-    let mut order = Vec::new();
-    collect_query_blocks(ast, root, &mut order);
-    let mut by_id = HashMap::new();
-    let mut seen: HashMap<(QueryTag, String), usize> = HashMap::new();
-    let mut formula_n = 0usize;
-    for &node in &order {
-        let (tag_s, name) = match &ast.node(node).kind {
-            NodeKind::Block { tag, args, .. } => {
-                (tag.as_str(), args.as_deref().unwrap_or("").trim())
-            }
-            _ => continue,
-        };
-        let tag = match tag_s {
-            "layout" => QueryTag::Layout,
-            "inset" => QueryTag::Inset,
-            _ => continue,
-        };
-        let first = name.split_whitespace().next().unwrap_or("");
-        *seen.entry((tag, name.to_string())).or_insert(0) += 1;
-        if first != name && !first.is_empty() {
-            *seen.entry((tag, first.to_string())).or_insert(0) += 1;
-        }
-        let is_formula = tag == QueryTag::Inset && first == "Formula";
-        let global_n = if is_formula {
-            formula_n += 1;
-            formula_n
-        } else {
-            *seen.get(&(tag, name.to_string())).unwrap_or(&1)
-        };
-        by_id.insert(
-            node,
-            QueryIndexEntry {
-                name: name.to_string(),
-                global_n,
-            },
-        );
-    }
-    QueryIndex { by_id }
-}
-
-fn collect_query_blocks(ast: &Document, id: NodeId, out: &mut Vec<NodeId>) {
-    for &c in &ast.node(id).children {
-        if let NodeKind::Block { tag, .. } = &ast.node(c).kind
-            && (tag == "layout" || tag == "inset")
-        {
-            out.push(c);
-        }
-        collect_query_blocks(ast, c, out);
-    }
-}
+use crate::text_utils::special_char_spans;
 
 pub(crate) fn inset_kind(ast: &Document, block: NodeId) -> String {
-    match &ast.node(block).kind {
-        NodeKind::Block { args, .. } => args.as_deref().unwrap_or("").trim().to_string(),
-        _ => String::new(),
-    }
-}
-
-pub(crate) fn inset_selector_kind(ast: &Document, block: NodeId) -> String {
-    let kind = inset_kind(ast, block);
-    if kind == "Formula" || kind.starts_with("Formula") {
-        "Formula".into()
-    } else {
-        kind
-    }
-}
-
-pub(crate) fn is_path_prefix_inset(kind: &str) -> bool {
-    kind != "Tabular" && !kind.starts_with("Tabular ")
-}
-
-pub(crate) fn descendant_layouts_named(ast: &Document, inset: NodeId, name: &str) -> Vec<NodeId> {
-    let mut out = Vec::new();
-    walk_named(ast, inset, "layout", name, &mut out);
-    out
-}
-
-pub(crate) fn descendant_insets_named(ast: &Document, inset: NodeId, name: &str) -> Vec<NodeId> {
-    let mut out = Vec::new();
-    walk_named(ast, inset, "inset", name, &mut out);
-    out
-}
-
-fn walk_named(ast: &Document, id: NodeId, tag: &str, name: &str, out: &mut Vec<NodeId>) {
-    for &c in &ast.node(id).children {
-        if let NodeKind::Block {
-            tag: t, args: a, ..
-        } = &ast.node(c).kind
-            && t == tag
-            && args_match_selector(a.as_deref(), name)
-        {
-            out.push(c);
-        }
-        walk_named(ast, c, tag, name, out);
-    }
-}
-
-pub(crate) fn scoped_nth_match(tag: &str, name: &str, node: NodeId, siblings: &[NodeId]) -> String {
-    let n = siblings
-        .iter()
-        .position(|&id| id == node)
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    if siblings.len() > 1 && n > 0 {
-        format!("{tag}[{name}]:nth-match({n})")
-    } else {
-        format!("{tag}[{name}]")
-    }
-}
-
-pub(crate) fn cell_layout_selector(
-    ctx: &RenderCtx<'_>,
-    tabular: NodeId,
-    text_inset: NodeId,
-    layout_node: NodeId,
-    name: &str,
-) -> String {
-    let ast = ctx.doc();
-    let table_sel = inset_owner_selector(ctx, tabular);
-    let texts = descendant_insets_named(ast, tabular, "Text");
-    let text_part = scoped_nth_match("inset", "Text", text_inset, &texts);
-    let same = descendant_layouts_named(ast, text_inset, name);
-    let layout_part = scoped_nth_match("layout", name, layout_node, &same);
-    format!("{table_sel} {text_part} {layout_part}")
-}
-
-pub(crate) fn caption_layout_selector(
-    ctx: &RenderCtx<'_>,
-    owner: NodeId,
-    caption_inset: NodeId,
-    layout_node: NodeId,
-    name: &str,
-) -> String {
-    let ast = ctx.doc();
-    let owner_sel = inset_owner_selector(ctx, owner);
-    let cap_kind = inset_kind(ast, caption_inset);
-    let captions = descendant_insets_named(ast, owner, &cap_kind);
-    let cap_part = scoped_nth_match("inset", &cap_kind, caption_inset, &captions);
-    let same = descendant_layouts_named(ast, caption_inset, name);
-    let layout_part = scoped_nth_match("layout", name, layout_node, &same);
-    format!("{owner_sel} {cap_part} {layout_part}")
-}
-
-pub(crate) fn flex_layout_selector(
-    ctx: &RenderCtx<'_>,
-    flex_inset: NodeId,
-    layout_node: NodeId,
-    name: &str,
-) -> String {
-    let ast = ctx.doc();
-    let flex_kind = inset_kind(ast, flex_inset);
-    let same = descendant_layouts_named(ast, flex_inset, name);
-    let layout_part = scoped_nth_match("layout", name, layout_node, &same);
-    let parent_sel = ctx.current_layout_selector.as_deref();
-    let parent_node = ctx.current_layout_node;
-    if let (Some(parent_sel), Some(parent_node)) = (parent_sel, parent_node)
-        && !parent_sel.contains("inset[Flex")
-    {
-        let flexes = descendant_insets_named(ast, parent_node, &flex_kind);
-        let flex_part = scoped_nth_match("inset", &flex_kind, flex_inset, &flexes);
-        return format!("{parent_sel} {flex_part} {layout_part}");
-    }
-    let flex_sel = inset_owner_selector(ctx, flex_inset);
-    format!("{flex_sel} {layout_part}")
+    crate::text_utils::inset_args(ast, block)
+        .unwrap_or("")
+        .to_owned()
 }
 
 fn active_query_index<'a>(ctx: &'a RenderCtx<'_>) -> &'a QueryIndex {
@@ -190,58 +21,8 @@ fn active_query_index<'a>(ctx: &'a RenderCtx<'_>) -> &'a QueryIndex {
     }
 }
 
-pub(crate) fn inset_owner_selector(ctx: &RenderCtx<'_>, block: NodeId) -> String {
-    inset_host_selector(ctx.doc(), block, active_query_index(ctx))
-}
-
-pub(crate) fn inset_host_selector(ast: &Document, block: NodeId, index: &QueryIndex) -> String {
-    let kind = inset_selector_kind(ast, block);
-    if kind == "Formula" {
-        let n = index
-            .by_id
-            .get(&block)
-            .map(|r| r.global_n)
-            .filter(|&n| n > 0)
-            .unwrap_or(1);
-        return format!("inset[Formula]:nth-match({n})");
-    }
-    let rec = index.by_id.get(&block);
-    let name = rec.map(|r| r.name.as_str()).unwrap_or(kind.as_str());
-    let n = rec.map(|r| r.global_n).unwrap_or(1);
-    format!("inset[{name}]:nth-match({n})")
-}
-
-pub(crate) fn layout_owner_selector(ctx: &RenderCtx<'_>, node: NodeId, name: &str) -> String {
-    layout_host_selector(
-        ctx.doc(),
-        node,
-        name,
-        ctx.current_inset_node,
-        active_query_index(ctx),
-    )
-}
-
-/// Preview lyx-selection for a layout. `prefix_inset` is the innermost path-prefix
-/// inset that owns the layout (Note, Foot, …), or none for a body paragraph.
-pub(crate) fn layout_host_selector(
-    ast: &Document,
-    node: NodeId,
-    name: &str,
-    prefix_inset: Option<NodeId>,
-    index: &QueryIndex,
-) -> String {
-    let rec = index.by_id.get(&node);
-    let global_n = rec.map(|r| r.global_n).unwrap_or(1);
-    if let Some(inset) = prefix_inset {
-        let kind = inset_kind(ast, inset);
-        if is_path_prefix_inset(&kind) {
-            let prefix = inset_host_selector(ast, inset, index);
-            let same = descendant_layouts_named(ast, inset, name);
-            let layout_part = scoped_nth_match("layout", name, node, &same);
-            return format!("{prefix} {layout_part}");
-        }
-    }
-    format!("layout[{name}]:nth-match({global_n})")
+pub(crate) fn owner_selector(ctx: &RenderCtx<'_>, node: NodeId) -> String {
+    node_selector(ctx.doc(), node, active_query_index(ctx))
 }
 
 pub(crate) fn emit_token(ctx: &mut RenderCtx<'_>, id: &str, selector: &str) {
@@ -293,67 +74,11 @@ pub(crate) fn with_layout(
     item: &FlowItem,
     f: impl FnOnce(&mut RenderCtx<'_>, &str) -> String,
 ) -> String {
-    let selector = layout_owner_selector(ctx, item.node, &item.layout);
+    let selector = owner_selector(ctx, item.node);
     let prev_sel = ctx.current_layout_selector.take();
-    let prev_node = ctx.current_layout_node;
     ctx.current_layout_selector = Some(selector.clone());
-    ctx.current_layout_node = Some(item.node);
     let out = f(ctx, &selector);
     ctx.current_layout_selector = prev_sel;
-    ctx.current_layout_node = prev_node;
-    out
-}
-
-pub(crate) fn with_cell_layout(
-    ctx: &mut RenderCtx<'_>,
-    tabular: NodeId,
-    text_inset: NodeId,
-    item: &FlowItem,
-    f: impl FnOnce(&mut RenderCtx<'_>, &str) -> String,
-) -> String {
-    let selector = cell_layout_selector(ctx, tabular, text_inset, item.node, &item.layout);
-    let prev_sel = ctx.current_layout_selector.take();
-    let prev_node = ctx.current_layout_node;
-    ctx.current_layout_selector = Some(selector.clone());
-    ctx.current_layout_node = Some(item.node);
-    let out = f(ctx, &selector);
-    ctx.current_layout_selector = prev_sel;
-    ctx.current_layout_node = prev_node;
-    out
-}
-
-pub(crate) fn with_caption_layout(
-    ctx: &mut RenderCtx<'_>,
-    owner: NodeId,
-    caption_inset: NodeId,
-    item: &FlowItem,
-    f: impl FnOnce(&mut RenderCtx<'_>, &str) -> String,
-) -> String {
-    let selector = caption_layout_selector(ctx, owner, caption_inset, item.node, &item.layout);
-    let prev_sel = ctx.current_layout_selector.take();
-    let prev_node = ctx.current_layout_node;
-    ctx.current_layout_selector = Some(selector.clone());
-    ctx.current_layout_node = Some(item.node);
-    let out = f(ctx, &selector);
-    ctx.current_layout_selector = prev_sel;
-    ctx.current_layout_node = prev_node;
-    out
-}
-
-pub(crate) fn with_flex_layout(
-    ctx: &mut RenderCtx<'_>,
-    flex_inset: NodeId,
-    item: &FlowItem,
-    f: impl FnOnce(&mut RenderCtx<'_>, &str) -> String,
-) -> String {
-    let selector = flex_layout_selector(ctx, flex_inset, item.node, &item.layout);
-    let prev_sel = ctx.current_layout_selector.take();
-    let prev_node = ctx.current_layout_node;
-    ctx.current_layout_selector = Some(selector.clone());
-    ctx.current_layout_node = Some(item.node);
-    let out = f(ctx, &selector);
-    ctx.current_layout_selector = prev_sel;
-    ctx.current_layout_node = prev_node;
     out
 }
 
@@ -504,32 +229,6 @@ pub(crate) fn text_node_to_live_html(text: &str) -> String {
         last = end;
     }
     out.push_str(&escape_live_html(&text[last..]));
-    out
-}
-
-fn special_char_spans(text: &str) -> Vec<(usize, usize, String)> {
-    let mut out = Vec::new();
-    let needle = "\\SpecialChar";
-    let mut i = 0;
-    while let Some(rel) = text[i..].find(needle) {
-        let start = i + rel;
-        let after = start + needle.len();
-        let Some(c) = text[after..].chars().next() else {
-            break;
-        };
-        if !c.is_whitespace() {
-            i = after;
-            continue;
-        }
-        let rest = text[after..].trim_start();
-        let name_start = text.len() - rest.len();
-        let name_end = rest
-            .find(|ch: char| ch.is_whitespace())
-            .map(|n| name_start + n)
-            .unwrap_or(text.len());
-        out.push((start, name_end, text[name_start..name_end].to_string()));
-        i = name_end;
-    }
     out
 }
 

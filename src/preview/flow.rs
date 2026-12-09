@@ -5,7 +5,7 @@ use crate::ast::{Document, NodeId, NodeKind};
 use crate::schema::{LayoutAlignment, LayoutHtml};
 use crate::text_utils::{
     TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
-    enter_traversal_state, is_invisible_inset, traversal_region,
+    enter_traversal_state, is_non_output_inset, traversal_region,
 };
 use std::collections::HashMap;
 
@@ -525,7 +525,7 @@ pub(crate) fn render_flow_items(
             };
             let deleted_only = rendered_tags(&inner)
                 .any(|tag| tag_has_class(tag, "change-deleted"))
-                && !layout_content_kinds(ctx.doc(), item.node).non_deleted;
+                && !layout_content_kinds(ctx.doc(), item.node, ctx.branches()).non_deleted;
             let deleted_class = if deleted_only { " change-deleted" } else { "" };
             let id = mapping::take_owner_id(ctx, None);
             mapping::emit_token(ctx, &id, selector);
@@ -592,7 +592,6 @@ struct CounterSnap {
     tokens: Vec<super::LiveToken>,
     tok_seq: u32,
     current_layout_selector: Option<String>,
-    current_layout_node: Option<NodeId>,
     current_inset_selector: Option<String>,
     current_inset_node: Option<NodeId>,
     used_token_ids: std::collections::HashSet<String>,
@@ -623,7 +622,6 @@ fn snapshot_counters(ctx: &RenderCtx<'_>) -> CounterSnap {
         tokens: ctx.tokens.clone(),
         tok_seq: ctx.tok_seq,
         current_layout_selector: ctx.current_layout_selector.clone(),
-        current_layout_node: ctx.current_layout_node,
         current_inset_selector: ctx.current_inset_selector.clone(),
         current_inset_node: ctx.current_inset_node,
         used_token_ids: ctx.used_token_ids.clone(),
@@ -651,7 +649,6 @@ fn restore_counters(ctx: &mut RenderCtx<'_>, snap: CounterSnap) {
     ctx.tokens = snap.tokens;
     ctx.tok_seq = snap.tok_seq;
     ctx.current_layout_selector = snap.current_layout_selector;
-    ctx.current_layout_node = snap.current_layout_node;
     ctx.current_inset_selector = snap.current_inset_selector;
     ctx.current_inset_node = snap.current_inset_node;
     ctx.used_token_ids = snap.used_token_ids;
@@ -707,12 +704,22 @@ struct ContentKinds {
     deleted: bool,
 }
 
-fn layout_content_kinds(ast: &Document, block: NodeId) -> ContentKinds {
+fn layout_content_kinds(
+    ast: &Document,
+    block: NodeId,
+    branches: &HashMap<String, bool>,
+) -> ContentKinds {
     let mut kinds = ContentKinds {
         non_deleted: false,
         deleted: false,
     };
-    walk_content_kinds(ast, block, &mut create_traversal_state(), &mut kinds);
+    walk_content_kinds(
+        ast,
+        block,
+        &mut create_traversal_state(),
+        &mut kinds,
+        branches,
+    );
     kinds
 }
 
@@ -721,6 +728,7 @@ fn walk_content_kinds(
     id: NodeId,
     state: &mut TraversalState,
     kinds: &mut ContentKinds,
+    branches: &HashMap<String, bool>,
 ) {
     if kinds.non_deleted && kinds.deleted {
         return;
@@ -755,14 +763,14 @@ fn walk_content_kinds(
                 if tag == "inset" {
                     let kind = args.as_deref().unwrap_or("").trim();
                     if kind == "ERT"
-                        || is_invisible_inset(tag, args.as_deref())
+                        || is_non_output_inset(ast, c, branches)
                         || mapping::is_omitted_inset_kind(kind)
                     {
                         continue;
                     }
                 }
                 let mut child = enter_traversal_state(state);
-                walk_content_kinds(ast, c, &mut child, kinds);
+                walk_content_kinds(ast, c, &mut child, kinds, branches);
             }
             _ => {}
         }
@@ -1005,7 +1013,7 @@ fn split_description_walk(
                 };
                 if tag == "inset"
                     && (mapping::is_omitted_inset_kind(&kind)
-                        || is_invisible_inset(&tag, args.as_deref()))
+                        || is_non_output_inset(ctx.doc(), c, ctx.branches()))
                 {
                     if kind == "Index"
                         || kind.starts_with("Index ")

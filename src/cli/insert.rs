@@ -4,19 +4,18 @@ use super::common::{
     CliError, UserConfig, print_json, push_warning, read_utf8_file, resolve_document_layout_roots,
 };
 use super::mutate::{
-    MutationEnv, NodeContext, OpenRegion, alloc_block, alloc_prop, alloc_text,
-    assert_tracking_header, block_args, block_tag, brief_text, commit_and_refresh,
-    find_node_context, is_invisible_block, node_label, now_ts, open_region_info,
-    phrase_only_in_invisible_content, set_prop_value, validate_raw_insets,
+    MutationEnv, OpenRegion, alloc_block, alloc_prop, alloc_text, assert_tracking_header,
+    block_args, block_tag, brief_text, commit_and_refresh, find_node_context, hidden_prose_hint,
+    no_mutation_match, node_label, now_ts, open_region_info, set_prop_value, validate_raw_insets,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::parser::parse;
-use crate::query::{ScopePredicate, mutation_scopes, selector_note_scope};
+use crate::query::{ScopePredicate, mutation_scopes};
 use crate::schema::{extract_document_layout_context, get_schema_for_class};
 use crate::text_utils::{
     ConcatOpts, REJECTED_TEXT_HINT, TextRegion, advance_change_depths, concatenate_text_nodes,
-    direct_text_matches, map_pos_to_segment, prose_owners, rejected_text_contains,
-    traversal_region,
+    direct_text_matches, document_branches, map_pos_to_segment, prose_owners,
+    rejected_text_contains, traversal_region,
 };
 use crate::tracked_changes::{
     ChangeKind, ensure_tracking_changes_in_header, is_change_closer, is_change_opener,
@@ -60,14 +59,11 @@ pub fn run_insert(
     config: &UserConfig,
 ) -> Result<(), CliError> {
     if nodes.is_empty() {
-        let selector = env.selector.unwrap_or("");
-        return Err(CliError::new(
-            "NO_MATCH",
-            format!(
-                "Selector matched no nodes to insert around. Run 'lq read {} \"{selector}\" --count' to verify or refine the selector.",
-                env.file_path
-            ),
-        ));
+        let phrase = match env.rest {
+            [position, phrase, ..] if position == "split-after" => Some(phrase.as_str()),
+            _ => None,
+        };
+        return Err(no_mutation_match(doc, env, "insert around", phrase));
     }
     let selector = env.selector.expect("invariant: insert requires a selector");
 
@@ -294,7 +290,7 @@ pub fn run_insert(
     }
 
     let split_scopes = if position == "split-after" {
-        mutation_scopes(doc, selector, nodes)
+        mutation_scopes(doc, selector, nodes, true)
             .map_err(|e| CliError::new("INVALID_SELECTOR", e.message))?
     } else {
         HashMap::new()
@@ -360,22 +356,14 @@ pub fn run_insert(
             let needle = split_match
                 .as_deref()
                 .expect("invariant: split-after match string is set");
-            let matches = find_split_matches(
-                doc,
-                target_block,
-                ctx.as_ref(),
-                env,
-                needle,
-                split_scopes.get(&target),
-            );
+            let matches =
+                find_split_matches(doc, target_block, env, needle, split_scopes.get(&target));
             let Some(point) = matches.first else {
                 let mut msg = format!(
                     "split-after: substring '{needle}' not found within a single paragraph or cell in the matched block. To edit inside a footnote or other collapsible inset, select it or its paragraph directly."
                 );
-                if !matches.note_scope && phrase_only_in_invisible_content(doc, needle) {
-                    msg.push_str(
-                        " It exists only inside a private note (Note/Comment) — add ':note' to the selector to target note prose.",
-                    );
+                if let Some(hint) = hidden_prose_hint(doc, env, needle) {
+                    msg.push_str(hint);
                 }
                 if matches.rejected_text_match {
                     msg.push_str(REJECTED_TEXT_HINT);
@@ -761,30 +749,23 @@ struct SplitPoint {
 struct SplitMatches {
     count: usize,
     first: Option<SplitPoint>,
-    note_scope: bool,
     rejected_text_match: bool,
 }
 
 fn find_split_matches(
     doc: &Document,
     target: NodeId,
-    ctx: Option<&NodeContext>,
     env: &MutationEnv<'_>,
     needle: &str,
     scope: Option<&ScopePredicate>,
 ) -> SplitMatches {
-    let selector = env.selector.unwrap_or("");
-    let note_scope = selector_note_scope(selector).unwrap_or(false)
-        || is_invisible_block(doc, target)
-        || ctx.is_some_and(|c| c.ancestors.iter().any(|&a| is_invisible_block(doc, a)));
     let mut matches = SplitMatches {
         count: 0,
         first: None,
-        note_scope,
         rejected_text_match: false,
     };
     let include_deleted = scope.is_some_and(ScopePredicate::includes_deleted);
-    for owner in prose_owners(doc, target, !note_scope) {
+    for owner in prose_owners(doc, target, &document_branches(doc)) {
         let inherited = env.traversal.get(&owner);
         let opts = ConcatOpts {
             include_deleted,
@@ -828,13 +809,9 @@ fn pre_scan_split(
     let mut k = 0usize;
     let mut m = 0usize;
     let mut z = 0usize;
-    let mut any_note_scope = false;
     let mut rejected_text_match = false;
     for &target in nodes {
-        let ctx = find_node_context(doc, target);
-        let matches =
-            find_split_matches(doc, target, ctx.as_ref(), env, needle, scopes.get(&target));
-        any_note_scope |= matches.note_scope;
+        let matches = find_split_matches(doc, target, env, needle, scopes.get(&target));
         let total = matches.count;
         if total == 0 {
             z += 1;
@@ -867,10 +844,10 @@ fn pre_scan_split(
         "split-after: the selector matched {} blocks. The substring '{needle}' {occurrence} in the selected text. split-after only proceeds when the substring appears exactly once in every matched block.",
         nodes.len()
     );
-    if z > 0 && !any_note_scope && phrase_only_in_invisible_content(doc, needle) {
-        msg.push_str(
-            " It exists only inside a private note (Note/Comment) — add ':note' to the selector to target note prose.",
-        );
+    if z > 0
+        && let Some(hint) = hidden_prose_hint(doc, env, needle)
+    {
+        msg.push_str(hint);
     }
     if rejected_text_match {
         msg.push_str(REJECTED_TEXT_HINT);

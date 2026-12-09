@@ -1,0 +1,231 @@
+#LyX 2.5 created this file. For more info see https://www.lyx.org/
+\lyxformat 643
+\begin_document
+\begin_header
+\save_transient_properties true
+\origin unavailable
+\textclass article
+\language english
+\branch draft
+\selected 0
+\filename_suffix 0
+\color #faf0e6
+\end_branch
+\branch live
+\selected 1
+\filename_suffix 0
+\color #faf0e6
+\end_branch
+\tracking_changes false
+\output_changes false
+\author 1 "Reviewer"
+\end_header
+\begin_body
+
+\begin_layout Section
+Heading audit phrase
+\end_layout
+
+\begin_layout Standard
+\begin_inset Branch draft
+inverted 0
+status collapsed
+
+\begin_layout Plain Layout
+Draft audit phrase
+\end_layout
+
+\end_inset
+
+\begin_inset Note Comment
+status collapsed
+
+\begin_layout Plain Layout
+Comment audit phrase
+\end_layout
+
+\end_inset
+
+\end_layout
+
+\begin_layout Standard
+\begin_inset Branch draft
+inverted 1
+status open
+
+\begin_layout Plain Layout
+Inverted audit phrase
+\end_layout
+
+\end_inset
+
+\begin_inset Branch live
+inverted 0
+status collapsed
+
+\begin_layout Plain Layout
+Live audit phrase
+\end_layout
+
+\end_inset
+
+\begin_inset Branch live
+inverted 1
+status collapsed
+
+\begin_layout Plain Layout
+Hidden inverted audit phrase
+\end_layout
+
+\end_inset
+
+\begin_inset Note Greyedout
+status collapsed
+
+\begin_layout Plain Layout
+Greyedout audit phrase
+\end_layout
+
+\end_inset
+
+\end_layout
+
+\begin_layout Standard
+Before
+\begin_inset CommandInset ref
+LatexCommand ref
+reference "tab:ref-only"
+plural "false"
+caps "false"
+noprefix "false"
+
+\end_inset
+
+After
+\begin_inset Foot
+status collapsed
+
+\begin_layout Plain Layout
+Footnote audit phrase
+\end_layout
+
+\end_inset
+
+\begin_inset Formula $formulaonly$
+\end_inset
+
+\end_layout
+
+\begin_layout Standard
+\begin_inset Tabular
+<lyxtabular version="3" rows="1" columns="1">
+<features tabularvalignment="middle">
+<column alignment="center" valignment="top" width="0pt">
+<row>
+<cell alignment="center" valignment="top" usebox="none">
+\begin_inset Text
+
+\begin_layout Plain Layout
+Cell audit phrase
+\begin_inset Note Note
+status open
+
+\begin_layout Plain Layout
+Private cell audit phrase
+\end_layout
+
+\end_inset
+
+\begin_inset Branch draft
+inverted 0
+status collapsed
+
+\begin_layout Plain Layout
+Draft cell audit phrase
+\end_layout
+
+\end_inset
+
+\end_layout
+
+\end_inset
+</cell>
+</row>
+</lyxtabular>
+
+\end_inset
+
+\end_layout
+
+\begin_layout Standard
+\begin_inset ERT
+status collapsed
+
+\begin_layout Plain Layout
+
+\backslash
+textit{ERT audit phrase}
+\end_layout
+
+\begin_layout Plain Layout
+
+status open
+\end_layout
+
+\end_inset
+
+\end_layout
+
+\begin_layout Standard
+é🙂
+\begin_inset Quotes eld
+\end_inset
+
+Quoted
+\begin_inset space ~
+\end_inset
+text
+\begin_inset Quotes erd
+\end_inset
+
+. soft
+\SpecialChar softhyphen
+ware. With \SpecialChar LaTeX
+ and
+\SpecialChar menuseparator
+arrow.
+\end_layout
+
+\begin_layout Standard
+Tracked
+\change_deleted 1 1700000000
+deleted prose
+\change_unchanged
+\emph on
+ accepted phrase
+\emph default
+.
+\end_layout
+
+\begin_layout Standard
+Front
+\change_deleted 1 1700000000
+\begin_inset Foot
+status collapsed
+
+\begin_layout Plain Layout
+Deleted footnote audit phrase
+\end_layout
+
+\end_inset
+
+\change_unchanged
+Back
+\end_layout
+
+\begin_layout Standard
+don't self-contained
+\end_layout
+
+\end_body
+\end_document

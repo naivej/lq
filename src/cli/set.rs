@@ -3,13 +3,14 @@
 use super::common::{CliError, print_json, push_warning};
 use super::mutate::{
     MutationEnv, alloc_text, assert_tracking_header, brief_text, collect_text_parents,
-    commit_and_refresh, count_occurrences, node_label, now_ts, phrase_only_in_invisible_content,
-    set_prop_value, set_text,
+    commit_and_refresh, count_occurrences, hidden_prose_hint, no_mutation_match, node_label,
+    now_ts, set_prop_value, set_text,
 };
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::query::{ScopePredicate, mutation_scopes, selector_note_scope};
+use crate::query::{ScopePredicate, mutation_scopes};
 use crate::text_utils::{
-    REJECTED_TEXT_HINT, TextRegion, prose_owners, region_at, rejected_text_contains,
+    REJECTED_TEXT_HINT, TextRegion, document_branches, prose_owners, region_at,
+    rejected_text_contains,
 };
 use crate::tracked_changes::{
     ChangeKind, apply_cross_node_replace, apply_tracked_delete_to_children,
@@ -30,14 +31,7 @@ pub fn run_set(
     let find_str = flags.str("find").map(str::to_string);
 
     if nodes.is_empty() {
-        let selector = env.selector.unwrap_or("");
-        return Err(CliError::new(
-            "NO_MATCH",
-            format!(
-                "Selector matched no nodes to set. Run 'lq read {} \"{selector}\" --count' to verify or refine the selector.",
-                env.file_path
-            ),
-        ));
+        return Err(no_mutation_match(doc, env, "set", find_str.as_deref()));
     }
 
     if find_str.is_some() && replace_all {
@@ -62,9 +56,9 @@ pub fn run_set(
     }
     let new_value = env.rest.join(" ");
     let selector = env.selector.expect("invariant: set requires a selector");
-    let scopes = mutation_scopes(doc, selector, nodes)
+    let scopes = mutation_scopes(doc, selector, nodes, find_str.is_some())
         .map_err(|e| CliError::new("INVALID_SELECTOR", e.message))?;
-    let note_scope = selector_note_scope(selector).unwrap_or(false);
+    let branches = document_branches(doc);
 
     let mut total_find_matches = 0usize;
     let mut find_nodes_with_hits = 0usize;
@@ -114,7 +108,7 @@ pub fn run_set(
                 let tag = tag.clone();
                 let mut owners = Vec::new();
                 if find_str.is_some() {
-                    owners = prose_owners(doc, node, !note_scope);
+                    owners = prose_owners(doc, node, &branches);
                 }
                 if tag == "inset" {
                     if env.track_changes && owners.is_empty() {
@@ -333,10 +327,8 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                     " The phrase spans an inset (citation/footnote) — matches cannot cross an inset; split the phrase or use full 'set' to replace the whole text.",
                 );
             }
-            if !note_scope && phrase_only_in_invisible_content(doc, find) {
-                msg.push_str(
-                    " The phrase exists only inside a private note (Note/Comment) — add ':note' to the selector to target note prose.",
-                );
+            if let Some(hint) = hidden_prose_hint(doc, env, find) {
+                msg.push_str(hint);
             }
             if rejected_text_match {
                 msg.push_str(REJECTED_TEXT_HINT);

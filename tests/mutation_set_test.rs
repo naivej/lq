@@ -1078,6 +1078,73 @@ fn dl99_no_match_hint_requires_the_phrase_to_be_private_only() {
 }
 
 #[test]
+fn hidden_prose_hint_omitted_when_selector_already_targets_that_note() {
+    let env = MutationSession::new();
+    let body = format!(
+        r"\begin_layout Standard
+\begin_inset Note Note
+status open
+
+\begin_layout Plain Layout
+Other note
+\end_layout
+
+\end_inset
+
+\end_layout
+{DL99_NOTE_BODY}"
+    );
+    let file = env.write_lyx(
+        "temp_hidden_hint_scoped.lyx",
+        &body,
+        "\\textclass article\n",
+    );
+    let result = env.run(&[
+        "set",
+        path_arg(&file),
+        "inset[Note Note]:first layout[Plain Layout]",
+        "X",
+        "--find",
+        "PRIVATE SECRET",
+    ]);
+    assert_eq!(code(&result), "NO_MATCH");
+    assert!(!message(&result).contains("exists only inside a private note"));
+}
+
+#[test]
+fn hidden_prose_hint_matches_phrase_spanning_formatting() {
+    let env = MutationSession::new();
+    let body = r"\begin_layout Standard
+Visible body
+\begin_inset Note Note
+status open
+
+\begin_layout Plain Layout
+PRIVATE
+\emph on
+ SECRET
+\emph default
+ note
+\end_layout
+
+\end_inset
+
+\end_layout
+";
+    let file = env.write_lyx("temp_hidden_hint_emph.lyx", body, "\\textclass article\n");
+    let result = env.run(&[
+        "set",
+        path_arg(&file),
+        "layout[Standard]:first",
+        "X",
+        "--find",
+        "PRIVATE SECRET",
+    ]);
+    assert_eq!(code(&result), "NO_MATCH");
+    assert!(message(&result).contains("exists only inside a private note"));
+}
+
+#[test]
 fn f2_find_spanning_emph_drops_the_inside_span_property_mimic_lyx() {
     let env = MutationSession::new();
     let file = env.write_lyx(
@@ -3206,7 +3273,17 @@ quick
     let result = env.run(&["set", path_arg(&file), "layout[Standard]", "The slow fox"]);
     assert_eq!(result["modified_nodes"], json!(1));
     let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("The slow fox") || (text.contains("The ") && text.contains("slow") && text.contains(" fox")), "{text}");
-    assert!(!text.contains("\\emph on"), "dead \\emph on must be dropped: {text}");
-    assert!(!text.contains("\\emph default"), "dead \\emph default must be dropped: {text}");
+    assert!(
+        text.contains("The slow fox")
+            || (text.contains("The ") && text.contains("slow") && text.contains(" fox")),
+        "{text}"
+    );
+    assert!(
+        !text.contains("\\emph on"),
+        "dead \\emph on must be dropped: {text}"
+    );
+    assert!(
+        !text.contains("\\emph default"),
+        "dead \\emph default must be dropped: {text}"
+    );
 }

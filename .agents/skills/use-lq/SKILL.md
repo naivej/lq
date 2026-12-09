@@ -20,7 +20,7 @@ Run the same sequence for every task:
 
 1. **Set the task's author name first.** `lq init --author-name "<task>"` before the first mutation, and switch when the task changes. Replay undo is author-scoped, so each task's edits stay separately revertible. Name the task, not the human. Done when `lq init` shows this task as `authorName`.
 2. **Inspect configuration.** `lq init` shows the selected scope and config — `trackChanges`, `authorName`, optional `layoutsDir` overlay, `refresh` — plus `layoutSearch` (order) and `layoutRoots` (paths) when writing config. Change configuration only with authorization. See the state-scope note below. Done when you can state `trackChanges`, `authorName`, and `refresh` for the selected scope.
-3. **Zoom in.** Output is several times larger than the file, so start broad only when the result is small: `ls -l` → outline (`dump --toc`) → `read --count` on the narrowed selector → text-only. `dump` has no `--count`. When a preview selection is given (`lqsel.json`), read [`Preview_pointer.md`](references/Preview_pointer.md) and use that record as the zoom. Done when you can see the exact node(s) you will touch.
+3. **Zoom in.** Use `lq find FILE 'phrase'` for manuscript-wide prose search and `lq help find` for patterns and scopes. Reopen a hit using its `at`. To locate a section, start with `dump --toc`, then narrow with `read --count` and `--text-only`. For a Preview selection (`lqsel.json`), follow [Preview pointer](references/Preview_pointer.md). Done when you can see the exact nodes you will touch.
 4. **Check the schema** when the class or insertion context is unfamiliar (`lq schema <file>`) — a Beamer document permits layouts an article does not. Done when the layout or inset you will insert is in that schema, or you skipped because the class is already known.
 5. **Check the blast radius.** `lq read <file> "<selector>" --count` before mutating; read the type breakdown, not just the total. Done when the count matches the intended composition.
 6. **Mutate minimally.** Every match is edited — `insert` duplicates its payload per match, broad `set`/`delete` can rewrite the document. Prefer a unique anchor and the smallest scale that expresses the workflow. Table edits: [`Domain_recipes.md`](references/Domain_recipes.md). Done when `--count` is the intended set and the command is the smallest that does the job.
@@ -42,7 +42,8 @@ Work inside Git when possible: stage before mutating, review the staged diff. Th
 | Get section headings | `lq read file.lyx "layout[Section]" --text-only` |
 | Read body under a section | `lq read file.lyx "layout[Section]:contains(Theory):first ~ layout:until(layout[Section])" --text-only` |
 | Count a broad section range | `lq read file.lyx "layout[Section]:contains(Theory):first ~ layout:until(layout[Section])" --count` |
-| Find a paragraph | `lq read file.lyx "layout:contains(unique phrase)" --text-only` |
+| Find prose to inspect or edit | `lq find file.lyx "unique phrase"` |
+| Audit numbered column references | `lq find file.lyx --regex 'columns?\s*\([0-9]+\)'` |
 | Find by multiple words | `lq read file.lyx "layout:contains(climate):contains(policy)" --text-only` |
 | Get the first paragraph in a section | `lq read file.lyx "layout[Section]:contains(Intro):first ~ layout[Standard]:until(layout[Section]):first" --text-only` |
 | Traverse multiple heading ranges | `lq read file.lyx "layout[Section] ~ layout[Subsection]:contains(Methods) ~ layout[Standard]:until(layout[Section])" --text-only` |
@@ -60,7 +61,7 @@ Work inside Git when possible: stage before mutating, review the staged diff. Th
 
 `Section` and `Standard` layouts are siblings under the body, not parent-child. For a section range, anchor on unique heading text and put `:first` before the `~`: `:contains()` is recursive, so a common heading word can anchor on an unintended node and expand the range. `:until()` is exclusive of its boundary, so the bare `~ layout:until(layout[Section])` form is safe once the anchor is unique; prefer the scoped `layout[Standard]:until(...)` form for paragraph ranges.
 
-Bare `text` selects visible text. Use `text:change(...)` and `text:property(...)` to select by change state or style, including note prose. In a parent `read --text-only`, look for values beside inset markers, for example `inset[CommandInset ref] (sec:intro)`. Nested collapsible insets (footnotes, notes, floats, etc.) show only their marker. Read their prose directly with `inset[Foot] layout[Plain Layout]` or a similar selector. Use plain `read` on `inset[...]` for its saved parameters and children.
+Bare `text` selects visible text. Use `text:change(...)` and `text:property(...)` to select by change state or style, including private notes and inactive branches. In a parent `read --text-only`, look for values beside inset markers, for example `inset[CommandInset ref] (sec:intro)`. Nested collapsible insets (footnotes, notes, floats, etc.) show only their marker. Read their prose directly with `inset[Foot] layout[Plain Layout]` or a similar selector. Use plain `read` on `inset[...]` for its saved parameters and children.
 
 Token discipline for large documents: prefer `--count` over `--text-only` when a selector may match many nodes; use `dump --toc` instead of a full CST dump; use a unique anchor and `:first` rather than post-processing a large result in context; narrow a large `.bib` with `lq bib --search`, not a full dump.
 
@@ -81,7 +82,7 @@ The goal is the minimum footprint: read the exact phrase first, then replace onl
 
 Pinning the location:
 
-1. **Pin the paragraph first with a unique phrase.** `lq read file.lyx "layout:contains(<unique phrase>)" --text-only`, adding `:first` or `:nth-match(n)` when the phrase repeats. `--find` also searches readable child paragraphs, such as bare table cells. For prose inside a footnote, select `inset[Foot]` or its inner layout directly.
+1. **Pin the paragraph first.** Search with `lq find` and inspect the result at its `at` selector. Choose a literal phrase that occurs once within the edit scope, even if the search used a regex or whole-word matching. See `lq help find` for how the hit and edit relate.
 2. **A short substring is usually unique once the scope is one paragraph.** `12345` → `12435` by replacing just `34` with `43`:
 
    ```bash

@@ -4,6 +4,7 @@ mod bib;
 mod common;
 mod delete;
 mod dump;
+mod find;
 mod init;
 mod insert;
 mod mutate;
@@ -19,12 +20,12 @@ use crate::help::{find_by_alias, find_by_reach, home_page};
 use crate::help_render::{RichMode, render_page};
 use crate::lyxserver::RefreshMode;
 use crate::paths::{StateScope, resolve_state_paths};
-use crate::query::{build_traversal_state_index, query};
+use crate::query::{build_traversal_state_index, query_with_prose_scope};
 use crate::tracked_changes::{has_layout_ancestor, is_content_node};
 use common::{
-    BIB_SPEC, CliError, DUMP_SPEC, EMPTY_SPEC, INIT_SPEC, INSERT_SPEC, READ_SPEC, SET_SPEC,
-    TABLE_SPEC, assert_no_selector_mistakes, load_lyx_full, load_user_config, parse_typed,
-    print_error, push_warning, reject_unexpected_args, scan_help_flags,
+    BIB_SPEC, CliError, DUMP_SPEC, EMPTY_SPEC, FIND_SPEC, INIT_SPEC, INSERT_SPEC, READ_SPEC,
+    SET_SPEC, TABLE_SPEC, assert_no_selector_mistakes, load_lyx_full, load_user_config,
+    parse_typed, print_error, push_warning, reject_unexpected_args, scan_help_flags,
 };
 use mutate::{
     MutationEnv, blast_radius_warning, handle_refresh_pre, is_core_node, node_label,
@@ -33,10 +34,11 @@ use mutate::{
 use std::path::PathBuf;
 
 pub const KNOWN_COMMANDS: &[&str] = &[
-    "init", "dump", "bib", "schema", "read", "preview", "table", "set", "delete", "insert", "undo",
+    "init", "dump", "bib", "schema", "read", "find", "preview", "table", "set", "delete", "insert",
+    "undo",
 ];
 const MUTATION_COMMANDS: &[&str] = &["set", "delete", "insert", "undo"];
-const READ_COMMANDS: &[&str] = &["dump", "bib", "schema", "read", "table"];
+const READ_COMMANDS: &[&str] = &["dump", "bib", "schema", "read", "find", "table"];
 
 /// Long flag names declared in the typed flag spec for `command`.
 pub fn command_flag_names(command: &str) -> Vec<&'static str> {
@@ -73,6 +75,7 @@ fn spec_for(command: &str) -> &'static [common::FlagDef] {
         "dump" => DUMP_SPEC,
         "bib" => BIB_SPEC,
         "read" => READ_SPEC,
+        "find" => FIND_SPEC,
         "set" => SET_SPEC,
         "insert" => INSERT_SPEC,
         "table" => TABLE_SPEC,
@@ -93,8 +96,9 @@ fn run_cli_inner(args: &[String]) -> Result<(), CliError> {
     let command_arg = scan.remainder.first().cloned();
 
     if command_arg.as_deref() == Some("help") {
-        reject_unexpected_args(&scan.remainder, 2, "help")?;
-        let page_arg = scan.remainder.get(1).cloned();
+        let help_args = parse_typed(&scan.remainder[1..], EMPTY_SPEC, "help")?;
+        reject_unexpected_args(&help_args.positional, 1, "help")?;
+        let page_arg = help_args.positional.into_iter().next();
         let rich = parse_rich_flag(scan.rich.as_deref())?;
         match page_arg {
             None => print_help_page(home_page(), rich),
@@ -163,6 +167,13 @@ fn run_cli_inner(args: &[String]) -> Result<(), CliError> {
         return Ok(());
     }
 
+    if command == "find" && parsed.positional.len() < 2 {
+        return Err(CliError::new(
+            "MISSING_ARGS",
+            "Usage: lq find FILE PATTERN. Run 'lq find --help' for search options.",
+        ));
+    }
+
     if parsed.positional.is_empty() {
         return Err(CliError::new(
             "MISSING_ARGS",
@@ -184,7 +195,7 @@ fn run_cli_inner(args: &[String]) -> Result<(), CliError> {
     let rest_args = parsed.positional.get(2..).unwrap_or(&[]);
 
     match command {
-        "read" => reject_unexpected_args(&parsed.positional, 2, command)?,
+        "read" | "find" => reject_unexpected_args(&parsed.positional, 2, command)?,
         "dump" => {
             let skip = if parsed.bool("toc") { 1 } else { 2 };
             reject_unexpected_args(&parsed.positional, skip, command)?;
@@ -293,6 +304,10 @@ or create a local .lq directory and run the command from that project.",
             )?;
             return Ok(());
         }
+        "find" => {
+            find::run_find(&ast, &parsed)?;
+            return Ok(());
+        }
         "preview" => {
             let max_cache_entries = user_config
                 .max_cache_entries
@@ -337,7 +352,10 @@ or create a local .lq directory and run the command from that project.",
     }
 
     let nodes = if let Some(sel) = selector {
-        match query(&ast, sel) {
+        let prose_targets = (command == "set" && parsed.str("find").is_some())
+            || (command == "insert"
+                && rest_args.first().map(String::as_str) == Some("split-after"));
+        match query_with_prose_scope(&ast, sel, prose_targets) {
             Ok(n) => n,
             Err(e) => return Err(CliError::new("INVALID_SELECTOR", e.message)),
         }

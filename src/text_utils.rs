@@ -26,6 +26,145 @@ pub fn is_invisible_inset(tag: &str, args: Option<&str>) -> bool {
     invisible_inset_type(tag, args).is_some()
 }
 
+pub(crate) fn args_match_selector(node_args: Option<&str>, arg: &str) -> bool {
+    node_args
+        .map(str::trim)
+        .is_some_and(|args| args == arg || args.split(' ').next() == Some(arg))
+}
+
+pub(crate) fn document_branches(doc: &Document) -> HashMap<String, bool> {
+    let Some(header) = crate::tracked_changes::get_header(doc) else {
+        return HashMap::new();
+    };
+    doc.node(header)
+        .children
+        .iter()
+        .filter_map(|&id| match &doc.node(id).kind {
+            NodeKind::Block {
+                tag,
+                args: Some(name),
+                ..
+            } if tag == "branch" => {
+                let selected = doc.node(id).children.iter().any(|&child| {
+                    matches!(
+                        &doc.node(child).kind,
+                        NodeKind::Property { key, value } if key == "selected"
+                            && value.as_deref().is_some_and(lyx_bool)
+                    )
+                });
+                Some((name.trim().to_owned(), selected))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn lyx_bool(value: &str) -> bool {
+    let value = value.trim();
+    value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+pub(crate) fn is_non_output_inset(
+    doc: &Document,
+    node: NodeId,
+    branches: &HashMap<String, bool>,
+) -> bool {
+    let Some(kind) = inset_args(doc, node) else {
+        return false;
+    };
+    if let Some(name) = kind.strip_prefix("Branch ") {
+        let selected = branches.get(name.trim()).copied().unwrap_or(false);
+        let inverted = inset_param(doc, node, "inverted").is_some_and(lyx_bool);
+        return selected == inverted;
+    }
+    is_invisible_inset("inset", Some(kind))
+}
+
+/// Links each hidden node to its closest non-output inset, including itself.
+pub(crate) struct NonOutputIndex {
+    closest: HashMap<NodeId, NodeId>,
+    outer: HashMap<NodeId, NodeId>,
+}
+
+impl NonOutputIndex {
+    pub(crate) fn new(doc: &Document, root: NodeId) -> Self {
+        fn walk(
+            doc: &Document,
+            node: NodeId,
+            mut boundary: Option<NodeId>,
+            branches: &HashMap<String, bool>,
+            index: &mut NonOutputIndex,
+        ) {
+            if is_non_output_inset(doc, node, branches) {
+                if let Some(outer) = boundary {
+                    index.outer.insert(node, outer);
+                }
+                boundary = Some(node);
+            }
+            if let Some(inset) = boundary {
+                index.closest.insert(node, inset);
+            }
+            for &child in &doc.node(node).children {
+                walk(doc, child, boundary, branches, index);
+            }
+        }
+        let mut index = Self {
+            closest: HashMap::new(),
+            outer: HashMap::new(),
+        };
+        walk(doc, root, None, &document_branches(doc), &mut index);
+        index
+    }
+
+    pub(crate) fn is_visible(&self, node: NodeId) -> bool {
+        !self.closest.contains_key(&node)
+    }
+
+    pub(crate) fn enclosing(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(self.closest.get(&node).copied(), |id| {
+            self.outer.get(id).copied()
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct NonOutputScope<'a> {
+    pub(crate) insets: Vec<&'a str>,
+}
+
+impl NonOutputScope<'_> {
+    pub(crate) fn permits(
+        &self,
+        doc: &Document,
+        visibility: &NonOutputIndex,
+        node: NodeId,
+    ) -> bool {
+        visibility.enclosing(node).all(|inset| {
+            let kind = inset_args(doc, inset);
+            self.insets.iter().any(|arg| args_match_selector(kind, arg))
+        })
+    }
+}
+
+pub(crate) fn find_body(ast: &Document) -> Vec<NodeId> {
+    let root_kids = &ast.node(ast.root()).children;
+    let doc = root_kids
+        .iter()
+        .copied()
+        .find(|&id| matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "document"));
+    let search = doc
+        .map(|id| ast.node(id).children.as_slice())
+        .unwrap_or(root_kids);
+    if let Some(body) = search
+        .iter()
+        .copied()
+        .find(|&id| matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "body"))
+    {
+        return ast.node(body).children.clone();
+    }
+    search.to_vec()
+}
+
 pub(crate) fn inset_args(doc: &Document, node: NodeId) -> Option<&str> {
     match &doc.node(node).kind {
         NodeKind::Block { tag, args, .. } if tag == "inset" => {
@@ -66,6 +205,32 @@ pub(crate) fn has_status_param(doc: &Document, inset: NodeId) -> bool {
         }
     }
     false
+}
+
+pub(crate) fn special_char_spans(text: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let needle = "\\SpecialChar";
+    let mut i = 0;
+    while let Some(rel) = text[i..].find(needle) {
+        let start = i + rel;
+        let after = start + needle.len();
+        let Some(c) = text[after..].chars().next() else {
+            break;
+        };
+        if !c.is_whitespace() {
+            i = after;
+            continue;
+        }
+        let rest = text[after..].trim_start();
+        let name_start = text.len() - rest.len();
+        let name_end = rest
+            .find(|ch: char| ch.is_whitespace())
+            .map(|n| name_start + n)
+            .unwrap_or(text.len());
+        out.push((start, name_end, text[name_start..name_end].to_string()));
+        i = name_end;
+    }
+    out
 }
 
 pub(crate) fn formula_source(doc: &Document, node: NodeId) -> String {
@@ -116,6 +281,7 @@ fn inset_param<'a>(doc: &'a Document, node: NodeId, key: &str) -> Option<&'a str
     for &child in &doc.node(node).children {
         match &doc.node(child).kind {
             NodeKind::Block { .. } => break,
+            NodeKind::Property { key: k, value } if k == key => return value.as_deref(),
             NodeKind::Text { text } => {
                 if let Some(value) = text.trim().strip_prefix(key)
                     && value.starts_with(char::is_whitespace)
@@ -138,7 +304,7 @@ fn tabular_excerpt(
     doc: &Document,
     tabular: NodeId,
     max_len: usize,
-    extract_prose: fn(&Document, NodeId, usize) -> String,
+    extract_prose: impl Fn(&Document, NodeId, usize) -> String,
 ) -> String {
     let mut grid = String::new();
     let mut first_cell = true;
@@ -168,7 +334,7 @@ pub(crate) fn inset_excerpt(
     node: NodeId,
     args: &str,
     max_len: usize,
-    extract_prose: fn(&Document, NodeId, usize) -> String,
+    extract_prose: impl Fn(&Document, NodeId, usize) -> String,
 ) -> String {
     let kind = inset_kind(args);
     let mut label = format!(" inset[{kind}]");
@@ -211,23 +377,27 @@ pub(crate) fn inset_excerpt(
 pub(crate) fn prose_owners(
     doc: &Document,
     target: NodeId,
-    skip_private_notes: bool,
+    branches: &HashMap<String, bool>,
 ) -> Vec<NodeId> {
-    fn walk(doc: &Document, node: NodeId, skip_private_notes: bool, owners: &mut Vec<NodeId>) {
+    fn walk(
+        doc: &Document,
+        node: NodeId,
+        branches: &HashMap<String, bool>,
+        owners: &mut Vec<NodeId>,
+    ) {
         for &child in &doc.node(node).children {
             match &doc.node(child).kind {
-                NodeKind::Block { tag, args, .. } => match tag.as_str() {
+                NodeKind::Block { tag, .. } => match tag.as_str() {
                     "layout" => owners.push(child),
                     "deeper" => {}
                     "inset"
                         if !has_status_param(doc, child)
-                            && !(skip_private_notes
-                                && is_invisible_inset(tag, args.as_deref())) => {}
+                            && !is_non_output_inset(doc, child, branches) => {}
                     _ => continue,
                 },
                 _ => continue,
             }
-            walk(doc, child, skip_private_notes, owners);
+            walk(doc, child, branches, owners);
         }
     }
 
@@ -235,7 +405,7 @@ pub(crate) fn prose_owners(
     if inset_args(doc, target).is_none() {
         owners.push(target);
     }
-    walk(doc, target, skip_private_notes, &mut owners);
+    walk(doc, target, branches, &mut owners);
     owners
 }
 

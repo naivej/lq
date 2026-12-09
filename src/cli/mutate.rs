@@ -4,8 +4,12 @@ use super::common::{CliError, ParsedArgs, push_warning};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::StatePaths;
+use crate::query::{group_non_output_scope, parse_selector, query};
 use crate::registry::validate_inset_type;
-use crate::text_utils::is_invisible_inset;
+use crate::text_utils::{
+    ConcatOpts, NonOutputIndex, NonOutputScope, TraversalState, args_match_selector,
+    concatenate_text_nodes, direct_text_matches, inset_args,
+};
 use crate::tracked_changes::{extract_all_text, extract_children_text, get_header};
 use crate::undo::{SnapshotEntry, commit_mutation};
 use std::collections::HashMap;
@@ -21,7 +25,7 @@ pub struct MutationEnv<'a> {
     pub track_changes: bool,
     pub author_name: &'a str,
     pub refresh: RefreshMode,
-    pub traversal: &'a HashMap<NodeId, crate::text_utils::TraversalState>,
+    pub traversal: &'a HashMap<NodeId, TraversalState>,
 }
 
 pub fn parse_refresh_mode(value: Option<&str>) -> RefreshMode {
@@ -122,56 +126,124 @@ pub fn validate_raw_insets(doc: &Document) -> Vec<String> {
     warnings
 }
 
-pub fn phrase_only_in_invisible_content(doc: &Document, phrase: &str) -> bool {
-    let mut found_invisible = false;
-    let mut found_visible = false;
+const HIDDEN_INSET_PATH_HINT: &str = " Name each enclosing hidden inset in the selector. Use 'inset[Branch <name>]' for inactive branches and ':note' for private notes.";
+
+pub(crate) fn no_mutation_match(
+    doc: &Document,
+    env: &MutationEnv<'_>,
+    action: &str,
+    phrase: Option<&str>,
+) -> CliError {
+    let selector = env.selector.unwrap_or("");
+    let phrase = phrase.filter(|phrase| !phrase.is_empty());
+    if phrase.is_some() && query(doc, selector).is_ok_and(|nodes| !nodes.is_empty()) {
+        return CliError::new(
+            "NO_MATCH",
+            format!(
+                "The selector matched only content inside a private note or an inactive branch.{HIDDEN_INSET_PATH_HINT}"
+            ),
+        );
+    }
+    let hint = phrase.and_then(|phrase| hidden_prose_hint(doc, env, phrase));
+    CliError::new(
+        "NO_MATCH",
+        format!(
+            "Selector matched no nodes to {action}. Run 'lq read {} \"{selector}\" --count' to verify or refine the selector.{}",
+            env.file_path,
+            hint.unwrap_or_default()
+        ),
+    )
+}
+
+pub(crate) fn hidden_prose_hint(
+    doc: &Document,
+    env: &MutationEnv<'_>,
+    phrase: &str,
+) -> Option<&'static str> {
+    fn layout_has_phrase(
+        doc: &Document,
+        node: NodeId,
+        phrase: &str,
+        inherited: Option<&TraversalState>,
+    ) -> bool {
+        let opts = ConcatOpts {
+            inherited_state: inherited.cloned(),
+            ..ConcatOpts::default()
+        };
+        let (segments, full_text) = concatenate_text_nodes(doc, node, &opts);
+        direct_text_matches(doc, node, &segments, &full_text, phrase, |_, _| true)
+            .any(|(_, crossed)| !crossed)
+    }
     fn walk(
         doc: &Document,
-        children: &[NodeId],
-        in_note: bool,
+        node: NodeId,
+        visibility: &NonOutputIndex,
+        scopes: &[NonOutputScope<'_>],
         phrase: &str,
-        found_invisible: &mut bool,
-        found_visible: &mut bool,
-    ) {
-        if *found_invisible && *found_visible {
-            return;
-        }
-        for &c in children {
-            if *found_invisible && *found_visible {
-                return;
+        traversal: &HashMap<NodeId, TraversalState>,
+        hidden: &mut (bool, bool),
+    ) -> bool {
+        let item = doc.node(node);
+        if let NodeKind::Block { tag, .. } = &item.kind {
+            if matches!(tag.as_str(), "header" | "preamble") {
+                return false;
             }
-            match &doc.node(c).kind {
-                NodeKind::Text { text } if text.contains(phrase) => {
-                    if in_note {
-                        *found_invisible = true;
-                    } else {
-                        *found_visible = true;
+            if tag == "layout" && layout_has_phrase(doc, node, phrase, traversal.get(&node)) {
+                if scopes.iter().any(|s| s.permits(doc, visibility, node)) {
+                    return true;
+                }
+                let mut missing_branch = false;
+                let mut missing_note = false;
+                for owner in visibility.enclosing(node) {
+                    let kind = inset_args(doc, owner);
+                    if !scopes
+                        .iter()
+                        .any(|s| s.insets.iter().any(|arg| args_match_selector(kind, arg)))
+                    {
+                        let kind = kind.unwrap_or("");
+                        missing_branch |= kind.starts_with("Branch ");
+                        missing_note |= kind.starts_with("Note ");
                     }
                 }
-                NodeKind::Block { tag, args, .. } => {
-                    let next = in_note || is_invisible_inset(tag, args.as_deref());
-                    walk(
-                        doc,
-                        &doc.node(c).children,
-                        next,
-                        phrase,
-                        found_invisible,
-                        found_visible,
-                    );
+                if !missing_branch && !missing_note {
+                    for owner in visibility.enclosing(node) {
+                        let kind = inset_args(doc, owner).unwrap_or("");
+                        missing_branch |= kind.starts_with("Branch ");
+                        missing_note |= kind.starts_with("Note ");
+                    }
                 }
-                _ => {}
+                hidden.0 |= missing_branch;
+                hidden.1 |= missing_note;
             }
         }
+        item.children
+            .iter()
+            .any(|&child| walk(doc, child, visibility, scopes, phrase, traversal, hidden))
     }
-    walk(
+    let parsed = parse_selector(env.selector.unwrap_or("")).ok()?;
+    let scopes: Vec<_> = parsed.iter().map(|g| group_non_output_scope(g)).collect();
+    let mut hidden = (false, false);
+    if walk(
         doc,
-        &doc.node(doc.root()).children,
-        false,
+        doc.root(),
+        &NonOutputIndex::new(doc, doc.root()),
+        &scopes,
         phrase,
-        &mut found_invisible,
-        &mut found_visible,
-    );
-    found_invisible && !found_visible
+        env.traversal,
+        &mut hidden,
+    ) {
+        return None;
+    }
+    match hidden {
+        (true, true) => Some(HIDDEN_INSET_PATH_HINT),
+        (true, false) => Some(
+            " The phrase exists only inside an inactive branch. Name each enclosing inactive branch in the selector with 'inset[Branch <name>]'.",
+        ),
+        (false, true) => Some(
+            " The phrase exists only inside a private note (Note/Comment). Add ':note' to the selector to target note prose.",
+        ),
+        (false, false) => None,
+    }
 }
 
 pub fn count_occurrences(text: &str, find_str: &str) -> usize {
@@ -317,13 +389,6 @@ pub fn block_args(doc: &Document, id: NodeId) -> Option<&str> {
     match &doc.node(id).kind {
         NodeKind::Block { args, .. } => args.as_deref(),
         _ => None,
-    }
-}
-
-pub fn is_invisible_block(doc: &Document, id: NodeId) -> bool {
-    match &doc.node(id).kind {
-        NodeKind::Block { tag, args, .. } => is_invisible_inset(tag, args.as_deref()),
-        _ => false,
     }
 }
 

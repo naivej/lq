@@ -3,9 +3,9 @@
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
 use crate::text_utils::{
-    TextRegion, TextSegment, TraversalState, advance_traversal_state, clone_traversal_state,
-    create_traversal_state, enter_traversal_state, invisible_inset_type, is_invisible_inset,
-    traversal_region,
+    NonOutputIndex, NonOutputScope, TextRegion, TextSegment, TraversalState,
+    advance_traversal_state, args_match_selector, clone_traversal_state, create_traversal_state,
+    enter_traversal_state, inset_args, invisible_inset_type, traversal_region,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -105,11 +105,18 @@ fn parse_pseudo_classes(suffix: &str) -> Result<Vec<PseudoClass>, QueryError> {
             return Err(err(format!("Invalid pseudo-class syntax: {suffix}")));
         }
         let p_name = &suffix[name_start..i];
+        let Some(name) = PseudoName::parse(p_name) else {
+            return Err(err(format!("Unsupported pseudo-class: :{p_name}")));
+        };
+        let takes_selector = matches!(
+            name,
+            PseudoName::Not | PseudoName::Adjacent | PseudoName::Until
+        );
         let mut p_arg: Option<String> = None;
         if i < suffix.len() && bytes[i] == b'(' {
             i += 1;
             let arg_start = i;
-            i = consume_pseudo_arg_body(suffix, i)?;
+            i = consume_pseudo_arg_body(suffix, i, takes_selector)?;
             if i >= suffix.len() || suffix.as_bytes()[i] != b')' {
                 return Err(err(format!("Invalid pseudo-class syntax: {suffix}")));
             }
@@ -117,10 +124,6 @@ fn parse_pseudo_classes(suffix: &str) -> Result<Vec<PseudoClass>, QueryError> {
             p_arg = if raw.is_empty() { None } else { Some(raw) };
             i += 1;
         }
-
-        let Some(name) = PseudoName::parse(p_name) else {
-            return Err(err(format!("Unsupported pseudo-class: :{p_name}")));
-        };
 
         if name == PseudoName::Change && p_arg.is_none() {
             return Err(err(
@@ -147,10 +150,7 @@ fn parse_pseudo_classes(suffix: &str) -> Result<Vec<PseudoClass>, QueryError> {
                 )));
             }
         }
-        if matches!(
-            name,
-            PseudoName::Not | PseudoName::Adjacent | PseudoName::Until
-        ) {
+        if takes_selector {
             let Some(ref arg) = p_arg else {
                 return Err(err(format!(
                     ":{p_name}() requires a selector argument, e.g. :{p_name}(layout[Section])"
@@ -170,12 +170,23 @@ fn parse_pseudo_classes(suffix: &str) -> Result<Vec<PseudoClass>, QueryError> {
 }
 
 /// Inner of `:name(…)` — one nesting level of parens, quotes (Deno pseudo regex).
-fn consume_pseudo_arg_body(s: &str, mut i: usize) -> Result<usize, QueryError> {
+fn consume_pseudo_arg_body(
+    s: &str,
+    mut i: usize,
+    takes_selector: bool,
+) -> Result<usize, QueryError> {
     let bytes = s.as_bytes();
     while i < s.len() {
         let ch = bytes[i];
         if ch == b')' {
             return Ok(i);
+        }
+        if takes_selector
+            && ch == b'['
+            && let Some(end) = s[i + 1..].find(']')
+        {
+            i += end + 2;
+            continue;
         }
         if ch == b'"' {
             i += 1;
@@ -355,10 +366,10 @@ fn split_respecting_delimiters(s: &str, sep: char) -> Vec<String> {
         } else if ch == ']' {
             current.push(ch);
             in_bracket = false;
-        } else if ch == '(' {
+        } else if ch == '(' && !in_bracket {
             current.push(ch);
             paren_depth += 1;
-        } else if ch == ')' {
+        } else if ch == ')' && !in_bracket {
             current.push(ch);
             paren_depth -= 1;
         } else if ch == sep {
@@ -462,7 +473,8 @@ fn node_contains_text(
     doc: &Document,
     node: NodeId,
     search: &str,
-    note_scope: bool,
+    visibility: &NonOutputIndex,
+    scope: &NonOutputScope<'_>,
     inherited: &TraversalState,
     excluded: TextRegion,
 ) -> bool {
@@ -477,10 +489,12 @@ fn node_contains_text(
             NodeKind::Property { key, value } => {
                 advance_traversal_state(&mut state, key, value.as_deref());
             }
-            NodeKind::Block { tag, args, .. } => {
+            NodeKind::Block { .. } => {
                 if span.contains(search)
-                    || ((note_scope || !is_invisible_inset(tag, args.as_deref()))
-                        && node_contains_text(doc, child, search, note_scope, &state, excluded))
+                    || (scope.permits(doc, visibility, child)
+                        && node_contains_text(
+                            doc, child, search, visibility, scope, &state, excluded,
+                        ))
                 {
                     return true;
                 }
@@ -802,6 +816,7 @@ pub(crate) fn mutation_scopes(
     doc: &Document,
     selector: &str,
     nodes: &[NodeId],
+    prose_targets: bool,
 ) -> Result<HashMap<NodeId, ScopePredicate>, QueryError> {
     let groups = parse_selector(selector)?;
     let predicates = groups
@@ -815,7 +830,12 @@ pub(crate) fn mutation_scopes(
     let matched = if groups.len() == 1 {
         vec![nodes.to_vec()]
     } else {
-        query_groups(doc, &groups)?
+        query_groups(
+            doc,
+            &groups,
+            &NonOutputIndex::new(doc, doc.root()),
+            prose_targets,
+        )?
     };
     for (group, targets) in predicates.into_iter().zip(matched) {
         for target in targets {
@@ -832,48 +852,54 @@ pub(crate) fn mutation_scopes(
 pub fn selector_note_scope(selector_str: &str) -> Result<bool, QueryError> {
     let groups = parse_selector(selector_str)?;
     Ok(groups.iter().any(|group| {
-        group.iter().any(|part| {
-            part.pseudos.iter().any(|p| p.name == PseudoName::Note)
-                || (part.tag.as_deref() == Some("inset")
-                    && part
-                        .arg_exact
-                        .as_deref()
-                        .is_some_and(|a| a.trim().split(' ').next() == Some("Note")))
-        })
+        group
+            .iter()
+            .flat_map(part_non_output_insets)
+            .any(|kind| args_match_selector(Some(kind), "Note"))
     }))
 }
 
-fn group_note_scope(group: &[SelectorPart]) -> bool {
-    group.iter().any(|part| {
-        part.pseudos.iter().any(|p| p.name == PseudoName::Note)
-            || (part.tag.as_deref() == Some("inset")
-                && part
-                    .arg_exact
-                    .as_deref()
-                    .is_some_and(|a| a.trim().split(' ').next() == Some("Note")))
-    })
+fn part_non_output_insets(part: &SelectorPart) -> impl Iterator<Item = &str> {
+    let inset = part.arg_exact.as_deref().filter(|arg| {
+        part.tag.as_deref() == Some("inset")
+            && matches!(arg.split(' ').next(), Some("Note" | "Branch"))
+    });
+    inset.into_iter().chain(part.pseudos.iter().filter_map(|p| {
+        if p.name != PseudoName::Note {
+            return None;
+        }
+        Some(
+            match p
+                .arg_raw
+                .as_deref()
+                .map(|arg| arg.trim().trim_matches(['\'', '"']))
+            {
+                Some("Note") => "Note Note",
+                Some("Comment") => "Note Comment",
+                _ => "Note",
+            },
+        )
+    }))
 }
 
-fn build_inside_note_map(doc: &Document, root: NodeId) -> HashMap<NodeId, Option<String>> {
-    let mut map = HashMap::new();
-    fn walk(
-        doc: &Document,
-        children: &[NodeId],
-        inside: Option<&str>,
-        map: &mut HashMap<NodeId, Option<String>>,
-    ) {
-        for &c in children {
-            map.insert(c, inside.map(str::to_string));
-            if let NodeKind::Block { tag, args, .. } = &doc.node(c).kind {
-                let next = invisible_inset_type(tag, args.as_deref()).or(inside);
-                let kids = doc.node(c).children.clone();
-                walk(doc, &kids, next, map);
-            }
-        }
+pub(crate) fn group_non_output_scope(group: &[SelectorPart]) -> NonOutputScope<'_> {
+    NonOutputScope {
+        insets: group.iter().flat_map(part_non_output_insets).collect(),
     }
-    let children = doc.node(root).children.clone();
-    walk(doc, &children, None, &mut map);
-    map
+}
+
+fn inner_non_output_scope<'a>(
+    scope: &NonOutputScope<'a>,
+    inner: &'a SelectorPart,
+) -> NonOutputScope<'a> {
+    NonOutputScope {
+        insets: scope
+            .insets
+            .iter()
+            .copied()
+            .chain(part_non_output_insets(inner))
+            .collect(),
+    }
 }
 
 fn prop_from_state<'a>(state: &'a TraversalState, key: &str) -> Option<&'a str> {
@@ -956,8 +982,8 @@ fn match_node(
     region: TextRegion,
     prop_state: &HashMap<String, Option<String>>,
     state_index: &HashMap<NodeId, TraversalState>,
-    inside_note_index: &HashMap<NodeId, Option<String>>,
-    note_scope: bool,
+    visibility: &NonOutputIndex,
+    scope: &NonOutputScope<'_>,
 ) -> Result<bool, QueryError> {
     match &doc.node(node).kind {
         NodeKind::Property { key, .. } if part.tag.as_deref() == Some("property") => {
@@ -982,36 +1008,22 @@ fn match_node(
             }
             if let Some(ref want) = part.arg_exact
                 && let NodeKind::Block { args, .. } = kind
+                && !args_match_selector(args.as_deref(), want)
             {
-                let Some(args) = args else {
-                    return Ok(false);
-                };
-                let trimmed = args.trim();
-                let node_arg_name = trimmed.split(' ').next().unwrap_or("");
-                if trimmed != want && node_arg_name != want {
-                    return Ok(false);
-                }
+                return Ok(false);
             }
         }
     }
 
-    if part.tag.as_deref() == Some("text") && matches!(doc.node(node).kind, NodeKind::Text { .. }) {
-        let has_state = part
+    if part.tag.as_deref() == Some("text")
+        && matches!(doc.node(node).kind, NodeKind::Text { .. })
+        && !part
             .pseudos
             .iter()
-            .any(|p| p.name == PseudoName::Change || p.name == PseudoName::Property);
-        if !has_state {
-            let has_note = part.pseudos.iter().any(|p| p.name == PseudoName::Note);
-            if !has_note {
-                let inside = inside_note_index
-                    .get(&node)
-                    .and_then(|v| v.as_ref())
-                    .is_some();
-                if inside && !note_scope {
-                    return Ok(false);
-                }
-            }
-        }
+            .any(|p| matches!(p.name, PseudoName::Change | PseudoName::Property))
+        && !scope.permits(doc, visibility, node)
+    {
+        return Ok(false);
     }
 
     for p in &part.pseudos {
@@ -1024,23 +1036,13 @@ fn match_node(
             }
             match &doc.node(node).kind {
                 NodeKind::Text { .. } => return Ok(false),
-                NodeKind::Block { .. } => {
-                    if !note_scope {
-                        let has_note = part.pseudos.iter().any(|pp| pp.name == PseudoName::Note);
-                        let inside = inside_note_index
-                            .get(&node)
-                            .and_then(|v| v.as_ref())
-                            .is_some();
-                        if !has_note && inside {
-                            return Ok(false);
-                        }
-                    }
+                NodeKind::Block { .. } if scope.permits(doc, visibility, node) => {
                     let default = create_traversal_state();
                     let state = state_index.get(&node).unwrap_or(&default);
                     if ![TextRegion::Deleted, TextRegion::Inserted]
                         .into_iter()
                         .any(|excluded| {
-                            node_contains_text(doc, node, &val, note_scope, state, excluded)
+                            node_contains_text(doc, node, &val, visibility, scope, state, excluded)
                         })
                     {
                         return Ok(false);
@@ -1055,13 +1057,14 @@ fn match_node(
         {
             let inner = parse_selector_part(arg, true)?;
             if is_block(doc, node) {
+                let inner_scope = inner_non_output_scope(scope, &inner);
                 let matches = find_descendants(
                     doc,
                     &doc.node(node).children.clone(),
                     &inner,
                     state_index,
-                    inside_note_index,
-                    note_scope,
+                    visibility,
+                    &inner_scope,
                 )?;
                 if !matches.is_empty() {
                     return Ok(false);
@@ -1078,8 +1081,8 @@ fn match_node(
                         region,
                         prop_state,
                         state_index,
-                        inside_note_index,
-                        note_scope,
+                        visibility,
+                        &inner_scope,
                     )?
                 {
                     return Ok(false);
@@ -1132,13 +1135,9 @@ fn match_node(
         }
 
         if p.name == PseudoName::Note {
-            let note_type = if let NodeKind::Block { tag, args, .. } = &doc.node(node).kind {
-                invisible_inset_type(tag, args.as_deref())
-                    .map(str::to_string)
-                    .or_else(|| inside_note_index.get(&node).and_then(Option::clone))
-            } else {
-                inside_note_index.get(&node).and_then(Option::clone)
-            };
+            let note_type = visibility
+                .enclosing(node)
+                .find_map(|inset| invisible_inset_type("inset", inset_args(doc, inset)));
             let Some(note_type) = note_type else {
                 return Ok(false);
             };
@@ -1159,8 +1158,8 @@ fn find_descendants(
     nodes: &[NodeId],
     part: &SelectorPart,
     state_index: &HashMap<NodeId, TraversalState>,
-    inside_note_index: &HashMap<NodeId, Option<String>>,
-    note_scope: bool,
+    visibility: &NonOutputIndex,
+    scope: &NonOutputScope<'_>,
 ) -> Result<Vec<NodeId>, QueryError> {
     let mut results = Vec::new();
     find_descendants_into(
@@ -1169,8 +1168,8 @@ fn find_descendants(
         part,
         &mut results,
         state_index,
-        inside_note_index,
-        note_scope,
+        visibility,
+        scope,
     )?;
     Ok(results)
 }
@@ -1181,8 +1180,8 @@ fn find_descendants_into(
     part: &SelectorPart,
     results: &mut Vec<NodeId>,
     state_index: &HashMap<NodeId, TraversalState>,
-    inside_note_index: &HashMap<NodeId, Option<String>>,
-    note_scope: bool,
+    visibility: &NonOutputIndex,
+    scope: &NonOutputScope<'_>,
 ) -> Result<(), QueryError> {
     for &node in nodes {
         let default_state = create_traversal_state();
@@ -1203,8 +1202,8 @@ fn find_descendants_into(
             region_of(state),
             &state.properties,
             state_index,
-            inside_note_index,
-            note_scope,
+            visibility,
+            scope,
         )? {
             results.push(node);
         }
@@ -1216,8 +1215,8 @@ fn find_descendants_into(
                 part,
                 results,
                 state_index,
-                inside_note_index,
-                note_scope,
+                visibility,
+                scope,
             )?;
         }
     }
@@ -1301,8 +1300,8 @@ fn adjacent_matches(
     inner: &SelectorPart,
     parent_index: Option<&HashMap<NodeId, SiblingCtx>>,
     state_index: &HashMap<NodeId, TraversalState>,
-    inside_note_index: &HashMap<NodeId, Option<String>>,
-    note_scope: bool,
+    visibility: &NonOutputIndex,
+    scope: &NonOutputScope<'_>,
     default_state: &TraversalState,
 ) -> Result<bool, QueryError> {
     let Some(ctx) = get_sibling_context_fast(doc, n, root, parent_index) else {
@@ -1325,8 +1324,8 @@ fn adjacent_matches(
                     region_of(state),
                     &state.properties,
                     state_index,
-                    inside_note_index,
-                    note_scope,
+                    visibility,
+                    scope,
                 );
             }
         }
@@ -1342,8 +1341,8 @@ fn find_following_siblings(
     part: &SelectorPart,
     parent_index: Option<&HashMap<NodeId, SiblingCtx>>,
     state_index: &HashMap<NodeId, TraversalState>,
-    inside_note_index: &HashMap<NodeId, Option<String>>,
-    note_scope: bool,
+    visibility: &NonOutputIndex,
+    scope: &NonOutputScope<'_>,
 ) -> Result<Vec<NodeId>, QueryError> {
     let Some(ctx) = get_sibling_context_fast(doc, anchor, root, parent_index) else {
         return Ok(Vec::new());
@@ -1360,8 +1359,8 @@ fn find_following_siblings(
             region_of(state),
             &state.properties,
             state_index,
-            inside_note_index,
-            note_scope,
+            visibility,
+            scope,
         )? {
             results.push(sibling);
         }
@@ -1373,8 +1372,8 @@ fn find_following_siblings(
                 part,
                 &mut results,
                 state_index,
-                inside_note_index,
-                note_scope,
+                visibility,
+                scope,
             )?;
         }
     }
@@ -1394,8 +1393,8 @@ fn subtree_has_match_before_or_at(
     target: NodeId,
     inner: &SelectorPart,
     state_index: &HashMap<NodeId, TraversalState>,
-    inside_note_index: &HashMap<NodeId, Option<String>>,
-    note_scope: bool,
+    visibility: &NonOutputIndex,
+    scope: &NonOutputScope<'_>,
 ) -> Result<SpanHit, QueryError> {
     let default_state = create_traversal_state();
     for &child in &doc.node(block).children.clone() {
@@ -1408,8 +1407,8 @@ fn subtree_has_match_before_or_at(
                 region_of(state),
                 &state.properties,
                 state_index,
-                inside_note_index,
-                note_scope,
+                visibility,
+                scope,
             )? {
                 Ok(SpanHit::Match)
             } else {
@@ -1424,8 +1423,8 @@ fn subtree_has_match_before_or_at(
             region_of(state),
             &state.properties,
             state_index,
-            inside_note_index,
-            note_scope,
+            visibility,
+            scope,
         )? {
             return Ok(SpanHit::Match);
         }
@@ -1436,8 +1435,8 @@ fn subtree_has_match_before_or_at(
                 target,
                 inner,
                 state_index,
-                inside_note_index,
-                note_scope,
+                visibility,
+                scope,
             )?;
             if !matches!(sub, SpanHit::Miss) {
                 return Ok(sub);
@@ -1453,20 +1452,37 @@ struct AnchorEntry {
 }
 
 pub fn query(doc: &Document, selector_str: &str) -> Result<Vec<NodeId>, QueryError> {
-    let groups = parse_selector(selector_str)?;
-    let mut seen = HashSet::new();
-    Ok(query_groups(doc, &groups)?
-        .into_iter()
-        .flatten()
-        .filter(|id| seen.insert(*id))
-        .collect())
+    query_with_prose_scope(doc, selector_str, false)
 }
 
-fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, QueryError> {
+pub(crate) fn query_with_prose_scope(
+    doc: &Document,
+    selector_str: &str,
+    prose_targets: bool,
+) -> Result<Vec<NodeId>, QueryError> {
+    let groups = parse_selector(selector_str)?;
+    let mut seen = HashSet::new();
+    Ok(query_groups(
+        doc,
+        &groups,
+        &NonOutputIndex::new(doc, doc.root()),
+        prose_targets,
+    )?
+    .into_iter()
+    .flatten()
+    .filter(|id| seen.insert(*id))
+    .collect())
+}
+
+pub(crate) fn query_groups(
+    doc: &Document,
+    groups: &Selector,
+    visibility: &NonOutputIndex,
+    prose_targets: bool,
+) -> Result<Vec<Vec<NodeId>>, QueryError> {
     let root = doc.root();
     let root_children = doc.node(root).children.clone();
     let state_index = build_traversal_state_index(doc, root);
-    let inside_note_index = build_inside_note_map(doc, root);
 
     let needs_index = groups.iter().any(|g| {
         g.iter().any(|p| {
@@ -1495,7 +1511,7 @@ fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, Q
     for group in groups {
         let mut current_nodes: Vec<NodeId> = root_children.clone();
         let mut sibling_anchors: Vec<NodeId> = Vec::new();
-        let note_scope = group_note_scope(group);
+        let scope = &group_non_output_scope(group);
 
         for (i, part) in group.iter().enumerate() {
             let mut next_nodes: Vec<NodeId> = Vec::new();
@@ -1509,20 +1525,14 @@ fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, Q
                         part,
                         parent_index.as_ref(),
                         &state_index,
-                        &inside_note_index,
-                        note_scope,
+                        visibility,
+                        scope,
                     )?);
                 }
                 sibling_anchors.clone_from(&current_nodes);
             } else if i == 0 {
-                next_nodes = find_descendants(
-                    doc,
-                    &current_nodes,
-                    part,
-                    &state_index,
-                    &inside_note_index,
-                    note_scope,
-                )?;
+                next_nodes =
+                    find_descendants(doc, &current_nodes, part, &state_index, visibility, scope)?;
             } else {
                 for &cn in &current_nodes {
                     if is_block(doc, cn) {
@@ -1531,8 +1541,8 @@ fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, Q
                             &doc.node(cn).children.clone(),
                             part,
                             &state_index,
-                            &inside_note_index,
-                            note_scope,
+                            visibility,
+                            scope,
                         )?);
                     }
                 }
@@ -1571,6 +1581,7 @@ fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, Q
                     && let Some(ref arg) = p.arg_raw
                 {
                     let inner = parse_selector_part(arg, true)?;
+                    let inner_scope = inner_non_output_scope(scope, &inner);
                     let default_state = create_traversal_state();
                     let mut kept = Vec::new();
                     for &n in &next_nodes {
@@ -1581,8 +1592,8 @@ fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, Q
                             &inner,
                             parent_index.as_ref(),
                             &state_index,
-                            &inside_note_index,
-                            note_scope,
+                            visibility,
+                            &inner_scope,
                             &default_state,
                         )? {
                             kept.push(n);
@@ -1596,6 +1607,7 @@ fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, Q
                     if !sibling_anchors.is_empty()
                         && let Some(ref pmap) = parent_map
                     {
+                        let inner_scope = inner_non_output_scope(scope, &inner);
                         let mut anchor_groups: HashMap<NodeId, Vec<AnchorEntry>> = HashMap::new();
                         for &anchor in &sibling_anchors {
                             if let Some(a_ctx) =
@@ -1626,8 +1638,8 @@ fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, Q
                                     region_of(st),
                                     &st.properties,
                                     &state_index,
-                                    &inside_note_index,
-                                    note_scope,
+                                    visibility,
+                                    &inner_scope,
                                 )? {
                                     is_b[ii] = true;
                                     continue;
@@ -1638,8 +1650,8 @@ fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, Q
                                         &doc.node(sib).children.clone(),
                                         &inner,
                                         &state_index,
-                                        &inside_note_index,
-                                        note_scope,
+                                        visibility,
+                                        &inner_scope,
                                     )?
                                     .is_empty()
                                 {
@@ -1667,8 +1679,8 @@ fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, Q
                                 pmap,
                                 parent_index.as_ref(),
                                 &state_index,
-                                &inside_note_index,
-                                note_scope,
+                                visibility,
+                                &inner_scope,
                             )? {
                                 kept.push(n);
                             }
@@ -1684,6 +1696,10 @@ fn query_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, Q
             }
         }
 
+        if prose_targets {
+            // Preserve the selector's positional result before applying edit scope.
+            current_nodes.retain(|&node| scope.permits(doc, visibility, node));
+        }
         results.push(current_nodes);
     }
 
@@ -1700,8 +1716,8 @@ fn until_keep(
     parent_map: &HashMap<NodeId, Option<NodeId>>,
     parent_index: Option<&HashMap<NodeId, SiblingCtx>>,
     state_index: &HashMap<NodeId, TraversalState>,
-    inside_note_index: &HashMap<NodeId, Option<String>>,
-    note_scope: bool,
+    visibility: &NonOutputIndex,
+    scope: &NonOutputScope<'_>,
 ) -> Result<bool, QueryError> {
     let mut cur = n;
     let default_state = create_traversal_state();
@@ -1738,8 +1754,8 @@ fn until_keep(
                     region_of(c_state),
                     &c_state.properties,
                     state_index,
-                    inside_note_index,
-                    note_scope,
+                    visibility,
+                    scope,
                 )? {
                     return Ok(false);
                 }
@@ -1751,8 +1767,8 @@ fn until_keep(
                             n,
                             inner,
                             state_index,
-                            inside_note_index,
-                            note_scope,
+                            visibility,
+                            scope,
                         )?,
                         SpanHit::Match
                     )
