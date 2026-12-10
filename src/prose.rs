@@ -26,6 +26,7 @@ pub struct SearchableRun {
 pub struct ProseProjection {
     pub text: String,
     pub runs: Vec<SearchableRun>,
+    pub(crate) markers: Vec<SourceSlice>,
     characters: usize,
     continue_run: bool,
 }
@@ -69,6 +70,15 @@ impl ProseProjection {
     fn append(&mut self, text: &str) {
         self.characters += text.chars().count();
         self.text.push_str(text);
+    }
+
+    fn append_marker(&mut self, node: NodeId, text: &str) {
+        let start = self.characters + text[..text.len() - text.trim_start().len()].chars().count();
+        self.append(text);
+        self.markers.push(SourceSlice {
+            node,
+            chars: start..start + text.trim().chars().count(),
+        });
     }
 
     fn append_lyx_text(&mut self, node: NodeId, text: &str) {
@@ -134,19 +144,22 @@ impl<'a> Prose<'a> {
                             continue;
                         }
                         let hidden = is_non_output_inset(self.doc, child, &self.branches);
-                        projection.append(&inset_excerpt(
-                            self.doc,
+                        projection.append_marker(
                             child,
-                            kind,
-                            usize::MAX,
-                            |_, owner, budget| {
-                                if hidden {
-                                    String::new()
-                                } else {
-                                    self.inset_prose(owner, &state, budget)
-                                }
-                            },
-                        ));
+                            &inset_excerpt(
+                                self.doc,
+                                child,
+                                kind,
+                                usize::MAX,
+                                |_, owner, budget| {
+                                    if hidden {
+                                        String::new()
+                                    } else {
+                                        self.inset_prose(owner, &state, budget)
+                                    }
+                                },
+                            ),
+                        );
                     }
                 }
                 _ => {}

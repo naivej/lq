@@ -612,6 +612,7 @@ pub fn render_live_html(
         &master_branches,
         options.file_path.as_deref(),
         system_docs.as_deref(),
+        false,
     );
     let mut ctx = RenderCtx {
         warnings,

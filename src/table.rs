@@ -620,7 +620,7 @@ fn row_span(open: &str) -> RowSpan {
     }
 }
 
-fn xml_attr(tag: &str, key: &str) -> Option<String> {
+pub(crate) fn xml_attr(tag: &str, key: &str) -> Option<String> {
     let pat = format!("{key}=\"");
     let start = tag.find(&pat)? + pat.len();
     let rest = &tag[start..];

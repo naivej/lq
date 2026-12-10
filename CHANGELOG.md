@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.6
+
+Feature
+- Discover figures, equations, changes, citations, notes, and class-defined Outline lists with `lq outline FILE --lists`.
+- Audit labels and references with target numbers, captions, and sentence excerpts. Look up targets in included LyX documents and inspect missing or unverified references and citations with `lq outline FILE brokenrefs`.
+
+Fix
+- Read BibTeX entries that fit on one line.
+
 ## 0.9.5
 
 Feature

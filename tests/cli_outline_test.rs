@@ -111,7 +111,8 @@ fn table_ordinals_and_counts_use_the_saved_file_and_scope_respectively() {
     assert_eq!(
         invoke("outline", &file, &["--lists"])["lists"],
         json!([
-            {"key": "table", "name": "Tables", "count": 1}
+            {"key": "table", "name": "Tables", "count": 1},
+            {"key": "branch", "name": "Branches", "count": 1}
         ])
     );
     let visible = invoke("outline", &file, &["table"]);

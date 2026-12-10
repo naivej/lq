@@ -109,7 +109,7 @@ An intentional mutation may reserialize the file, and LyX may later normalize co
                 heading: "Ownership of the document pipeline",
                 body: r#"`lq` owns `.lyx` parsing, selection, mutation, serialization. LyX owns document creation, import/export, LaTeX processing, and PDF generation. Disk is the primary integration surface.
 
-`lq` operates entirely independently of the LaTeX layer: it does not parse or interact with LaTeX syntax, such as LaTeX inside Formula, ERT, or preamble payloads. Any raw LaTeX in the document is treated as opaque string data and preserved flawlessly by the lossless parser."#,
+The lossless parser preserves raw LaTeX as opaque payloads. Preview and Outline can inspect saved Formula or ERT text for display and reference auditing. LyX and its export tools process LaTeX."#,
             },
             HelpSection {
                 heading: "Commit and outcomes",
@@ -920,15 +920,16 @@ narrower selector or `--depth` for large documents."#,
     },
     HelpPage {
         id: "commands/outline",
-        title: "list headings and tables",
+        title: "list Outline entries and audit references",
         sections: &[
             HelpSection {
                 heading: "Usage",
                 body: r#"  lq outline FILE [LIST] [options]
 
 The default list is 'tableofcontents'. It shows headings, short titles,
-numbers, and labels. Use 'table' for table floats, subtables, longtables,
-and inline grids."#,
+numbers, and labels. Use 'table', 'figure', or 'equation' to find tables,
+graphics, and displayed equations. Use --lists to discover the lists
+available in the document."#,
             },
             HelpSection {
                 heading: "Options",
@@ -946,11 +947,24 @@ and inline grids."#,
                 body: r#"Private notes, comments, and inactive branches count toward positions in
 the saved file. Include them in results by targeting them with --scope.
 For example, --scope 'inset[Branch draft]' includes the inactive draft branch.
+The branch list shows each branch's active or inactive state.
 
-Pass a heading's at selector to 'lq read FILE SELECTOR'. Pass a table's
-grid_at selector to 'lq table FILE SELECTOR' to read its cells. Matching a
-table float includes its grids in scope. Unnumbered entries have an empty
-number. An unresolved number is null and includes a number_reason."#,
+Pass at, float_at, or graphics_at to 'lq read FILE SELECTOR'. Pass
+grid_at to 'lq table FILE SELECTOR' to read a grid. Matching a float
+includes its children in scope. Unnumbered entries have an empty number.
+An unresolved number is null and includes a number_reason."#,
+            },
+            HelpSection {
+                heading: "Checking references",
+                body: r#"Use 'lq outline FILE label' to read label targets, their numbers and
+captions, and the sentences that refer to them. Use 'brokenrefs' to
+find missing or unverified references and citation keys. Open each
+occurrence with its at selector.
+
+Lookups include readable child documents. Use a target's file with
+its at selector when opening a definition in a child. --scope limits
+the occurrences shown. use_count and unused describe the whole named
+file. Check coverage and the source field for unverified results."#,
             },
         ],
         further_reading: &[

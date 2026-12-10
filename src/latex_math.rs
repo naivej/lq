@@ -2,6 +2,7 @@
 
 use crate::html_escape::escape_live_html;
 use crate::math_alphanum::{MathAlphanumVariant, math_alphanum};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 const MAX_MACRO_EXPANSION_DEPTH: usize = 64;
@@ -229,6 +230,9 @@ fn is_formula_env(env: &str) -> bool {
             | "align*"
             | "alignat"
             | "alignat*"
+            | "xalignat"
+            | "xalignat*"
+            | "xxalignat"
             | "flalign"
             | "flalign*"
             | "displaymath"
@@ -244,7 +248,15 @@ fn is_formula_env(env: &str) -> bool {
 fn is_numbered_env(env: &str) -> bool {
     matches!(
         env,
-        "equation" | "align" | "alignat" | "flalign" | "multline" | "gather" | "eqnarray"
+        "equation"
+            | "align"
+            | "alignat"
+            | "xalignat"
+            | "xxalignat"
+            | "flalign"
+            | "multline"
+            | "gather"
+            | "eqnarray"
     )
 }
 
@@ -255,6 +267,9 @@ fn is_multi_line_env(env: &str) -> bool {
             | "align*"
             | "alignat"
             | "alignat*"
+            | "xalignat"
+            | "xalignat*"
+            | "xxalignat"
             | "flalign"
             | "flalign*"
             | "gather"
@@ -411,6 +426,7 @@ pub struct UnwrappedLatex {
 #[derive(Clone, Debug)]
 pub(crate) struct FormulaLine {
     pub tex: String,
+    pub offset: usize,
     pub consumes_number: bool,
     pub labels: Vec<String>,
     pub tag: Option<FormulaTag>,
@@ -432,21 +448,21 @@ pub(crate) struct FormulaLinePlan {
     pub lines: Vec<FormulaLine>,
 }
 
-struct Peeled {
+struct Peeled<'a> {
     display: bool,
     numbered: bool,
     env: String,
-    raw_body: String,
+    raw_body: &'a str,
 }
 
-fn peel_latex_source(source: &str) -> Peeled {
+fn peel_latex_source(source: &str) -> Peeled<'_> {
     let s = source.trim();
     if let Some((env_name, body)) = match_display_env(s) {
         return Peeled {
             display: true,
             numbered: is_numbered_env(env_name),
             env: env_name.to_string(),
-            raw_body: body.trim().to_string(),
+            raw_body: body.trim(),
         };
     }
     if s.starts_with("$$") && s.ends_with("$$") {
@@ -454,7 +470,7 @@ fn peel_latex_source(source: &str) -> Peeled {
             display: true,
             numbered: false,
             env: "$$".into(),
-            raw_body: s[2..s.len() - 2].trim().to_string(),
+            raw_body: s[2..s.len() - 2].trim(),
         };
     }
     if s.starts_with("\\[") && s.ends_with("\\]") {
@@ -462,7 +478,7 @@ fn peel_latex_source(source: &str) -> Peeled {
             display: true,
             numbered: false,
             env: "[".into(),
-            raw_body: s[2..s.len() - 2].trim().to_string(),
+            raw_body: s[2..s.len() - 2].trim(),
         };
     }
     if s.starts_with('$') && s.ends_with('$') && s.len() >= 2 {
@@ -470,14 +486,14 @@ fn peel_latex_source(source: &str) -> Peeled {
             display: false,
             numbered: false,
             env: "$".into(),
-            raw_body: s[1..s.len() - 1].trim().to_string(),
+            raw_body: s[1..s.len() - 1].trim(),
         };
     }
     Peeled {
         display: false,
         numbered: false,
         env: String::new(),
-        raw_body: s.to_string(),
+        raw_body: s,
     }
 }
 
@@ -489,9 +505,16 @@ fn match_display_env(s: &str) -> Option<(&str, &str)> {
         return None;
     }
     let mut after = &rest[close + 1..];
-    if after.starts_with('{') {
-        let inner_end = after.find('}')?;
-        after = &after[inner_end + 1..];
+    if matches!(
+        env,
+        "alignat" | "alignat*" | "xalignat" | "xalignat*" | "xxalignat"
+    ) && let Some((columns, body)) = after
+        .trim_start()
+        .strip_prefix('{')
+        .and_then(|value| value.split_once('}'))
+        && columns.trim().parse::<usize>().is_ok()
+    {
+        after = body;
     }
     let end_tag = format!("\\end{{{env}}}");
     let body = after.strip_suffix(&end_tag)?;
@@ -520,19 +543,18 @@ pub fn unwrap_latex_source(source: &str) -> UnwrappedLatex {
         display: peeled.display,
         numbered: peeled.numbered,
         env: peeled.env,
-        body: strip_labels(&peeled.raw_body).trim().to_string(),
+        body: strip_labels(peeled.raw_body).trim().to_string(),
     }
 }
 
 fn extract_tag(body: &str) -> Option<FormulaTag> {
-    let idx = body.find("\\tag")?;
-    let after = &body[idx + 4..];
+    let (_, _, after) = tex_controls(body).find(|(_, name, _)| *name == "tag")?;
     let (star, after) = if let Some(rest) = after.strip_prefix('*') {
         (true, rest)
     } else {
         (false, after)
     };
-    let after = after.strip_prefix('{')?;
+    let after = after.trim_start().strip_prefix('{')?;
     let end = after.find('}')?;
     if after[..end].contains('{') {
         return None;
@@ -543,7 +565,7 @@ fn extract_tag(body: &str) -> Option<FormulaTag> {
     })
 }
 
-fn split_top_level(s: &str, sep: &str) -> Vec<String> {
+fn split_top_level<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
     let mut parts = Vec::new();
     let mut start = 0;
     let mut brace = 0i32;
@@ -552,21 +574,25 @@ fn split_top_level(s: &str, sep: &str) -> Vec<String> {
     let mut i = 0;
     while i < bytes.len() {
         let ch = bytes[i] as char;
-        if ch == '{' {
+        if ch == '%' {
+            i = s[i..].find('\n').map_or(bytes.len(), |end| i + end + 1);
+            continue;
+        } else if ch == '{' {
             brace += 1;
         } else if ch == '}' && brace > 0 {
             brace -= 1;
-        } else if ch == '\\' && brace == 0 {
-            if s[i..].starts_with("\\begin{") {
+        } else if ch == '\\' {
+            if brace == 0 && s[i..].starts_with("\\begin{") {
                 env_depth += 1;
-            } else if s[i..].starts_with("\\end{") {
+            } else if brace == 0 && s[i..].starts_with("\\end{") {
                 env_depth = (env_depth - 1).max(0);
             } else if sep == "\\\\"
+                && brace == 0
                 && env_depth == 0
                 && i + 1 < bytes.len()
                 && bytes[i + 1] == b'\\'
             {
-                parts.push(s[start..i].to_string());
+                parts.push(s[start..i].trim());
                 i += 1;
                 if i + 1 < bytes.len() && bytes[i + 1] == b'*' {
                     i += 1;
@@ -578,38 +604,129 @@ fn split_top_level(s: &str, sep: &str) -> Vec<String> {
                     i = i + 2 + rel;
                 }
                 start = i + 1;
+            } else if bytes
+                .get(i + 1)
+                .is_some_and(|b| matches!(b, b'\\' | b'%' | b'{' | b'}' | b'&'))
+            {
+                i += 1;
             }
-        } else if sep == "&" && ch == '&' && brace == 0 && env_depth == 0 {
-            parts.push(s[start..i].to_string());
+        } else if matches!((sep, ch), ("&", '&') | (",", ',')) && brace == 0 && env_depth == 0 {
+            parts.push(s[start..i].trim());
             start = i + 1;
         }
         i += 1;
     }
-    parts.push(s[start..].to_string());
-    if sep == "&" {
-        parts.into_iter().map(|p| p.trim().to_string()).collect()
-    } else {
-        parts
-            .into_iter()
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty())
-            .collect()
+    parts.push(s[start..].trim());
+    if sep != "&" {
+        parts.retain(|p| !p.is_empty());
+    }
+    parts
+}
+
+fn tex_controls(source: &str) -> impl Iterator<Item = (usize, &str, &str)> {
+    let mut cursor = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let offset = cursor + source[cursor..].find(['\\', '%'])?;
+            let after = &source[offset + 1..];
+            if source.as_bytes()[offset] == b'%' {
+                cursor = offset + 1 + after.find('\n').unwrap_or(after.len());
+                continue;
+            }
+            let len = after
+                .find(|ch: char| !ch.is_ascii_alphabetic())
+                .unwrap_or(after.len());
+            if len == 0 {
+                cursor = offset + 1 + after.chars().next().map_or(0, char::len_utf8);
+                continue;
+            }
+            cursor = offset + 1 + len;
+            return Some((offset, &after[..len], &after[len..]));
+        }
+    })
+}
+
+pub(crate) struct LiteralCommand<'a> {
+    pub offset: usize,
+    pub name: &'a str,
+    argument: Cow<'a, str>,
+}
+
+impl LiteralCommand<'_> {
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
+        let keys = if matches!(self.name, "cref" | "Cref") {
+            split_top_level(&self.argument, ",")
+        } else {
+            vec![self.argument.as_ref()]
+        };
+        keys.into_iter()
+            .map(str::trim)
+            .filter(|key| !key.is_empty() && !key.contains(['{', '}', '#', '\\', '%']))
     }
 }
 
-fn collect_labels(tex: &str) -> Vec<String> {
-    let mut labels = Vec::new();
-    let mut rest = tex;
-    while let Some(idx) = rest.find("\\label{") {
-        rest = &rest[idx + "\\label{".len()..];
-        if let Some(end) = rest.find('}') {
-            labels.push(rest[..end].to_string());
-            rest = &rest[end + 1..];
-        } else {
-            break;
+pub(crate) fn literal_commands(source: &str) -> impl Iterator<Item = LiteralCommand<'_>> {
+    tex_controls(source).filter_map(|(offset, name, after)| {
+        if !matches!(
+            name,
+            "label"
+                | "ref"
+                | "eqref"
+                | "pageref"
+                | "vref"
+                | "vpageref"
+                | "nameref"
+                | "autoref"
+                | "cref"
+                | "Cref"
+        ) {
+            return None;
+        }
+        let mut after = after.trim_start();
+        while let Some(comment) = after.strip_prefix('%') {
+            after = comment.split_once('\n')?.1.trim_start();
+        }
+        Some(LiteralCommand {
+            offset,
+            name,
+            argument: literal_argument(after)?,
+        })
+    })
+}
+
+fn literal_argument(after: &str) -> Option<Cow<'_, str>> {
+    let text = after.strip_prefix('{')?;
+    let mut cursor = 0;
+    let mut piece = 0;
+    let mut depth = 0usize;
+    let mut argument = String::new();
+    while let Some(next) = text[cursor..].find(['{', '}', '%', '\\']) {
+        let at = cursor + next;
+        cursor = at + 1;
+        match text.as_bytes()[at] {
+            b'{' => depth += 1,
+            b'}' if depth == 0 => {
+                if piece == 0 {
+                    return Some(Cow::Borrowed(&text[..at]));
+                }
+                argument.push_str(&text[piece..at]);
+                return Some(Cow::Owned(argument));
+            }
+            b'}' => depth -= 1,
+            b'%' => {
+                argument.push_str(&text[piece..at]);
+                let following = text[cursor..]
+                    .split_once('\n')?
+                    .1
+                    .trim_start_matches([' ', '\t', '\r']);
+                cursor = text.len() - following.len();
+                piece = cursor;
+            }
+            b'\\' => cursor += text[cursor..].chars().next()?.len_utf8(),
+            _ => unreachable!(),
         }
     }
-    labels
+    None
 }
 
 fn has_nonumber(tex: &str) -> bool {
@@ -617,31 +734,18 @@ fn has_nonumber(tex: &str) -> bool {
 }
 
 fn contains_cmd(tex: &str, name: &str) -> bool {
-    let mut rest = tex;
-    let needle = format!("\\{name}");
-    while let Some(idx) = rest.find(&needle) {
-        let after = &rest[idx + needle.len()..];
-        let ok = after
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_ascii_alphabetic());
-        if ok {
-            return true;
-        }
-        rest = &rest[idx + 1..];
-    }
-    false
+    tex_controls(tex).any(|(_, command, _)| command == name)
 }
 
 pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan {
     let peeled = peel_latex_source(source);
     let chunks = if is_multi_line_env(&peeled.env) {
-        split_top_level(&peeled.raw_body, "\\\\")
+        split_top_level(peeled.raw_body, "\\\\")
     } else {
-        vec![peeled.raw_body.clone()]
+        vec![peeled.raw_body]
     };
     let chunks = if chunks.is_empty() {
-        vec![String::new()]
+        vec![&peeled.raw_body[..0]]
     } else {
         chunks
     };
@@ -650,9 +754,12 @@ pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan {
         .into_iter()
         .enumerate()
         .map(|(i, tex)| {
-            let labels = collect_labels(&tex);
-            let tag = extract_tag(&tex);
-            let skip = has_nonumber(&tex);
+            let mut labels = Vec::new();
+            for command in literal_commands(tex).filter(|command| command.name == "label") {
+                labels.extend(command.keys().map(str::to_owned));
+            }
+            let tag = extract_tag(tex);
+            let skip = has_nonumber(tex);
             let consumes_number = if peeled.numbered && !skip {
                 if peeled.env == "multline" {
                     i == n - 1
@@ -663,7 +770,8 @@ pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan {
                 false
             };
             FormulaLine {
-                tex,
+                offset: tex.as_ptr().addr() - source.as_ptr().addr(),
+                tex: tex.to_owned(),
                 consumes_number,
                 labels,
                 tag,
@@ -737,7 +845,7 @@ fn line_to_mathml(tex: &str, macros: Option<&MathMacroMap>) -> String {
         let cells: Vec<String> = split_top_level(&clean, "&")
             .into_iter()
             .map(|c| {
-                let inner = latex_to_mathml(&c, macros, 0);
+                let inner = latex_to_mathml(c, macros, 0);
                 let inner = if inner.is_empty() {
                     "<mrow/>".into()
                 } else {
@@ -806,6 +914,7 @@ pub fn render_formula_html(
     }
     let empty = FormulaLine {
         tex: String::new(),
+        offset: 0,
         consumes_number: false,
         labels: vec![],
         tag: None,

@@ -1,46 +1,30 @@
-//! The saved document's headings and table objects.
+//! The saved document's Outline lists.
+
+mod audit;
+mod lists;
 
 use super::common::{
     CliError, ParsedArgs, UserConfig, print_json, resolve_document_layout_roots, scoped_nodes,
 };
 use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::counters::{DocumentNumbers, float_kind, heading_levels, is_longtable, number_document};
+use crate::counters::{DocumentNumbers, float_kind, heading_levels, number_document};
 use crate::query::build_traversal_state_index;
 use crate::schema::{
-    OutlineLayout, OutlineStyle, extract_document_layout_context, get_layout_render_metadata,
+    OutlineLayout, OutlineStyle, extract_document_layout_context, get_outline_layout,
 };
-use crate::text_utils::{TraversalState, document_branches, find_body, inset_args, inset_param};
+use crate::text_utils::{
+    NonOutputIndex, TraversalState, document_branches, find_body, inset_args, inset_param,
+};
 use crate::tracked_changes::extract_all_text;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum List {
-    Toc,
-    Table,
-}
-
-impl List {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Toc => "tableofcontents",
-            Self::Table => "table",
-        }
-    }
-
-    fn name(self, layout: &OutlineLayout) -> &str {
-        layout
-            .names
-            .get(self.key())
-            .map(String::as_str)
-            .unwrap_or(match self {
-                Self::Toc => "Table of Contents",
-                Self::Table => "Tables",
-            })
-    }
-}
+const TOC: &str = "tableofcontents";
+const LABEL: &str = "label";
+const BROKEN_REFS: &str = "brokenrefs";
 
 pub(super) struct Entry {
     pub(super) node: NodeId,
@@ -51,28 +35,14 @@ pub(super) struct Entry {
     pub(super) container: bool,
 }
 
-#[derive(Default)]
-struct Catalog {
-    headings: Vec<Entry>,
-    tables: Vec<Entry>,
-}
-
-impl Catalog {
-    fn entries(&self, list: List) -> &[Entry] {
-        match list {
-            List::Toc => &self.headings,
-            List::Table => &self.tables,
-        }
-    }
-}
-
 struct Source<'a> {
     doc: &'a Document,
     addresses: QueryIndex,
+    output_visibility: Option<NonOutputIndex>,
     traversal: HashMap<NodeId, TraversalState>,
     levels: HashMap<String, i32>,
-    layout: OutlineLayout,
-    numbers: DocumentNumbers,
+    layout: Arc<OutlineLayout>,
+    numbers: Arc<DocumentNumbers>,
     needs_master: bool,
 }
 
@@ -82,10 +52,21 @@ pub(super) fn table_entries(
     config: &UserConfig,
 ) -> (QueryIndex, Vec<Entry>) {
     let body = find_body(doc);
-    let source = Source::new(doc, file, config, &body);
-    let mut catalog = Catalog::default();
-    source.walk(&body, None, &mut catalog);
-    (source.addresses, catalog.tables)
+    let source = Source::new(doc, file, config, &body, false);
+    let entries = source
+        .catalog(&body, Some("table"))
+        .remove("table")
+        .unwrap_or_default();
+    let mut tables = Vec::new();
+    let mut positions = vec![None; entries.len()];
+    for (index, mut entry) in entries.into_iter().enumerate() {
+        if entry.value["grid_at"].is_string() || entry.value["float_at"].is_string() {
+            entry.parent = entry.parent.and_then(|parent| positions[parent]);
+            positions[index] = Some(tables.len());
+            tables.push(entry);
+        }
+    }
+    (source.addresses, tables)
 }
 
 pub(super) fn run_outline(
@@ -106,51 +87,77 @@ pub(super) fn run_outline(
             "--lists accepts only --scope. Run 'lq outline --help'.",
         ));
     }
-    let list = match requested {
-        None | Some("tableofcontents") => List::Toc,
-        Some("table") => List::Table,
-        Some(other) => {
-            return Err(CliError::new(
-                "INVALID_LIST",
-                format!("Unknown Outline list '{other}'. Run 'lq outline FILE --lists'."),
-            ));
-        }
-    };
+    let list = requested.unwrap_or(TOC);
     let pick = Selection::parse(flags, list)?;
     let body = find_body(doc);
-    let source = Source::new(doc, file, config, &body);
-    let scope = flags
-        .str("scope")
+    let discover = flags.bool("lists");
+    let audit = matches!(list, LABEL | BROKEN_REFS);
+    let source = Source::new(doc, file, config, &body, discover || audit);
+    let selector = flags.str("scope");
+    let scope = selector
         .map(|selector| scoped_nodes(doc, selector, &source.addresses.visibility))
         .transpose()?;
-    let eligible = |node| {
-        scope.as_ref().map_or_else(
-            || source.addresses.visibility.is_visible(node),
-            |nodes: &HashSet<_>| nodes.contains(&node),
-        )
+    let eligible = |key: &str, node| {
+        if let Some(nodes) = &scope {
+            nodes.contains(&node)
+        } else if key == "branch" {
+            source
+                .addresses
+                .visibility
+                .enclosing(node)
+                .all(|hidden| hidden == node)
+        } else {
+            source.addresses.visibility.is_visible(node)
+        }
     };
-    let mut catalog = Catalog::default();
-    source.walk(&body, None, &mut catalog);
-    if flags.bool("lists") {
-        let lists: Vec<_> = [List::Toc, List::Table].into_iter().filter_map(|list| {
-            let count = catalog.entries(list).iter().filter(|item| eligible(item.node)).count();
-            (count > 0).then(|| json!({"key": list.key(), "name": list.name(&source.layout), "count": count}))
-        }).collect();
+    if audit {
+        let inventory = audit::Audit::new(&source, &body, file, list == BROKEN_REFS);
+        print_json(inventory.render(list, selector, &pick, &|node| eligible(list, node)));
+        return Ok(());
+    }
+    let mut catalog = source.catalog(&body, (!discover).then_some(list));
+    if discover {
+        let inventory = audit::Audit::new(&source, &body, file, true);
+        let keys = lists::BUILT_INS.iter().map(|&(key, _)| key).chain(
+            catalog
+                .keys()
+                .map(String::as_str)
+                .filter(|key| !lists::is_built_in(key)),
+        );
+        let lists: Vec<_> = keys
+            .filter_map(|key| {
+                let count = if matches!(key, LABEL | BROKEN_REFS) {
+                    inventory.count(key, &|node| eligible(key, node))
+                } else {
+                    catalog
+                        .get(key)
+                        .into_iter()
+                        .flatten()
+                        .filter(|entry| eligible(key, entry.node))
+                        .count()
+                };
+                (count > 0)
+                    .then(|| json!({"key": key, "name": source.list_name(key), "count": count}))
+            })
+            .collect();
         print_json(json!({"lists": lists}));
     } else {
-        let entries = match list {
-            List::Toc => &mut catalog.headings,
-            List::Table => &mut catalog.tables,
-        };
+        if !catalog.contains_key(list) && !source.known_list(list) {
+            return Err(CliError::new(
+                "INVALID_LIST",
+                format!("Unknown Outline list '{list}'. Run 'lq outline FILE --lists'."),
+            ));
+        }
+        let mut entries = catalog.remove(list).unwrap_or_default();
         let visible: Vec<_> = entries
             .iter()
-            .map(|entry| eligible(entry.node) && pick.accepts_level(entry))
+            .map(|entry| eligible(list, entry.node) && pick.accepts_level(entry))
             .collect();
-        if list == List::Toc {
-            set_heading_parents(entries, &source.addresses.visibility);
+        if list == TOC {
+            set_heading_parents(&mut entries, &source.addresses.visibility);
         }
-        let items = pick.project(entries, &visible, list);
-        print_json(json!({"list": list.key(), "name": list.name(&source.layout), "items": items}));
+        let items = pick.project(&mut entries, &visible, list != TOC);
+        print_json(json!({"list": list, "name": source.list_name(list), "items": items}));
     }
     Ok(())
 }
@@ -164,12 +171,12 @@ struct Selection<'a> {
 }
 
 impl<'a> Selection<'a> {
-    fn parse(flags: &'a ParsedArgs, list: List) -> Result<Self, CliError> {
+    fn parse(flags: &'a ParsedArgs, list: &str) -> Result<Self, CliError> {
         let nth = flags.str("nth").map(|raw| {
             raw.trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| {
                 CliError::new(
                     "INVALID_FLAG",
-                    format!("--nth must be a positive integer. Run 'lq outline FILE {}' to see positions.", list.key()),
+                    format!("--nth must be a positive integer. Run 'lq outline FILE {list}' to see positions."),
                 )
             })
         }).transpose()?;
@@ -183,7 +190,7 @@ impl<'a> Selection<'a> {
         let depth = flags
             .str("depth")
             .map(|raw| {
-                if list != List::Toc {
+                if list != TOC {
                     return Err(CliError::new(
                         "INVALID_FLAG",
                         "--depth applies only to the tableofcontents list.",
@@ -215,30 +222,52 @@ impl<'a> Selection<'a> {
     }
 
     fn matches(&self, entry: &Entry) -> bool {
-        let number = entry.value["number"].as_str().unwrap_or("");
-        self.nth.is_none_or(|nth| entry.nth == nth)
+        self.matches_value(entry.nth, &entry.value)
+    }
+
+    fn matches_value(&self, nth: usize, value: &Value) -> bool {
+        let number = value["number"]
+            .as_str()
+            .or_else(|| value["target"]["number"].as_str())
+            .unwrap_or("");
+        self.nth.is_none_or(|pick| nth == pick)
             && self.number.is_none_or(|pick| number == pick)
             && self.filter.as_ref().is_none_or(|pattern| {
-                let title = entry.value["text"]
-                    .as_str()
-                    .or_else(|| entry.value["caption"].as_str())
-                    .unwrap_or("");
-                format!("{number} {title}")
-                    .trim()
+                let fields = [
+                    "text", "caption", "filename", "tex", "key", "cmd", "snippet", "excerpt",
+                ];
+                std::iter::once(number)
+                    .chain(fields.iter().filter_map(|&key| value[key].as_str()))
+                    .chain(value["target"]["caption"].as_str())
+                    .chain(
+                        value["keys"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str),
+                    )
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
                     .to_lowercase()
                     .contains(pattern)
             })
     }
 
-    fn project(&self, entries: &mut [Entry], eligible: &[bool], list: List) -> Vec<Value> {
+    fn project(
+        &self,
+        entries: &mut [Entry],
+        eligible: &[bool],
+        expand_container: bool,
+    ) -> Vec<Value> {
         let mut include = vec![false; entries.len()];
         let mut expand = vec![false; entries.len()];
         for (index, entry) in entries.iter().enumerate() {
             let ancestor_matched = entry.parent.is_some_and(|parent| expand[parent]);
             let matched = eligible[index] && self.matches(entry);
             include[index] |= matched || (eligible[index] && ancestor_matched);
-            expand[index] = ancestor_matched || (list == List::Table && entry.container && matched);
-            if matched && (list == List::Table || self.filter.is_some()) {
+            expand[index] = ancestor_matched || (expand_container && entry.container && matched);
+            if matched && (expand_container || self.filter.is_some()) {
                 for ancestor in ancestors(entries, entry.parent) {
                     include[ancestor] |= eligible[ancestor];
                 }
@@ -290,128 +319,68 @@ fn set_heading_parents(entries: &mut [Entry], visibility: &crate::text_utils::No
 }
 
 impl<'a> Source<'a> {
-    fn new(doc: &'a Document, file: &Path, config: &UserConfig, body: &[NodeId]) -> Self {
+    fn new(
+        doc: &'a Document,
+        file: &Path,
+        config: &UserConfig,
+        body: &[NodeId],
+        audit: bool,
+    ) -> Self {
         let class = extract_document_layout_context(doc);
         let roots = resolve_document_layout_roots(config);
         let modules: Vec<_> = class.modules.iter().map(String::as_str).collect();
-        let layout = get_layout_render_metadata(
+        let layout = get_outline_layout(
             class.textclass.as_deref().unwrap_or("article"),
             &roots.search_paths,
             &modules,
-            Some(&class.local),
+            &class.local,
+        );
+        let numbers = number_document(
+            doc,
+            body,
+            &layout,
+            &document_branches(doc),
+            Some(file),
+            Some(&roots.system.join("..").join("doc")),
+            audit,
+        );
+        Self::with_numbers(
+            doc,
+            Arc::new(layout),
+            Arc::new(numbers),
+            crate::counters::requires_master(doc),
+            None,
         )
-        .outline;
+    }
+
+    fn with_numbers(
+        doc: &'a Document,
+        layout: Arc<OutlineLayout>,
+        numbers: Arc<DocumentNumbers>,
+        needs_master: bool,
+        branches: Option<&HashMap<String, bool>>,
+    ) -> Self {
         Self {
             doc,
             addresses: build_query_index(doc, doc.root()),
+            output_visibility: branches
+                .map(|branches| NonOutputIndex::with_branches(doc, doc.root(), branches)),
             traversal: build_traversal_state_index(doc, doc.root()),
             levels: heading_levels(&layout),
-            numbers: number_document(
-                doc,
-                body,
-                &layout,
-                &document_branches(doc),
-                Some(file),
-                Some(&roots.system.join("..").join("doc")),
-            ),
-            needs_master: crate::counters::requires_master(doc),
             layout,
+            numbers,
+            needs_master,
         }
     }
 
-    fn walk(&self, nodes: &[NodeId], owner: Option<usize>, catalog: &mut Catalog) {
-        for &node in nodes {
-            let block = self.doc.node(node);
-            let mut child_owner = owner;
-            if let NodeKind::Block { tag, args, .. } = &block.kind
-                && tag == "layout"
-                && let Some(name) = args.as_deref().map(str::trim)
-                && let Some(&level) = self.levels.get(name)
-            {
-                let short = self.short_title(node, self.layout.styles.get(name));
-                let labels = block
-                    .children
-                    .iter()
-                    .filter_map(|&child| self.label(node, child))
-                    .collect();
-                let mut value = json!({
-                    "layout": name,
-                    "text": self.title(short.unwrap_or(node)),
-                    "at": node_selector(self.doc, node, &self.addresses),
-                });
-                self.add_number(node, &mut value);
-                add_labels(&mut value, labels);
-                catalog.headings.push(Entry {
-                    node,
-                    parent: None,
-                    nth: catalog.headings.len() + 1,
-                    level: Some(level),
-                    value,
-                    container: true,
-                });
-            }
-            if let Some(inset) = inset_args(self.doc, node) {
-                match float_kind(inset) {
-                    Some("table") => {
-                        child_owner = Some(catalog.tables.len());
-                        let kind = if owner.is_some() { "subtable" } else { "float" };
-                        catalog.tables.push(self.table_entry(
-                            node,
-                            kind,
-                            owner,
-                            catalog.tables.len() + 1,
-                        ));
-                    }
-                    Some(_) => child_owner = None,
-                    None if inset == "Tabular" => {
-                        let (kind, parent) = if is_longtable(self.doc, node) {
-                            ("longtable", None)
-                        } else if owner.is_some() {
-                            ("grid", owner)
-                        } else {
-                            ("inline", None)
-                        };
-                        catalog.tables.push(self.table_entry(
-                            node,
-                            kind,
-                            parent,
-                            catalog.tables.len() + 1,
-                        ));
-                        child_owner = None;
-                    }
-                    _ => {}
-                }
-            }
-            self.walk(&block.children, child_owner, catalog);
-        }
-    }
-
-    fn table_entry(&self, node: NodeId, kind: &str, parent: Option<usize>, nth: usize) -> Entry {
-        let container = matches!(kind, "float" | "subtable");
+    fn float_entry(&self, node: NodeId, kind: &str, parent: Option<usize>) -> Entry {
+        let container = matches!(kind, "float" | "subtable" | "subfigure" | "subfloat");
         let selector = if container { "float_at" } else { "grid_at" };
         let mut value =
             json!({"kind": kind, (selector): node_selector(self.doc, node, &self.addresses)});
         self.add_number(node, &mut value);
         if container || kind == "longtable" {
-            let captions = crate::counters::own_captions(self.doc, node);
-            let caption = captions
-                .into_iter()
-                .filter(|&child| self.same_output(node, child))
-                .map(|caption| {
-                    let kind = inset_args(self.doc, caption).unwrap_or("Caption");
-                    let layout = kind.replace(' ', ":");
-                    let short = self.short_title(
-                        caption,
-                        self.layout
-                            .styles
-                            .get(&layout)
-                            .or_else(|| self.layout.styles.get("Caption")),
-                    );
-                    self.title(short.unwrap_or(caption))
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            value["caption"] = json!(caption);
+            value["caption"] = json!(self.caption(node));
             let mut labels = Vec::new();
             self.table_labels(node, &self.doc.node(node).children, &mut labels);
             add_labels(&mut value, labels);
@@ -419,26 +388,75 @@ impl<'a> Source<'a> {
         Entry {
             node,
             parent,
-            nth,
+            nth: 0,
             level: None,
             value,
             container,
         }
     }
 
+    fn caption(&self, node: NodeId) -> String {
+        crate::counters::own_captions(self.doc, node)
+            .into_iter()
+            .filter(|&child| self.same_output(node, child))
+            .map(|caption| self.caption_title(caption))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn caption_title(&self, caption: NodeId) -> String {
+        let kind = inset_args(self.doc, caption).unwrap_or("Caption");
+        let style = self
+            .layout
+            .inset_style(kind)
+            .or_else(|| self.layout.styles.get("Caption"));
+        self.title(self.short_title(caption, style).unwrap_or(caption))
+    }
+
+    fn equation_number(
+        &self,
+        node: NodeId,
+        row: usize,
+        line: &crate::latex_math::FormulaLine,
+    ) -> Value {
+        let number = line
+            .tag
+            .as_ref()
+            .map(|tag| tag.text.as_str())
+            .or_else(|| self.numbers.formula(node)?.get(row)?.as_deref());
+        if let Some(number) = number {
+            if self.needs_master && line.consumes_number && line.tag.is_none() {
+                return json!({"number": null, "number_reason": "master_document_required"});
+            }
+            return json!({"number": number});
+        }
+        if line.consumes_number && self.active(node) {
+            return json!({"number": null, "number_reason": "unsupported_counter"});
+        }
+        json!({"number": ""})
+    }
+
     fn add_number(&self, node: NodeId, value: &mut Value) {
+        self.write_number(node, value, false);
+    }
+
+    fn write_number(&self, node: NodeId, value: &mut Value, show_counter: bool) {
         if let Some(number) = self.numbers.get(&node) {
-            let reason =
-                if self.needs_master && (!number.display.is_empty() || number.reason.is_some()) {
-                    Some("master_document_required")
-                } else {
-                    number.reason
-                };
+            let display = if show_counter && number.display.is_empty() {
+                number.counter.as_deref().unwrap_or("")
+            } else {
+                &number.display
+            };
+            let reason = if self.needs_master && (!display.is_empty() || number.reason.is_some()) {
+                Some("master_document_required")
+            } else {
+                number.reason
+            };
             if let Some(reason) = reason {
                 value["number"] = Value::Null;
                 value["number_reason"] = json!(reason);
             } else {
-                value["number"] = json!(number.display);
+                value["number"] = json!(display);
             }
         } else {
             value["number"] = json!("");
@@ -446,12 +464,28 @@ impl<'a> Source<'a> {
     }
 
     fn same_output(&self, owner: NodeId, node: NodeId) -> bool {
-        self.addresses.visibility.enclosing(owner).next()
-            == self.addresses.visibility.enclosing(node).next()
-            && !self
-                .traversal
-                .get(&node)
-                .is_some_and(|state| state.deleted_depth > 0 || state.outer_deleted_depth > 0)
+        self.visibility().enclosing(owner).next() == self.visibility().enclosing(node).next()
+            && !self.deleted(node)
+    }
+
+    fn deleted(&self, node: NodeId) -> bool {
+        self.traversal
+            .get(&node)
+            .is_some_and(crate::counters::is_deleted)
+    }
+
+    fn active(&self, node: NodeId) -> bool {
+        self.visibility().is_visible(node) && !self.deleted(node)
+    }
+
+    fn visibility(&self) -> &NonOutputIndex {
+        self.output_visibility
+            .as_ref()
+            .unwrap_or(&self.addresses.visibility)
+    }
+
+    fn at(&self, node: NodeId) -> String {
+        node_selector(self.doc, node, &self.addresses)
     }
 
     fn short_title(&self, owner: NodeId, style: Option<&OutlineStyle>) -> Option<NodeId> {
@@ -468,14 +502,10 @@ impl<'a> Source<'a> {
                     return false;
                 };
                 self.same_output(owner, node)
-                    && if self.layout.loaded {
-                        style
-                            .and_then(|style| style.arguments.get(argument))
-                            .copied()
-                            .unwrap_or(false)
-                    } else {
-                        argument == "1"
-                    }
+                    && style
+                        .and_then(|style| style.arguments.get(argument))
+                        .copied()
+                        .unwrap_or(!self.layout.loaded && argument == "1")
             })
     }
 
@@ -499,7 +529,9 @@ impl<'a> Source<'a> {
                 NodeKind::Text { text: part } if !layout_only => text.push_str(part),
                 NodeKind::Block { tag, args, .. } if tag == "inset" && !layout_only => {
                     let kind = args.as_deref().unwrap_or("");
-                    if kind != "CommandInset label" && !kind.starts_with("Argument ") {
+                    if kind.starts_with("Branch ") {
+                        self.write_title(owner, &self.doc.node(node).children, text, true);
+                    } else if kind != "CommandInset label" && !kind.starts_with("Argument ") {
                         text.push_str(&extract_all_text(self.doc, node, usize::MAX, false));
                     }
                 }

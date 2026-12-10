@@ -30,19 +30,31 @@ pub struct Citation {
 }
 
 fn extract_braced(body: &str, start: usize) -> Option<(String, usize)> {
-    let bytes = body.as_bytes();
-    if start >= bytes.len() || bytes[start] != b'{' {
+    let end = braced_end(body.get(start..)?)? + start;
+    Some((body[start + 1..end - 1].to_owned(), end))
+}
+
+fn braced_end(value: &str) -> Option<usize> {
+    if !value.starts_with('{') {
         return None;
     }
-    let mut depth = 0;
-    for (i, &b) in bytes.iter().enumerate().skip(start) {
-        if b == b'{' {
-            depth += 1;
-        } else if b == b'}' {
-            depth -= 1;
-            if depth == 0 {
-                return Some((body[start + 1..i].to_string(), i + 1));
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for (index, byte) in value.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match byte {
+            b'\\' => escaped = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index + 1);
+                }
             }
+            _ => {}
         }
     }
     None
@@ -317,32 +329,64 @@ fn field(body: &str, name: &str) -> Option<String> {
 }
 
 pub fn parse_bibtex(content: &str) -> Vec<Citation> {
+    parse_bibtex_with_coverage(content).0
+}
+
+pub(crate) fn parse_bibtex_with_coverage(content: &str) -> (Vec<Citation>, bool) {
     let mut citations = Vec::new();
+    let mut complete = true;
     let mut rest = content;
-    while let Some(at) = rest.find('@') {
+    while let Some(at) = rest.find(['@', '%']) {
+        if rest.as_bytes()[at] == b'%' {
+            rest = rest[at..].split_once('\n').map_or("", |(_, next)| next);
+            continue;
+        }
         rest = &rest[at + 1..];
         let type_len = rest
             .find(|c: char| !c.is_ascii_alphabetic())
             .unwrap_or(rest.len());
         if type_len == 0 {
+            complete = false;
             continue;
         }
         let type_ = rest[..type_len].to_ascii_lowercase();
-        rest = rest[type_len..].trim_start();
-        if !rest.starts_with('{') {
+        let after_type = &rest[type_len..];
+        rest = after_type.trim_start();
+        let Some(open @ (b'{' | b'(')) = rest.bytes().next() else {
+            // BibTeX also accepts an unbraced comment between entries.
+            if type_ == "comment" {
+                rest = after_type.split_once('\n').map_or("", |(_, next)| next);
+            } else {
+                complete = false;
+            }
+            continue;
+        };
+        rest = &rest[1..];
+        let Some(end) = bib_entry_end(rest, open) else {
+            complete = false;
+            break;
+        };
+        let entry = &rest[..end];
+        rest = &rest[end + 1..];
+        match type_.as_str() {
+            "comment" => continue,
+            "string" => {
+                complete &= valid_bib_fields(entry);
+                continue;
+            }
+            "preamble" => {
+                complete &= consume_bib_value(entry.trim()).is_some_and(|rest| rest.is_empty());
+                continue;
+            }
+            _ => {}
+        }
+        let (key, body) = entry.split_once(',').unwrap_or((entry, ""));
+        let key = key.trim();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            complete = false;
             continue;
         }
-        rest = rest[1..].trim_start();
-        let Some(comma) = rest.find(',') else {
-            break;
-        };
-        let key = rest[..comma].trim().to_string();
-        rest = &rest[comma + 1..];
-        let Some(end) = rest.find("\n}") else {
-            break;
-        };
-        let body = &rest[..end];
-        rest = &rest[end + 2..];
+        complete &= valid_bib_fields(body);
 
         // LyX `BibTeXInfo::getYear`: `year`, then biblatex `date` (YYYY-MM-DD…).
         let year = field(body, "year")
@@ -350,7 +394,7 @@ pub fn parse_bibtex(content: &str) -> Vec<Citation> {
             .or_else(|| field(body, "date").and_then(|d| first_year(&d)));
 
         let mut cit = Citation {
-            key,
+            key: key.to_owned(),
             type_: Some(type_),
             ..Citation::default()
         };
@@ -366,7 +410,80 @@ pub fn parse_bibtex(content: &str) -> Vec<Citation> {
         cit.booktitle = field(body, "booktitle");
         citations.push(cit);
     }
-    citations
+    (citations, complete)
+}
+
+fn valid_bib_fields(mut fields: &str) -> bool {
+    fields = fields.trim_start();
+    while !fields.is_empty() {
+        let Some((name, value)) = fields.split_once('=') else {
+            return false;
+        };
+        let name = name.trim();
+        if name.is_empty()
+            || name.contains(char::is_whitespace)
+            || name.contains([',', '#', '{', '}', '"'])
+        {
+            return false;
+        }
+        let Some(rest) = consume_bib_value(value.trim_start()) else {
+            return false;
+        };
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(rest) = rest.strip_prefix(',') else {
+            return false;
+        };
+        fields = rest.trim_start();
+    }
+    true
+}
+
+fn consume_bib_value(mut value: &str) -> Option<&str> {
+    loop {
+        let end = match value.as_bytes().first()? {
+            b'{' => braced_end(value)?,
+            b'"' => bib_entry_end(&value[1..], b'"')? + 2,
+            _ => value
+                .find(|ch: char| {
+                    ch.is_whitespace() || matches!(ch, ',' | '#' | '=' | '{' | '}' | '"')
+                })
+                .unwrap_or(value.len()),
+        };
+        if end == 0 {
+            return None;
+        }
+        let rest = value[end..].trim_start();
+        if let Some(next) = rest.strip_prefix('#') {
+            value = next.trim_start();
+        } else {
+            return Some(rest);
+        }
+    }
+}
+
+fn bib_entry_end(entry: &str, open: u8) -> Option<usize> {
+    let mut groups = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, byte) in entry.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match byte {
+            b'\\' => escaped = true,
+            b'"' if groups == 0 && open == b'"' => return Some(index),
+            b'"' if groups == 0 => quoted = !quoted,
+            b'{' => groups += 1,
+            b'}' if groups > 0 => groups -= 1,
+            b'}' if open == b'{' && !quoted => return Some(index),
+            b')' if open == b'(' && groups == 0 && !quoted => return Some(index),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn first_year(y: &str) -> Option<String> {

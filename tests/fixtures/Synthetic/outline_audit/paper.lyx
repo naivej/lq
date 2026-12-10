@@ -1,0 +1,98 @@
+#LyX 2.5 created this file.
+\lyxformat 643
+\begin_document
+\begin_header
+\textclass book
+\language english
+\inputencoding utf8
+\fontencoding auto
+\secnumdepth 3
+\tocdepth 3
+\end_header
+
+\begin_body
+
+\begin_layout Chapter
+Setup
+\end_layout
+
+\begin_layout Chapter
+Estimation
+\begin_inset CommandInset label
+LatexCommand label
+name "cha:methods"
+
+\end_inset
+\end_layout
+
+\begin_layout Standard
+\begin_inset Float table
+placement document
+wide false
+sideways false
+status open
+
+\begin_layout Plain Layout
+\begin_inset CommandInset label
+LatexCommand label
+name "tab:before-caption"
+
+\end_inset
+\begin_inset Caption Standard
+
+\begin_layout Plain Layout
+Main estimates
+\begin_inset CommandInset label
+LatexCommand label
+name "tab:main"
+
+\end_inset
+\end_layout
+
+\end_inset
+\begin_inset CommandInset label
+LatexCommand label
+name "tab:after-caption"
+
+\end_inset
+\end_layout
+
+\end_inset
+\end_layout
+
+\begin_layout Standard
+Caption binding check
+\begin_inset CommandInset ref
+LatexCommand ref
+reference "tab:before-caption,tab:main,tab:after-caption"
+
+\end_inset
+.
+\end_layout
+
+\begin_layout Standard
+Appendix results are in Table
+\begin_inset CommandInset ref
+LatexCommand ref
+reference "tab:extra"
+
+\end_inset
+. Check the typo in Table
+\begin_inset CommandInset ref
+LatexCommand ref
+reference "tab:exrta"
+
+\end_inset
+.
+\end_layout
+
+\begin_layout Standard
+\begin_inset CommandInset include
+LatexCommand input
+filename "appendix.lyx"
+
+\end_inset
+\end_layout
+
+\end_body
+\end_document

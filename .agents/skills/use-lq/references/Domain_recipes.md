@@ -1,5 +1,11 @@
 # Domain recipes
 
+## Manuscript reference audit
+
+1. Run `lq outline file.lyx label`. Compare each sentence excerpt with its target number and caption. A reference to the wrong table can still resolve. Use `--filter` with a key or `--scope` with a paragraph selector to narrow the report.
+2. Run `lq outline file.lyx brokenrefs` for missing or unverified references and citations. Check `coverage.unscanned` for skipped sources and `source` for literal ERT evidence. Use `lq read file.lyx AT` with the occurrence's `at` to inspect it.
+3. For a target in an included document, use the target's `file` (relative to the directory of the audited file) and `at` together. Check the scope of use counts before removing a label. `use_count` and `unused` describe the named file.
+
 ## Cross-references
 
 Find the exact label first — `name` is inset data:

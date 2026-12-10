@@ -2848,19 +2848,7 @@ fn render_wrap(block: NodeId, parent_state: &TraversalState, ctx: &mut RenderCtx
     )
 }
 
-pub(crate) fn listing_param(params: &str, key: &str) -> String {
-    let lower = params.to_ascii_lowercase();
-    let key_l = key.to_ascii_lowercase();
-    let Some(pos) = lower.find(&key_l) else {
-        return String::new();
-    };
-    let after = &params[pos + key.len()..];
-    let after = after.trim_start_matches(|c: char| c.is_whitespace() || c == '=');
-    if let Some(rest) = after.strip_prefix('{') {
-        return rest.split('}').next().unwrap_or("").trim().to_string();
-    }
-    after.split(',').next().unwrap_or("").trim().to_string()
-}
+pub(crate) use crate::text_utils::listing_param;
 
 fn listing_language(params: &str) -> String {
     let raw = listing_param(params, "language");
@@ -3127,6 +3115,7 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
             &branches,
             Some(&child_file),
             ctx.system_doc_dir.as_deref(),
+            false,
         ))
     });
     ctx.include_stack.push(resolved_s);

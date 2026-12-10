@@ -59,9 +59,40 @@ pub(crate) fn document_branches(doc: &Document) -> HashMap<String, bool> {
         .collect()
 }
 
-fn lyx_bool(value: &str) -> bool {
+pub(crate) fn lyx_bool(value: &str) -> bool {
     let value = value.trim();
     value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+pub(crate) fn listing_param(params: &str, key: &str) -> String {
+    let mut start = 0;
+    let mut depth = 0usize;
+    for (index, ch) in params
+        .char_indices()
+        .chain(std::iter::once((params.len(), ',')))
+    {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                let option = params[start..index].trim();
+                if let Some((name, value)) = option.split_once('=')
+                    && name.trim().eq_ignore_ascii_case(key)
+                {
+                    let value = value.trim();
+                    return value
+                        .strip_prefix('{')
+                        .and_then(|inner| inner.strip_suffix('}'))
+                        .unwrap_or(value)
+                        .trim()
+                        .to_owned();
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    String::new()
 }
 
 pub(crate) fn is_non_output_inset(
@@ -88,6 +119,14 @@ pub(crate) struct NonOutputIndex {
 
 impl NonOutputIndex {
     pub(crate) fn new(doc: &Document, root: NodeId) -> Self {
+        Self::with_branches(doc, root, &document_branches(doc))
+    }
+
+    pub(crate) fn with_branches(
+        doc: &Document,
+        root: NodeId,
+        branches: &HashMap<String, bool>,
+    ) -> Self {
         fn walk(
             doc: &Document,
             node: NodeId,
@@ -112,7 +151,7 @@ impl NonOutputIndex {
             closest: HashMap::new(),
             outer: HashMap::new(),
         };
-        walk(doc, root, None, &document_branches(doc), &mut index);
+        walk(doc, root, None, branches, &mut index);
         index
     }
 
@@ -234,27 +273,63 @@ pub(crate) fn special_char_spans(text: &str) -> Vec<(usize, usize, String)> {
 }
 
 pub(crate) fn formula_source(doc: &Document, node: NodeId) -> String {
+    formula_source_parts(doc, node, false).0
+}
+
+pub(crate) fn formula_source_parts(
+    doc: &Document,
+    node: NodeId,
+    retain_spans: bool,
+) -> (String, Vec<(Range<usize>, NodeId)>) {
     let args = inset_args(doc, node).unwrap_or("");
-    let from_args = args.strip_prefix("Formula").unwrap_or("").trim();
-    let mut parts = Vec::new();
+    let from_args = args
+        .strip_prefix("FormulaMacro")
+        .or_else(|| args.strip_prefix("Formula"))
+        .unwrap_or("")
+        .trim();
+    let mut children = String::new();
+    let mut spans = Vec::new();
     for &child in &doc.node(node).children {
+        let start = children.len();
         match &doc.node(child).kind {
-            NodeKind::Text { text } => parts.push(text.clone()),
+            NodeKind::Text { text } => children.push_str(text),
             NodeKind::Property { key, value } => {
+                children.push('\\');
+                children.push_str(key);
                 if let Some(value) = value {
-                    parts.push(format!("\\{key} {value}"));
-                } else {
-                    parts.push(format!("\\{key}"));
+                    children.push(' ');
+                    children.push_str(value);
                 }
             }
-            _ => {}
+            _ => continue,
+        }
+        if retain_spans {
+            spans.push((start..children.len(), child));
+        }
+        children.push('\n');
+    }
+    let body = children.trim();
+    let prefix = if from_args.is_empty() || body.is_empty() {
+        0
+    } else {
+        from_args.len() + 1
+    };
+    if retain_spans {
+        let leading = children.len() - children.trim_start().len();
+        let body_end = leading + body.len();
+        for (span, _) in &mut spans {
+            span.start = prefix + span.start.min(body_end).saturating_sub(leading);
+            span.end = prefix + span.end.min(body_end).saturating_sub(leading);
+        }
+        if !from_args.is_empty() {
+            spans.insert(0, (0..from_args.len(), node));
         }
     }
-    let children = parts.join("\n");
-    match (from_args, children.trim()) {
+    let text = match (from_args, body) {
         ("", content) | (content, "") => content.to_string(),
         (args, content) => format!("{args}\n{content}"),
-    }
+    };
+    (text, spans)
 }
 
 pub(crate) fn is_paragraph_block(doc: &Document, node: NodeId) -> bool {

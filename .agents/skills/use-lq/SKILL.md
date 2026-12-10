@@ -39,6 +39,7 @@ Work inside Git when possible: stage before mutating, review the staged diff. Th
 | Goal | Command |
 | --- | --- |
 | See the document outline | `lq outline file.lyx` |
+| Audit labels and references | `lq outline file.lyx label`. [Manuscript audit](references/Domain_recipes.md#manuscript-reference-audit) |
 | Get section headings | `lq read file.lyx "layout[Section]" --text-only` |
 | Read body under a section | `lq read file.lyx "layout[Section]:contains(Theory):first ~ layout:until(layout[Section])" --text-only` |
 | Count a broad section range | `lq read file.lyx "layout[Section]:contains(Theory):first ~ layout:until(layout[Section])" --count` |

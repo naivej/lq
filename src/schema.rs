@@ -156,6 +156,42 @@ pub(crate) struct OutlineStyle {
     pub arguments: HashMap<String, bool>,
     pub add_to_toc: Option<String>,
     pub is_toc_caption: Option<bool>,
+    pub latex_type: Option<String>,
+    pub enumerate: bool,
+    pub resume_counter: Option<bool>,
+    pub step_parent_counter: Option<bool>,
+    pub in_title: Option<bool>,
+    pub inset_counter: Option<String>,
+}
+
+impl OutlineLayout {
+    pub(crate) fn is_enumeration(&self, name: &str) -> bool {
+        self.styles
+            .get(name)
+            .map_or(name == "Enumerate", |style| style.enumerate)
+    }
+
+    pub(crate) fn is_environment(&self, name: &str) -> bool {
+        self.styles
+            .get(name)
+            .and_then(|style| style.latex_type.as_deref())
+            .map_or(
+                matches!(name, "Enumerate" | "Itemize" | "Description" | "Labeling"),
+                |kind| {
+                    matches!(
+                        kind,
+                        "environment" | "bib_environment" | "item_environment" | "list_environment"
+                    )
+                },
+            )
+    }
+
+    pub(crate) fn inset_style(&self, kind: &str) -> Option<&OutlineStyle> {
+        self.styles.get(kind).or_else(|| {
+            let (base, name) = kind.split_once(' ')?;
+            self.styles.get(&format!("{base}:{name}"))
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -517,6 +553,21 @@ fn merge_style(prev: Option<&RawStyle>, next: RawStyle) -> RawStyle {
     if next.outline.is_toc_caption.is_some() {
         out.outline.is_toc_caption = next.outline.is_toc_caption;
     }
+    if next.outline.latex_type.is_some() {
+        out.outline.latex_type = next.outline.latex_type;
+    }
+    if next.outline.resume_counter.is_some() {
+        out.outline.resume_counter = next.outline.resume_counter;
+    }
+    if next.outline.step_parent_counter.is_some() {
+        out.outline.step_parent_counter = next.outline.step_parent_counter;
+    }
+    if next.outline.in_title.is_some() {
+        out.outline.in_title = next.outline.in_title;
+    }
+    if next.outline.inset_counter.is_some() {
+        out.outline.inset_counter = next.outline.inset_counter;
+    }
     out
 }
 
@@ -721,6 +772,16 @@ fn parse_style_body(lines: &[&str], start: usize) -> (RawStyle, Vec<AlignmentOpe
         }
         if let Some(rest) = strip_keyword_ci(&body_line, "IsTocCaption") {
             style.outline.is_toc_caption = Some(layout_true(rest));
+        } else if let Some(rest) = strip_keyword_ci(&body_line, "LatexType") {
+            style.outline.latex_type = Some(first_token(rest).to_ascii_lowercase());
+        } else if let Some(rest) = strip_keyword_ci(&body_line, "ResumeCounter") {
+            style.outline.resume_counter = Some(layout_true(rest));
+        } else if let Some(rest) = strip_keyword_ci(&body_line, "StepParentCounter") {
+            style.outline.step_parent_counter = Some(layout_true(rest));
+        } else if let Some(rest) = strip_keyword_ci(&body_line, "InTitle") {
+            style.outline.in_title = Some(layout_true(rest));
+        } else if let Some(rest) = strip_keyword_ci(&body_line, "Counter") {
+            style.outline.inset_counter = Some(first_token(rest).to_owned());
         }
     }
     (style, alignment_operations, i)
@@ -1145,23 +1206,27 @@ fn load_parsed_for_class(
             parse_layout_file(&module_path, layouts_dir, &mut visited)?,
         );
     }
-    if let Some(forced) = local.and_then(|l| l.forced.as_deref())
-        && !forced.trim().is_empty()
-    {
-        merge_parsed(
-            &mut parsed,
-            parse_layout_text(forced, layouts_dir, &mut visited)?,
-        );
-    }
-    if let Some(normal) = local.and_then(|l| l.normal.as_deref())
-        && !normal.trim().is_empty()
-    {
-        merge_parsed(
-            &mut parsed,
-            parse_layout_text(normal, layouts_dir, &mut visited)?,
-        );
-    }
+    merge_local_layouts(&mut parsed, local, layouts_dir, &mut visited)?;
     Ok(Some(parsed))
+}
+
+fn merge_local_layouts(
+    parsed: &mut ParsedLayout,
+    local: Option<&LocalLayoutTexts>,
+    layouts_dir: &[PathBuf],
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(), SchemaError> {
+    if let Some(local) = local {
+        for text in [local.forced.as_deref(), local.normal.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if !text.trim().is_empty() {
+                merge_parsed(parsed, parse_layout_text(text, layouts_dir, visited)?);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Renderer-private HTML keys for a textclass. Missing layout file → empty map.
@@ -1184,12 +1249,32 @@ pub(crate) fn get_layout_render_metadata(
     let Ok(Some(parsed)) = load_parsed_for_class(textclass, layouts_dir, modules, local) else {
         return LayoutRenderMetadata::default();
     };
+    render_metadata(parsed, true)
+}
+
+pub(crate) fn get_outline_layout(
+    textclass: &str,
+    layouts_dir: &[PathBuf],
+    modules: &[&str],
+    local: &LocalLayoutTexts,
+) -> OutlineLayout {
+    if let Ok(Some(parsed)) = load_parsed_for_class(textclass, layouts_dir, modules, Some(local)) {
+        return render_metadata(parsed, true).outline;
+    }
+    let mut parsed = ParsedLayout::default();
+    if merge_local_layouts(&mut parsed, Some(local), layouts_dir, &mut HashSet::new()).is_ok() {
+        return render_metadata(parsed, false).outline;
+    }
+    OutlineLayout::default()
+}
+
+fn render_metadata(parsed: ParsedLayout, class_loaded: bool) -> LayoutRenderMetadata {
     let mut out = LayoutRenderMetadata {
         html: HashMap::new(),
         alignments: resolve_alignments(&parsed.alignment_updates),
         outline: parsed.outline,
     };
-    out.outline.loaded = true;
+    out.outline.loaded = class_loaded;
     out.outline.style_order = parsed
         .alignment_updates
         .iter()
@@ -1219,6 +1304,11 @@ pub(crate) fn get_layout_render_metadata(
         } else {
             style.html.label_counter.clone()
         };
+        style.outline.enumerate = style
+            .html
+            .label_type
+            .as_deref()
+            .is_some_and(|label| label.eq_ignore_ascii_case("enumerate"));
         out.outline.styles.insert(name.clone(), style.outline);
         out.html.insert(name.clone(), style.html);
     }

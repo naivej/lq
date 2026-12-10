@@ -1,0 +1,57 @@
+#LyX 2.5 created this file.
+\lyxformat 643
+\begin_document
+\begin_header
+\textclass book
+\master "paper.lyx"
+\language english
+\inputencoding utf8
+\fontencoding auto
+\secnumdepth 3
+\tocdepth 3
+\end_header
+
+\begin_body
+
+\begin_layout Chapter
+\start_of_appendix
+Supplement
+\end_layout
+
+\begin_layout Standard
+\begin_inset Float table
+placement document
+wide false
+sideways false
+status open
+
+\begin_layout Plain Layout
+\begin_inset Caption Standard
+
+\begin_layout Plain Layout
+Additional estimates
+\begin_inset CommandInset label
+LatexCommand label
+name "tab:extra"
+
+\end_inset
+\end_layout
+
+\end_inset
+\end_layout
+
+\end_inset
+\end_layout
+
+\begin_layout Standard
+See Chapter
+\begin_inset CommandInset ref
+LatexCommand ref
+reference "cha:methods"
+
+\end_inset
+.
+\end_layout
+
+\end_body
+\end_document
