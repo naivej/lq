@@ -51,7 +51,6 @@ fn gold_read_path_my_template() {
     s.copy_fixture("biblioExample.bib", "biblioExample.bib");
     let p = path_arg(&file);
     s.compare(&["dump", p], "dump my_template");
-    s.compare(&["dump", p, "--toc"], "dump --toc my_template");
     s.compare(&["read", p, "layout[Title]"], "read Title my_template");
     s.compare(&["schema", p], "schema my_template");
     s.compare(&["bib", p], "bib my_template");
@@ -65,7 +64,6 @@ fn gold_read_path_hostile() {
     let file = s.copy_fixture("Synthetic/hostile.lyx", "hostile.lyx");
     let p = path_arg(&file);
     s.compare(&["dump", p], "dump hostile");
-    s.compare(&["dump", p, "--toc"], "dump --toc hostile");
     s.compare(
         &["read", p, "layout[Standard]:first"],
         "read Standard hostile",
@@ -184,12 +182,10 @@ fn gold_extra_fixtures() {
     s.compare_preview(&["preview", path_arg(&tutorial)], "preview Tutorial");
     let intro = s.copy_fixture("Help/Intro.lyx", "intro.lyx");
     let ip = path_arg(&intro);
-    s.compare(&["dump", ip, "--toc"], "dump --toc Intro");
     s.compare_preview(&["preview", ip], "preview Intro");
     let beamer = s.copy_fixture("Presentations/Beamer.lyx", "beamer.lyx");
     let bp = path_arg(&beamer);
     s.compare(&["schema", bp], "schema Beamer");
-    s.compare(&["dump", bp, "--toc"], "dump --toc Beamer");
     let review = s.copy_fixture("Synthetic/review_changes.lyx", "review_changes.lyx");
     s.compare(&["dump", path_arg(&review)], "dump review_changes");
 }

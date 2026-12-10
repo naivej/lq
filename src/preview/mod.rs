@@ -602,22 +602,28 @@ pub fn render_live_html(
         load_shortcut_map_merged(system_bind.as_deref(), user_bind.as_deref());
     let mut warnings = loaded_layouts.warnings;
     warnings.extend(bind_warnings);
+    let body = find_body(ast);
+    let master_branches = crate::text_utils::document_branches(ast);
+    let system_docs = system_ref.map(|path| path.join("..").join("doc"));
+    let numbers = crate::counters::number_document(
+        ast,
+        &body,
+        &loaded_layouts.numbering,
+        &master_branches,
+        options.file_path.as_deref(),
+        system_docs.as_deref(),
+    );
     let mut ctx = RenderCtx {
         warnings,
         diagnostics: loaded_layouts.diagnostics,
         footnote: 0,
         title_foot: 0,
-        figure: 0,
-        table: 0,
-        algorithm: 0,
-        listing: 0,
-        equation: 0,
-        chapter_label: String::new(),
+        counters: crate::counters::CounterState::default(),
         in_title: false,
         in_wrap: false,
         in_nomencl: false,
         file_path: options.file_path.clone(),
-        system_doc_dir: system_ref.map(|p| p.join("..").join("doc")),
+        system_doc_dir: system_docs,
         system_images_dir: images_dir_from_layouts(system_ref),
         magick_path: graphics::find_magick(system_ref),
         raster_dir: options.raster_dir.clone().or_else(|| {
@@ -643,6 +649,8 @@ pub fn render_live_html(
         outline: Vec::new(),
         layout_html: Some(loaded_layouts.map),
         layout_alignments: loaded_layouts.alignments,
+        numbering: loaded_layouts.numbering,
+        numbers,
         justify: mapping::document_justified(ast),
         shortcuts: Some(shortcuts),
         math_macros: index::extract_math_macros(ast),
@@ -651,8 +659,6 @@ pub fn render_live_html(
         nomencl_seq: 0,
         index_seq: 0,
         layout_counters: HashMap::new(),
-        float_type_counts: HashMap::new(),
-        sub_float_counts: HashMap::new(),
         in_float: false,
         longtable_number: None,
         float_number_stack: Vec::new(),
@@ -672,16 +678,20 @@ pub fn render_live_html(
         foreign: None,
         used_token_ids: HashSet::new(),
         bibitem: 0,
-        include_stack: Vec::new(),
-        subeq: None,
-        master_branches: crate::text_utils::document_branches(ast),
+        include_stack: options
+            .file_path
+            .as_ref()
+            .and_then(|path| path.canonicalize().ok())
+            .map(|path| path.to_string_lossy().into_owned())
+            .into_iter()
+            .collect(),
+        master_branches,
         par_indent: mapping::document_par_indent(ast),
         cite_settings: cite::document_cite_settings(ast),
         cite_engine: None,
         ast,
     };
     ctx.cite_engine = cite::load_cite_engine(system_ref, &ctx.cite_settings.engine);
-    let body = find_body(ast);
     index::index_document(&body, &mut ctx);
     index::load_bibliography(&mut ctx);
     let inner = flow::render_flow_items(&flow::flatten_flow(ast, &body, 0), &mut ctx, None);
@@ -777,6 +787,7 @@ pub(crate) struct ForeignInclude {
     pub via: LiveTokenVia,
     pub query_index: crate::address::QueryIndex,
     pub branches: HashMap<String, bool>,
+    pub numbers: std::sync::Arc<crate::counters::DocumentNumbers>,
     pub ast: Document,
 }
 
@@ -813,22 +824,12 @@ pub(crate) struct IndexEntry {
     pub id: String,
 }
 
-pub(crate) struct SubeqState {
-    pub parent: i32,
-    pub child: i32,
-}
-
 pub(crate) struct RenderCtx<'a> {
     pub warnings: Vec<String>,
     pub diagnostics: Vec<LiveDiagnostic>,
     pub footnote: u32,
     pub title_foot: u32,
-    pub figure: u32,
-    pub table: u32,
-    pub algorithm: u32,
-    pub listing: u32,
-    pub equation: u32,
-    pub chapter_label: String,
+    pub counters: crate::counters::CounterState,
     pub in_title: bool,
     pub in_wrap: bool,
     pub in_nomencl: bool,
@@ -852,6 +853,8 @@ pub(crate) struct RenderCtx<'a> {
     pub outline: Vec<LiveOutlineEntry>,
     pub layout_html: Option<HashMap<String, LayoutHtml>>,
     pub layout_alignments: HashMap<String, LayoutAlignment>,
+    pub numbering: crate::schema::OutlineLayout,
+    pub numbers: crate::counters::DocumentNumbers,
     pub justify: bool,
     pub shortcuts: Option<ShortcutMap>,
     pub math_macros: Option<MathMacroMap>,
@@ -860,8 +863,6 @@ pub(crate) struct RenderCtx<'a> {
     pub nomencl_seq: u32,
     pub index_seq: u32,
     pub layout_counters: HashMap<String, u32>,
-    pub float_type_counts: HashMap<String, u32>,
-    pub sub_float_counts: HashMap<String, u32>,
     pub in_float: bool,
     /// Number taken for the current multi-page table (LyX steps once per longtable).
     pub longtable_number: Option<String>,
@@ -883,7 +884,6 @@ pub(crate) struct RenderCtx<'a> {
     pub used_token_ids: HashSet<String>,
     pub bibitem: u32,
     pub include_stack: Vec<String>,
-    pub subeq: Option<SubeqState>,
     pub master_branches: HashMap<String, bool>,
     pub par_indent: bool,
     pub cite_settings: cite::CiteSettings,
@@ -892,6 +892,17 @@ pub(crate) struct RenderCtx<'a> {
 }
 
 impl RenderCtx<'_> {
+    pub(crate) fn number_at(&self, node: NodeId) -> Option<&crate::counters::NodeNumber> {
+        self.document_numbers().get(&node)
+    }
+
+    pub(crate) fn document_numbers(&self) -> &crate::counters::DocumentNumbers {
+        match &self.foreign {
+            Some(foreign) => &foreign.numbers,
+            None => &self.numbers,
+        }
+    }
+
     pub(crate) fn doc(&self) -> &Document {
         match &self.foreign {
             Some(f) => &f.ast,
@@ -932,6 +943,7 @@ pub(crate) use crate::text_utils::find_body;
 struct LoadedLayoutHtml {
     map: HashMap<String, LayoutHtml>,
     alignments: HashMap<String, LayoutAlignment>,
+    numbering: crate::schema::OutlineLayout,
     warnings: Vec<String>,
     diagnostics: Vec<LiveDiagnostic>,
 }
@@ -984,6 +996,7 @@ Install LyX or set --layouts-dir / config layoutsDir."
     Ok(LoadedLayoutHtml {
         map: metadata.html,
         alignments: metadata.alignments,
+        numbering: metadata.outline,
         warnings,
         diagnostics,
     })

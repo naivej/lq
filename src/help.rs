@@ -377,7 +377,11 @@ Each comma-separated selector group opts in separately. `text, text:note` finds 
             },
             FurtherReading {
                 page: "commands/dump",
-                hint: "lossless CST and TOC views",
+                hint: "lossless CST view",
+            },
+            FurtherReading {
+                page: "commands/outline",
+                hint: "headings and tables in scope",
             },
             FurtherReading {
                 page: "concepts/tracked-changes",
@@ -874,11 +878,7 @@ version auto-detected at runtime."#,
             },
             HelpSection {
                 heading: "Usage",
-                body: r#"  lq dump <file> [<selector>] [options]
-  lq dump <file> [options] --toc   Output a hierarchical heading tree instead
-                                   of the raw CST. Heading levels come from the
-                                   document class's .layout file (standard LaTeX
-                                   hierarchy as fallback)."#,
+                body: "  lq dump <file> [<selector>] [options]",
             },
             HelpSection {
                 heading: "Arguments",
@@ -891,12 +891,10 @@ version auto-detected at runtime."#,
             },
             HelpSection {
                 heading: "Options",
-                body: r#"  --depth <n> Limit the output depth. Meaning depends on the mode:
-              - Raw CST: parse-tree nesting. 0 = root node only; 1 = direct
-                children; N = descend N levels. Omit for full depth.
-              - With --toc: absolute LyX TocLevel up to any integer
-                (Part=-1, Chapter=0, Section=1, ...). A leading minus is allowed:
-                --depth -1 or --depth=-1. Insets are omitted from heading text."#,
+                body: r#"  --depth <n> Limit parse-tree nesting. Use 0 for the root node,
+              1 for its direct children, or omit the flag for full depth.
+
+Run 'lq outline FILE' for the table of contents."#,
             },
             HelpSection {
                 heading: "Large output",
@@ -912,7 +910,57 @@ narrower selector or `--depth` for large documents."#,
             },
             FurtherReading {
                 page: "concepts/private-notes",
-                hint: "note nodes in CST and TOC views",
+                hint: "note nodes in the CST",
+            },
+            FurtherReading {
+                page: "commands/outline",
+                hint: "table of contents and tables",
+            },
+        ],
+    },
+    HelpPage {
+        id: "commands/outline",
+        title: "list headings and tables",
+        sections: &[
+            HelpSection {
+                heading: "Usage",
+                body: r#"  lq outline FILE [LIST] [options]
+
+The default list is 'tableofcontents'. It shows headings, short titles,
+numbers, and labels. Use 'table' for table floats, subtables, longtables,
+and inline grids."#,
+            },
+            HelpSection {
+                heading: "Options",
+                body: r#"  --lists            List the non-empty lists and their counts.
+                     Use alone or with --scope.
+  --nth N            Match an entry by its 1-based position in the saved file.
+  --number VALUE     Match a displayed number exactly, for example A.1.
+  --depth LEVEL      Limit the TOC by LyX TocLevel (Part=-1, Chapter=0,
+                     Section=1). Use a signed integer.
+  --filter TEXT      Match displayed text and numbers, ignoring case.
+  --scope SELECTOR   Limit the result to selected nodes and their contents."#,
+            },
+            HelpSection {
+                heading: "Selecting entries",
+                body: r#"Private notes, comments, and inactive branches count toward positions in
+the saved file. Include them in results by targeting them with --scope.
+For example, --scope 'inset[Branch draft]' includes the inactive draft branch.
+
+Pass a heading's at selector to 'lq read FILE SELECTOR'. Pass a table's
+grid_at selector to 'lq table FILE SELECTOR' to read its cells. Matching a
+table float includes its grids in scope. Unnumbered entries have an empty
+number. An unresolved number is null and includes a number_reason."#,
+            },
+        ],
+        further_reading: &[
+            FurtherReading {
+                page: "commands/table",
+                hint: "read or edit a table grid",
+            },
+            FurtherReading {
+                page: "concepts/private-notes",
+                hint: "note and branch scope",
             },
         ],
     },

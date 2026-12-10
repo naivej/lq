@@ -1,6 +1,6 @@
 //! Document index, authors, branches, bibliography (Deno `indexDocument` cluster).
 
-use super::flow::{self, HeadingState, LayoutRole};
+use super::flow::{self, LayoutRole};
 use super::insets;
 use super::mapping::{self, find_property, inset_kind, xml_id};
 use super::{FloatListEntry, LabelKind, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
@@ -55,14 +55,12 @@ fn walk_authors(ast: &Document, id: NodeId, out: &mut HashMap<i32, String>) {
 }
 
 pub(crate) fn index_document(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
-    let mut headings = HeadingState::new();
     let mut current_heading = String::new();
     let mut current_heading_title = String::new();
     let mut current_float_caption = String::new();
     walk_index(
         nodes,
         ctx,
-        &mut headings,
         None,
         true,
         false,
@@ -72,28 +70,19 @@ pub(crate) fn index_document(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
         &mut current_heading_title,
         &mut current_float_caption,
     );
-    ctx.figure = 0;
-    ctx.table = 0;
-    ctx.algorithm = 0;
-    ctx.listing = 0;
-    ctx.equation = 0;
-    ctx.chapter_label.clear();
-    ctx.float_type_counts.clear();
-    ctx.sub_float_counts.clear();
+    ctx.counters = crate::counters::CounterState::default();
     ctx.float_number_stack.clear();
     ctx.float_stack.clear();
     ctx.in_float = false;
     ctx.longtable_number = None;
     ctx.nomencl_seq = 0;
     ctx.index_seq = 0;
-    ctx.subeq = None;
 }
 
 #[allow(clippy::too_many_arguments)] // Deno indexDocument extras (headings + float + inherited)
 fn walk_index(
     nodes: &[NodeId],
     ctx: &mut RenderCtx<'_>,
-    headings: &mut HeadingState,
     float_no: Option<String>,
     at_body: bool,
     in_heading_layout: bool,
@@ -122,7 +111,6 @@ fn walk_index(
             walk_index(
                 &children,
                 ctx,
-                headings,
                 float_no.clone(),
                 at_body,
                 in_heading_layout,
@@ -136,16 +124,13 @@ fn walk_index(
         }
         if tag == "layout" {
             let layout = args.as_deref().unwrap_or("").trim().to_string();
-            if flow::has_start_of_appendix(ctx.doc(), id) {
-                headings.enter_appendix();
-            }
             match flow::role(&layout, ctx) {
                 LayoutRole::Omit => {}
                 LayoutRole::Heading { level, .. } => {
-                    let start = flow::has_start_of_appendix(ctx.doc(), id);
-                    let current = headings.next(&layout, level, start);
-                    flow::note_chapter_heading(ctx, level, &current);
-                    *current_heading = current.trim().to_string();
+                    let current = ctx
+                        .number_at(id)
+                        .map_or_else(String::new, |number| number.display.clone());
+                    *current_heading = current;
                     *current_heading_title = flow::heading_plain_text(ctx.doc(), id);
                     if at_body {
                         let text = current_heading_title.clone();
@@ -160,7 +145,6 @@ fn walk_index(
                     walk_index(
                         &children,
                         ctx,
-                        headings,
                         float_no.clone(),
                         false,
                         true,
@@ -175,7 +159,6 @@ fn walk_index(
                     walk_index(
                         &children,
                         ctx,
-                        headings,
                         float_no.clone(),
                         false,
                         false,
@@ -193,7 +176,6 @@ fn walk_index(
             walk_index(
                 &children,
                 ctx,
-                headings,
                 float_no.clone(),
                 at_body,
                 in_heading_layout,
@@ -209,36 +191,23 @@ fn walk_index(
         if is_non_output_inset(ctx.doc(), id, ctx.branches()) || kind == "ERT" {
             continue;
         }
-        if kind.starts_with("Float ") || kind.starts_with("Wrap ") {
-            let variant = if let Some(v) = kind.strip_prefix("Float ") {
-                v.trim().to_string()
-            } else {
-                kind.strip_prefix("Wrap ").unwrap_or("").trim().to_string()
-            };
+        if let Some(variant) = crate::counters::float_kind(&kind) {
             let deleted = state.deleted_depth > 0 || state.outer_deleted_depth > 0;
             let nested = in_float;
-            if !nested {
-                ctx.sub_float_counts.insert(variant.clone(), 0);
-            }
             let taken = if deleted {
                 None
-            } else if nested {
-                Some(insets::take_sub_float_number(ctx, &variant, false))
             } else {
-                Some(
-                    insets::take_float_number(ctx, &variant, false)
-                        .unwrap_or_else(|| insets::take_generic_float_number(ctx, &variant, false)),
-                )
+                ctx.number_at(id).and_then(|number| number.counter.clone())
             };
             let listed = !deleted
-                && insets::note_float_list_entry(ctx, id, &variant, taken.as_deref(), nested);
+                && insets::note_float_list_entry(ctx, id, variant, taken.as_deref(), nested);
             let prev_cap = current_float_caption.clone();
             let caps = insets::float_own_captions(ctx.doc(), id);
             *current_float_caption = if let Some(ref taken) = taken {
                 let prefix = if nested {
-                    insets::subfloat_nameref_prefix(&variant)
+                    insets::subfloat_nameref_prefix(variant)
                 } else {
-                    insets::float_nameref_prefix(&variant)
+                    insets::float_nameref_prefix(variant)
                 };
                 format!("{prefix} {taken}")
             } else {
@@ -265,7 +234,6 @@ fn walk_index(
             walk_index(
                 &children,
                 ctx,
-                headings,
                 taken.clone().or_else(|| float_no.clone()),
                 false,
                 false,
@@ -289,7 +257,7 @@ fn walk_index(
         {
             let deleted = state.deleted_depth > 0 || state.outer_deleted_depth > 0;
             // LyX steps once per longtable, including tracked-deleted ones.
-            let taken = insets::take_float_number(ctx, "table", false);
+            let taken = ctx.number_at(id).and_then(|number| number.counter.clone());
             let caps = insets::float_own_captions(ctx.doc(), id);
             let listed = !deleted
                 && !caps.is_empty()
@@ -302,7 +270,6 @@ fn walk_index(
             walk_index(
                 &children,
                 ctx,
-                headings,
                 taken.or_else(|| float_no.clone()),
                 false,
                 false,
@@ -319,16 +286,10 @@ fn walk_index(
             continue;
         }
         if kind == "listings" || kind.starts_with("listings ") {
-            let deleted = state.deleted_depth > 0 || state.outer_deleted_depth > 0;
-            let taken = if !deleted && insets::listing_takes_number(ctx.doc(), id) {
-                insets::take_float_number(ctx, "listing", false)
-            } else {
-                None
-            };
+            let taken = ctx.number_at(id).and_then(|number| number.counter.clone());
             walk_index(
                 &children,
                 ctx,
-                headings,
                 taken.or_else(|| float_no.clone()),
                 false,
                 false,
@@ -342,7 +303,7 @@ fn walk_index(
         }
         if kind.starts_with("CommandInset include") && insets::include_is_listings(ctx.doc(), id) {
             let deleted = state.deleted_depth > 0 || state.outer_deleted_depth > 0;
-            let taken = insets::take_float_number(ctx, "listing", false);
+            let taken = ctx.number_at(id).and_then(|number| number.counter.clone());
             let params = find_property(ctx.doc(), id, "lstparams").unwrap_or_default();
             let label = insets::listing_param(&params, "label");
             if !deleted
@@ -355,7 +316,6 @@ fn walk_index(
             walk_index(
                 &children,
                 ctx,
-                headings,
                 taken.or_else(|| float_no.clone()),
                 false,
                 false,
@@ -395,14 +355,15 @@ fn walk_index(
             continue;
         }
         if kind.starts_with("Flex Subequations") {
-            insets::enter_subequations(ctx);
-            insets::walk_subequation_labels(&children, ctx);
-            ctx.subeq = None;
+            if let Some(parent) = ctx.number_at(id).and_then(|number| number.counter.clone()) {
+                insets::walk_subequation_labels(&children, ctx, &parent, &state);
+            }
             continue;
         }
         if kind == "Formula" || kind.starts_with("Formula") {
             let src = insets::formula_source(ctx.doc(), id);
-            insets::take_formula_numbers(&src, ctx, state.deleted_depth > 0);
+            let plan = crate::latex_math::plan_formula_lines(&src);
+            insets::formula_numbers(id, &plan, ctx, state.deleted_depth > 0);
             continue;
         }
         if kind.starts_with("CommandInset citation") {
@@ -439,7 +400,6 @@ fn walk_index(
         walk_index(
             &children,
             ctx,
-            headings,
             float_no.clone(),
             false,
             in_heading_layout,

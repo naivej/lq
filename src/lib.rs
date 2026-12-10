@@ -7,6 +7,7 @@ mod bib;
 mod bind;
 mod cache;
 mod cli;
+mod counters;
 mod help;
 mod help_render;
 mod html_escape;

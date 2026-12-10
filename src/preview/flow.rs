@@ -183,84 +183,6 @@ pub(crate) fn role(name: &str, ctx: &RenderCtx<'_>) -> LayoutRole {
         .unwrap_or_else(|| fallback_role(name))
 }
 
-pub(crate) struct HeadingState {
-    counts: HashMap<i32, u32>,
-    appendix: bool,
-    letter_level: Option<i32>,
-}
-
-impl HeadingState {
-    pub(crate) fn new() -> Self {
-        Self {
-            counts: HashMap::new(),
-            appendix: false,
-            letter_level: None,
-        }
-    }
-
-    pub(crate) fn enter_appendix(&mut self) {
-        if self.appendix {
-            return;
-        }
-        self.appendix = true;
-        self.letter_level = None;
-    }
-
-    pub(crate) fn next(&mut self, layout: &str, level: i32, start_appendix: bool) -> String {
-        if layout.ends_with('*') || level > 3 {
-            return String::new();
-        }
-        if start_appendix {
-            self.enter_appendix();
-        }
-        if self.appendix && self.letter_level.is_none() {
-            self.letter_level = Some(level);
-            self.counts.retain(|&key, _| key < level);
-        }
-        *self.counts.entry(level).or_insert(0) += 1;
-        self.counts.retain(|&key, _| key <= level);
-        let start = if self.counts.contains_key(&0) {
-            0
-        } else if self.counts.contains_key(&-1) {
-            -1
-        } else {
-            1
-        };
-        let mut parts = Vec::new();
-        let mut l = start;
-        while l <= level {
-            if let Some(&n) = self.counts.get(&l) {
-                if self.appendix && Some(l) == self.letter_level {
-                    parts.push(alphabetic(n));
-                } else {
-                    parts.push(n.to_string());
-                }
-            }
-            l += 1;
-        }
-        if parts.is_empty() {
-            String::new()
-        } else {
-            format!("{} ", parts.join("."))
-        }
-    }
-}
-
-pub(crate) fn alphabetic(n: u32) -> String {
-    let mut s = String::new();
-    let mut x = n;
-    while x > 0 {
-        x -= 1;
-        s.insert(0, char::from(b'A' + (x % 26) as u8));
-        x /= 26;
-    }
-    if s.is_empty() { "A".into() } else { s }
-}
-
-pub(crate) fn alphabetic_lower(n: u32) -> String {
-    alphabetic(n).to_lowercase()
-}
-
 pub(crate) fn section_id(number: &str, text: &str) -> String {
     let n = number.trim();
     if !n.is_empty() {
@@ -281,15 +203,6 @@ pub(crate) fn section_id(number: &str, text: &str) -> String {
     }
     let slug: String = slug.chars().take(40).collect();
     format!("sec-{}", if slug.is_empty() { "x" } else { &slug })
-}
-
-pub(crate) fn has_start_of_appendix(ast: &Document, node: NodeId) -> bool {
-    ast.node(node).children.iter().any(|&c| {
-        matches!(
-            &ast.node(c).kind,
-            NodeKind::Property { key, .. } if key == "start_of_appendix"
-        )
-    })
 }
 
 pub(crate) fn heading_plain_text(ast: &Document, layout: NodeId) -> String {
@@ -339,13 +252,7 @@ pub(crate) fn note_chapter_heading(ctx: &mut RenderCtx<'_>, level: i32, number: 
     if label.is_empty() {
         return;
     }
-    ctx.chapter_label = label.to_string();
-    ctx.figure = 0;
-    ctx.table = 0;
-    ctx.algorithm = 0;
-    ctx.listing = 0;
-    ctx.float_type_counts.clear();
-    ctx.sub_float_counts.clear();
+    ctx.counters.enter_chapter(label);
 }
 
 pub(crate) fn flatten_flow(ast: &Document, nodes: &[NodeId], depth: i32) -> Vec<FlowItem> {
@@ -379,7 +286,6 @@ pub(crate) fn render_flow_items(
     let mut i = 0;
     let mut html = String::new();
     let mut open_levels: Vec<i32> = Vec::new();
-    let mut headings = HeadingState::new();
     let mut appendix_open = false;
 
     // Intended deviation #2: emit `</section>` on heading transitions.
@@ -393,15 +299,12 @@ pub(crate) fn render_flow_items(
 
     while i < items.len() {
         let item = &items[i];
-        if has_start_of_appendix(ctx.doc(), item.node) {
-            headings.enter_appendix();
-            if !appendix_open {
-                close_sections(&mut html, &mut open_levels, -999);
-                html.push_str(
-                    r#"<div class="appendix-frame"><span class="appendix-label">Appendix</span>"#,
-                );
-                appendix_open = true;
-            }
+        if crate::counters::starts_appendix(ctx.doc(), item.node) && !appendix_open {
+            close_sections(&mut html, &mut open_levels, -999);
+            html.push_str(
+                r#"<div class="appendix-frame"><span class="appendix-label">Appendix</span>"#,
+            );
+            appendix_open = true;
         }
         let layout = role(&item.layout, ctx);
         match layout {
@@ -445,11 +348,10 @@ pub(crate) fn render_flow_items(
             LayoutRole::Heading { tag, level } => {
                 close_sections(&mut html, &mut open_levels, level);
                 let chunk = mapping::with_layout(ctx, item, |ctx, selector| {
-                    let number = headings.next(
-                        &item.layout,
-                        level,
-                        has_start_of_appendix(ctx.doc(), item.node),
-                    );
+                    let number = ctx
+                        .number_at(item.node)
+                        .and_then(|entry| entry.counter.as_deref())
+                        .map_or_else(String::new, |value| format!("{value} "));
                     note_chapter_heading(ctx, level, &number);
                     let text = heading_plain_text(ctx.doc(), item.node);
                     let id = mapping::take_owner_id(ctx, Some(&section_id(&number, &text)));
@@ -574,21 +476,14 @@ const ENUM_CLASS: [&str; 4] = ["enumi", "enumii", "enumiii", "enumiv"];
 struct CounterSnap {
     footnote: u32,
     title_foot: u32,
-    figure: u32,
-    table: u32,
-    algorithm: u32,
-    listing: u32,
-    equation: u32,
+    counters: crate::counters::CounterState,
     nomencl_seq: u32,
     index_seq: u32,
     bibitem: u32,
     layout_counters: std::collections::HashMap<String, u32>,
-    float_type_counts: std::collections::HashMap<String, u32>,
-    sub_float_counts: std::collections::HashMap<String, u32>,
     in_float: bool,
     longtable_number: Option<String>,
     float_number_stack: Vec<String>,
-    subeq: Option<super::SubeqState>,
     tokens: Vec<super::LiveToken>,
     tok_seq: u32,
     current_layout_selector: Option<String>,
@@ -601,24 +496,14 @@ fn snapshot_counters(ctx: &RenderCtx<'_>) -> CounterSnap {
     CounterSnap {
         footnote: ctx.footnote,
         title_foot: ctx.title_foot,
-        figure: ctx.figure,
-        table: ctx.table,
-        algorithm: ctx.algorithm,
-        listing: ctx.listing,
-        equation: ctx.equation,
+        counters: ctx.counters.clone(),
         nomencl_seq: ctx.nomencl_seq,
         index_seq: ctx.index_seq,
         bibitem: ctx.bibitem,
         layout_counters: ctx.layout_counters.clone(),
-        float_type_counts: ctx.float_type_counts.clone(),
-        sub_float_counts: ctx.sub_float_counts.clone(),
         in_float: ctx.in_float,
         longtable_number: ctx.longtable_number.clone(),
         float_number_stack: ctx.float_number_stack.clone(),
-        subeq: ctx.subeq.as_ref().map(|s| super::SubeqState {
-            parent: s.parent,
-            child: s.child,
-        }),
         tokens: ctx.tokens.clone(),
         tok_seq: ctx.tok_seq,
         current_layout_selector: ctx.current_layout_selector.clone(),
@@ -631,21 +516,14 @@ fn snapshot_counters(ctx: &RenderCtx<'_>) -> CounterSnap {
 fn restore_counters(ctx: &mut RenderCtx<'_>, snap: CounterSnap) {
     ctx.footnote = snap.footnote;
     ctx.title_foot = snap.title_foot;
-    ctx.figure = snap.figure;
-    ctx.table = snap.table;
-    ctx.algorithm = snap.algorithm;
-    ctx.listing = snap.listing;
-    ctx.equation = snap.equation;
+    ctx.counters = snap.counters;
     ctx.nomencl_seq = snap.nomencl_seq;
     ctx.index_seq = snap.index_seq;
     ctx.bibitem = snap.bibitem;
     ctx.layout_counters = snap.layout_counters;
-    ctx.float_type_counts = snap.float_type_counts;
-    ctx.sub_float_counts = snap.sub_float_counts;
     ctx.in_float = snap.in_float;
     ctx.longtable_number = snap.longtable_number;
     ctx.float_number_stack = snap.float_number_stack;
-    ctx.subeq = snap.subeq;
     ctx.tokens = snap.tokens;
     ctx.tok_seq = snap.tok_seq;
     ctx.current_layout_selector = snap.current_layout_selector;

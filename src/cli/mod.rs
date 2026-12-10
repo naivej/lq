@@ -8,6 +8,7 @@ mod find;
 mod init;
 mod insert;
 mod mutate;
+mod outline;
 mod preview;
 mod read;
 mod schema;
@@ -23,8 +24,8 @@ use crate::paths::{StateScope, resolve_state_paths};
 use crate::query::{build_traversal_state_index, query_with_prose_scope};
 use crate::tracked_changes::{has_layout_ancestor, is_content_node};
 use common::{
-    BIB_SPEC, CliError, DUMP_SPEC, EMPTY_SPEC, FIND_SPEC, INIT_SPEC, INSERT_SPEC, READ_SPEC,
-    SET_SPEC, TABLE_SPEC, assert_no_selector_mistakes, load_lyx_full, load_user_config,
+    BIB_SPEC, CliError, DUMP_SPEC, EMPTY_SPEC, FIND_SPEC, INIT_SPEC, INSERT_SPEC, OUTLINE_SPEC,
+    READ_SPEC, SET_SPEC, TABLE_SPEC, assert_no_selector_mistakes, load_lyx_full, load_user_config,
     parse_typed, print_error, push_warning, reject_unexpected_args, scan_help_flags,
 };
 use mutate::{
@@ -34,11 +35,11 @@ use mutate::{
 use std::path::PathBuf;
 
 pub const KNOWN_COMMANDS: &[&str] = &[
-    "init", "dump", "bib", "schema", "read", "find", "preview", "table", "set", "delete", "insert",
-    "undo",
+    "init", "dump", "bib", "schema", "read", "find", "outline", "preview", "table", "set",
+    "delete", "insert", "undo",
 ];
 const MUTATION_COMMANDS: &[&str] = &["set", "delete", "insert", "undo"];
-const READ_COMMANDS: &[&str] = &["dump", "bib", "schema", "read", "find", "table"];
+const READ_COMMANDS: &[&str] = &["dump", "bib", "schema", "read", "find", "outline", "table"];
 
 /// Long flag names declared in the typed flag spec for `command`.
 pub fn command_flag_names(command: &str) -> Vec<&'static str> {
@@ -76,6 +77,7 @@ fn spec_for(command: &str) -> &'static [common::FlagDef] {
         "bib" => BIB_SPEC,
         "read" => READ_SPEC,
         "find" => FIND_SPEC,
+        "outline" => OUTLINE_SPEC,
         "set" => SET_SPEC,
         "insert" => INSERT_SPEC,
         "table" => TABLE_SPEC,
@@ -195,10 +197,8 @@ fn run_cli_inner(args: &[String]) -> Result<(), CliError> {
     let rest_args = parsed.positional.get(2..).unwrap_or(&[]);
 
     match command {
-        "read" | "find" => reject_unexpected_args(&parsed.positional, 2, command)?,
-        "dump" => {
-            let skip = if parsed.bool("toc") { 1 } else { 2 };
-            reject_unexpected_args(&parsed.positional, skip, command)?;
+        "read" | "find" | "dump" | "outline" => {
+            reject_unexpected_args(&parsed.positional, 2, command)?
         }
         "delete" => reject_unexpected_args(&parsed.positional, 2, command)?,
         "schema" | "bib" | "preview" => reject_unexpected_args(&parsed.positional, 1, command)?,
@@ -284,7 +284,7 @@ or create a local .lq directory and run the command from that project.",
 
     match command {
         "dump" => {
-            dump::run_dump(&ast, file_path, selector, &parsed, &user_config)?;
+            dump::run_dump(&ast, file_path, selector, &parsed)?;
             return Ok(());
         }
         "bib" => {
@@ -306,6 +306,10 @@ or create a local .lq directory and run the command from that project.",
         }
         "find" => {
             find::run_find(&ast, &parsed)?;
+            return Ok(());
+        }
+        "outline" => {
+            outline::run_outline(&ast, file_path.as_ref(), selector, &parsed, &user_config)?;
             return Ok(());
         }
         "preview" => {

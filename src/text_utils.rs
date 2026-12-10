@@ -277,7 +277,7 @@ pub(crate) fn separate_paragraph(
     *after_paragraph = is_paragraph;
 }
 
-fn inset_param<'a>(doc: &'a Document, node: NodeId, key: &str) -> Option<&'a str> {
+pub(crate) fn inset_param<'a>(doc: &'a Document, node: NodeId, key: &str) -> Option<&'a str> {
     for &child in &doc.node(node).children {
         match &doc.node(child).kind {
             NodeKind::Block { .. } => break,

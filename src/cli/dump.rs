@@ -1,24 +1,10 @@
 //! `lq dump` (Deno `cli.ts` dump branch).
 
-use super::common::{
-    CliError, ParsedArgs, UserConfig, assert_no_selector_mistakes, print_json, push_warning,
-    resolve_document_layout_roots,
-};
+use super::common::{CliError, ParsedArgs, assert_no_selector_mistakes, print_json, push_warning};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::{build_traversal_state_index, query};
-use crate::schema::{
-    HeadingLevel, default_heading_hierarchy, extract_document_layout_context, get_schema_for_class,
-};
 use crate::tracked_changes::{annotate_changes, annotate_changes_with_state};
-use serde::Serialize;
 use serde_json::{Value, json};
-
-#[derive(Serialize)]
-struct TocNode {
-    layout: String,
-    text: String,
-    children: Vec<TocNode>,
-}
 
 fn compute_max_depth(doc: &Document, children: &[NodeId], current_depth: usize) -> usize {
     let mut max_depth = current_depth;
@@ -109,204 +95,14 @@ fn wrap_as_doc(node: Value) -> Value {
     json!({ "type": "document", "children": [node] })
 }
 
-fn textclass_of(ast: &Document) -> Option<String> {
-    let nodes = query(ast, "textclass").ok()?;
-    let id = *nodes.first()?;
-    match &ast.node(id).kind {
-        NodeKind::Property { value, .. } => value.clone().filter(|v| !v.is_empty()),
-        _ => None,
-    }
-}
-
-fn heading_hierarchy(ast: &Document, config: &UserConfig) -> Result<Vec<HeadingLevel>, CliError> {
-    let Some(textclass) = textclass_of(ast) else {
-        return Err(CliError::new(
-            "NO_TEXTCLASS",
-            "Could not determine textclass from the document.",
-        ));
-    };
-    let roots = resolve_document_layout_roots(config);
-    let ctx = extract_document_layout_context(ast);
-    let modules: Vec<&str> = ctx.modules.iter().map(String::as_str).collect();
-    match get_schema_for_class(&textclass, &roots.search_paths, &modules, Some(&ctx.local)) {
-        Ok(schema) => Ok(schema.heading_hierarchy),
-        Err(_) => Ok(default_heading_hierarchy()),
-    }
-}
-
-fn top_level_body_children(doc: &Document) -> &[NodeId] {
-    let root_children = &doc.node(doc.root()).children;
-    let Some(document) = root_children
-        .iter()
-        .copied()
-        .find(|&id| matches!(&doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "document"))
-    else {
-        return root_children;
-    };
-    let Some(body) = doc
-        .node(document)
-        .children
-        .iter()
-        .copied()
-        .find(|&id| matches!(&doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "body"))
-    else {
-        return root_children;
-    };
-    &doc.node(body).children
-}
-
-fn extract_heading_text(doc: &Document, node: NodeId) -> String {
-    match &doc.node(node).kind {
-        NodeKind::Text { text } => text.clone(),
-        NodeKind::Block { tag, .. } if tag == "inset" => String::new(),
-        NodeKind::Block { .. } | NodeKind::Document => {
-            let children = doc.node(node).children.clone();
-            children
-                .into_iter()
-                .map(|child| extract_heading_text(doc, child))
-                .collect()
-        }
-        NodeKind::Property { .. } => String::new(),
-    }
-}
-
-fn layout_name(doc: &Document, node: NodeId) -> Option<String> {
-    let NodeKind::Block { args, .. } = &doc.node(node).kind else {
-        return None;
-    };
-    let first = args.as_deref().unwrap_or("").split_whitespace().next()?;
-    Some(first.to_string())
-}
-
-fn attach_toc_node(stack: &mut Vec<TocNode>, roots: &mut Vec<TocNode>) {
-    let Some(finished) = stack.pop() else {
-        return;
-    };
-    if let Some(parent) = stack.last_mut() {
-        parent.children.push(finished);
-    } else {
-        roots.push(finished);
-    }
-}
-
-fn build_toc(
-    ast: &Document,
-    heading_hierarchy: &[HeadingLevel],
-    max_level: Option<i32>,
-) -> Vec<TocNode> {
-    let rank_map: std::collections::HashMap<&str, usize> = heading_hierarchy
-        .iter()
-        .enumerate()
-        .map(|(i, h)| (h.layout.as_str(), i))
-        .collect();
-    let level_map: std::collections::HashMap<&str, i32> = heading_hierarchy
-        .iter()
-        .map(|h| (h.layout.as_str(), h.toc_level))
-        .collect();
-
-    let mut stack: Vec<TocNode> = Vec::new();
-    let mut roots: Vec<TocNode> = Vec::new();
-
-    for &node in top_level_body_children(ast) {
-        if !matches!(ast.node(node).kind, NodeKind::Block { .. }) {
-            continue;
-        }
-        let Some(name) = layout_name(ast, node) else {
-            continue;
-        };
-        let Some(&rank) = rank_map.get(name.as_str()) else {
-            continue;
-        };
-        let toc_level = level_map.get(name.as_str()).copied().unwrap_or(i32::MAX);
-        if let Some(max) = max_level
-            && toc_level > max
-        {
-            continue;
-        }
-        let entry = TocNode {
-            layout: name,
-            text: extract_heading_text(ast, node).trim().to_string(),
-            children: Vec::new(),
-        };
-        while stack.last().is_some_and(|top| {
-            rank_map
-                .get(top.layout.as_str())
-                .copied()
-                .unwrap_or(usize::MAX)
-                >= rank
-        }) {
-            attach_toc_node(&mut stack, &mut roots);
-        }
-        stack.push(entry);
-    }
-    while !stack.is_empty() {
-        attach_toc_node(&mut stack, &mut roots);
-    }
-    roots
-}
-
 pub fn run_dump(
     ast: &Document,
     file_path: &str,
     selector: Option<&str>,
     flags: &ParsedArgs,
-    config: &UserConfig,
 ) -> Result<(), CliError> {
-    let depth_str = flags.str("depth").map(str::to_string);
-    let toc_mode = flags.bool("toc");
-    let dump_selector = selector;
-
-    if toc_mode {
-        if dump_selector.is_some() {
-            return Err(CliError::new(
-                "FLAG_CONFLICT",
-                "--toc and selector are mutually exclusive.",
-            ));
-        }
-        let hierarchy = heading_hierarchy(ast, config)?;
-        let max_level = if let Some(ref raw) = depth_str {
-            let trimmed = raw.trim();
-            if !trimmed
-                .strip_prefix('-')
-                .unwrap_or(trimmed)
-                .bytes()
-                .all(|b| b.is_ascii_digit())
-                || trimmed.is_empty()
-                || trimmed == "-"
-            {
-                return Err(CliError::new(
-                    "INVALID_FLAG",
-                    "--depth must be an integer (Part=-1, Chapter=0, Section=1, ...).",
-                ));
-            }
-            Some(trimmed.parse::<i32>().map_err(|_| {
-                CliError::new(
-                    "INVALID_FLAG",
-                    format!(
-                        "--depth is out of range. Use an integer from {} to {} (Part=-1, Chapter=0, Section=1, ...).",
-                        i32::MIN,
-                        i32::MAX
-                    ),
-                )
-            })?)
-        } else {
-            None
-        };
-        let toc = build_toc(ast, &hierarchy, max_level);
-        if toc.is_empty() {
-            if let Some(level) = max_level {
-                push_warning(format!(
-                    "No headings at TocLevel ≤ {level} in this document — this class's heading levels may start higher (e.g. Section = 1). Try '--depth 1' for top-level headings."
-                ));
-            } else {
-                push_warning("No headings found in this document.");
-            }
-        }
-        print_json(json!({ "data": toc }));
-        return Ok(());
-    }
-
-    let (roots, use_full_ast) = if let Some(dump_selector) = dump_selector {
+    let depth_str = flags.str("depth");
+    let (roots, use_full_ast) = if let Some(dump_selector) = selector {
         let roots = match query(ast, dump_selector) {
             Ok(nodes) => nodes,
             Err(error) => return Err(CliError::new("INVALID_SELECTOR", error.message)),
@@ -338,7 +134,7 @@ pub fn run_dump(
         )
     };
 
-    if let Some(ref raw) = depth_str {
+    if let Some(raw) = depth_str {
         let trimmed = raw.trim();
         if !trimmed.bytes().all(|b| b.is_ascii_digit()) || trimmed.is_empty() {
             return Err(CliError::new(

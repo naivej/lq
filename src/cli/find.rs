@@ -1,17 +1,15 @@
 //! `lq find` searches accepted prose in document order.
 
-use super::common::{CliError, ParsedArgs, assert_no_selector_mistakes, print_json};
+use super::common::{CliError, ParsedArgs, print_json, scoped_nodes};
 use crate::address::{build_query_index, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::prose::{Prose, ProseProjection};
-use crate::query::{group_non_output_scope, parse_selector, query_groups};
 use crate::text_utils::{
-    NonOutputIndex, NonOutputScope, TextRegion, TraversalState, advance_traversal_state,
-    create_traversal_state, enter_traversal_state, find_body, inset_args, traversal_region,
+    TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
+    enter_traversal_state, find_body, inset_args, traversal_region,
 };
 use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
-use std::collections::HashSet;
 use std::ops::Range;
 
 enum Pattern<'a> {
@@ -93,42 +91,6 @@ fn is_lyx_word_separator(text: &str, index: usize) -> bool {
         return prev.is_none_or(char::is_whitespace) && next.is_none_or(char::is_whitespace);
     }
     !ch.is_alphabetic() && !ch.is_ascii_digit()
-}
-
-fn scoped_nodes(
-    doc: &Document,
-    selector: &str,
-    visibility: &NonOutputIndex,
-) -> Result<HashSet<NodeId>, CliError> {
-    fn collect(
-        doc: &Document,
-        node: NodeId,
-        visibility: &NonOutputIndex,
-        scope: &NonOutputScope<'_>,
-        visited: &mut HashSet<NodeId>,
-    ) {
-        if scope.permits(doc, visibility, node) && visited.insert(node) {
-            for &child in &doc.node(node).children {
-                collect(doc, child, visibility, scope, visited);
-            }
-        }
-    }
-
-    assert_no_selector_mistakes(Some(selector))?;
-    let invalid_selector =
-        |e: crate::query::QueryError| CliError::new("INVALID_SELECTOR", e.message);
-    let groups = parse_selector(selector).map_err(invalid_selector)?;
-    let roots = query_groups(doc, &groups, visibility, false).map_err(invalid_selector)?;
-    let mut selected = HashSet::new();
-    for (group, roots) in groups.iter().zip(roots) {
-        let scope = group_non_output_scope(group);
-        let mut visited = HashSet::new();
-        for root in roots {
-            collect(doc, root, visibility, &scope, &mut visited);
-        }
-        selected.extend(visited);
-    }
-    Ok(selected)
 }
 
 fn visit_owners(

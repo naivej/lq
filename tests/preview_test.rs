@@ -1845,6 +1845,14 @@ fn live_renderer_review_changes_counters_skips_deleted_construct_numbers() {
     assert!(html.contains("<span class=\"eqno\">(1)</span>"));
     assert!(html.contains("<span class=\"eqno\">(2)</span>"));
     assert!(html.contains("<span class=\"eqno\">(3)</span>"));
+    let deleted_caption_at = html
+        .find("Deleted float with equation.")
+        .expect("deleted float caption");
+    let deleted_caption = html[..deleted_caption_at]
+        .rsplit_once("<figcaption")
+        .unwrap()
+        .1;
+    assert!(deleted_caption.contains("Figure 2:"), "{deleted_caption}");
     let eqs: Vec<String> = response
         .navigate
         .equations

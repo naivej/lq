@@ -10,13 +10,13 @@ use super::mapping::{
 };
 use super::{
     FloatListEntry, LabelKind, LiveChangeEntry, LiveChangeType, LiveNavEntry, LiveTokenVia,
-    NomenclEntry, RenderCtx, SubeqState, escape_live_html, find_body, flow as flow_mod,
+    NomenclEntry, RenderCtx, escape_live_html, find_body,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::format_bibliography_entry;
 use crate::bind::lookup_shortcut;
 use crate::cache::hash_text;
-use crate::latex_math::{plan_formula_lines, render_formula_html};
+use crate::latex_math::{FormulaLinePlan, plan_formula_lines, render_formula_html};
 use crate::parser::parse;
 use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
@@ -931,12 +931,17 @@ fn render_inset_body(
         return render_box(block, kind, parent_state, ctx);
     }
     if kind.starts_with("Flex Subequations") {
-        enter_subequations(ctx);
+        let disclosed = ctx.number_at(block).is_none();
+        if disclosed {
+            ctx.counters.enter_subequations();
+        }
         let box_html = format!(
             r#"<div class="subequations">{}</div>"#,
             render_inset_layouts(block, parent_state, ctx)
         );
-        ctx.subeq = None;
+        if disclosed {
+            ctx.counters.leave_subequations();
+        }
         return wrap_disclosure(
             ctx,
             "flex-container subequations",
@@ -1025,60 +1030,53 @@ fn render_inset_layouts(
     render_children(&children, &mut state, ctx)
 }
 
-pub(crate) fn enter_subequations(ctx: &mut RenderCtx<'_>) {
-    ctx.equation += 1;
-    ctx.subeq = Some(SubeqState {
-        parent: ctx.equation as i32,
-        child: 0,
-    });
-}
-
-fn take_equation_number(ctx: &mut RenderCtx<'_>, deleted: bool) -> String {
-    if deleted {
-        return "#".into();
-    }
-    if let Some(subeq) = ctx.subeq.as_mut() {
-        subeq.child += 1;
-        let letter = char::from(b'a' + (subeq.child as u8).saturating_sub(1));
-        return format!("{}{letter}", subeq.parent);
-    }
-    ctx.equation += 1;
-    ctx.equation.to_string()
-}
-
 pub(crate) use crate::text_utils::formula_source;
 
-pub(crate) fn take_formula_numbers(
-    src: &str,
+pub(crate) fn formula_numbers(
+    block: NodeId,
+    plan: &FormulaLinePlan,
     ctx: &mut RenderCtx<'_>,
     deleted: bool,
 ) -> Vec<Option<String>> {
-    let plan = plan_formula_lines(src);
-    let mut nos = Vec::new();
-    for line in &plan.lines {
-        if line.consumes_number {
-            let num = take_equation_number(ctx, deleted);
-            if !deleted {
-                for lab in &line.labels {
-                    ctx.labels.insert(lab.clone(), num.clone());
-                    ctx.label_kinds.insert(lab.clone(), LabelKind::Equation);
+    let numbers = if !deleted && let Some(numbers) = ctx.document_numbers().formula(block) {
+        numbers.to_vec()
+    } else {
+        plan.lines
+            .iter()
+            .map(|line| line.consumes_number.then(|| ctx.counters.equation(deleted)))
+            .collect()
+    };
+    if !deleted {
+        for (line, number) in plan.lines.iter().zip(&numbers) {
+            if let Some(number) = number {
+                for label in &line.labels {
+                    ctx.labels.insert(label.clone(), number.clone());
+                    ctx.label_kinds.insert(label.clone(), LabelKind::Equation);
                 }
             }
-            nos.push(Some(num));
-        } else {
-            nos.push(None);
         }
     }
-    nos
+    numbers
 }
 
-pub(crate) fn walk_subequation_labels(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
-    let parent = ctx
-        .subeq
-        .as_ref()
-        .map(|s| s.parent.to_string())
-        .unwrap_or_else(|| ctx.equation.to_string());
+pub(crate) fn walk_subequation_labels(
+    nodes: &[NodeId],
+    ctx: &mut RenderCtx<'_>,
+    parent: &str,
+    inherited: &TraversalState,
+) {
+    let mut state = enter_traversal_state(inherited);
     for &id in nodes {
+        if let NodeKind::Property { key, value } = &ctx.doc().node(id).kind {
+            advance_traversal_state(&mut state, key, value.as_deref());
+            continue;
+        }
+        if state.outer_deleted_depth > 0
+            || state.deleted_depth > 0
+            || is_non_output_inset(ctx.doc(), id, ctx.branches())
+        {
+            continue;
+        }
         let children = ctx.doc().node(id).children.clone();
         let is_inset = matches!(
             &ctx.doc().node(id).kind,
@@ -1089,19 +1087,19 @@ pub(crate) fn walk_subequation_labels(nodes: &[NodeId], ctx: &mut RenderCtx<'_>)
             let kind = inset_kind(ctx.doc(), id);
             if kind.starts_with("CommandInset label") {
                 if let Some(name) = find_property(ctx.doc(), id, "name") {
-                    ctx.labels.insert(name.clone(), parent.clone());
+                    ctx.labels.insert(name.clone(), parent.to_string());
                     ctx.label_kinds.insert(name, LabelKind::Equation);
                 }
                 continue;
             }
             if kind == "Formula" || kind.starts_with("Formula") {
                 let src = formula_source(ctx.doc(), id);
-                take_formula_numbers(&src, ctx, false);
+                formula_numbers(id, &plan_formula_lines(&src), ctx, false);
                 continue;
             }
-            walk_subequation_labels(&children, ctx);
+            walk_subequation_labels(&children, ctx, parent, &state);
         } else if is_block {
-            walk_subequation_labels(&children, ctx);
+            walk_subequation_labels(&children, ctx, parent, &state);
         }
     }
 }
@@ -1109,7 +1107,7 @@ pub(crate) fn walk_subequation_labels(nodes: &[NodeId], ctx: &mut RenderCtx<'_>)
 fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool) -> String {
     let source = formula_source(ctx.doc(), block);
     let plan = plan_formula_lines(&source);
-    let nos = take_formula_numbers(&source, ctx, deleted);
+    let nos = formula_numbers(block, &plan, ctx, deleted);
     let no_refs: Vec<Option<&str>> = nos.iter().map(|n| n.as_deref()).collect();
     let mut html = render_formula_html(&source, &no_refs, ctx.math_macros.as_ref());
     let mut ids = Vec::new();
@@ -1833,7 +1831,10 @@ fn render_tabular(block: NodeId, parent_state: &TraversalState, ctx: &mut Render
     };
     let prev_lt = ctx.longtable_number.take();
     if is_long {
-        ctx.longtable_number = take_float_number(ctx, "table", false);
+        ctx.longtable_number = match ctx.number_at(block) {
+            Some(number) => number.counter.clone(),
+            None => Some(ctx.counters.float("table", false)),
+        };
     }
     let id_attr = ctx
         .longtable_number
@@ -2471,24 +2472,7 @@ pub(crate) fn caption_blocks(ast: &Document, root: NodeId) -> Vec<NodeId> {
     )
 }
 
-fn is_nested_captionable(ast: &Document, id: NodeId) -> bool {
-    matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "inset") && {
-        let k = inset_kind(ast, id);
-        k.starts_with("Float ") || k.starts_with("Wrap ")
-    }
-}
-
-pub(crate) fn float_own_captions(ast: &Document, root: NodeId) -> Vec<NodeId> {
-    collect_blocks(
-        ast,
-        root,
-        |ast, id| {
-            matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "inset")
-                && inset_kind(ast, id).starts_with("Caption")
-        },
-        Some(&is_nested_captionable),
-    )
-}
+pub(crate) use crate::counters::own_captions as float_own_captions;
 
 pub(crate) fn captions_are_unnumbered(ast: &Document, captions: &[NodeId]) -> bool {
     !captions.is_empty()
@@ -2560,97 +2544,7 @@ fn subfloat_caption_prefix(variant: &str, num: Option<&str>) -> String {
     format!("{} {num}: ", subfloat_nameref_prefix(variant))
 }
 
-pub(crate) fn take_float_number(
-    ctx: &mut RenderCtx<'_>,
-    variant: &str,
-    deleted: bool,
-) -> Option<String> {
-    let n = match variant {
-        "figure" => {
-            let n = ctx.figure + 1;
-            if !deleted {
-                ctx.figure = n;
-            }
-            n
-        }
-        "table" => {
-            let n = ctx.table + 1;
-            if !deleted {
-                ctx.table = n;
-            }
-            n
-        }
-        "algorithm" => {
-            let n = ctx.algorithm + 1;
-            if !deleted {
-                ctx.algorithm = n;
-            }
-            n
-        }
-        "listing" => {
-            let n = ctx.listing + 1;
-            if !deleted {
-                ctx.listing = n;
-            }
-            n
-        }
-        _ => return None,
-    };
-    Some(if ctx.chapter_label.is_empty() {
-        n.to_string()
-    } else {
-        format!("{}.{}", ctx.chapter_label, n)
-    })
-}
-
-pub(crate) fn take_generic_float_number(
-    ctx: &mut RenderCtx<'_>,
-    variant: &str,
-    deleted: bool,
-) -> String {
-    let n = ctx.float_type_counts.get(variant).copied().unwrap_or(0) + 1;
-    if !deleted {
-        ctx.float_type_counts.insert(variant.to_string(), n);
-    }
-    if ctx.chapter_label.is_empty() {
-        n.to_string()
-    } else {
-        format!("{}.{}", ctx.chapter_label, n)
-    }
-}
-
-pub(crate) fn take_sub_float_number(
-    ctx: &mut RenderCtx<'_>,
-    variant: &str,
-    deleted: bool,
-) -> String {
-    let n = ctx.sub_float_counts.get(variant).copied().unwrap_or(0) + 1;
-    if !deleted {
-        ctx.sub_float_counts.insert(variant.to_string(), n);
-    }
-    flow_mod::alphabetic_lower(n)
-}
-
-pub(crate) fn listing_takes_number(ast: &Document, block: NodeId) -> bool {
-    if find_property(ast, block, "inline")
-        .unwrap_or_default()
-        .eq_ignore_ascii_case("true")
-    {
-        return false;
-    }
-    let captions = caption_blocks(ast, block);
-    if captions.is_empty() {
-        return false;
-    }
-    !captions_are_unnumbered(ast, &captions)
-}
-
-pub(crate) fn include_is_listings(ast: &Document, block: NodeId) -> bool {
-    let command = find_property(ast, block, "LatexCommand")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    command.contains("lstinput") || command.contains("inputminted")
-}
+pub(crate) use crate::counters::include_is_listings;
 
 pub(crate) fn note_float_list_entry(
     ctx: &mut RenderCtx<'_>,
@@ -2778,14 +2672,15 @@ fn render_captioned_float(
         .map(|s| s.deleted_depth > 0 || s.outer_deleted_depth > 0)
         .unwrap_or(false);
     if !nested {
-        ctx.sub_float_counts.insert(variant.to_string(), 0);
+        ctx.counters.reset_subfloats(variant);
     }
-    let num = if numbered {
+    let num = if let Some(number) = ctx.number_at(block) {
+        number.counter.clone()
+    } else if numbered {
         Some(if nested {
-            take_sub_float_number(ctx, variant, deleted)
+            ctx.counters.subfloat(variant, deleted)
         } else {
-            take_float_number(ctx, variant, deleted)
-                .unwrap_or_else(|| take_generic_float_number(ctx, variant, deleted))
+            ctx.counters.float(variant, deleted)
         })
     } else {
         None
@@ -3067,10 +2962,11 @@ fn render_listings(
             !inline_flag && !caps.is_empty() && !captions_are_unnumbered(ctx.doc(), &caps)
         };
         let prefix_raw = if takes_number {
-            float_caption_prefix(
-                "listing",
-                take_float_number(ctx, "listing", deleted).as_deref(),
-            )
+            let number = match ctx.number_at(block) {
+                Some(number) => number.counter.clone(),
+                None => Some(ctx.counters.float("listing", deleted)),
+            };
+            float_caption_prefix("listing", number.as_deref())
         } else {
             String::new()
         };
@@ -3141,7 +3037,10 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         if !include_is_listings(ctx.doc(), block) {
             return format!(r#"<pre class="include">{body}</pre>"#);
         }
-        let num = take_float_number(ctx, "listing", false);
+        let num = match ctx.number_at(block) {
+            Some(number) => number.counter.clone(),
+            None => Some(ctx.counters.float("listing", false)),
+        };
         let caption = listing_param(&params, "caption");
         let label = listing_param(&params, "label");
         let lang = listing_language(&params);
@@ -3183,7 +3082,11 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     if !base.to_ascii_lowercase().ends_with(".lyx") {
         return String::new();
     }
-    let resolved_s = resolved.to_string_lossy().into_owned();
+    let resolved_s = resolved
+        .canonicalize()
+        .unwrap_or_else(|_| resolved.clone())
+        .to_string_lossy()
+        .into_owned();
     if ctx.include_stack.iter().any(|p| p == &resolved_s) {
         return String::new();
     }
@@ -3215,6 +3118,17 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     let child_index = crate::address::build_query_index(&child_ast, child_ast.root());
     let mut branches = document_branches(&child_ast);
     branches.extend(ctx.master_branches.clone());
+    let body = find_body(&child_ast);
+    let numbers = ctx.document_numbers().included(block).unwrap_or_else(|| {
+        std::sync::Arc::new(crate::counters::number_document(
+            &child_ast,
+            &body,
+            &ctx.numbering,
+            &branches,
+            Some(&child_file),
+            ctx.system_doc_dir.as_deref(),
+        ))
+    });
     ctx.include_stack.push(resolved_s);
     let prev_foreign = ctx.foreign.take();
     let prev_inset = ctx.current_inset_selector.take();
@@ -3227,9 +3141,9 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         via,
         query_index: child_index,
         branches,
+        numbers,
         ast: child_ast,
     });
-    let body = find_body(ctx.doc());
     let items = flatten_flow(ctx.doc(), &body, 0);
     let html = flow::render_flow_items(&items, ctx, None);
     ctx.foreign = prev_foreign;
@@ -3241,50 +3155,18 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
 }
 
 fn resolve_graphic_path(filename: &str, ctx: &RenderCtx<'_>) -> PathBuf {
-    let mut tries = Vec::new();
-    if let Some(f) = ctx.foreign.as_ref()
-        && let Some(parent) = Path::new(&f.file).parent()
-    {
-        tries.push(join_resolved(parent, filename));
-    }
-    if let Some(p) = ctx.file_path.as_ref()
-        && let Some(parent) = p.parent()
-    {
-        tries.push(join_resolved(parent, filename));
-    }
-    if let Some(dir) = ctx.system_doc_dir.as_ref() {
-        tries.push(join_resolved(dir, filename));
-    }
-    for p in &tries {
-        if p.is_file() {
-            return p.clone();
-        }
-    }
-    tries
+    crate::paths::resolve_document_asset(
+        filename,
+        [
+            ctx.foreign
+                .as_ref()
+                .and_then(|include| Path::new(&include.file).parent()),
+            ctx.file_path.as_deref().and_then(Path::parent),
+            ctx.system_doc_dir.as_deref(),
+        ]
         .into_iter()
-        .next()
-        .unwrap_or_else(|| PathBuf::from(filename))
-}
-
-/// Deno `path.resolve(dir, filename)`: split on `/` and `\` so Windows display
-/// uses native separators (gold `data-filepath`).
-fn join_resolved(dir: &Path, filename: &str) -> PathBuf {
-    let rel = Path::new(filename);
-    if rel.is_absolute() {
-        return std::path::absolute(rel).unwrap_or_else(|_| rel.to_path_buf());
-    }
-    let mut p = dir.to_path_buf();
-    for part in filename.split(['/', '\\']) {
-        if part.is_empty() || part == "." {
-            continue;
-        }
-        if part == ".." {
-            p.pop();
-        } else {
-            p.push(part);
-        }
-    }
-    std::path::absolute(&p).unwrap_or(p)
+        .flatten(),
+    )
 }
 
 fn path_to_file_url(p: &Path) -> String {

@@ -1,13 +1,17 @@
 //! Typed flags, JSON envelope, selector guards.
 
-use crate::ast::Document;
+use crate::ast::{Document, NodeId};
 use crate::parser::{parse, parse_recovering};
 use crate::paths::{StatePaths, TextReadError, read_text_file};
-use crate::query::{Combinator, PseudoName, is_valid_nth_match_formula, parse_selector};
+use crate::query::{
+    Combinator, PseudoName, group_non_output_scope, is_valid_nth_match_formula, parse_selector,
+    query_groups,
+};
 use crate::schema::{LayoutSearchOptions, LayoutSearchResolved, resolve_layout_search_paths};
+use crate::text_utils::{NonOutputIndex, NonOutputScope};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -119,13 +123,34 @@ pub const INIT_SPEC: &[FlagDef] = &[
     },
 ];
 
-pub const DUMP_SPEC: &[FlagDef] = &[
+pub const DUMP_SPEC: &[FlagDef] = &[FlagDef {
+    name: "depth",
+    kind: FlagKind::Value,
+}];
+
+pub const OUTLINE_SPEC: &[FlagDef] = &[
     FlagDef {
-        name: "toc",
+        name: "lists",
         kind: FlagKind::Switch,
     },
     FlagDef {
+        name: "nth",
+        kind: FlagKind::Value,
+    },
+    FlagDef {
+        name: "number",
+        kind: FlagKind::Value,
+    },
+    FlagDef {
         name: "depth",
+        kind: FlagKind::Value,
+    },
+    FlagDef {
+        name: "filter",
+        kind: FlagKind::Value,
+    },
+    FlagDef {
+        name: "scope",
         kind: FlagKind::Value,
     },
 ];
@@ -241,6 +266,12 @@ fn lookup_kind(spec: &[FlagDef], name: &str) -> Option<FlagKind> {
 }
 
 fn unknown_long_flag(command_name: &str, key: &str, peeked_value: Option<&str>) -> CliError {
+    if command_name == "dump" && key == "toc" {
+        return CliError::new(
+            "INVALID_FLAG",
+            "'--toc' moved to 'lq outline FILE'. Run 'lq outline --help'.",
+        );
+    }
     if command_name != "init" && INIT_ONLY_FLAGS.contains(&key) {
         if let Some(value) = peeked_value.filter(|v| !v.is_empty() && !v.starts_with("--")) {
             return CliError::new(
@@ -447,6 +478,42 @@ pub(crate) const INIT_ONLY_FLAGS: &[&str] = &[
     "max-cache-entries",
     "author-name",
 ];
+
+pub(super) fn scoped_nodes(
+    doc: &Document,
+    selector: &str,
+    visibility: &NonOutputIndex,
+) -> Result<HashSet<NodeId>, CliError> {
+    fn collect(
+        doc: &Document,
+        node: NodeId,
+        visibility: &NonOutputIndex,
+        scope: &NonOutputScope<'_>,
+        visited: &mut HashSet<NodeId>,
+    ) {
+        if scope.permits(doc, visibility, node) && visited.insert(node) {
+            for &child in &doc.node(node).children {
+                collect(doc, child, visibility, scope, visited);
+            }
+        }
+    }
+
+    assert_no_selector_mistakes(Some(selector))?;
+    let invalid_selector =
+        |e: crate::query::QueryError| CliError::new("INVALID_SELECTOR", e.message);
+    let groups = parse_selector(selector).map_err(invalid_selector)?;
+    let roots = query_groups(doc, &groups, visibility, false).map_err(invalid_selector)?;
+    let mut selected = HashSet::new();
+    for (group, roots) in groups.iter().zip(roots) {
+        let scope = group_non_output_scope(group);
+        let mut visited = HashSet::new();
+        for root in roots {
+            collect(doc, root, visibility, &scope, &mut visited);
+        }
+        selected.extend(visited);
+    }
+    Ok(selected)
+}
 
 pub fn assert_no_selector_mistakes(selector: Option<&str>) -> Result<(), CliError> {
     let Some(selector) = selector else {

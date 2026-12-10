@@ -20,7 +20,7 @@ Run the same sequence for every task:
 
 1. **Set the task's author name first.** `lq init --author-name "<task>"` before the first mutation, and switch when the task changes. Replay undo is author-scoped, so each task's edits stay separately revertible. Name the task, not the human. Done when `lq init` shows this task as `authorName`.
 2. **Inspect configuration.** `lq init` shows the selected scope and config — `trackChanges`, `authorName`, optional `layoutsDir` overlay, `refresh` — plus `layoutSearch` (order) and `layoutRoots` (paths) when writing config. Change configuration only with authorization. See the state-scope note below. Done when you can state `trackChanges`, `authorName`, and `refresh` for the selected scope.
-3. **Zoom in.** Use `lq find FILE 'phrase'` for manuscript-wide prose search and `lq help find` for patterns and scopes. Reopen a hit using its `at`. To locate a section, start with `dump --toc`, then narrow with `read --count` and `--text-only`. For a Preview selection (`lqsel.json`), follow [Preview pointer](references/Preview_pointer.md). Done when you can see the exact nodes you will touch.
+3. **Zoom in.** Use `lq find FILE 'phrase'` for manuscript-wide prose search and `lq outline FILE` to locate a section. Reopen a result using its `at`. For a table grid, use `lq outline FILE table` and pass the grid's `grid_at` to `lq table FILE SELECTOR`. For a Preview selection (`lqsel.json`), follow [Preview pointer](references/Preview_pointer.md). Done when you can see the exact nodes you will touch.
 4. **Check the schema** when the class or insertion context is unfamiliar (`lq schema <file>`) — a Beamer document permits layouts an article does not. Done when the layout or inset you will insert is in that schema, or you skipped because the class is already known.
 5. **Check the blast radius.** `lq read <file> "<selector>" --count` before mutating; read the type breakdown, not just the total. Done when the count matches the intended composition.
 6. **Mutate minimally.** Every match is edited — `insert` duplicates its payload per match, broad `set`/`delete` can rewrite the document. Prefer a unique anchor and the smallest scale that expresses the workflow. Table edits: [`Domain_recipes.md`](references/Domain_recipes.md). Done when `--count` is the intended set and the command is the smallest that does the job.
@@ -38,7 +38,7 @@ Work inside Git when possible: stage before mutating, review the staged diff. Th
 
 | Goal | Command |
 | --- | --- |
-| See the document outline | `lq dump file.lyx --toc` |
+| See the document outline | `lq outline file.lyx` |
 | Get section headings | `lq read file.lyx "layout[Section]" --text-only` |
 | Read body under a section | `lq read file.lyx "layout[Section]:contains(Theory):first ~ layout:until(layout[Section])" --text-only` |
 | Count a broad section range | `lq read file.lyx "layout[Section]:contains(Theory):first ~ layout:until(layout[Section])" --count` |
@@ -54,7 +54,7 @@ Work inside Git when possible: stage before mutating, review the staged diff. Th
 | Find label names | `lq read file.lyx "inset[CommandInset label]"` |
 | Deep-debug a node | `lq dump file.lyx "<selector>"` |
 | Find a citation key | `lq bib file.lyx --search "keyword"` |
-| List tables | `lq table file.lyx` |
+| Find table floats and editable grids | `lq outline file.lyx table` |
 | Restore the last mutation | `lq undo file.lyx` |
 | Replay all direct tracked changes by the current author | `lq undo file.lyx "<block selector>"` |
 | Replay one matching tracked change | `lq undo file.lyx "<block selector>" "bad text"` |
@@ -63,7 +63,7 @@ Work inside Git when possible: stage before mutating, review the staged diff. Th
 
 Bare `text` selects visible text. Use `text:change(...)` and `text:property(...)` to select by change state or style, including private notes and inactive branches. In a parent `read --text-only`, look for values beside inset markers, for example `inset[CommandInset ref] (sec:intro)`. Nested collapsible insets (footnotes, notes, floats, etc.) show only their marker. Read their prose directly with `inset[Foot] layout[Plain Layout]` or a similar selector. Use plain `read` on `inset[...]` for its saved parameters and children.
 
-Token discipline for large documents: prefer `--count` over `--text-only` when a selector may match many nodes; use `dump --toc` instead of a full CST dump; use a unique anchor and `:first` rather than post-processing a large result in context; narrow a large `.bib` with `lq bib --search`, not a full dump.
+For large documents, use `--count` to size a selector query. Use `lq outline --depth` to limit the TOC and `:first` with a unique anchor to narrow a selector. Use `lq bib --search` to narrow a bibliography.
 
 # Workflows by task
 

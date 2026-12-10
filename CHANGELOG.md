@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.4
+
+Feature
+- Use `lq outline FILE` for the numbered table of contents and `lq outline FILE table` to find floats, longtables, and editable grids. Narrow results by displayed number, saved-file position, text, or scope.
+
+Change
+- `lq outline FILE` replaces `lq dump FILE --toc`.
+
+Fix
+- Preview uses the same class-based heading and table numbers as Outline, including the document's numbering depth.
+
 ## 0.9.3
 
 Feature

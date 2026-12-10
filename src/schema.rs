@@ -135,11 +135,47 @@ impl LayoutAlignment {
 pub(crate) struct LayoutRenderMetadata {
     pub html: HashMap<String, LayoutHtml>,
     pub alignments: HashMap<String, LayoutAlignment>,
+    pub outline: OutlineLayout,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OutlineLayout {
+    pub loaded: bool,
+    pub styles: HashMap<String, OutlineStyle>,
+    pub style_order: Vec<String>,
+    pub counters: HashMap<String, CounterLayout>,
+    pub removed_counters: HashSet<String>,
+    pub floats: HashMap<String, FloatLayout>,
+    pub names: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OutlineStyle {
+    pub level: Option<i32>,
+    pub counter: Option<String>,
+    pub arguments: HashMap<String, bool>,
+    pub add_to_toc: Option<String>,
+    pub is_toc_caption: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CounterLayout {
+    pub within: Option<String>,
+    pub label: Option<String>,
+    pub appendix_label: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FloatLayout {
+    pub gui_name: Option<String>,
+    pub list_name: Option<String>,
+    pub number_within: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct RawStyle {
     html: LayoutHtml,
+    outline: OutlineStyle,
     copy_style: Option<String>,
 }
 
@@ -165,6 +201,7 @@ struct ParsedLayout {
     disallowed_insets: HashSet<String>,
     styles: HashMap<String, RawStyle>,
     alignment_updates: Vec<LayoutAlignmentUpdate>,
+    outline: OutlineLayout,
 }
 
 fn empty_parsed() -> ParsedLayout {
@@ -217,6 +254,7 @@ fn parse_layout_text(
     let mut disallowed_insets = HashSet::new();
     let mut styles: HashMap<String, RawStyle> = HashMap::new();
     let mut alignment_updates = Vec::new();
+    let mut outline = OutlineLayout::default();
 
     let lines = split_layout_lines(text);
     let mut i = 0;
@@ -270,6 +308,68 @@ fn parse_layout_text(
             continue;
         }
 
+        if let Some(rest) = strip_keyword_ci(&line, "NoCounter") {
+            let name = strip_wrapping_quotes(rest);
+            remove_counter(&mut outline, name);
+            i += 1;
+            continue;
+        }
+
+        if let Some(rest) = strip_keyword_ci(&line, "Counter") {
+            let end = skip_until(&lines, i, "End");
+            let name = strip_wrapping_quotes(rest);
+            outline.removed_counters.remove(&name);
+            let entry = outline.counters.entry(name).or_default();
+            for (key, value) in layout_fields(lines.get(i + 1..end).unwrap_or_default()) {
+                match key.to_ascii_lowercase().as_str() {
+                    "within" => entry.within = Some(value),
+                    "labelstring" => {
+                        entry.label = Some(value.clone());
+                        entry.appendix_label = Some(value);
+                    }
+                    "labelstringappendix" => entry.appendix_label = Some(value),
+                    _ => {}
+                }
+            }
+            i = end + 1;
+            continue;
+        }
+
+        if line.eq_ignore_ascii_case("Float") {
+            let end = skip_until(&lines, i, "End");
+            let mut name = None;
+            let mut float = FloatLayout::default();
+            for (key, value) in layout_fields(lines.get(i + 1..end).unwrap_or_default()) {
+                match key.to_ascii_lowercase().as_str() {
+                    "type" => name = Some(value),
+                    "guiname" => float.gui_name = Some(value),
+                    "listname" => float.list_name = Some(value),
+                    "numberwithin" => float.number_within = Some(value),
+                    _ => {}
+                }
+            }
+            if let Some(name) = name {
+                outline.removed_counters.remove(&name);
+                let counter = outline.counters.entry(name.clone()).or_default();
+                if float.number_within.is_some() {
+                    counter.within.clone_from(&float.number_within);
+                }
+                merge_float(outline.floats.entry(name).or_default(), float);
+            }
+            i = end + 1;
+            continue;
+        }
+
+        if let Some(rest) = strip_keyword_ci(&line, "OutlinerName")
+            && let Some((key, name)) = rest.split_once(char::is_whitespace)
+        {
+            outline
+                .names
+                .insert(key.to_string(), strip_wrapping_quotes(name.trim()));
+            i += 1;
+            continue;
+        }
+
         if let Some(rest) = strip_keyword(&line, "Input") {
             let mut inc_file = rest.trim().to_string();
             if !inc_file.ends_with(".inc") && !inc_file.ends_with(".layout") {
@@ -285,6 +385,7 @@ fn parse_layout_text(
             }
             if let Some(found) = found_path {
                 let sub = parse_layout_file(&found, search_paths, visited)?;
+                merge_outline(&mut outline, sub.outline);
                 alignment_updates.extend(sub.alignment_updates);
                 for s in sub.allowed {
                     allowed.insert(s);
@@ -322,6 +423,7 @@ fn parse_layout_text(
         disallowed_insets,
         styles,
         alignment_updates,
+        outline,
     })
 }
 
@@ -342,7 +444,7 @@ fn strip_keyword<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
 }
 
 fn strip_keyword_ci<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
-    if line.len() < keyword.len() || !line[..keyword.len()].eq_ignore_ascii_case(keyword) {
+    if !line.get(..keyword.len())?.eq_ignore_ascii_case(keyword) {
         return None;
     }
     let rest = &line[keyword.len()..];
@@ -408,7 +510,67 @@ fn merge_style(prev: Option<&RawStyle>, next: RawStyle) -> RawStyle {
         out.html.font = merge_font(prev.html.font.clone(), next.html.font.clone());
     }
     overlay_html_fields(&mut out.html, &next.html);
+    out.outline.arguments.extend(next.outline.arguments);
+    if next.outline.add_to_toc.is_some() {
+        out.outline.add_to_toc = next.outline.add_to_toc;
+    }
+    if next.outline.is_toc_caption.is_some() {
+        out.outline.is_toc_caption = next.outline.is_toc_caption;
+    }
     out
+}
+
+fn layout_fields<'a>(lines: &[&'a str]) -> impl Iterator<Item = (&'a str, String)> {
+    lines.iter().filter_map(|line| {
+        let line = line.trim();
+        let (key, value) = line.split_once(char::is_whitespace)?;
+        Some((key, strip_wrapping_quotes(value.trim())))
+    })
+}
+
+fn merge_float(previous: &mut FloatLayout, next: FloatLayout) {
+    if next.gui_name.is_some() {
+        previous.gui_name = next.gui_name;
+    }
+    if next.list_name.is_some() {
+        previous.list_name = next.list_name;
+    }
+    if next.number_within.is_some() {
+        previous.number_within = next.number_within;
+    }
+}
+
+fn merge_outline(previous: &mut OutlineLayout, next: OutlineLayout) {
+    previous.names.extend(next.names);
+    for name in next.removed_counters {
+        remove_counter(previous, name);
+    }
+    for (name, counter) in next.counters {
+        previous.removed_counters.remove(&name);
+        let entry = previous.counters.entry(name).or_default();
+        if counter.within.is_some() {
+            entry.within = counter.within;
+        }
+        if counter.label.is_some() {
+            entry.label = counter.label;
+        }
+        if counter.appendix_label.is_some() {
+            entry.appendix_label = counter.appendix_label;
+        }
+    }
+    for (name, float) in next.floats {
+        merge_float(previous.floats.entry(name).or_default(), float);
+    }
+}
+
+fn remove_counter(layout: &mut OutlineLayout, name: String) {
+    layout.counters.remove(&name);
+    for counter in layout.counters.values_mut() {
+        if counter.within.as_deref() == Some(name.as_str()) {
+            counter.within = Some(String::new());
+        }
+    }
+    layout.removed_counters.insert(name);
 }
 
 fn merge_font(prev: Option<LayoutFont>, next: Option<LayoutFont>) -> Option<LayoutFont> {
@@ -434,13 +596,6 @@ fn skip_until(lines: &[&str], start: usize, end_marker: &str) -> usize {
         }
     }
     i
-}
-
-fn is_argument_line(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix("Argument") else {
-        return false;
-    };
-    rest.is_empty() || rest.starts_with(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
 }
 
 fn first_token(s: &str) -> &str {
@@ -490,8 +645,17 @@ fn parse_style_body(lines: &[&str], start: usize) -> (RawStyle, Vec<AlignmentOpe
             i = skip_until(lines, i, "EndHTMLStyle");
             continue;
         }
-        if is_argument_line(&body_line) {
-            i = skip_until(lines, i, "EndArgument");
+        if let Some(name) = strip_keyword_ci(&body_line, "Argument") {
+            let end = skip_until(lines, i, "EndArgument");
+            let is_toc =
+                layout_fields(lines.get(i + 1..end).unwrap_or_default()).any(|(key, value)| {
+                    key.eq_ignore_ascii_case("IsTocCaption") && layout_true(&value)
+                });
+            style
+                .outline
+                .arguments
+                .insert(strip_wrapping_quotes(name), is_toc);
+            i = end;
             continue;
         }
         if let Some(comment_idx) = body_line.find('#') {
@@ -551,6 +715,13 @@ fn parse_style_body(lines: &[&str], start: usize) -> (RawStyle, Vec<AlignmentOpe
             style.html.label_counter = Some(first_token(rest).to_string());
             continue;
         }
+        if let Some(rest) = strip_keyword_ci(&body_line, "AddToToc") {
+            style.outline.add_to_toc = Some(strip_wrapping_quotes(rest));
+            continue;
+        }
+        if let Some(rest) = strip_keyword_ci(&body_line, "IsTocCaption") {
+            style.outline.is_toc_caption = Some(layout_true(rest));
+        }
     }
     (style, alignment_operations, i)
 }
@@ -559,12 +730,12 @@ fn resolve_style(
     name: &str,
     raw: &HashMap<String, RawStyle>,
     seen: &mut HashSet<String>,
-) -> LayoutHtml {
+) -> RawStyle {
     let Some(own) = raw.get(name) else {
-        return LayoutHtml::default();
+        return RawStyle::default();
     };
     if own.copy_style.is_none() || seen.contains(name) {
-        return own.html.clone();
+        return own.clone();
     }
     seen.insert(name.to_string());
     let base = resolve_style(
@@ -574,12 +745,12 @@ fn resolve_style(
         raw,
         seen,
     );
-    let mut out = base;
-    if own.html.font.is_some() {
-        out.font = merge_font(out.font.clone(), own.html.font.clone());
-    }
-    overlay_html_fields(&mut out, &own.html);
-    out
+    merge_style(Some(&base), own.clone())
+}
+
+fn layout_true(value: &str) -> bool {
+    let token = first_token(value);
+    token == "1" || token.eq_ignore_ascii_case("true")
 }
 
 /// Replay only work-area alignment; CopyStyle copies the value at the read site.
@@ -924,6 +1095,7 @@ pub fn find_layout_file(file_name: &str, search_paths: &[PathBuf]) -> Option<Pat
 }
 
 fn merge_parsed(into: &mut ParsedLayout, sub: ParsedLayout) {
+    merge_outline(&mut into.outline, sub.outline);
     into.alignment_updates.extend(sub.alignment_updates);
     for s in sub.allowed {
         into.allowed.insert(s);
@@ -1015,17 +1187,40 @@ pub(crate) fn get_layout_render_metadata(
     let mut out = LayoutRenderMetadata {
         html: HashMap::new(),
         alignments: resolve_alignments(&parsed.alignment_updates),
+        outline: parsed.outline,
     };
+    out.outline.loaded = true;
+    out.outline.style_order = parsed
+        .alignment_updates
+        .iter()
+        .filter_map(|update| match update {
+            LayoutAlignmentUpdate::Style(name, _) => Some(name.clone()),
+            LayoutAlignmentUpdate::Remove(_) => None,
+        })
+        .collect();
     out.alignments
         .retain(|name, _| !parsed.disallowed.contains(name));
     for name in parsed.styles.keys() {
-        if parsed.disallowed.contains(name) {
+        if parsed.disallowed.contains(name) || parsed.disallowed_insets.contains(name) {
             continue;
         }
-        out.html.insert(
-            name.clone(),
-            resolve_style(name, &parsed.styles, &mut HashSet::new()),
-        );
+        let mut style = resolve_style(name, &parsed.styles, &mut HashSet::new());
+        style.outline.level = style
+            .html
+            .toc_level
+            .filter(|_| parsed.allowed.contains(name));
+        style.outline.counter = if style
+            .html
+            .label_type
+            .as_deref()
+            .is_some_and(|label| label.eq_ignore_ascii_case("no_label"))
+        {
+            Some(String::new())
+        } else {
+            style.html.label_counter.clone()
+        };
+        out.outline.styles.insert(name.clone(), style.outline);
+        out.html.insert(name.clone(), style.html);
     }
     out
 }

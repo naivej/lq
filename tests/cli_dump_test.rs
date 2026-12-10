@@ -60,6 +60,15 @@ fn assert_error(out: &CliOutput, code: &str, message_fragment: &str) {
     assert_eq!(value["warnings"], json!([]), "{value}");
 }
 
+#[test]
+fn dump_toc_points_to_outline() {
+    assert_error(
+        &run_fixture_dump(MAIN_FIXTURE, &["--toc"]),
+        "INVALID_FLAG",
+        "'--toc' moved to 'lq outline FILE'. Run 'lq outline --help'.",
+    );
+}
+
 fn write_minimal_lyx(work: &WorkDir, name: &str, header: &str, body: &str) -> PathBuf {
     let path = work.path().join(name);
     fs::write(
@@ -78,46 +87,6 @@ fn write_minimal_lyx(work: &WorkDir, name: &str, header: &str, body: &str) -> Pa
     )
     .unwrap();
     path
-}
-
-fn write_layout_config(home: &IsolatedHome, layouts_dir: &Path) {
-    fs::write(
-        home.path().join(".lq/config.json"),
-        json!({
-            "refresh": "none",
-            "trackChanges": false,
-            "layoutsDir": layouts_dir.to_string_lossy().into_owned(),
-        })
-        .to_string(),
-    )
-    .unwrap();
-}
-
-fn assert_clean_toc(nodes: &[Value]) {
-    for node in nodes {
-        let text = node["text"].as_str().expect("TOC text must be a string");
-        assert!(
-            !text.contains("inset["),
-            "heading text must not contain inset markers: {text:?}"
-        );
-        assert_clean_toc(
-            node["children"]
-                .as_array()
-                .expect("TOC children must be an array"),
-        );
-    }
-}
-
-fn toc_contains_layout(nodes: &[Value], layout: &str) -> bool {
-    nodes.iter().any(|node| {
-        node["layout"].as_str() == Some(layout)
-            || toc_contains_layout(
-                node["children"]
-                    .as_array()
-                    .expect("TOC children must be an array"),
-                layout,
-            )
-    })
 }
 
 fn find_text_node<'a>(value: &'a Value, text: &str) -> Option<&'a Value> {
@@ -304,17 +273,6 @@ fn core_maintenance_dump_depth_structural_overflow_is_rejected() {
 }
 
 #[test]
-fn core_maintenance_dump_depth_toc_overflow_is_rejected() {
-    for depth in ["2147483648", "-2147483649"] {
-        assert_error(
-            &run_fixture_dump(MAIN_FIXTURE, &["--toc", "--depth", depth]),
-            "INVALID_FLAG",
-            "out of range",
-        );
-    }
-}
-
-#[test]
 fn core_maintenance_dump_depth_boundaries_keep_requested_cutoff() {
     let structural_max = usize::MAX.to_string();
     let full = success_json(&run_fixture_dump(MAIN_FIXTURE, &[]));
@@ -328,24 +286,6 @@ fn core_maintenance_dump_depth_boundaries_keep_requested_cutoff() {
             .as_str()
             .unwrap()
             .contains(&structural_max)
-    );
-
-    let full_toc = success_json(&run_fixture_dump(MAIN_FIXTURE, &["--toc"]));
-    let maximum_toc = success_json(&run_fixture_dump(
-        MAIN_FIXTURE,
-        &["--toc", "--depth", "2147483647"],
-    ));
-    assert_eq!(maximum_toc["data"], full_toc["data"]);
-    let minimum_toc = success_json(&run_fixture_dump(
-        MAIN_FIXTURE,
-        &["--toc", "--depth", "-2147483648"],
-    ));
-    assert_eq!(minimum_toc["data"], json!([]));
-    assert!(
-        minimum_toc["warnings"][0]
-            .as_str()
-            .unwrap()
-            .contains("-2147483648")
     );
 }
 
@@ -366,94 +306,6 @@ fn cli_dump_annotates_change_status_by_default() {
         current.get("changeStatus").is_none(),
         "current text must not be annotated: {current}"
     );
-}
-
-#[test]
-fn cli_dump_toc_on_beamer_textclass() {
-    let home = IsolatedHome::new();
-    let work = WorkDir::new();
-    let layouts = WorkDir::new();
-    fs::write(
-        layouts.path().join("beamer.layout"),
-        "Format 104\nStyle Frame\n  TocLevel 4\nEnd\n",
-    )
-    .unwrap();
-    write_layout_config(&home, layouts.path());
-
-    let result = success_json(&run_dump_with(
-        &fixture("Presentations/Beamer.lyx"),
-        &["--toc"],
-        &home,
-        work.path(),
-    ));
-    let data = result["data"].as_array().expect("TOC must be an array");
-    assert!(!data.is_empty(), "Beamer TOC should have entries");
-    assert!(
-        toc_contains_layout(data, "Frame"),
-        "Beamer TOC should contain Frame"
-    );
-}
-
-#[test]
-fn cli_dump_toc_heading_text_clean_and_depth_is_absolute_toc_level() {
-    let full = success_json(&run_fixture_dump(MAIN_FIXTURE, &["--toc"]));
-    let full_data = full["data"].as_array().expect("TOC must be an array");
-    assert!(!full_data.is_empty(), "TOC should have entries");
-    assert_clean_toc(full_data);
-    assert_eq!(full_data[0]["text"], "Section");
-
-    let depth_one = success_json(&run_fixture_dump(MAIN_FIXTURE, &["--toc", "--depth", "1"]));
-    let depth_one_data = depth_one["data"].as_array().expect("TOC must be an array");
-    assert!(
-        !depth_one_data.is_empty(),
-        "depth 1 should show top-level headings"
-    );
-    for node in depth_one_data {
-        assert_eq!(
-            node["layout"], "Section",
-            "depth 1 must contain only Sections"
-        );
-        assert_eq!(node["children"], json!([]), "depth 1 must drop subsections");
-    }
-
-    let depth_two = success_json(&run_fixture_dump(MAIN_FIXTURE, &["--toc", "--depth", "2"]));
-    let depth_two_data = depth_two["data"].as_array().expect("TOC must be an array");
-    assert!(
-        toc_contains_layout(depth_two_data, "Subsection"),
-        "depth 2 must include Subsection under Section"
-    );
-
-    let depth_zero = success_json(&run_fixture_dump(MAIN_FIXTURE, &["--toc", "--depth", "0"]));
-    assert_eq!(depth_zero["data"], json!([]));
-    assert!(
-        !depth_zero["warnings"]
-            .as_array()
-            .expect("warnings must be an array")
-            .is_empty(),
-        "empty depth must report a warning"
-    );
-
-    let depth_negative = success_json(&run_fixture_dump(MAIN_FIXTURE, &["--toc", "--depth", "-1"]));
-    assert_eq!(depth_negative["data"], json!([]));
-
-    assert_error(
-        &run_fixture_dump(MAIN_FIXTURE, &["--toc", "--depth", "1.5"]),
-        "INVALID_FLAG",
-        "integer",
-    );
-
-    let book = success_json(&run_fixture_dump(
-        "Books/KOMA-Script_Book.lyx",
-        &["--toc", "--depth", "0"],
-    ));
-    let book_data = book["data"].as_array().expect("book TOC must be an array");
-    assert!(!book_data.is_empty(), "book depth 0 should show Chapters");
-    for node in book_data {
-        assert_eq!(
-            node["layout"], "Chapter",
-            "book depth 0 must contain only Chapters"
-        );
-    }
 }
 
 #[test]
@@ -500,46 +352,4 @@ fn dl118_dump_errors_on_anchorless_until() {
         "INVALID_SELECTOR",
         ":until()",
     );
-}
-
-#[test]
-fn dl99_dump_toc_excludes_note_headings_and_note_text_inside_headings() {
-    let home = IsolatedHome::new();
-    let work = WorkDir::new();
-    let body = concat!(
-        "\\begin_layout Section\n",
-        "Visible Heading\n",
-        "\\end_layout\n",
-        "\n",
-        "\\begin_layout Standard\n",
-        "\\begin_inset Note Note\n",
-        "status collapsed\n",
-        "\n",
-        "\\begin_layout Section\n",
-        "Hidden Note Section\n",
-        "\\end_layout\n",
-        "\n",
-        "\\end_inset\n",
-        "\n",
-        "\\end_layout\n",
-        "\n",
-        "\\begin_layout Section\n",
-        "Heading with\n",
-        "\\begin_inset Note Note\n",
-        "status collapsed\n",
-        "\n",
-        "\\begin_layout Plain Layout\n",
-        "LEAK NOTE TEXT\n",
-        "\\end_layout\n",
-        "\n",
-        "\\end_inset\n",
-        "\n",
-        "\\end_layout\n",
-    );
-    let file = write_minimal_lyx(&work, "temp_dl99_toc.lyx", "\\textclass article\n", body);
-    let result = success_json(&run_dump_with(&file, &["--toc"], &home, work.path()));
-    let data = serde_json::to_string(&result["data"]).unwrap();
-    assert!(!data.contains("Hidden Note Section"), "{data}");
-    assert!(!data.contains("LEAK NOTE TEXT"), "{data}");
-    assert!(data.contains("Visible Heading"), "{data}");
 }

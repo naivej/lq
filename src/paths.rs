@@ -196,6 +196,42 @@ pub(crate) fn read_text_file(path: &Path) -> Result<String, TextReadError> {
     String::from_utf8(bytes).map_err(|_| TextReadError::NotUtf8)
 }
 
+pub(crate) fn resolve_document_asset<'a>(
+    filename: &str,
+    dirs: impl IntoIterator<Item = &'a Path>,
+) -> PathBuf {
+    let mut probes = dirs
+        .into_iter()
+        .map(|dir| join_resolved(dir, filename))
+        .peekable();
+    let fallback = probes
+        .peek()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(filename));
+    probes.find(|path| path.is_file()).unwrap_or(fallback)
+}
+
+/// Deno `path.resolve(dir, filename)`: split on `/` and `\` so Windows display
+/// uses native separators (gold `data-filepath`).
+fn join_resolved(dir: &Path, filename: &str) -> PathBuf {
+    let rel = Path::new(filename);
+    if rel.is_absolute() {
+        return std::path::absolute(rel).unwrap_or_else(|_| rel.to_path_buf());
+    }
+    let mut p = dir.to_path_buf();
+    for part in filename.split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            p.pop();
+        } else {
+            p.push(part);
+        }
+    }
+    std::path::absolute(&p).unwrap_or(p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,804 @@
+//! Class-based numbering shared by the CLI and Preview.
+
+use crate::ast::{Document, NodeId, NodeKind};
+use crate::latex_math::plan_formula_lines;
+use crate::parser::parse;
+use crate::paths::{read_text_file, resolve_document_asset};
+use crate::schema::{CounterLayout, OutlineLayout, default_heading_hierarchy};
+use crate::text_utils::{
+    TraversalState, advance_traversal_state, create_traversal_state, document_branches,
+    enter_traversal_state, find_body, formula_source, inset_args, inset_param, is_non_output_inset,
+};
+use crate::tracked_changes::get_header;
+use regex::Regex;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NodeNumber {
+    pub display: String,
+    // A longtable can step the counter without displaying it. A subfloat
+    // displays a local suffix in its caption and a qualified number in Outline.
+    pub counter: Option<String>,
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Default)]
+pub(crate) struct DocumentNumbers {
+    nodes: HashMap<NodeId, NodeNumber>,
+    formulas: HashMap<NodeId, Vec<Option<String>>>,
+    includes: HashMap<NodeId, Arc<DocumentNumbers>>,
+}
+
+impl DocumentNumbers {
+    pub(crate) fn get(&self, node: &NodeId) -> Option<&NodeNumber> {
+        self.nodes.get(node)
+    }
+
+    pub(crate) fn formula(&self, node: NodeId) -> Option<&[Option<String>]> {
+        self.formulas.get(&node).map(Vec::as_slice)
+    }
+
+    pub(crate) fn included(&self, node: NodeId) -> Option<Arc<DocumentNumbers>> {
+        self.includes.get(&node).cloned()
+    }
+}
+
+/// Counters used while rendering listings, formulas, and disclosed content.
+#[derive(Clone, Default)]
+pub(crate) struct CounterState {
+    chapter: String,
+    floats: HashMap<String, u32>,
+    subfloats: HashMap<String, u32>,
+    equation: u32,
+    subequation: Option<(u32, u32)>,
+}
+
+impl CounterState {
+    pub(crate) fn enter_chapter(&mut self, number: &str) {
+        self.chapter = number.to_string();
+        self.floats.clear();
+        self.subfloats.clear();
+    }
+
+    pub(crate) fn float(&mut self, kind: &str, deleted: bool) -> String {
+        let count = self.floats.get(kind).copied().unwrap_or_default() + 1;
+        if !deleted {
+            self.floats.insert(kind.to_string(), count);
+        }
+        if self.chapter.is_empty() {
+            count.to_string()
+        } else {
+            format!("{}.{count}", self.chapter)
+        }
+    }
+
+    pub(crate) fn reset_subfloats(&mut self, kind: &str) {
+        self.subfloats.remove(kind);
+    }
+
+    pub(crate) fn subfloat(&mut self, kind: &str, deleted: bool) -> String {
+        let count = self.subfloats.get(kind).copied().unwrap_or_default() + 1;
+        if !deleted {
+            self.subfloats.insert(kind.to_string(), count);
+        }
+        alphabetic(count, false)
+    }
+
+    pub(crate) fn enter_subequations(&mut self) {
+        self.equation += 1;
+        self.subequation = Some((self.equation, 0));
+    }
+
+    pub(crate) fn leave_subequations(&mut self) {
+        self.subequation = None;
+    }
+
+    pub(crate) fn equation(&mut self, deleted: bool) -> String {
+        if deleted {
+            return "#".into();
+        }
+        if let Some((group, child)) = self.subequation.as_mut() {
+            *child += 1;
+            return format!("{group}{}", alphabetic(*child, false));
+        }
+        self.equation += 1;
+        self.equation.to_string()
+    }
+}
+
+pub(crate) fn heading_levels(layout: &OutlineLayout) -> HashMap<String, i32> {
+    if layout.loaded {
+        layout
+            .styles
+            .iter()
+            .filter_map(|(name, style)| {
+                let level = style.level.filter(|level| *level > -1000)?;
+                Some((name.clone(), level))
+            })
+            .collect()
+    } else {
+        let mut levels = HashMap::new();
+        for heading in default_heading_hierarchy() {
+            levels.insert(format!("{}*", heading.layout), heading.toc_level);
+            levels.insert(heading.layout, heading.toc_level);
+        }
+        levels
+    }
+}
+
+pub(crate) fn float_kind(inset: &str) -> Option<&str> {
+    inset
+        .strip_prefix("Float ")
+        .or_else(|| inset.strip_prefix("Wrap "))
+        .map(str::trim)
+}
+
+pub(crate) fn include_is_listings(doc: &Document, node: NodeId) -> bool {
+    let command = inset_param(doc, node, "LatexCommand")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    command.contains("lstinput") || command.contains("inputminted")
+}
+
+pub(crate) fn is_longtable(doc: &Document, node: NodeId) -> bool {
+    doc.node(node).children.iter().any(|&child| {
+        matches!(&doc.node(child).kind, NodeKind::Text { text }
+            if text.contains("islongtable=\"true\""))
+    })
+}
+
+fn is_caption(inset: &str) -> bool {
+    inset == "Caption" || inset.starts_with("Caption ")
+}
+
+fn nested_caption_owner(doc: &Document, node: NodeId, inset: &str) -> bool {
+    float_kind(inset).is_some()
+        || matches!(inset, "listings" | "ERT")
+        || inset.starts_with("listings ")
+        || (inset == "Tabular" && is_longtable(doc, node))
+}
+
+pub(crate) fn own_captions(doc: &Document, root: NodeId) -> Vec<NodeId> {
+    fn collect(doc: &Document, node: NodeId, out: &mut Vec<NodeId>) {
+        if let Some(inset) = inset_args(doc, node) {
+            if is_caption(inset) {
+                out.push(node);
+                return;
+            }
+            if nested_caption_owner(doc, node, inset) {
+                return;
+            }
+        }
+        for &child in &doc.node(node).children {
+            collect(doc, child, out);
+        }
+    }
+
+    let mut out = Vec::new();
+    for &child in &doc.node(root).children {
+        collect(doc, child, &mut out);
+    }
+    out
+}
+
+pub(crate) fn starts_appendix(doc: &Document, node: NodeId) -> bool {
+    doc.node(node).children.iter().any(|&child| {
+        matches!(&doc.node(child).kind, NodeKind::Property { key, .. }
+            if key == "start_of_appendix")
+    })
+}
+
+fn has_numbered_caption(doc: &Document, node: NodeId, branches: &HashMap<String, bool>) -> bool {
+    fn find(
+        doc: &Document,
+        nodes: &[NodeId],
+        branches: &HashMap<String, bool>,
+        inherited: &TraversalState,
+    ) -> bool {
+        let mut state = enter_traversal_state(inherited);
+        for &child in nodes {
+            if let NodeKind::Property { key, value } = &doc.node(child).kind {
+                advance_traversal_state(&mut state, key, value.as_deref());
+            }
+            if is_non_output_inset(doc, child, branches) || is_deleted(&state) {
+                continue;
+            }
+            if let Some(inset) = inset_args(doc, child) {
+                if is_caption(inset) {
+                    if inset != "Caption Unnumbered" {
+                        return true;
+                    }
+                    continue;
+                }
+                if nested_caption_owner(doc, child, inset) {
+                    continue;
+                }
+            }
+            if find(doc, &doc.node(child).children, branches, &state) {
+                return true;
+            }
+        }
+        false
+    }
+    find(
+        doc,
+        &doc.node(node).children,
+        branches,
+        &create_traversal_state(),
+    )
+}
+
+fn is_deleted(state: &TraversalState) -> bool {
+    state.deleted_depth > 0 || state.outer_deleted_depth > 0
+}
+
+fn header_value<'a>(doc: &'a Document, name: &str) -> Option<&'a str> {
+    doc.node(get_header(doc)?)
+        .children
+        .iter()
+        .find_map(|&id| match &doc.node(id).kind {
+            NodeKind::Property { key, value } if key == name => value.as_deref(),
+            _ => None,
+        })
+}
+
+pub(crate) fn requires_master(doc: &Document) -> bool {
+    header_value(doc, "master").is_some_and(|value| !value.trim_matches('"').trim().is_empty())
+}
+
+const SECTION_COUNTERS: &[(&str, &str)] = &[
+    ("Part", "part"),
+    ("Chapter", "chapter"),
+    ("Section", "section"),
+    ("Subsection", "subsection"),
+    ("Subsubsection", "subsubsection"),
+    ("Paragraph", "paragraph"),
+    ("Subparagraph", "subparagraph"),
+];
+
+fn heading_counter<'a>(layout: &'a OutlineLayout, name: &str) -> Option<&'a str> {
+    let counter = if layout.loaded {
+        layout.styles.get(name)?.counter.as_deref()
+    } else {
+        SECTION_COUNTERS
+            .iter()
+            .find_map(|(layout, counter)| (*layout == name).then_some(*counter))
+    };
+    counter.filter(|name| !name.is_empty() && *name != "none")
+}
+
+fn counter_definitions(layout: &OutlineLayout, chapters: bool) -> HashMap<String, CounterLayout> {
+    let mut rules = HashMap::new();
+    for (name, within) in [
+        ("part", ""),
+        ("chapter", ""),
+        ("section", if chapters { "chapter" } else { "" }),
+        ("subsection", "section"),
+        ("subsubsection", "subsection"),
+        ("paragraph", "subsubsection"),
+        ("subparagraph", "paragraph"),
+        ("table", if chapters { "chapter" } else { "" }),
+        ("figure", if chapters { "chapter" } else { "" }),
+        ("algorithm", if chapters { "chapter" } else { "" }),
+        ("listing", if chapters { "chapter" } else { "" }),
+        ("equation", ""),
+    ] {
+        rules.insert(
+            name.to_string(),
+            CounterLayout {
+                within: Some(within.to_string()),
+                label: (name == "part").then(|| r"\Roman{part}".into()),
+                appendix_label: None,
+            },
+        );
+    }
+    for (name, rule) in &layout.counters {
+        let entry = rules
+            .entry(name.clone())
+            .or_insert_with(CounterLayout::default);
+        if rule.within.is_some() {
+            entry.within.clone_from(&rule.within);
+        }
+        if rule.label.is_some() {
+            entry.label.clone_from(&rule.label);
+        }
+        if rule.appendix_label.is_some() {
+            entry.appendix_label.clone_from(&rule.appendix_label);
+        }
+    }
+    for name in &layout.removed_counters {
+        rules.remove(name);
+    }
+    for rule in rules.values_mut() {
+        if rule
+            .within
+            .as_ref()
+            .is_some_and(|parent| layout.removed_counters.contains(parent))
+        {
+            rule.within = None;
+        }
+    }
+    rules
+}
+
+struct Pass<'a> {
+    doc: &'a Document,
+    layout: &'a OutlineLayout,
+    levels: &'a HashMap<String, i32>,
+    branches: &'a HashMap<String, bool>,
+    master_branches: &'a HashMap<String, bool>,
+    rules: &'a HashMap<String, CounterLayout>,
+    state: &'a mut NumberingState,
+    numbers: DocumentNumbers,
+    appendix_counter: &'a str,
+    max_level: i32,
+    source: Option<&'a Path>,
+    root: Option<&'a Path>,
+    system_docs: Option<&'a Path>,
+}
+
+#[derive(Default)]
+struct NumberingState {
+    values: HashMap<String, u32>,
+    appendix: bool,
+    subequations: Option<(String, u32)>,
+    open_files: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct ParentFloat {
+    number: Option<String>,
+    subfloats: u32,
+}
+
+pub(crate) fn number_document(
+    doc: &Document,
+    body: &[NodeId],
+    layout: &OutlineLayout,
+    branches: &HashMap<String, bool>,
+    file: Option<&Path>,
+    system_docs: Option<&Path>,
+) -> DocumentNumbers {
+    let class = header_value(doc, "textclass").unwrap_or("article");
+    let levels = heading_levels(layout);
+    let chapters = if layout.loaded {
+        levels.contains_key("Chapter")
+    } else {
+        class.contains("book") || class.contains("report") || class == "memoir"
+    };
+    let appendix_counter = layout
+        .style_order
+        .iter()
+        .filter_map(|name| {
+            let level = *levels.get(name)?;
+            (level >= 0).then_some((level, heading_counter(layout, name)?))
+        })
+        .min_by_key(|(level, _)| *level)
+        .map(|(_, counter)| counter)
+        .unwrap_or(if chapters { "chapter" } else { "section" });
+    let rules = counter_definitions(layout, chapters);
+    let mut state = NumberingState {
+        open_files: file
+            .and_then(|path| path.canonicalize().ok())
+            .into_iter()
+            .collect(),
+        ..NumberingState::default()
+    };
+    let mut pass = Pass {
+        doc,
+        layout,
+        levels: &levels,
+        branches,
+        master_branches: branches,
+        rules: &rules,
+        state: &mut state,
+        numbers: DocumentNumbers::default(),
+        appendix_counter,
+        max_level: header_value(doc, "secnumdepth")
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(3),
+        source: file,
+        root: file,
+        system_docs,
+    };
+    pass.walk(body, &create_traversal_state(), None);
+    pass.numbers
+}
+
+impl Pass<'_> {
+    fn walk(
+        &mut self,
+        nodes: &[NodeId],
+        inherited: &TraversalState,
+        mut parent: Option<&mut ParentFloat>,
+    ) {
+        let mut state = enter_traversal_state(inherited);
+        for &node in nodes {
+            let data = self.doc.node(node);
+            if let NodeKind::Property { key, value } = &data.kind {
+                advance_traversal_state(&mut state, key, value.as_deref());
+                continue;
+            }
+            if is_non_output_inset(self.doc, node, self.branches) {
+                continue;
+            }
+            if let NodeKind::Block { tag, args, .. } = &data.kind
+                && tag == "layout"
+                && !is_deleted(&state)
+            {
+                if starts_appendix(self.doc, node) && !self.state.appendix {
+                    let appendix_counter = self.appendix_counter;
+                    self.reset_children(appendix_counter);
+                    self.state.values.remove(appendix_counter);
+                    self.state.appendix = true;
+                }
+                if let Some(name) = args.as_deref().map(str::trim) {
+                    self.heading(node, name);
+                }
+            }
+            if let Some(inset) = inset_args(self.doc, node) {
+                if inset == "ERT" || inset.starts_with("FormulaMacro") {
+                    continue;
+                }
+                if inset == "Formula" || inset.starts_with("Formula ") {
+                    let src = formula_source(self.doc, node);
+                    // Display math inside a deleted float participates in work-area numbering.
+                    self.formula(node, &src, state.deleted_depth > 0);
+                    continue;
+                }
+                if inset.starts_with("Flex Subequations") && !is_deleted(&state) {
+                    let group = self.step("equation");
+                    self.record(node, group.clone(), true, true);
+                    let previous = self.state.subequations.take();
+                    self.state.subequations = group.map(|number| (number, 0));
+                    self.walk(&data.children, &state, parent.as_deref_mut());
+                    self.state.subequations = previous;
+                    continue;
+                }
+                if inset == "listings" || inset.starts_with("listings ") {
+                    let has_caption = !inset_param(self.doc, node, "inline")
+                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                        && has_numbered_caption(self.doc, node, self.branches);
+                    let numbered = has_caption && !is_deleted(&state);
+                    let number = if has_caption {
+                        self.next_value("listing", numbered)
+                    } else {
+                        None
+                    };
+                    self.record(node, number, numbered, numbered);
+                } else if inset.starts_with("CommandInset include")
+                    && include_is_listings(self.doc, node)
+                {
+                    let numbered = !is_deleted(&state);
+                    let number = self.next_value("listing", numbered);
+                    self.record(node, number, numbered, numbered);
+                } else if matches!(inset, "CommandInset include" | "CommandInset input")
+                    && !is_deleted(&state)
+                {
+                    self.include(node, &state, parent.as_deref_mut());
+                }
+                if let Some(kind) = float_kind(inset) {
+                    let deleted = is_deleted(&state);
+                    let has_caption = has_numbered_caption(self.doc, node, self.branches);
+                    if let Some(owner) = parent.as_deref_mut() {
+                        if has_caption {
+                            let suffix = alphabetic(owner.subfloats + 1, false);
+                            if !deleted {
+                                owner.subfloats += 1;
+                            }
+                            let display = if deleted {
+                                String::new()
+                            } else {
+                                format!("{}{suffix}", owner.number.as_deref().unwrap_or_default())
+                            };
+                            self.numbers.nodes.insert(
+                                node,
+                                NodeNumber {
+                                    display,
+                                    counter: Some(suffix),
+                                    reason: None,
+                                },
+                            );
+                        }
+                        self.walk(&data.children, &state, Some(owner));
+                    } else {
+                        let number = if has_caption {
+                            self.next_value(kind, !deleted)
+                        } else {
+                            None
+                        };
+                        let shown = has_caption && !deleted;
+                        self.record(node, number.clone(), shown, shown);
+                        self.walk(
+                            &data.children,
+                            &state,
+                            Some(&mut ParentFloat {
+                                number,
+                                subfloats: 0,
+                            }),
+                        );
+                    }
+                    continue;
+                } else if inset == "Tabular" && is_longtable(self.doc, node) {
+                    let number = self.step("table");
+                    let shown =
+                        !is_deleted(&state) && has_numbered_caption(self.doc, node, self.branches);
+                    self.record(node, number, shown, shown);
+                }
+            }
+            self.walk(&data.children, &state, parent.as_deref_mut());
+        }
+    }
+
+    fn include(
+        &mut self,
+        node: NodeId,
+        inherited: &TraversalState,
+        parent: Option<&mut ParentFloat>,
+    ) {
+        let Some(filename) = inset_param(self.doc, node, "filename") else {
+            return;
+        };
+        let command = inset_param(self.doc, node, "LatexCommand")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !filename.to_ascii_lowercase().ends_with(".lyx") || command.contains("verbatim") {
+            return;
+        }
+        let path = resolve_document_asset(
+            filename,
+            [
+                self.source.and_then(Path::parent),
+                self.root.and_then(Path::parent),
+                self.system_docs,
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        let Ok(canonical) = path.canonicalize() else {
+            return;
+        };
+        if self.state.open_files.contains(&canonical) {
+            return;
+        }
+        let Ok(text) = read_text_file(&path) else {
+            return;
+        };
+        let Ok(doc) = parse(&text, false) else { return };
+        let mut branches = document_branches(&doc);
+        branches.extend(self.master_branches.clone());
+        self.state.open_files.push(canonical);
+        let numbers = {
+            let mut child = Pass {
+                doc: &doc,
+                layout: self.layout,
+                levels: self.levels,
+                branches: &branches,
+                master_branches: self.master_branches,
+                rules: self.rules,
+                state: &mut *self.state,
+                numbers: DocumentNumbers::default(),
+                appendix_counter: self.appendix_counter,
+                max_level: self.max_level,
+                source: Some(&path),
+                root: self.root,
+                system_docs: self.system_docs,
+            };
+            child.walk(&find_body(&doc), inherited, parent);
+            child.numbers
+        };
+        self.state.open_files.pop();
+        self.numbers.includes.insert(node, Arc::new(numbers));
+    }
+
+    fn formula(&mut self, node: NodeId, src: &str, deleted: bool) {
+        let plan = plan_formula_lines(src);
+        let numbers = plan
+            .lines
+            .iter()
+            .map(|line| {
+                if !line.consumes_number {
+                    None
+                } else if deleted {
+                    Some("#".into())
+                } else if let Some((group, child)) = self.state.subequations.as_mut() {
+                    *child += 1;
+                    Some(format!("{group}{}", alphabetic(*child, false)))
+                } else {
+                    self.step("equation")
+                }
+            })
+            .collect();
+        self.numbers.formulas.insert(node, numbers);
+    }
+
+    fn heading(&mut self, node: NodeId, name: &str) {
+        let Some(&level) = self.levels.get(name) else {
+            return;
+        };
+        if level > self.max_level {
+            return;
+        }
+        if let Some(counter) = heading_counter(self.layout, name) {
+            let value = self.step(counter);
+            self.record(node, value, true, true);
+        }
+    }
+
+    fn record(&mut self, node: NodeId, value: Option<String>, display: bool, expected: bool) {
+        let reason = (expected && value.is_none()).then_some("unsupported_counter");
+        self.numbers.nodes.insert(
+            node,
+            NodeNumber {
+                display: if display {
+                    value.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                counter: value,
+                reason,
+            },
+        );
+    }
+
+    fn reset_children(&mut self, stepped: &str) {
+        let rules = &self.rules;
+        self.state.values.retain(|name, _| {
+            let mut cursor = name.as_str();
+            for _ in 0..rules.len() {
+                let Some(parent) = rules
+                    .get(cursor)
+                    .and_then(|rule| rule.within.as_deref())
+                    .filter(|name| !name.is_empty() && *name != "none")
+                else {
+                    return true;
+                };
+                if parent == stepped {
+                    return false;
+                }
+                cursor = parent;
+            }
+            true
+        });
+    }
+
+    fn parent_counter(&self, name: &str) -> Option<&str> {
+        self.rules
+            .get(name)?
+            .within
+            .as_deref()
+            .filter(|name| !name.is_empty() && *name != "none")
+    }
+
+    fn step(&mut self, name: &str) -> Option<String> {
+        self.next_value(name, true)
+    }
+
+    fn next_value(&mut self, name: &str, advance: bool) -> Option<String> {
+        if !self.rules.contains_key(name) {
+            return None;
+        }
+        if advance {
+            self.reset_children(name);
+        }
+        let previous = self.state.values.get(name).copied();
+        self.state
+            .values
+            .insert(name.to_string(), previous.unwrap_or_default() + 1);
+        let formatted = self.format_counter(name, &mut Vec::new());
+        if !advance {
+            if let Some(value) = previous {
+                self.state.values.insert(name.to_string(), value);
+            } else {
+                self.state.values.remove(name);
+            }
+        }
+        formatted
+    }
+
+    fn format_counter(&self, name: &str, stack: &mut Vec<String>) -> Option<String> {
+        let rule = self.rules.get(name)?;
+        if stack.iter().any(|current| current == name) {
+            return None;
+        }
+        stack.push(name.to_string());
+        let value = self.state.values.get(name).copied().unwrap_or_default();
+        let template = if self.state.appendix {
+            rule.appendix_label.as_deref().or(rule.label.as_deref())
+        } else {
+            rule.label.as_deref()
+        };
+        let formatted = if self.state.appendix
+            && name == self.appendix_counter
+            && matches!(name, "chapter" | "section")
+            && rule.appendix_label.is_none()
+        {
+            Some(alphabetic(value, true))
+        } else if let Some(template) = template.filter(|s| !s.is_empty()) {
+            self.apply_format(template, stack)
+        } else if let Some(parent) = self.parent_counter(name) {
+            self.format_counter(parent, stack)
+                .map(|prefix| format!("{prefix}.{value}"))
+        } else {
+            Some(value.to_string())
+        };
+        stack.pop();
+        formatted
+    }
+
+    fn apply_format(&self, template: &str, stack: &mut Vec<String>) -> Option<String> {
+        static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\\(?:(arabic|Alph|alph|Roman|roman|the)\{([^}]+)\}|the([a-zA-Z@]+))")
+                .unwrap()
+        });
+        let mut output = String::new();
+        let mut end = 0;
+        for matched in FORMAT.captures_iter(template) {
+            let token = matched.get(0)?;
+            let literal = &template[end..token.start()];
+            if literal.contains('\\') {
+                return None;
+            }
+            output.push_str(literal);
+            let counter = matched.get(2).or_else(|| matched.get(3))?.as_str();
+            let value = self.state.values.get(counter).copied().unwrap_or_default();
+            let part = match matched.get(1).map(|kind| kind.as_str()).unwrap_or("the") {
+                "arabic" => value.to_string(),
+                "Alph" => alphabetic(value, true),
+                "alph" => alphabetic(value, false),
+                "Roman" => roman(value),
+                "roman" => roman(value).to_ascii_lowercase(),
+                _ => self.format_counter(counter, stack)?,
+            };
+            output.push_str(&part);
+            end = token.end();
+        }
+        let rest = &template[end..];
+        if rest.contains('\\') {
+            return None;
+        }
+        output.push_str(rest);
+        Some(output)
+    }
+}
+
+pub(crate) fn alphabetic(mut value: u32, uppercase: bool) -> String {
+    let mut letters = Vec::new();
+    let start = if uppercase { b'A' } else { b'a' };
+    while value > 0 {
+        value -= 1;
+        letters.push(char::from(start + (value % 26) as u8));
+        value /= 26;
+    }
+    letters.into_iter().rev().collect()
+}
+
+fn roman(mut value: u32) -> String {
+    if value > 3999 {
+        return value.to_string();
+    }
+    let mut output = String::new();
+    for (digit, letters) in [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ] {
+        while value >= digit {
+            value -= digit;
+            output.push_str(letters);
+        }
+    }
+    output
+}

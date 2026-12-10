@@ -90,12 +90,12 @@ fn switch_rejects_equals_false() {
     let work = WorkDir::new();
     let file = template_file(&work);
     let out = run_cli_with(
-        &["dump", path_arg(&file), "--toc=false"],
+        &["outline", path_arg(&file), "--lists=false"],
         &home,
         work.path(),
     );
     assert_eq!(err_code(&out), "INVALID_FLAG");
-    assert!(err_message(&out).contains("--toc"));
+    assert!(err_message(&out).contains("--lists"));
     assert!(err_message(&out).contains("does not take a value"));
 }
 
@@ -139,12 +139,12 @@ fn extra_positional_on_init_is_rejected() {
 }
 
 #[test]
-fn extra_positional_on_dump_toc_is_rejected() {
+fn extra_positional_on_outline_is_rejected() {
     let home = IsolatedHome::new();
     let work = WorkDir::new();
     let file = template_file(&work);
     let out = run_cli_with(
-        &["dump", path_arg(&file), "--toc", "leftover"],
+        &["outline", path_arg(&file), "table", "leftover"],
         &home,
         work.path(),
     );
@@ -172,7 +172,7 @@ fn toc_depth_space_minus_one_is_accepted() {
     let work = WorkDir::new();
     let file = template_file(&work);
     let out = run_cli_with(
-        &["dump", path_arg(&file), "--toc", "--depth", "-1"],
+        &["outline", path_arg(&file), "--depth", "-1"],
         &home,
         work.path(),
     );
@@ -291,15 +291,6 @@ fn read_count_before_file_still_works() {
     );
     assert_eq!(out.code, 0, "{}", out.stdout);
     assert!(json_stdout(&out)["count"].is_object());
-}
-
-#[test]
-fn dump_toc_after_file_still_works() {
-    let home = IsolatedHome::new();
-    let work = WorkDir::new();
-    let file = template_file(&work);
-    let out = run_cli_with(&["dump", path_arg(&file), "--toc"], &home, work.path());
-    assert_eq!(out.code, 0, "{}", out.stdout);
 }
 
 #[test]
