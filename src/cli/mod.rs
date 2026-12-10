@@ -274,7 +274,7 @@ or create a local .lq directory and run the command from that project.",
                 ));
             }
         }
-        if refresh_mode != RefreshMode::None {
+        if refresh_mode != RefreshMode::None && command != "table" {
             handle_refresh_pre(file_path, refresh_mode)?;
         }
     }
@@ -342,7 +342,7 @@ or create a local .lq directory and run the command from that project.",
                 refresh: refresh_mode,
                 traversal: &traversal,
             };
-            table::run_table(&mut ast, &env)?;
+            table::run_table(&mut ast, &env, &user_config)?;
             return Ok(());
         }
         _ => {}

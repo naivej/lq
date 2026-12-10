@@ -11,6 +11,7 @@ use crate::schema::{LayoutSearchOptions, LayoutSearchResolved, resolve_layout_se
 use crate::text_utils::{NonOutputIndex, NonOutputScope};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -246,6 +247,14 @@ pub const INSERT_SPEC: &[FlagDef] = &[
         name: "table",
         kind: FlagKind::Value,
     },
+    FlagDef {
+        name: "table-file",
+        kind: FlagKind::Value,
+    },
+    FlagDef {
+        name: "formula",
+        kind: FlagKind::Value,
+    },
 ];
 
 pub const TABLE_SPEC: &[FlagDef] = &[
@@ -254,7 +263,23 @@ pub const TABLE_SPEC: &[FlagDef] = &[
         kind: FlagKind::Value,
     },
     FlagDef {
+        name: "data-file",
+        kind: FlagKind::Value,
+    },
+    FlagDef {
         name: "index",
+        kind: FlagKind::Value,
+    },
+    FlagDef {
+        name: "nth",
+        kind: FlagKind::Value,
+    },
+    FlagDef {
+        name: "number",
+        kind: FlagKind::Value,
+    },
+    FlagDef {
+        name: "scope",
         kind: FlagKind::Value,
     },
 ];
@@ -627,6 +652,37 @@ pub fn read_utf8_file(file_path: &str, missing_message: &str) -> Result<String, 
             "PARSE_ERROR",
             format!("File exists but is not valid UTF-8: {file_path}"),
         )),
+    }
+}
+
+pub(super) fn read_payload<'a>(
+    flags: &'a ParsedArgs,
+    inline: &str,
+    file: &str,
+) -> Result<Option<Cow<'a, str>>, CliError> {
+    match (flags.str(inline), flags.str(file)) {
+        (Some(_), Some(_)) => Err(CliError::new(
+            "FLAG_CONFLICT",
+            format!("Use either --{inline} or --{file}."),
+        )),
+        (Some(value), None) => Ok(Some(Cow::Borrowed(value))),
+        (None, Some("-")) => std::io::read_to_string(std::io::stdin().lock())
+            .map(|text| Some(Cow::Owned(text)))
+            .map_err(|error| {
+                CliError::new(
+                    "INVALID_DATA",
+                    format!("Could not read UTF-8 JSON from stdin ({error}). Pipe a UTF-8 JSON payload or pass its file path to --{file}."),
+                )
+            }),
+        (None, Some(path)) => read_utf8_file(
+            path, &format!("Could not read --{file} '{path}'. Check the file path and read permissions."),
+        ).map(|text| Some(Cow::Owned(text))).map_err(|mut error| {
+            if error.code == "PARSE_ERROR" {
+                error.message.push_str(" Save the payload as UTF-8 and retry.");
+            }
+            error
+        }),
+        (None, None) => Ok(None),
     }
 }
 

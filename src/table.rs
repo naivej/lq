@@ -1,15 +1,16 @@
-//! Native LyX tables: `--table` / `--data` text, catalog, and grid edits.
+//! Native LyX grids and structured cell edits.
 
-use crate::address::{QueryIndex, build_query_index, node_selector};
-use crate::ast::{Document, NodeId, NodeKind};
-use crate::query::query;
-use crate::text_utils::{
-    TextRegion, TraversalState, advance_change_depths, inset_args, traversal_region,
-};
-use crate::tracked_changes::{
-    ChangeKind, is_change_closer, is_change_opener, wrap_in_change_markers,
-};
+mod cell;
+mod cell_edit;
+
+use self::cell::{Cell, CellSource};
+use self::cell_edit::{CellEdit, Tracking};
+use crate::address::{QueryIndex, node_selector};
+use crate::ast::{Document, NodeId, NodeKind, alloc_block, alloc_text};
+use crate::text_utils::{advance_change_depths, inset_args};
+use crate::tracked_changes::{is_change_closer, is_change_opener};
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::HashMap;
 
 pub(crate) const OPS: &[&str] = &[
@@ -26,6 +27,8 @@ pub(crate) struct TableError {
     pub message: String,
     pub rows: Option<usize>,
     pub columns: Option<usize>,
+    pub coordinates: Option<(usize, usize)>,
+    pub at: Option<String>,
 }
 
 impl TableError {
@@ -35,12 +38,25 @@ impl TableError {
             message: message.into(),
             rows: None,
             columns: None,
+            coordinates: None,
+            at: None,
         }
     }
 
     pub(crate) fn with_size(mut self, rows: usize, columns: usize) -> Self {
         self.rows = Some(rows);
         self.columns = Some(columns);
+        self
+    }
+
+    fn in_cell(mut self, r: usize, c: usize) -> Self {
+        self.coordinates = Some((r, c));
+        self.message = format!("Row {r}, column {c}. {}", self.message);
+        self
+    }
+
+    fn with_at(mut self, at: String) -> Self {
+        self.at = Some(at);
         self
     }
 }
@@ -71,23 +87,29 @@ pub(crate) struct CellChange {
     pub inserted: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct CatalogRow {
-    pub n: usize,
-    pub kind: String,
-    pub at: String,
-    pub caption: Option<String>,
-    pub label: Option<String>,
-    pub region: String,
-    pub data: String,
+#[derive(Serialize)]
+pub(crate) struct GridRead {
+    rows: usize,
+    columns: usize,
+    data: Vec<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub merges: Option<Vec<Merge>>,
+    merges: Option<Vec<Merge>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub row_changes: Option<Vec<LineChange>>,
+    row_changes: Option<Vec<LineChange>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub column_changes: Option<Vec<LineChange>>,
+    column_changes: Option<Vec<LineChange>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cell_changes: Option<Vec<CellChange>>,
+    cell_changes: Option<Vec<CellChange>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    insets_with_status: Vec<StatusInset>,
+}
+
+#[derive(Serialize)]
+struct StatusInset {
+    r: usize,
+    c: usize,
+    kind: String,
+    at: String,
 }
 
 #[derive(Clone, Debug)]
@@ -108,6 +130,12 @@ struct GridModel {
     features: String,
     columns: Vec<String>,
     rows: Vec<RowModel>,
+}
+
+impl GridModel {
+    fn dimensions(&self) -> (usize, usize) {
+        (self.rows.len(), self.rows[0].cells.len())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,407 +163,6 @@ pub(crate) fn parse_index_token(token: &str) -> Option<usize> {
     token.parse().ok()
 }
 
-/// Parse `--table` / `--data` text. Empty string is `MISSING_CONTENT`.
-pub(crate) fn parse_rect(input: &str) -> Result<Vec<Vec<String>>, TableError> {
-    if input.is_empty() {
-        return Err(TableError::new(
-            "MISSING_CONTENT",
-            "Provide a non-empty table as comma-separated fields, one row per line.",
-        ));
-    }
-    let stripped = input.strip_suffix('\n').unwrap_or(input);
-    let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
-    if stripped.is_empty() {
-        return Err(TableError::new(
-            "MISSING_CONTENT",
-            "Provide a non-empty table as comma-separated fields, one row per line.",
-        ));
-    }
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    for line in stripped.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        rows.push(parse_csv_line(line)?);
-    }
-    let width = rows[0].len();
-    if width == 0 {
-        return Err(TableError::new(
-            "INVALID_FLAG",
-            "Each row needs at least one field.",
-        ));
-    }
-    if let Some((i, row)) = rows.iter().enumerate().find(|(_, r)| r.len() != width) {
-        return Err(TableError::new(
-            "INVALID_FLAG",
-            format!(
-                "Row {} has {} fields, expected {width} (same count on every row).",
-                i + 1,
-                row.len()
-            ),
-        ));
-    }
-    Ok(rows)
-}
-
-pub(crate) fn serialize_rect(rows: &[Vec<String>]) -> String {
-    rows.iter()
-        .map(|row| {
-            row.iter()
-                .map(|field| escape_field(field))
-                .collect::<Vec<_>>()
-                .join(",")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn escape_field(s: &str) -> String {
-    if s.contains(',') || s.contains('"') {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
-}
-
-fn parse_csv_line(line: &str) -> Result<Vec<String>, TableError> {
-    let mut fields = Vec::new();
-    let mut cur = String::new();
-    let mut chars = line.chars().peekable();
-    let mut in_quotes = false;
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    cur.push('"');
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                cur.push(ch);
-            }
-        } else if ch == '"' {
-            in_quotes = true;
-        } else if ch == ',' {
-            fields.push(std::mem::take(&mut cur));
-        } else {
-            cur.push(ch);
-        }
-    }
-    if in_quotes {
-        return Err(TableError::new(
-            "INVALID_FLAG",
-            "A quoted field must end on the same line. Newlines inside quotes are not allowed.",
-        ));
-    }
-    fields.push(cur);
-    Ok(fields)
-}
-
-pub(crate) fn list_tabulars(doc: &Document) -> Vec<NodeId> {
-    query(doc, "inset[Tabular]").unwrap_or_default()
-}
-
-pub(crate) fn catalog_of(
-    doc: &Document,
-    tabulars: &[NodeId],
-    traversal: &HashMap<NodeId, TraversalState>,
-) -> Result<(Vec<CatalogRow>, Vec<String>), TableError> {
-    let all = list_tabulars(doc);
-    let parents = parent_map(doc);
-    let index = build_query_index(doc, doc.root());
-    let mut rows = Vec::new();
-    let mut nested_ns = Vec::new();
-    for &id in tabulars {
-        let n = all
-            .iter()
-            .position(|&t| t == id)
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        if n == 0 {
-            continue;
-        }
-        let (row, nested) = catalog_row(doc, id, n, &parents, &index, traversal)?;
-        if nested {
-            nested_ns.push(n);
-        }
-        rows.push(row);
-    }
-    if rows.is_empty() {
-        return Err(TableError::new(
-            "NO_MATCH",
-            "No matching table. Run 'lq table FILE' to list indexes.",
-        ));
-    }
-    let warnings = nested_inset_warnings(&nested_ns);
-    Ok((rows, warnings))
-}
-
-fn nested_inset_warnings(nested_ns: &[usize]) -> Vec<String> {
-    match nested_ns {
-        [] => Vec::new(),
-        [n] => vec![format!(
-            "Table {n} has nested insets (formula, graphics, caption, …). They are not in data."
-        )],
-        ns => vec![format!(
-            "{} tables have nested insets (formula, graphics, caption, …). They are not in data. Slice with n to see which.",
-            ns.len()
-        )],
-    }
-}
-
-pub(crate) fn pick_by_n(doc: &Document, n: usize) -> Result<NodeId, TableError> {
-    let ids = list_tabulars(doc);
-    if n == 0 || n > ids.len() {
-        return Err(TableError::new(
-            "NO_MATCH",
-            format!("No table with index {n}. Run 'lq table FILE' to list indexes."),
-        ));
-    }
-    Ok(ids[n - 1])
-}
-
-pub(crate) fn resolve_to_tables(doc: &Document, nodes: &[NodeId]) -> Vec<NodeId> {
-    let parents = parent_map(doc);
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for &node in nodes {
-        for id in tables_for_node(doc, node, &parents) {
-            if seen.insert(id) {
-                out.push(id);
-            }
-        }
-    }
-    let order = list_tabulars(doc);
-    out.sort_by_key(|id| order.iter().position(|&t| t == *id).unwrap_or(usize::MAX));
-    out
-}
-
-fn tables_for_node(doc: &Document, node: NodeId, parents: &HashMap<NodeId, NodeId>) -> Vec<NodeId> {
-    if is_tabular(doc, node) {
-        return vec![node];
-    }
-    if let Some(anc) = nearest_ancestor_tabular(doc, node, parents) {
-        return vec![anc];
-    }
-    let desc = descendant_tabulars(doc, node);
-    if !desc.is_empty() {
-        return desc;
-    }
-    let mut cur = node;
-    while let Some(&p) = parents.get(&cur) {
-        let desc = descendant_tabulars(doc, p);
-        if !desc.is_empty() {
-            return desc;
-        }
-        cur = p;
-    }
-    Vec::new()
-}
-
-fn nearest_ancestor_tabular(
-    doc: &Document,
-    node: NodeId,
-    parents: &HashMap<NodeId, NodeId>,
-) -> Option<NodeId> {
-    let mut cur = node;
-    while let Some(&p) = parents.get(&cur) {
-        if is_tabular(doc, p) {
-            return Some(p);
-        }
-        cur = p;
-    }
-    None
-}
-
-fn descendant_tabulars(doc: &Document, root: NodeId) -> Vec<NodeId> {
-    let mut out = Vec::new();
-    fn walk(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
-        for &c in &doc.node(id).children {
-            if is_tabular(doc, c) {
-                out.push(c);
-            }
-            if matches!(doc.node(c).kind, NodeKind::Block { .. }) {
-                walk(doc, c, out);
-            }
-        }
-    }
-    walk(doc, root, &mut out);
-    out
-}
-
-fn catalog_row(
-    doc: &Document,
-    tabular: NodeId,
-    n: usize,
-    parents: &HashMap<NodeId, NodeId>,
-    index: &QueryIndex,
-    traversal: &HashMap<NodeId, TraversalState>,
-) -> Result<(CatalogRow, bool), TableError> {
-    let grid = parse_grid(doc, tabular)?;
-    let (data, merges, nested) = grid_data(doc, &grid);
-    let marks = grid_changes(doc, &grid);
-    let kind = table_kind(doc, tabular, parents);
-    let at = node_selector(doc, tabular, index);
-    let (caption, label) = caption_and_label(doc, tabular, parents);
-    let region = table_region(tabular, traversal);
-    Ok((
-        CatalogRow {
-            n,
-            kind,
-            at,
-            caption,
-            label,
-            region,
-            data,
-            merges,
-            row_changes: marks.rows,
-            column_changes: marks.columns,
-            cell_changes: marks.cells,
-        },
-        nested,
-    ))
-}
-
-fn table_kind(doc: &Document, tabular: NodeId, parents: &HashMap<NodeId, NodeId>) -> String {
-    if tabular_is_longtable(doc, tabular) {
-        return "longtable".into();
-    }
-    if enclosing_float_table(doc, tabular, parents).is_some() {
-        return "float".into();
-    }
-    "inline".into()
-}
-
-fn table_region(tabular: NodeId, traversal: &HashMap<NodeId, TraversalState>) -> String {
-    match traversal.get(&tabular).map(traversal_region) {
-        Some(TextRegion::Inserted) => "inserted".into(),
-        Some(TextRegion::Deleted) => "deleted".into(),
-        _ => "current".into(),
-    }
-}
-
-fn tabular_is_longtable(doc: &Document, tabular: NodeId) -> bool {
-    tabular_xml_meta(doc, tabular).contains("islongtable=\"true\"")
-}
-
-fn tabular_xml_meta(doc: &Document, block: NodeId) -> String {
-    let mut meta = String::new();
-    for &c in &doc.node(block).children {
-        if let NodeKind::Text { text } = &doc.node(c).kind {
-            if !meta.is_empty() {
-                meta.push('\n');
-            }
-            meta.push_str(text);
-        }
-    }
-    meta
-}
-
-fn caption_and_label(
-    doc: &Document,
-    tabular: NodeId,
-    parents: &HashMap<NodeId, NodeId>,
-) -> (Option<String>, Option<String>) {
-    if let Some(float) = enclosing_float_table(doc, tabular, parents)
-        && let Some(cap) = first_caption_named(doc, float, "Caption Standard")
-    {
-        return (
-            Some(layout_prose(doc, cap)).filter(|s| !s.is_empty()),
-            first_label_name(doc, cap),
-        );
-    }
-    if let Some(cap) = first_caption_named(doc, tabular, "Caption Standard") {
-        return (
-            Some(layout_prose(doc, cap)).filter(|s| !s.is_empty()),
-            first_label_name(doc, cap),
-        );
-    }
-    (None, None)
-}
-
-fn first_caption_named(doc: &Document, root: NodeId, name: &str) -> Option<NodeId> {
-    let mut found = None;
-    fn walk(doc: &Document, id: NodeId, name: &str, found: &mut Option<NodeId>) {
-        if found.is_some() {
-            return;
-        }
-        for &c in &doc.node(id).children {
-            if inset_args(doc, c) == Some(name) {
-                *found = Some(c);
-                return;
-            }
-            if matches!(doc.node(c).kind, NodeKind::Block { .. }) {
-                walk(doc, c, name, found);
-            }
-        }
-    }
-    walk(doc, root, name, &mut found);
-    found
-}
-
-fn first_label_name(doc: &Document, root: NodeId) -> Option<String> {
-    let mut found = None;
-    fn walk(doc: &Document, id: NodeId, found: &mut Option<String>) {
-        if found.is_some() {
-            return;
-        }
-        if inset_args(doc, id) == Some("CommandInset label") {
-            *found = label_name_of(doc, id);
-            return;
-        }
-        for &c in &doc.node(id).children {
-            if matches!(doc.node(c).kind, NodeKind::Block { .. })
-                || matches!(doc.node(c).kind, NodeKind::Text { .. })
-            {
-                walk(doc, c, found);
-            }
-        }
-    }
-    walk(doc, root, &mut found);
-    found
-}
-
-fn label_name_of(doc: &Document, inset: NodeId) -> Option<String> {
-    for &c in &doc.node(inset).children {
-        if let NodeKind::Text { text } = &doc.node(c).kind {
-            let t = text.trim();
-            if let Some(rest) = t.strip_prefix("name ") {
-                return Some(unquote_xml(rest));
-            }
-        }
-    }
-    None
-}
-
-fn unquote_xml(s: &str) -> String {
-    let s = s.trim();
-    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
-        s[1..s.len() - 1].to_string()
-    } else {
-        s.to_string()
-    }
-}
-
-fn layout_prose(doc: &Document, caption_inset: NodeId) -> String {
-    let layout = first_layout(doc, caption_inset).unwrap_or(caption_inset);
-    cell_prose(doc, layout)
-}
-
-fn enclosing_float_table(
-    doc: &Document,
-    tabular: NodeId,
-    parents: &HashMap<NodeId, NodeId>,
-) -> Option<NodeId> {
-    let mut cur = tabular;
-    while let Some(&p) = parents.get(&cur) {
-        if inset_args(doc, p) == Some("Float table") {
-            return Some(p);
-        }
-        cur = p;
-    }
-    None
-}
-
 fn parent_map(doc: &Document) -> HashMap<NodeId, NodeId> {
     let mut map = HashMap::new();
     fn walk(doc: &Document, parent: NodeId, map: &mut HashMap<NodeId, NodeId>) {
@@ -559,10 +186,6 @@ pub(crate) fn is_tabular(doc: &Document, id: NodeId) -> bool {
 
 fn is_layout(doc: &Document, id: NodeId) -> bool {
     matches!(&doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "layout")
-}
-
-fn is_block(doc: &Document, id: NodeId) -> bool {
-    matches!(doc.node(id).kind, NodeKind::Block { .. })
 }
 
 fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> {
@@ -653,80 +276,12 @@ fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> 
             "This table's cells do not match its grid. Open it in LyX and save, then retry.",
         ));
     }
-    if columns.len() != width {
-        // LyX may omit nothing; still proceed with the cell grid.
-    }
     Ok(GridModel {
         tabular_open,
         features,
         columns,
         rows,
     })
-}
-
-fn grid_data(doc: &Document, grid: &GridModel) -> (String, Option<Vec<Merge>>, bool) {
-    let mut fields: Vec<Vec<String>> = Vec::new();
-    let mut merges = Vec::new();
-    let mut nested = false;
-    for (ri, row) in grid.rows.iter().enumerate() {
-        let mut line = Vec::new();
-        for (ci, cell) in row.cells.iter().enumerate() {
-            let layout = cell_layout(doc, cell.inset);
-            if cell_has_nested_inset(doc, cell.inset) {
-                nested = true;
-            }
-            let col = col_span(&cell.open);
-            let rowsp = row_span(&cell.open);
-            if col == ColSpan::Part || rowsp == RowSpan::Part {
-                line.push(String::new());
-            } else {
-                line.push(cell_prose(doc, layout));
-            }
-            if col == ColSpan::Begin || rowsp == RowSpan::Begin {
-                let mut m = Merge {
-                    r: ri + 1,
-                    c: ci + 1,
-                    colspan: None,
-                    rowspan: None,
-                };
-                if col == ColSpan::Begin {
-                    let mut span = 1usize;
-                    for next in row.cells.iter().skip(ci + 1) {
-                        if col_span(&next.open) == ColSpan::Part {
-                            span += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if span > 1 {
-                        m.colspan = Some(span);
-                    }
-                }
-                if rowsp == RowSpan::Begin {
-                    let mut span = 1usize;
-                    for next in grid.rows.iter().skip(ri + 1) {
-                        if next
-                            .cells
-                            .get(ci)
-                            .is_some_and(|c| row_span(&c.open) == RowSpan::Part)
-                        {
-                            span += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if span > 1 {
-                        m.rowspan = Some(span);
-                    }
-                }
-                if m.colspan.is_some() || m.rowspan.is_some() {
-                    merges.push(m);
-                }
-            }
-        }
-        fields.push(line);
-    }
-    (serialize_rect(&fields), nonempty(merges), nested)
 }
 
 fn nonempty<T>(v: Vec<T>) -> Option<Vec<T>> {
@@ -742,87 +297,311 @@ fn line_change_region(open: &str) -> Option<String> {
     }
 }
 
-struct PendingMarks {
-    rows: Option<Vec<LineChange>>,
-    columns: Option<Vec<LineChange>>,
-    cells: Option<Vec<CellChange>>,
-}
-
-fn grid_changes(doc: &Document, grid: &GridModel) -> PendingMarks {
-    let mut row_changes = Vec::new();
-    for (i, row) in grid.rows.iter().enumerate() {
-        if let Some(region) = line_change_region(&row.open) {
-            row_changes.push(LineChange {
-                index: i + 1,
-                region,
-            });
-        }
-    }
-    let mut column_changes = Vec::new();
-    for (i, col) in grid.columns.iter().enumerate() {
-        if let Some(region) = line_change_region(col) {
-            column_changes.push(LineChange {
-                index: i + 1,
-                region,
-            });
-        }
-    }
+pub(crate) fn read_grid(
+    doc: &Document,
+    tabular: NodeId,
+    addresses: &QueryIndex,
+) -> Result<GridRead, TableError> {
+    let grid = parse_grid(doc, tabular)?;
+    let (rows, columns) = grid.dimensions();
+    let mut data = Vec::new();
+    let mut merges = Vec::new();
     let mut cell_changes = Vec::new();
-    for (ri, row) in grid.rows.iter().enumerate() {
-        for (ci, cell) in row.cells.iter().enumerate() {
-            if col_span(&cell.open) == ColSpan::Part || row_span(&cell.open) == RowSpan::Part {
+    let mut insets_with_status = Vec::new();
+    for (row_index, row) in grid.rows.iter().enumerate() {
+        let mut fields = Vec::new();
+        for (column_index, cell) in row.cells.iter().enumerate() {
+            if merge_part(&cell.open) {
+                fields.push(Value::String(String::new()));
                 continue;
             }
-            let (deleted, inserted) = cell_change_texts(doc, cell_layout(doc, cell.inset));
-            if deleted.is_none() && inserted.is_none() {
-                continue;
+            let (r, c) = (row_index + 1, column_index + 1);
+            let cols = (col_span(&cell.open) == ColSpan::Begin)
+                .then(|| {
+                    row.cells[c..]
+                        .iter()
+                        .take_while(|next| col_span(&next.open) == ColSpan::Part)
+                        .count()
+                        + 1
+                })
+                .filter(|&span| span > 1);
+            let rows = (row_span(&cell.open) == RowSpan::Begin)
+                .then(|| {
+                    grid.rows[r..]
+                        .iter()
+                        .take_while(|next| {
+                            row_span(&next.cells[column_index].open) == RowSpan::Part
+                        })
+                        .count()
+                        + 1
+                })
+                .filter(|&span| span > 1);
+            if cols.is_some() || rows.is_some() {
+                merges.push(Merge {
+                    r,
+                    c,
+                    colspan: cols,
+                    rowspan: rows,
+                });
             }
-            cell_changes.push(CellChange {
-                r: ri + 1,
-                c: ci + 1,
-                deleted,
-                inserted,
-            });
+            let source = CellSource::read(doc, cell.inset, addresses);
+            fields.push(cell::cell_json(source.runs(doc)));
+            let (deleted, inserted) = source.changes();
+            if deleted.is_some() || inserted.is_some() {
+                cell_changes.push(CellChange {
+                    r,
+                    c,
+                    deleted,
+                    inserted,
+                });
+            }
+            insets_with_status.extend(
+                source
+                    .insets()
+                    .filter(|(atom, inset)| !atom.state.is_deleted() && inset.inline.is_none())
+                    .map(|(_, inset)| StatusInset {
+                        r,
+                        c,
+                        kind: inset.kind.clone(),
+                        at: inset.at.clone(),
+                    }),
+            );
         }
+        data.push(fields);
     }
-    PendingMarks {
-        rows: nonempty(row_changes),
-        columns: nonempty(column_changes),
-        cells: nonempty(cell_changes),
+    Ok(GridRead {
+        rows,
+        columns,
+        data,
+        merges: nonempty(merges),
+        row_changes: line_changes(grid.rows.iter().map(|row| row.open.as_str())),
+        column_changes: line_changes(grid.columns.iter().take(columns).map(String::as_str)),
+        cell_changes: nonempty(cell_changes),
+        insets_with_status,
+    })
+}
+
+fn line_changes<'a>(opens: impl Iterator<Item = &'a str>) -> Option<Vec<LineChange>> {
+    nonempty(
+        opens
+            .enumerate()
+            .filter_map(|(index, open)| {
+                line_change_region(open).map(|region| LineChange {
+                    index: index + 1,
+                    region,
+                })
+            })
+            .collect(),
+    )
+}
+
+pub(crate) struct SetEdit {
+    pub(crate) rows: usize,
+    pub(crate) columns: usize,
+    cells: Vec<(NodeId, CellEdit)>,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl SetEdit {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    pub(crate) fn apply(self, doc: &mut Document) {
+        for (cell, edit) in self.cells {
+            edit.apply(doc, cell);
+        }
     }
 }
 
-fn cell_change_texts(doc: &Document, layout: NodeId) -> (Option<String>, Option<String>) {
-    let mut deleted = Vec::new();
-    let mut inserted = Vec::new();
-    let mut d_depth = 0i32;
-    let mut i_depth = 0i32;
-    for &c in &doc.node(layout).children {
-        match &doc.node(c).kind {
-            NodeKind::Text { text } if !text.is_empty() => {
-                if d_depth > 0 {
-                    deleted.push(text.clone());
-                } else if i_depth > 0 {
-                    inserted.push(text.clone());
-                }
-            }
-            NodeKind::Property { key, .. } if is_change_opener(key) || is_change_closer(key) => {
-                let d = advance_change_depths(key, d_depth, i_depth);
-                d_depth = d.0;
-                i_depth = d.1;
-            }
-            _ => {}
-        }
+const GRID_EXAMPLE: &str = r#"[["Label","Estimate"],["Total",{"formula":"$0.42$"}]]"#;
+const LINE_EXAMPLE: &str = r#"["Total",{"formula":"$0.42$"}]"#;
+
+fn json_data(input: &str, example: &str) -> Result<Value, TableError> {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+    if input.trim().is_empty() {
+        return Err(TableError::new(
+            "MISSING_CONTENT",
+            format!("Supply JSON data such as {example}."),
+        ));
     }
-    (join_prose(deleted), join_prose(inserted))
+    serde_json::from_str(input).map_err(|error| {
+        TableError::new(
+            "INVALID_DATA",
+            format!("Could not parse JSON data ({error}). Use JSON such as {example}."),
+        )
+    })
 }
 
-fn join_prose(parts: Vec<String>) -> Option<String> {
-    if parts.is_empty() {
-        None
+fn rect(value: &Value) -> Option<Vec<&[Value]>> {
+    let rows: Vec<_> = value
+        .as_array()?
+        .iter()
+        .map(|row| row.as_array().map(Vec::as_slice))
+        .collect::<Option<_>>()?;
+    let columns = rows.first()?.len();
+    (columns > 0 && rows.iter().all(|row| row.len() == columns)).then_some(rows)
+}
+
+fn sparse_coordinate(key: &str) -> Option<(usize, usize)> {
+    let (row, column) = key.split_once(',')?;
+    Some((
+        parse_index_token(row)?.checked_sub(1)?,
+        parse_index_token(column)?.checked_sub(1)?,
+    ))
+}
+
+pub(crate) fn prepare_set(
+    doc: &Document,
+    tabular: NodeId,
+    input: &str,
+    addresses: &QueryIndex,
+    tracking: Tracking<'_>,
+    nth: usize,
+) -> Result<SetEdit, TableError> {
+    let value = json_data(input, GRID_EXAMPLE)?;
+    let grid = parse_grid(doc, tabular)?;
+    let (rows, columns) = grid.dimensions();
+    let mut edit = SetEdit {
+        rows,
+        columns,
+        cells: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let mut targets = Vec::new();
+    let sparse = value.is_object();
+    if let Some(patch) = value.as_object() {
+        let mut seen = std::collections::HashSet::new();
+        for (key, value) in patch {
+            let (row, column) = sparse_coordinate(key).ok_or_else(|| {
+                TableError::new(
+                    "INVALID_DATA",
+                    format!("Invalid cell key '{key}'. Use 1-based keys such as \"2,1\"."),
+                )
+            })?;
+            if row >= rows || column >= columns || !seen.insert((row, column)) {
+                return Err(TableError::new(
+                    "INVALID_DATA",
+                    format!("Use distinct cell keys within this {rows}×{columns} grid."),
+                )
+                .in_cell(row + 1, column + 1));
+            }
+            targets.push((row, column, value));
+        }
+        targets.sort_unstable_by_key(|&(row, column, _)| (row, column));
     } else {
-        Some(parts.join("\n").replace('\n', " "))
+        let matrix = rect(&value).filter(|matrix| matrix.len() == rows && matrix[0].len() == columns)
+            .ok_or_else(|| TableError::new(
+                "INVALID_DATA",
+                format!("Supply a {rows}×{columns} JSON array or a sparse object such as {{\"1,1\":\"text\"}}."),
+            ).with_size(rows, columns))?;
+        targets.extend(matrix.into_iter().enumerate().flat_map(|(row, values)| {
+            values
+                .iter()
+                .enumerate()
+                .map(move |(column, value)| (row, column, value))
+        }));
     }
+    for (row, column, value) in targets {
+        let cell = &grid.rows[row].cells[column];
+        let context = |mut error: TableError| {
+            if error.at.is_none() {
+                error.at = Some(node_selector(doc, cell.inset, addresses));
+            }
+            error.in_cell(row + 1, column + 1)
+        };
+        if merge_part(&cell.open) {
+            if sparse || value.as_str() != Some("") {
+                return Err(context(TableError::new(
+                    "INVALID_DATA",
+                    "Use the merged cell's top-left coordinate. Fill the other positions with empty strings in a full grid.",
+                )));
+            }
+            continue;
+        }
+        let runs = cell::parse_cell(value).map_err(context)?;
+        let source = CellSource::read(doc, cell.inset, addresses);
+        let prepared = cell_edit::prepare(
+            doc,
+            cell.inset,
+            &source,
+            runs,
+            allows_multi_par(&cell.open),
+            tracking,
+        )
+        .map_err(context)?;
+        if let Some(prepared) = prepared {
+            for kind in &prepared.moved {
+                let view = if tracking.is_some() {
+                    " in the accepted view"
+                } else {
+                    ""
+                };
+                edit.warnings.push(format!(
+                    "In table {nth}, row {}, column {}, {kind} placement was ambiguous. lq placed it at the end of its cell paragraph{view}.",
+                    row + 1, column + 1,
+                ));
+            }
+            edit.cells.push((cell.inset, prepared));
+        }
+    }
+    Ok(edit)
+}
+
+fn new_cell_data(value: &Value, open: &str, row: usize, column: usize) -> Result<Cell, TableError> {
+    let context = |error: TableError| error.in_cell(row, column);
+    if merge_part(open) && value.as_str() != Some("") {
+        return Err(context(TableError::new(
+            "INVALID_DATA",
+            "Use an empty string for a position covered by a merged cell.",
+        )));
+    }
+    let runs = cell::parse_cell(value).map_err(context)?;
+    cell::validate_new(&runs).map_err(context)?;
+    if !allows_multi_par(open)
+        && runs
+            .iter()
+            .any(|run| matches!(run, cell::Run::Text(text) if text.contains('\n')))
+    {
+        return Err(context(TableError::new(
+            "INVALID_CONTEXT",
+            "This cell supports one paragraph in LyX. Supply a single paragraph or change the cell settings in LyX.",
+        )));
+    }
+    Ok(runs)
+}
+
+pub(crate) fn parse_new_grid(input: &str) -> Result<Vec<Vec<Cell>>, TableError> {
+    let value = json_data(input, GRID_EXAMPLE)?;
+    let matrix = rect(&value).ok_or_else(|| {
+        TableError::new(
+            "INVALID_DATA",
+            format!("Use a rectangular JSON grid such as {GRID_EXAMPLE}."),
+        )
+    })?;
+    matrix
+        .into_iter()
+        .enumerate()
+        .map(|(row, values)| {
+            values
+                .iter()
+                .enumerate()
+                .map(|(column, value)| new_cell_data(value, "", row + 1, column + 1))
+                .collect()
+        })
+        .collect()
+}
+
+fn merge_part(open: &str) -> bool {
+    col_span(open) == ColSpan::Part || row_span(open) == RowSpan::Part
+}
+
+fn allows_multi_par(open: &str) -> bool {
+    // InsetTableCell::allowMultiPar permits ordinary cells, and fixed-width multicolumns.
+    row_span(open) == RowSpan::Normal
+        && (col_span(open) == ColSpan::Normal
+            || xml_attr(open, "width")
+                .is_some_and(|width| width.contains(|ch| matches!(ch, '1'..='9'))))
 }
 
 fn col_span(open: &str) -> ColSpan {
@@ -984,23 +763,6 @@ fn first_layout(doc: &Document, root: NodeId) -> Option<NodeId> {
     walk(doc, root)
 }
 
-fn cell_has_nested_inset(doc: &Document, text_inset: NodeId) -> bool {
-    fn walk(doc: &Document, id: NodeId, skip: NodeId) -> bool {
-        for &c in &doc.node(id).children {
-            if c != skip
-                && matches!(&doc.node(c).kind, NodeKind::Block { tag, .. } if tag == "inset")
-            {
-                return true;
-            }
-            if matches!(doc.node(c).kind, NodeKind::Block { .. }) && walk(doc, c, skip) {
-                return true;
-            }
-        }
-        false
-    }
-    walk(doc, text_inset, text_inset)
-}
-
 fn cell_field(doc: &Document, cell: &CellModel) -> String {
     if col_span(&cell.open) == ColSpan::Part || row_span(&cell.open) == RowSpan::Part {
         String::new()
@@ -1062,20 +824,6 @@ fn cell_prose(doc: &Document, layout: NodeId) -> String {
     prose.replace('\n', " ")
 }
 
-fn alloc_text(doc: &mut Document, text: &str) -> NodeId {
-    doc.alloc(NodeKind::Text {
-        text: text.to_string(),
-    })
-}
-
-fn alloc_block(doc: &mut Document, tag: &str, args: Option<&str>) -> NodeId {
-    doc.alloc(NodeKind::Block {
-        tag: tag.to_string(),
-        args: args.map(str::to_string),
-        is_begin_variant: true,
-    })
-}
-
 fn empty_cell_inset(doc: &mut Document) -> NodeId {
     let inset = alloc_block(doc, "inset", Some("Text"));
     let layout = alloc_block(doc, "layout", Some("Plain Layout"));
@@ -1084,196 +832,6 @@ fn empty_cell_inset(doc: &mut Document) -> NodeId {
     let blank = alloc_text(doc, "");
     doc.set_children(inset, vec![blank, layout]);
     inset
-}
-
-fn set_cell_layout(
-    doc: &mut Document,
-    layout: NodeId,
-    new_value: &str,
-    track: bool,
-    aid: i32,
-    ts: &str,
-) -> bool {
-    if cell_prose(doc, layout) == new_value {
-        return false;
-    }
-    let children = doc.node(layout).children.clone();
-    let insets: Vec<NodeId> = children
-        .iter()
-        .copied()
-        .filter(|&c| is_block(doc, c))
-        .collect();
-    if !track {
-        let mut kids = vec![alloc_text(doc, new_value)];
-        kids.extend(insets);
-        doc.set_children(layout, kids);
-        return true;
-    }
-    let reauthor: Vec<NodeId> = children
-        .iter()
-        .copied()
-        .filter(|&c| !is_block(doc, c))
-        .collect();
-    let mut out = Vec::new();
-    if !reauthor.is_empty() {
-        let wrapped = wrap_in_change_markers(doc, &reauthor, ChangeKind::Deleted, aid, ts);
-        if wrapped.len() > 1 {
-            out.extend_from_slice(&wrapped[..wrapped.len() - 1]);
-        } else {
-            out.extend(wrapped);
-        }
-    }
-    let new_text = alloc_text(doc, new_value);
-    out.extend(wrap_in_change_markers(
-        doc,
-        &[new_text],
-        ChangeKind::Inserted,
-        aid,
-        ts,
-    ));
-    out.extend(insets);
-    doc.set_children(layout, out);
-    true
-}
-
-/// Fill a brand-new empty cell. Insert-only when tracking: typing into an empty
-/// cell is not a `set` replace (that would wrap the empty placeholder as deleted).
-fn fill_new_cell_layout(
-    doc: &mut Document,
-    layout: NodeId,
-    new_value: &str,
-    track: bool,
-    aid: i32,
-    ts: &str,
-) {
-    if new_value.is_empty() {
-        return;
-    }
-    let children = doc.node(layout).children.clone();
-    let insets: Vec<NodeId> = children
-        .iter()
-        .copied()
-        .filter(|&c| is_block(doc, c))
-        .collect();
-    if !track {
-        let mut kids = vec![alloc_text(doc, new_value)];
-        kids.extend(insets);
-        doc.set_children(layout, kids);
-        return;
-    }
-    let new_text = alloc_text(doc, new_value);
-    let mut kids = wrap_in_change_markers(doc, &[new_text], ChangeKind::Inserted, aid, ts);
-    kids.extend(insets);
-    doc.set_children(layout, kids);
-}
-
-fn fill_new_row_fields(
-    doc: &mut Document,
-    grid: &GridModel,
-    row_i: usize,
-    fields: &[String],
-    track: bool,
-    aid: i32,
-    ts: &str,
-) -> Result<(), TableError> {
-    let row = &grid.rows[row_i];
-    if fields.len() != row.cells.len() {
-        return Err(TableError::new(
-            "INVALID_FLAG",
-            format!(
-                "This line has {} fields, expected {}.",
-                fields.len(),
-                row.cells.len()
-            ),
-        )
-        .with_size(grid.rows.len(), row.cells.len()));
-    }
-    for (cell, field) in row.cells.iter().zip(fields.iter()) {
-        let part = col_span(&cell.open) == ColSpan::Part || row_span(&cell.open) == RowSpan::Part;
-        if part {
-            if !field.is_empty() {
-                return Err(TableError::new(
-                    "INVALID_FLAG",
-                    "A merge-part cell must be an empty field in --data.",
-                ));
-            }
-            continue;
-        }
-        let layout = cell_layout(doc, cell.inset);
-        fill_new_cell_layout(doc, layout, field, track, aid, ts);
-    }
-    Ok(())
-}
-
-fn apply_line_to_row(
-    doc: &mut Document,
-    grid: &GridModel,
-    row_i: usize,
-    fields: &[String],
-    track: bool,
-    aid: i32,
-    ts: &str,
-) -> Result<(), TableError> {
-    let row = &grid.rows[row_i];
-    if fields.len() != row.cells.len() {
-        return Err(TableError::new(
-            "INVALID_FLAG",
-            format!(
-                "This line has {} fields, expected {}.",
-                fields.len(),
-                row.cells.len()
-            ),
-        )
-        .with_size(grid.rows.len(), row.cells.len()));
-    }
-    for (cell, field) in row.cells.iter().zip(fields.iter()) {
-        let part = col_span(&cell.open) == ColSpan::Part || row_span(&cell.open) == RowSpan::Part;
-        if part {
-            if !field.is_empty() {
-                return Err(TableError::new(
-                    "INVALID_FLAG",
-                    "A merge-part cell must be an empty field in --data.",
-                ));
-            }
-            continue;
-        }
-        let layout = cell_layout(doc, cell.inset);
-        set_cell_layout(doc, layout, field, track, aid, ts);
-    }
-    Ok(())
-}
-
-pub(crate) struct SetResult {
-    pub rows: usize,
-    pub columns: usize,
-}
-
-pub(crate) fn set_table_data(
-    doc: &mut Document,
-    tabular: NodeId,
-    data: &str,
-    track: bool,
-    aid: i32,
-    ts: &str,
-) -> Result<SetResult, TableError> {
-    let rect = parse_rect(data)?;
-    let grid = parse_grid(doc, tabular)?;
-    let rows = grid.rows.len();
-    let cols = grid.rows[0].cells.len();
-    if rect.len() != rows || rect.iter().any(|r| r.len() != cols) {
-        return Err(TableError::new(
-            "INVALID_FLAG",
-            format!("--data must be a {rows}×{cols} rectangle (same shape as the catalog data)."),
-        )
-        .with_size(rows, cols));
-    }
-    for (i, fields) in rect.iter().enumerate() {
-        apply_line_to_row(doc, &grid, i, fields, track, aid, ts)?;
-    }
-    Ok(SetResult {
-        rows,
-        columns: cols,
-    })
 }
 
 fn write_grid(doc: &mut Document, tabular: NodeId, grid: &GridModel) {
@@ -1316,6 +874,33 @@ pub(crate) struct LineOpResult {
     pub pending: bool,
 }
 
+fn line_input(
+    input: Option<&str>,
+    count: usize,
+    rows: usize,
+    columns: usize,
+) -> Result<Vec<Value>, TableError> {
+    let Some(input) = input else {
+        return Ok(vec![Value::String(String::new()); count]);
+    };
+    match json_data(input, LINE_EXAMPLE)? {
+        Value::Array(fields) if fields.len() == count => Ok(fields),
+        _ => Err(TableError::new(
+            "INVALID_DATA",
+            format!("Supply a JSON array with {count} cells, such as {LINE_EXAMPLE}."),
+        )
+        .with_size(rows, columns)),
+    }
+}
+
+fn fill_new_cell(doc: &mut Document, runs: Cell, tracking: Tracking<'_>) -> NodeId {
+    if runs.is_empty() {
+        empty_cell_inset(doc)
+    } else {
+        cell_edit::new_cell(doc, runs, tracking)
+    }
+}
+
 pub(crate) fn add_row(
     doc: &mut Document,
     tabular: NodeId,
@@ -1326,8 +911,7 @@ pub(crate) fn add_row(
     ts: &str,
 ) -> Result<LineOpResult, TableError> {
     let mut grid = parse_grid(doc, tabular)?;
-    let nrows = grid.rows.len();
-    let ncols = grid.rows[0].cells.len();
+    let (nrows, ncols) = grid.dimensions();
     let at = match index {
         None => nrows + 1,
         Some(n) if n >= 1 && n <= nrows + 1 => n,
@@ -1340,31 +924,30 @@ pub(crate) fn add_row(
     };
     let insert_at = at - 1;
     let above = if insert_at == 0 { 0 } else { insert_at - 1 };
-    let ref_opens: Vec<String> = grid.rows[above]
+    let values = line_input(data, ncols, nrows, ncols)?;
+    let prepared = grid.rows[above]
         .cells
         .iter()
-        .map(|c| c.open.clone())
-        .collect();
-    let mut move_bottom = vec![false; ref_opens.len()];
-    let mut move_top = vec![false; ref_opens.len()];
+        .zip(&values)
+        .enumerate()
+        .map(|(c, (reference, value))| {
+            let (open, move_bottom, move_top) = new_row_cell_open(&reference.open, insert_at > 0);
+            let runs = new_cell_data(value, &open, at, c + 1)?;
+            Ok((open, move_bottom, move_top, runs))
+        })
+        .collect::<Result<Vec<_>, TableError>>()?;
+    let tracking = track.then_some((aid, ts));
     let mut new_cells = Vec::new();
-    for (c, ref_open) in ref_opens.iter().enumerate() {
-        let (open, midrule, take_top) = new_row_cell_open(ref_open, insert_at > 0);
-        move_bottom[c] = midrule;
-        move_top[c] = take_top;
+    for (c, (open, move_bottom, move_top, runs)) in prepared.into_iter().enumerate() {
         new_cells.push(CellModel {
             open,
-            inset: empty_cell_inset(doc),
+            inset: fill_new_cell(doc, runs, tracking),
         });
-    }
-    for (c, take) in move_bottom.iter().enumerate() {
-        if *take {
+        if move_bottom {
             grid.rows[above].cells[c].open =
                 set_xml_attr(&grid.rows[above].cells[c].open, "bottomline", None);
         }
-    }
-    for (c, take) in move_top.iter().enumerate() {
-        if *take {
+        if move_top {
             grid.rows[above].cells[c].open =
                 set_xml_attr(&grid.rows[above].cells[c].open, "topline", None);
         }
@@ -1383,12 +966,6 @@ pub(crate) fn add_row(
         },
     );
     write_grid(doc, tabular, &grid);
-    if let Some(data) = data {
-        let fields = parse_rect_line(data, ncols)?;
-        let grid = parse_grid(doc, tabular)?;
-        fill_new_row_fields(doc, &grid, insert_at, &fields, track, aid, ts)?;
-    }
-    let grid = parse_grid(doc, tabular)?;
     Ok(LineOpResult {
         rows: grid.rows.len(),
         columns: ncols,
@@ -1396,23 +973,6 @@ pub(crate) fn add_row(
         already_deleted: false,
         pending: false,
     })
-}
-
-fn parse_rect_line(data: &str, expect: usize) -> Result<Vec<String>, TableError> {
-    let rect = parse_rect(data)?;
-    if rect.len() != 1 {
-        return Err(TableError::new(
-            "INVALID_FLAG",
-            format!("--data for a new row must be one line with {expect} fields."),
-        ));
-    }
-    if rect[0].len() != expect {
-        return Err(TableError::new(
-            "INVALID_FLAG",
-            format!("--data has {} fields, expected {expect}.", rect[0].len()),
-        ));
-    }
-    Ok(rect[0].clone())
 }
 
 pub(crate) fn add_column(
@@ -1425,8 +985,7 @@ pub(crate) fn add_column(
     ts: &str,
 ) -> Result<LineOpResult, TableError> {
     let mut grid = parse_grid(doc, tabular)?;
-    let nrows = grid.rows.len();
-    let ncols = grid.rows[0].cells.len();
+    let (nrows, ncols) = grid.dimensions();
     let at = match index {
         None => ncols + 1,
         Some(n) if n >= 1 && n <= ncols + 1 => n,
@@ -1439,6 +998,23 @@ pub(crate) fn add_column(
     };
     let insert_at = at - 1;
     let left = if insert_at == 0 { 0 } else { insert_at - 1 };
+    let values = line_input(data, nrows, nrows, ncols)?;
+    let prepared = grid
+        .rows
+        .iter()
+        .zip(&values)
+        .enumerate()
+        .map(|(r, (row, value))| {
+            let right_is_part = row
+                .cells
+                .get(insert_at)
+                .is_some_and(|next| col_span(&next.open) == ColSpan::Part);
+            let open = new_column_cell_open(&row.cells[left].open, insert_at > 0, right_is_part);
+            let runs = new_cell_data(value, &open, r + 1, at)?;
+            Ok((open, runs))
+        })
+        .collect::<Result<Vec<_>, TableError>>()?;
+    let tracking = track.then_some((aid, ts));
     let ref_col = grid
         .columns
         .get(left)
@@ -1455,13 +1031,7 @@ pub(crate) fn add_column(
     } else {
         grid.columns.insert(insert_at, col_open);
     }
-    for row in &mut grid.rows {
-        let left_open = row.cells[left].open.clone();
-        let right_is_part = row
-            .cells
-            .get(insert_at)
-            .is_some_and(|n| col_span(&n.open) == ColSpan::Part);
-        let open = new_column_cell_open(&left_open, insert_at > 0, right_is_part);
+    for (row, (open, runs)) in grid.rows.iter_mut().zip(prepared) {
         if insert_at > 0
             && xml_attr(&open, "leftline").as_deref() == Some("true")
             && col_span(&open) == ColSpan::Normal
@@ -1472,42 +1042,11 @@ pub(crate) fn add_column(
             insert_at,
             CellModel {
                 open,
-                inset: empty_cell_inset(doc),
+                inset: fill_new_cell(doc, runs, tracking),
             },
         );
     }
     write_grid(doc, tabular, &grid);
-    if let Some(data) = data {
-        let rect = parse_rect(data)?;
-        let fields: Vec<String> = if rect.len() == 1 && rect[0].len() == nrows {
-            rect[0].clone()
-        } else {
-            return Err(TableError::new(
-                "INVALID_FLAG",
-                format!(
-                    "--data for a new column must be one comma-separated line with {nrows} fields (one per row)."
-                ),
-            ));
-        };
-        let grid = parse_grid(doc, tabular)?;
-        for (ri, field) in fields.iter().enumerate() {
-            let cell = &grid.rows[ri].cells[insert_at];
-            let part =
-                col_span(&cell.open) == ColSpan::Part || row_span(&cell.open) == RowSpan::Part;
-            if part {
-                if !field.is_empty() {
-                    return Err(TableError::new(
-                        "INVALID_FLAG",
-                        "A merge-part cell must be an empty field in --data.",
-                    ));
-                }
-                continue;
-            }
-            let layout = cell_layout(doc, cell.inset);
-            fill_new_cell_layout(doc, layout, field, track, aid, ts);
-        }
-    }
-    let grid = parse_grid(doc, tabular)?;
     Ok(LineOpResult {
         rows: nrows,
         columns: grid.rows[0].cells.len(),
@@ -1526,8 +1065,7 @@ pub(crate) fn delete_row(
     ts: &str,
 ) -> Result<LineOpResult, TableError> {
     let mut grid = parse_grid(doc, tabular)?;
-    let nrows = grid.rows.len();
-    let ncols = grid.rows[0].cells.len();
+    let (nrows, ncols) = grid.dimensions();
     if index < 1 || index > nrows {
         return Err(TableError::new(
             "INVALID_FLAG",
@@ -1594,8 +1132,7 @@ pub(crate) fn delete_column(
     ts: &str,
 ) -> Result<LineOpResult, TableError> {
     let mut grid = parse_grid(doc, tabular)?;
-    let nrows = grid.rows.len();
-    let ncols = grid.rows[0].cells.len();
+    let (nrows, ncols) = grid.dimensions();
     if index < 1 || index > ncols {
         return Err(TableError::new(
             "INVALID_FLAG",
@@ -1844,7 +1381,7 @@ fn unmark_line(doc: &mut Document, tabular: NodeId, axis: LineAxis, index: usize
 }
 
 /// New Standard layout whose content is a table float with an empty caption (JC1-A).
-pub(crate) fn build_create_layout(doc: &mut Document, rect: &[Vec<String>]) -> NodeId {
+pub(crate) fn build_create_layout(doc: &mut Document, rect: Vec<Vec<Cell>>) -> NodeId {
     let layout = alloc_block(doc, "layout", Some("Standard"));
     let float = alloc_block(doc, "inset", Some("Float table"));
     let mut float_kids = vec![
@@ -1877,7 +1414,7 @@ pub(crate) fn build_create_layout(doc: &mut Document, rect: &[Vec<String>]) -> N
     layout
 }
 
-fn build_tabular_inset(doc: &mut Document, rect: &[Vec<String>]) -> NodeId {
+fn build_tabular_inset(doc: &mut Document, rect: Vec<Vec<Cell>>) -> NodeId {
     let rows = rect.len();
     let cols = rect.first().map(|r| r.len()).unwrap_or(0);
     let tabular = alloc_block(doc, "inset", Some("Tabular"));
@@ -1892,15 +1429,9 @@ fn build_tabular_inset(doc: &mut Document, rect: &[Vec<String>]) -> NodeId {
     for row in rect {
         let mut cells = Vec::new();
         for field in row {
-            let inset = empty_cell_inset(doc);
-            let layout = cell_layout(doc, inset);
-            if !field.is_empty() {
-                let t = alloc_text(doc, field);
-                doc.set_children(layout, vec![t]);
-            }
             cells.push(CellModel {
                 open: "<cell alignment=\"left\" valignment=\"top\" usebox=\"none\">".into(),
-                inset,
+                inset: fill_new_cell(doc, field, None),
             });
         }
         grid.rows.push(RowModel {

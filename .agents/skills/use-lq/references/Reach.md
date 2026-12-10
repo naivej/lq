@@ -15,7 +15,7 @@ How far a mutation reaches. Ask four separate questions before an operation — 
 - To change a phrase interrupted by an inset, use separate operations on either side. To edit a command inset's parameters, select the command inset itself and use `set --find` with tracking off.
 - `delete` removes a selected structural subtree; tracked deletion has atomic-inset restrictions.
 - `lq undo <file>` restores the last snapshot by saved paths; selector replay scans only direct children of matched blocks. A Tabular match reverts row/column `change=`; a cell layout match reverts `\change_*`.
-- `table` with several matches lists only — [`Domain_recipes.md`](Domain_recipes.md) (W0) and `lq help table`.
+- Use `outline FILE table` to discover grids. `table FILE` requires one grid in scope. [Table recipes](Domain_recipes.md#tables)
 
 ## Selection scale
 

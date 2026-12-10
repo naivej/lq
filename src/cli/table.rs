@@ -1,273 +1,538 @@
-//! `lq table` — catalog and grid edits.
+//! Select one Outline grid and dispatch its read or edit.
 
-use super::common::{CliError, ParsedArgs, print_json, push_warning};
-use super::mutate::{MutationEnv, assert_tracking_header, commit_and_refresh, now_ts};
-use crate::ast::Document;
-use crate::query::query;
-use crate::table::{
-    self, CatalogRow, TableError, is_op, parse_index_token, pick_by_n, resolve_to_tables,
+use super::common::{
+    CliError, ParsedArgs, UserConfig, assert_no_selector_mistakes, load_lyx_full, print_json,
+    push_warning, read_payload, scoped_nodes,
 };
-use crate::tracked_changes::{ensure_tracking_changes_in_header, resolve_author_id};
-use crate::undo::{SnapshotMode, collect_snapshots};
+use super::mutate::{
+    MutationEnv, assert_tracking_header, commit_and_refresh, handle_refresh_pre, now_ts,
+};
+use super::outline::{Entry, table_entries};
+use crate::address::QueryIndex;
+use crate::ast::{Document, NodeId};
+use crate::lyxserver::RefreshMode;
+use crate::query::{group_non_output_scope, parse_selector, query_groups};
+use crate::table::{self, TableError, is_op, parse_index_token};
+use crate::text_utils::{TextRegion, traversal_region};
+use crate::tracked_changes::{
+    ensure_tracking_changes_in_header, prospective_author_id, resolve_author_id,
+};
+use crate::undo::{SnapshotEntry, SnapshotMode, collect_snapshots};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
-pub fn run_table(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliError> {
-    let tokens = env.rest;
-    let (picker, op) = parse_picker_op(tokens)?;
-    let traversal = env.traversal;
-
-    let tabulars = match picker {
-        Picker::None => {
-            if op.is_some() {
-                unique_or_err(doc, env.file_path)?
-            } else {
-                let ids = table::list_tabulars(doc);
-                if ids.is_empty() {
-                    return Err(map_err(TableError::new(
-                        "NO_MATCH",
-                        "No tables in this file. Insert one with 'lq insert FILE <selector> after --table \"...\"'.",
-                    )));
-                }
-                ids
-            }
-        }
-        Picker::N(n) => vec![pick_by_n(doc, n).map_err(map_err)?],
-        Picker::Selector(sel) => {
-            let nodes =
-                query(doc, sel).map_err(|e| CliError::new("INVALID_SELECTOR", e.message))?;
-            super::common::assert_no_selector_mistakes(Some(sel))?;
-            let ids = resolve_to_tables(doc, &nodes);
-            if ids.is_empty() {
-                return Err(CliError::new(
-                    "NO_MATCH",
-                    format!(
-                        "Selector matched no table. Run 'lq table {}' to list indexes.",
-                        env.file_path
-                    ),
-                ));
-            }
-            ids
-        }
-    };
-
-    let Some(op) = op else {
-        let (rows, warnings) = table::catalog_of(doc, &tabulars, traversal).map_err(map_err)?;
-        for w in warnings {
-            push_warning(w);
-        }
-        print_catalog(&rows);
-        return Ok(());
-    };
-
-    if tabulars.len() != 1 {
-        return Err(CliError::new(
-            "INVALID_CONTEXT",
-            format!(
-                "This operation needs one table. Run 'lq table {}' and pick an index n.",
-                env.file_path
-            ),
-        ));
-    }
-    let tabular = tabulars[0];
-    let flags = env.flags;
-    reject_unused_flags(op, flags)?;
-
-    assert_tracking_header(doc, env.track_changes)?;
-    let pre = collect_snapshots(doc, &[tabular], SnapshotMode::OnNode);
-    if env.track_changes {
-        ensure_tracking_changes_in_header(doc);
-    }
-    let aid = if env.track_changes {
-        resolve_author_id(doc, env.author_name)
-    } else {
-        0
-    };
-    let ts = if env.track_changes {
-        now_ts()
-    } else {
-        String::new()
-    };
-    let result = match op {
-        "set" => {
-            let data = flags.str("data").ok_or_else(|| {
-                CliError::new(
-                    "MISSING_CONTENT",
-                    "set requires --data with the full table rectangle.",
-                )
-            })?;
-            if data.is_empty() {
-                return Err(CliError::new(
-                    "MISSING_CONTENT",
-                    "set requires --data with the full table rectangle.",
-                ));
-            }
-            let r = table::set_table_data(doc, tabular, data, env.track_changes, aid, &ts)
-                .map_err(map_err)?;
-            json!({ "op": "set", "rows": r.rows, "columns": r.columns })
-        }
-        "add-row" => {
-            let index = parse_index_flag(flags.str("index"))?;
-            let r = table::add_row(
-                doc,
-                tabular,
-                index,
-                flags.str("data"),
-                env.track_changes,
-                aid,
-                &ts,
-            )
-            .map_err(map_err)?;
-            json!({ "op": "add-row", "rows": r.rows, "columns": r.columns, "index": r.index })
-        }
-        "add-column" => {
-            let index = parse_index_flag(flags.str("index"))?;
-            let r = table::add_column(
-                doc,
-                tabular,
-                index,
-                flags.str("data"),
-                env.track_changes,
-                aid,
-                &ts,
-            )
-            .map_err(map_err)?;
-            json!({ "op": "add-column", "rows": r.rows, "columns": r.columns, "index": r.index })
-        }
-        "delete-row" => {
-            let index = require_index(flags.str("index"))?;
-            let r = table::delete_row(doc, tabular, index, env.track_changes, aid, &ts)
-                .map_err(map_err)?;
-            warn_delete(&r, "row");
-            json!({ "op": "delete-row", "rows": r.rows, "columns": r.columns, "index": r.index })
-        }
-        "delete-column" => {
-            let index = require_index(flags.str("index"))?;
-            let r = table::delete_column(doc, tabular, index, env.track_changes, aid, &ts)
-                .map_err(map_err)?;
-            warn_delete(&r, "column");
-            json!({ "op": "delete-column", "rows": r.rows, "columns": r.columns, "index": r.index })
-        }
-        _ => unreachable!("op names checked in parse_picker_op"),
-    };
-
-    commit_and_refresh(doc, env.file_path, &pre, env.state, env.refresh)?;
-    print_json(result);
-    Ok(())
-}
-
+#[derive(Clone, Copy)]
 enum Picker<'a> {
-    None,
-    N(usize),
+    OnlyGrid,
+    Nth(usize),
+    Number(&'a str),
     Selector(&'a str),
 }
 
-fn parse_picker_op(tokens: &[String]) -> Result<(Picker<'_>, Option<&str>), CliError> {
-    match tokens {
-        [] => Ok((Picker::None, None)),
-        [a] if is_op(a) => Ok((Picker::None, Some(a.as_str()))),
-        [a] => Ok((parse_picker(a)?, None)),
-        [a, b] if is_op(b) => Ok((parse_picker(a)?, Some(b.as_str()))),
-        [a, b] if is_op(a) => Err(CliError::new(
+struct Request<'a> {
+    picker: Picker<'a>,
+    scope: Option<&'a str>,
+    operation: Option<&'a str>,
+    index: Option<usize>,
+    data: Option<&'a str>,
+}
+
+struct ResultEnvelope {
+    output: Value,
+    snapshots: Option<Vec<SnapshotEntry>>,
+    warnings: Vec<String>,
+}
+
+pub fn run_table(
+    doc: &mut Document,
+    env: &MutationEnv<'_>,
+    config: &UserConfig,
+) -> Result<(), CliError> {
+    let (selector, operation) = parse_positionals(env.rest)?;
+    let picker = parse_picker(selector, env.flags)?;
+    let use_data = matches!(operation, Some("set" | "add-row" | "add-column"));
+    let use_index = matches!(
+        operation,
+        Some("add-row" | "add-column" | "delete-row" | "delete-column")
+    );
+    if !use_data && (env.flags.str("data").is_some() || env.flags.str("data-file").is_some()) {
+        return Err(CliError::new(
             "INVALID_FLAG",
-            format!("Unexpected argument '{b}' for 'table'. Run 'lq table --help'."),
-        )),
-        [_, b, ..] => Err(CliError::new(
+            "Use --data or --data-file with set, add-row, or add-column.",
+        ));
+    }
+    if !use_index && env.flags.str("index").is_some() {
+        return Err(CliError::new(
             "INVALID_FLAG",
-            format!("Unexpected argument '{b}' for 'table'. Run 'lq table --help'."),
-        )),
+            "Use --index with a row or column operation.",
+        ));
     }
-}
-
-fn parse_picker(token: &str) -> Result<Picker<'_>, CliError> {
-    if let Some(n) = parse_index_token(token) {
-        return Ok(Picker::N(n));
-    }
-    Ok(Picker::Selector(token))
-}
-
-fn unique_or_err(doc: &Document, file_path: &str) -> Result<Vec<crate::ast::NodeId>, CliError> {
-    let ids = table::list_tabulars(doc);
-    match ids.len() {
-        0 => Err(map_err(TableError::new(
-            "NO_MATCH",
-            "No tables in this file. Insert one with 'lq insert FILE <selector> after --table \"...\"'.",
-        ))),
-        1 => Ok(ids),
-        _ => Err(CliError::new(
-            "INVALID_CONTEXT",
-            format!(
-                "This file has more than one table. Run 'lq table {file_path}' and pick an index n."
-            ),
-        )),
-    }
-}
-
-fn parse_index_flag(raw: Option<&str>) -> Result<Option<usize>, CliError> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    parse_index_token(raw)
-        .filter(|&n| n >= 1)
-        .map(Some)
-        .ok_or_else(|| {
-            CliError::new(
-                "INVALID_FLAG",
-                format!("--index must be an integer ≥ 1, got: '{raw}'."),
-            )
-        })
-}
-
-fn require_index(raw: Option<&str>) -> Result<usize, CliError> {
-    parse_index_flag(raw)?.ok_or_else(|| {
-        CliError::new(
-            "MISSING_ARGS",
-            "delete-row and delete-column require --index N.",
-        )
-    })
-}
-
-fn reject_unused_flags(op: &str, flags: &ParsedArgs) -> Result<(), CliError> {
-    match op {
-        "set" => {
-            if flags.str("index").is_some() {
-                return Err(CliError::new(
+    let index = env
+        .flags
+        .str("index")
+        .map(|raw| {
+            parse_index_token(raw).filter(|&n| n > 0).ok_or_else(|| {
+                CliError::new(
                     "INVALID_FLAG",
-                    "--index is for add-row, add-column, delete-row, and delete-column.",
-                ));
-            }
-        }
-        "delete-row" | "delete-column" if flags.str("data").is_some() => {
-            return Err(CliError::new(
-                "INVALID_FLAG",
-                format!("{op} does not take --data."),
-            ));
-        }
-        _ => {}
+                    format!("Use a positive integer for --index. Got '{raw}'."),
+                )
+            })
+        })
+        .transpose()?;
+    if matches!(operation, Some("delete-row" | "delete-column")) && index.is_none() {
+        return Err(CliError::new(
+            "MISSING_ARGS",
+            "Use --index N to choose the row or column to delete.",
+        ));
     }
+    let data = read_payload(env.flags, "data", "data-file")?;
+    if operation == Some("set") && data.is_none() {
+        return Err(CliError::new(
+            "MISSING_CONTENT",
+            "Supply a JSON grid or sparse cell patch with --data or --data-file.",
+        ));
+    }
+    let request = Request {
+        picker,
+        scope: env.flags.str("scope"),
+        operation,
+        index,
+        data: data.as_deref(),
+    };
+    let save_reload = env.refresh == RefreshMode::SaveReload;
+    if save_reload && operation.is_some_and(|op| op != "set") {
+        handle_refresh_pre(env.file_path, env.refresh)?;
+        *doc = load_lyx_full(env.file_path, false)?.ast;
+    }
+    let mut result = execute(doc, env, config, &request)?;
+    if save_reload && operation == Some("set") && result.snapshots.is_some() {
+        handle_refresh_pre(env.file_path, env.refresh)?;
+        // Reapply against the saved buffer. The payload, including stdin, is read once.
+        *doc = load_lyx_full(env.file_path, false)?.ast;
+        result = execute(doc, env, config, &request)?;
+    }
+    for warning in result.warnings {
+        push_warning(warning);
+    }
+    if let Some(pre) = result.snapshots {
+        commit_and_refresh(doc, env.file_path, &pre, env.state, env.refresh)?;
+    }
+    print_json(result.output);
     Ok(())
 }
 
-fn warn_delete(r: &table::LineOpResult, what: &str) {
-    if r.already_deleted {
-        push_warning(format!(
-            "That {what} is already marked deleted. Nothing changed."
-        ));
-    } else if r.pending {
-        push_warning(format!(
-            "That {what} already has a pending change= mark. The delete still ran."
-        ));
+fn execute(
+    doc: &mut Document,
+    env: &MutationEnv<'_>,
+    config: &UserConfig,
+    request: &Request<'_>,
+) -> Result<ResultEnvelope, CliError> {
+    let (addresses, entries) = table_entries(doc, Path::new(env.file_path), config);
+    let entry = select_grid(doc, &addresses, &entries, request, env.file_path)?;
+    let grid = entry.node;
+    let owner = entry
+        .parent
+        .map(|parent| &entries[parent].value)
+        .unwrap_or(&entry.value);
+    let number = &owner["number"];
+    let mut output = json!({
+        "nth": entry.nth,
+        "number": number,
+        "grid_at": entry.value["grid_at"],
+    });
+    let Some(op) = request.operation else {
+        let contents = table::read_grid(doc, grid, &addresses).map_err(map_error)?;
+        let payload = output.as_object_mut().unwrap();
+        let Value::Object(fields) = serde_json::to_value(contents).expect("grid data is JSON")
+        else {
+            unreachable!("grid data is a JSON object")
+        };
+        payload.extend(fields);
+        payload.insert("kind".into(), entry.value["kind"].clone());
+        let region = match env.traversal.get(&grid).map(traversal_region) {
+            Some(TextRegion::Inserted) => "inserted",
+            Some(TextRegion::Deleted) => "deleted",
+            _ => "current",
+        };
+        payload.insert("region".into(), json!(region));
+        for key in ["float_at", "caption", "label", "labels", "number_reason"] {
+            if let Some(field) = owner.get(key) {
+                payload.insert(key.into(), field.clone());
+            }
+        }
+        return Ok(ResultEnvelope {
+            output,
+            snapshots: None,
+            warnings: Vec::new(),
+        });
+    };
+    output["op"] = json!(op);
+    let author = if env.track_changes {
+        prospective_author_id(doc, env.author_name)
+    } else {
+        0
+    };
+    let ts = now_ts();
+    let mut warnings = Vec::new();
+    let snapshots = if op == "set" {
+        let tracking = env.track_changes.then_some((author, ts.as_str()));
+        let edit = table::prepare_set(
+            doc,
+            grid,
+            request.data.unwrap(),
+            &addresses,
+            tracking,
+            entry.nth,
+        )
+        .map_err(map_error)?;
+        output["rows"] = json!(edit.rows);
+        output["columns"] = json!(edit.columns);
+        if edit.is_empty() {
+            return Ok(ResultEnvelope {
+                output,
+                snapshots: None,
+                warnings,
+            });
+        }
+        assert_tracking_header(doc, env.track_changes)?;
+        let before = collect_snapshots(doc, &[grid], SnapshotMode::OnNode);
+        warnings.extend(edit.warnings.iter().cloned());
+        edit.apply(doc);
+        before
+    } else {
+        assert_tracking_header(doc, env.track_changes)?;
+        let before = collect_snapshots(doc, &[grid], SnapshotMode::OnNode);
+        let result = match op {
+            "add-row" => table::add_row(
+                doc,
+                grid,
+                request.index,
+                request.data,
+                env.track_changes,
+                author,
+                &ts,
+            ),
+            "add-column" => table::add_column(
+                doc,
+                grid,
+                request.index,
+                request.data,
+                env.track_changes,
+                author,
+                &ts,
+            ),
+            "delete-row" => table::delete_row(
+                doc,
+                grid,
+                request.index.unwrap(),
+                env.track_changes,
+                author,
+                &ts,
+            ),
+            "delete-column" => table::delete_column(
+                doc,
+                grid,
+                request.index.unwrap(),
+                env.track_changes,
+                author,
+                &ts,
+            ),
+            _ => unreachable!("the table operation was parsed"),
+        }
+        .map_err(map_error)?;
+        output["rows"] = json!(result.rows);
+        output["columns"] = json!(result.columns);
+        output["index"] = json!(result.index);
+        let line = if op.ends_with("-row") {
+            "row"
+        } else {
+            "column"
+        };
+        if result.already_deleted {
+            warnings.push(format!(
+                "That {line} is already marked deleted. Nothing changed."
+            ));
+            return Ok(ResultEnvelope {
+                output,
+                snapshots: None,
+                warnings,
+            });
+        }
+        if result.pending {
+            warnings.push(format!(
+                "That {line} already has a pending change. The delete still ran."
+            ));
+        }
+        before
+    };
+    if env.track_changes {
+        ensure_tracking_changes_in_header(doc);
+        resolve_author_id(doc, env.author_name);
+    }
+    Ok(ResultEnvelope {
+        output,
+        snapshots: Some(snapshots),
+        warnings,
+    })
+}
+
+fn parse_positionals(tokens: &[String]) -> Result<(Option<&str>, Option<&str>), CliError> {
+    match tokens {
+        [] => Ok((None, None)),
+        [one] if is_op(one) => Ok((None, Some(one))),
+        [one] => Ok((Some(one), None)),
+        [selector, op] if !is_op(selector) && is_op(op) => Ok((Some(selector), Some(op))),
+        [_, unexpected, ..] => Err(CliError::new(
+            "INVALID_FLAG",
+            format!("Unexpected argument '{unexpected}' for 'table'. Run 'lq table --help'."),
+        )),
     }
 }
 
-fn print_catalog(rows: &[CatalogRow]) {
-    print_json(json!({ "tables": rows }));
+fn parse_picker<'a>(
+    selector: Option<&'a str>,
+    flags: &'a ParsedArgs,
+) -> Result<Picker<'a>, CliError> {
+    let nth = flags.str("nth");
+    let number = flags.str("number");
+    if [selector, nth, number].into_iter().flatten().count() > 1 {
+        return Err(CliError::new(
+            "FLAG_CONFLICT",
+            "Choose one table selector, --nth, or --number.",
+        ));
+    }
+    if let Some(selector) = selector {
+        let digits = selector.strip_prefix(['+', '-']).unwrap_or(selector);
+        if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(CliError::new(
+                "INVALID_FLAG",
+                "Bare table indexes are removed. Run 'lq outline FILE table' and use grid_at, --nth with the Outline position, or --number with the displayed number.",
+            ));
+        }
+        return Ok(Picker::Selector(selector));
+    }
+    if let Some(nth) = nth {
+        return nth
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|&nth| nth > 0)
+            .map(Picker::Nth)
+            .ok_or_else(|| {
+                CliError::new(
+                    "INVALID_FLAG",
+                    "Use a positive Outline position for --nth. Run 'lq outline FILE table'.",
+                )
+            });
+    }
+    match number {
+        Some("") => Err(CliError::new(
+            "INVALID_FLAG",
+            "Supply a displayed number to --number. Use --nth N for an unnumbered grid.",
+        )),
+        Some(number) => Ok(Picker::Number(number)),
+        None => Ok(Picker::OnlyGrid),
+    }
 }
 
-fn map_err(err: TableError) -> CliError {
-    let mut e = CliError::new(err.code, err.message);
-    if let (Some(r), Some(c)) = (err.rows, err.columns) {
-        e.details.insert("rows".into(), Value::from(r));
-        e.details.insert("columns".into(), Value::from(c));
+fn select_grid<'a>(
+    doc: &Document,
+    addresses: &QueryIndex,
+    entries: &'a [Entry],
+    request: &Request<'_>,
+    file: &str,
+) -> Result<&'a Entry, CliError> {
+    let scope = request
+        .scope
+        .map(|selector| scoped_nodes(doc, selector, &addresses.visibility))
+        .transpose()?;
+    let eligible = |node| {
+        scope.as_ref().map_or_else(
+            || addresses.visibility.is_visible(node),
+            |scope| scope.contains(&node),
+        )
+    };
+
+    let mut grids = HashSet::new();
+    match request.picker {
+        Picker::OnlyGrid => {
+            grids.extend(entries.iter().enumerate().filter_map(|(index, entry)| {
+                (!entry.container && eligible(entry.node)).then_some(index)
+            }));
+            if grids.is_empty() {
+                return Err(CliError::new(
+                    "NO_MATCH",
+                    format!(
+                        "No editable grids in scope. Insert one with lq insert \"{file}\" SELECTOR after --table '[[\"A\"]]'."
+                    ),
+                ));
+            }
+        }
+        Picker::Nth(_) | Picker::Number(_) => {
+            let matches: Vec<_> = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    let matched = match request.picker {
+                        Picker::Nth(nth) => entry.nth == nth,
+                        Picker::Number(number) => entry.value["number"].as_str() == Some(number),
+                        _ => unreachable!(),
+                    };
+                    (matched && eligible(entry.node)).then_some(index)
+                })
+                .collect();
+            if matches.len() > 1 {
+                let mut choices = matches.clone();
+                choices.extend(entries.iter().enumerate().filter_map(|(index, entry)| {
+                    (eligible(entry.node)
+                        && matches
+                            .iter()
+                            .any(|&owner| under_entry(entries, index, owner)))
+                    .then_some(index)
+                }));
+                return Err(choice_error(
+                    "More than one Outline item has that displayed number.",
+                    entries,
+                    choices,
+                ));
+            }
+            for entry in matches {
+                add_grids(entry, entries, &eligible, &mut grids)?;
+            }
+        }
+        Picker::Selector(selector) => {
+            assert_no_selector_mistakes(Some(selector))?;
+            let invalid =
+                |error: crate::query::QueryError| CliError::new("INVALID_SELECTOR", error.message);
+            let groups = parse_selector(selector).map_err(invalid)?;
+            let matches =
+                query_groups(doc, &groups, &addresses.visibility, false).map_err(invalid)?;
+            let by_node: HashMap<_, _> = entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.node, i))
+                .collect();
+            for (group, nodes) in groups.iter().zip(matches) {
+                let non_output = group_non_output_scope(group);
+                let eligible = |node| {
+                    scope.as_ref().map_or_else(
+                        || non_output.permits(doc, &addresses.visibility, node),
+                        |scope| scope.contains(&node),
+                    )
+                };
+                for node in nodes.into_iter().filter(|&node| eligible(node)) {
+                    let nearest = std::iter::once(node)
+                        .chain(addresses.ancestors(node))
+                        .find_map(|node| by_node.get(&node).copied());
+                    if let Some(entry) = nearest {
+                        add_grids(entry, entries, &eligible, &mut grids)?;
+                    } else {
+                        grids.extend(entries.iter().enumerate().filter_map(|(index, entry)| {
+                            (!entry.container
+                                && eligible(entry.node)
+                                && addresses.ancestors(entry.node).any(|id| id == node))
+                            .then_some(index)
+                        }));
+                    }
+                }
+            }
+        }
     }
-    e
+    match grids.len() {
+        0 => Err(CliError::new(
+            "NO_MATCH",
+            format!("No matching grid. Run 'lq outline {file} table'."),
+        )),
+        1 => Ok(&entries[*grids.iter().next().unwrap()]),
+        _ => Err(choice_error("More than one grid matches.", entries, grids)),
+    }
+}
+
+fn under_entry(entries: &[Entry], index: usize, owner: usize) -> bool {
+    std::iter::successors(entries[index].parent, |&parent| entries[parent].parent)
+        .any(|parent| parent == owner)
+}
+
+fn add_grids(
+    index: usize,
+    entries: &[Entry],
+    eligible: &impl Fn(NodeId) -> bool,
+    grids: &mut HashSet<usize>,
+) -> Result<(), CliError> {
+    let entry = &entries[index];
+    if !eligible(entry.node) {
+        return Ok(());
+    }
+    if !entry.container {
+        grids.insert(index);
+        return Ok(());
+    }
+    let children: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(child, entry)| {
+            (entry.parent == Some(index) && !entry.container && eligible(entry.node))
+                .then_some(child)
+        })
+        .collect();
+    if children.is_empty() {
+        let alternatives = entries.iter().enumerate().filter_map(|(child, entry)| {
+            (eligible(entry.node) && under_entry(entries, child, index)).then_some(child)
+        });
+        return Err(choice_error(
+            "This Outline item has no editable grid directly inside it.",
+            entries,
+            alternatives,
+        ));
+    }
+    grids.extend(children);
+    Ok(())
+}
+
+fn choice_error(
+    message: &str,
+    entries: &[Entry],
+    candidates: impl IntoIterator<Item = usize>,
+) -> CliError {
+    let mut indices: Vec<_> = candidates.into_iter().collect();
+    indices.sort_unstable();
+    indices.dedup();
+    let options: Vec<_> = indices
+        .into_iter()
+        .map(|index| {
+            let entry = &entries[index];
+            let mut value = json!({ "nth": entry.nth });
+            for key in ["grid_at", "float_at"] {
+                if let Some(at) = entry.value.get(key) {
+                    value[key] = at.clone();
+                }
+            }
+            value
+        })
+        .collect();
+    let mut error = CliError::new(
+        "INVALID_CONTEXT",
+        format!("{message} Run 'lq outline FILE table' and pass --nth N or the grid_at selector."),
+    );
+    if !options.is_empty() {
+        error.details.insert("candidates".into(), json!(options));
+    }
+    error
+}
+
+pub(super) fn map_error(error: TableError) -> CliError {
+    let mut result = CliError::new(error.code, error.message);
+    if let (Some(rows), Some(columns)) = (error.rows, error.columns) {
+        result.details.insert("rows".into(), json!(rows));
+        result.details.insert("columns".into(), json!(columns));
+    }
+    if let Some((r, c)) = error.coordinates {
+        result.details.insert("r".into(), json!(r));
+        result.details.insert("c".into(), json!(c));
+    }
+    if let Some(at) = error.at {
+        result.details.insert("at".into(), json!(at));
+    }
+    result
 }

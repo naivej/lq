@@ -195,10 +195,25 @@ pub fn resolve_author_id(doc: &mut Document, author_name: &str) -> i32 {
     let Some(header) = get_header(doc) else {
         return 0;
     };
-    let children = doc.node(header).children.clone();
+    let (id, register) = author_assignment(doc, header, author_name);
+    if register {
+        let prop = doc.alloc(NodeKind::Property {
+            key: "author".into(),
+            value: Some(format!("{id} \"{author_name}\"")),
+        });
+        doc.push_child(header, prop);
+    }
+    id
+}
+
+pub(crate) fn prospective_author_id(doc: &Document, author_name: &str) -> i32 {
+    get_header(doc).map_or(0, |header| author_assignment(doc, header, author_name).0)
+}
+
+fn author_assignment(doc: &Document, header: NodeId, author_name: &str) -> (i32, bool) {
     let mut max_id = 0i32;
     let mut positive_ids = HashSet::new();
-    for id in children {
+    for &id in &doc.node(header).children {
         let NodeKind::Property { key, value } = &doc.node(id).kind else {
             continue;
         };
@@ -212,7 +227,7 @@ pub fn resolve_author_id(doc: &mut Document, author_name: &str) -> i32 {
             continue;
         };
         if name == author_name {
-            return id_num;
+            return (id_num, false);
         }
         if id_num > 0 {
             positive_ids.insert(id_num);
@@ -230,12 +245,7 @@ pub fn resolve_author_id(doc: &mut Document, author_name: &str) -> i32 {
     } else {
         max_id + 1
     };
-    let prop = doc.alloc(NodeKind::Property {
-        key: "author".into(),
-        value: Some(format!("{new_id} \"{author_name}\"")),
-    });
-    doc.push_child(header, prop);
-    new_id
+    (new_id, true)
 }
 
 pub fn ensure_tracking_changes_in_header(doc: &mut Document) {
@@ -752,10 +762,46 @@ pub fn is_content_node(doc: &Document, n: NodeId) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum RegionState {
+pub(crate) enum RegionState {
     Current,
     Inserted { author: i32, ts: String },
     Deleted { author: i32, ts: String },
+}
+
+impl RegionState {
+    pub(crate) fn from_marker(key: &str, value: Option<&str>) -> Option<Self> {
+        if is_change_closer(key) {
+            return Some(Self::Current);
+        }
+        if !is_change_opener(key) {
+            return None;
+        }
+        let ChangeMarker {
+            author_id: author,
+            ts,
+        } = parse_change_marker(value);
+        Some(if key == "change_inserted" {
+            Self::Inserted { author, ts }
+        } else {
+            Self::Deleted { author, ts }
+        })
+    }
+
+    pub(crate) fn marker(&self, doc: &mut Document) -> NodeId {
+        let (key, value) = match self {
+            Self::Current => ("change_unchanged", None),
+            Self::Inserted { author, ts } => ("change_inserted", Some(format!("{author} {ts}"))),
+            Self::Deleted { author, ts } => ("change_deleted", Some(format!("{author} {ts}"))),
+        };
+        doc.alloc(NodeKind::Property {
+            key: key.into(),
+            value,
+        })
+    }
+
+    pub(crate) fn is_deleted(&self) -> bool {
+        matches!(self, Self::Deleted { .. })
+    }
 }
 
 fn same_region(a: &RegionState, b: &RegionState) -> bool {
@@ -1476,19 +1522,7 @@ fn write_atoms(doc: &mut Document, atoms: Vec<Atom>) -> Vec<NodeId> {
                 current = region;
             }
         } else if current != region {
-            let (key, value) = match &region {
-                RegionState::Current => ("change_unchanged", None),
-                RegionState::Inserted { author, ts } => {
-                    ("change_inserted", Some(format!("{author} {ts}")))
-                }
-                RegionState::Deleted { author, ts } => {
-                    ("change_deleted", Some(format!("{author} {ts}")))
-                }
-            };
-            let marker = doc.alloc(NodeKind::Property {
-                key: key.into(),
-                value,
-            });
+            let marker = region.marker(doc);
             result.push(marker);
             opener = Some(marker);
             current = region;

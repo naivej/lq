@@ -54,29 +54,33 @@ Use `Enumerate` for numbered items and `Description` for description items; wrap
 
 - `split-after` splits a block's prose: a direct `text` selector is not a valid target; apply `:change(...)` or `:property(...)` to the containing block instead.
 - `--text` requires `--layout`, except with `split-after` where bare `--text` inserts inline text.
+- Insert math with `lq insert file.lyx SELECTOR split-after "define " --formula '$T_{nz}$'`. Use `\[...\]` for display math.
 - For prose that should carry a citation, insert the text and the citation inset in one pass with a `--raw-file` payload.
 - For complex payloads, prefer two passes: create the skeleton first, then populate it. A complex footnote (citations, cross-refs, math) starts with `--footnote` and is then populated with `split-after` and other helpers.
 
 ## Tables
 
-Ground-up drafting uses `--table` / `lq table`, not `--raw-file`. Look (lines, alignment, merge, booktabs) stays in LyX. Do not invent format flags.
+Use JSON grids to add and edit table data. Set borders, alignment, merges, and booktabs in LyX.
 
-**W0 — List.** `lq table file.lyx` lists every table in saved-file order, including unnumbered, hidden, and change-deleted tables. Use `n` to pick one row or a selector to pick matching tables. A mutation (`set`, `add-row`, `add-column`, `delete-row`, `delete-column`) requires exactly one table. Paste `at` directly into `lq table` or `lq read`. It points to the `Tabular` inset and includes any enclosing private notes or inactive branches. To read surrounding prose, use the paragraph’s selector from Preview or `lq find`.
+**Find the grid.** Run `lq outline file.lyx table` and paste the grid's `grid_at` into `lq table file.lyx SELECTOR`. Use `--nth` for an Outline position or `--number` for a displayed number. A float with one eligible grid opens it directly. Use `--scope` to find grids in a private note or inactive branch.
 
-Pass the row’s `data` to `set --data`. Optional `merges` lists each merged range from its top-left cell. The rest of the merged range has empty fields in `data`. After a tracked change, check `row_changes`, `column_changes`, and `cell_changes`. `data` includes structure-deleted rows until accept or table replay.
+**Create a grid.** `lq insert file.lyx "layout[Standard]:last" after --table '[["Year","GDP"],["2020",{"formula":"$1.2$"}]]'` inserts a float with an empty caption. Use `--table-file` for a larger payload, or a grid like `[["","",""],["","",""]]` for a blank starting point.
 
-**W1 — First draft.** `lq insert file.lyx "layout[Standard]:last" after --table "Year,GDP\n2020,1.2\n2021,1.4"` — a new Standard with an empty-caption table float. Then caption/label.
+**Edit the caption and label.** For a float, select `inset[Float table]:last inset[Caption Standard] layout[Plain Layout]:first`. Use `set` on the caption and `insert … append --label tab:results` for a new label. For a longtable with Caption enabled in LyX, select `GRID_AT inset[Caption Standard] layout[Plain Layout]:first`. Select an existing label directly to edit its key.
 
-**W2 — Caption and label.** Float: `set` `inset[Float table]:last inset[Caption Standard] layout[Plain Layout]:first`; `insert … append --label tab:results`. Longtable: the caption lives in a cell — `set` `"<at> inset[Caption Standard] layout[Plain Layout]:first"` (the person turns Caption on in LyX first; this does not add a caption row). `:first` keeps the nested short title. `--ref` as in Cross-references. If a label already exists, `set` only. Find labels with `lq read file.lyx "inset[CommandInset label]"`.
+**Edit cells.** Pass the grid's `data` array to `set --data` or `--data-file`. For one cell, use a sparse patch such as `{"2,1":["Post ",{"formula":"$T_{nz}$"}]}`. Send the file flags `-` to read stdin. Coordinates are 1-based in the physical grid. Edit the top-left cell of a merge and keep the other positions empty in a full grid.
 
-**W3 — Blank grid, person dresses it, agent sets numbers.** `--table ",,\n,,"` (2×3 empty fields). Then `lq table file.lyx <n> set --data "…"` with that table’s `n` or `at`. `--table ""` is rejected. Round-trip: read → edit `data` → `set`. Formula cells stay; `data` is prose only.
+Use a string for plain prose or a run array for prose mixed with insets. A single inset object also works as input.
 
-**W4 — One cell.** `lq read … inset[Text] --count` then `lq set file.lyx "<at> inset[Text]:nth-match(7) layout[Plain Layout]" "…"`. Count physical cells, including empty fields of a merge. Do not send a 1×1 `--data` through `lq table set` for a single cell.
+| Inset | JSON | Options |
+| --- | --- | --- |
+| Formula | `{"formula":"$x$"}` | Use the same math delimiters as `insert --formula`. |
+| Cross-reference | `{"ref":"eq:effect","cmd":"eqref"}` | `cmd` defaults to `ref`. |
+| Citation | `{"citation":"Smith2020,Jones2021","cmd":"citep","before":"see","after":"p. 4"}` | `cmd` defaults to `citet`. Both notes are optional. |
+| Label | `{"label":"tab:results"}` | Use the label key. |
+| Graphics | `{"graphics":"fig.png"}` | Editing an existing image keeps its size and crop. |
+| Script | `{"superscript":"***"}` or `{"subscript":"i"}` | Supply plain text. |
 
-**W5 — Extra or fewer rows/columns** after look exists: `add-row` / `add-column` (optional `--data`); `delete-row` / `delete-column` (`--index` required). The last remaining row or column is refused. Replay the table (`at` / `inset[Tabular]`) to revert a tracked row or column (`row_changes` / `column_changes`); replay a cell layout to peel `cell_changes`.
+Keep a pass-through object's `at` and read again before reusing selectors after a structural change. To distinguish equal inset values, keep the intended `at` from the read result. For a footnote or other inset with `status`, use its `at` from `insets_with_status` to edit the body directly.
 
-**W6 — Recreate** only when no look is worth keeping (`delete` + `insert --table`).
-
-**W7 — Look stays in LyX.** No flags for booktabs, alignment, merge, or rules. Do not hand-build `<cell topline=…>` via `--raw-file` unless asked.
-
-**W8 — Pick with `n` or `at`.** Use the catalog’s `n` or paste the matching row’s `at` as returned. To pick by caption or label, use a selector such as `inset[Float table]:contains(Results)` or `"<at> inset[Caption Standard] layout[Plain Layout]:first"` for a longtable. Create a table with `insert --table`.
+**Change the dimensions.** Use `add-row` or `add-column` with one JSON array of cells. Omit the array to add a blank line. Use `--index N` for a specific position or when deleting. Inspect `row_changes`, `column_changes`, and `cell_changes` after a tracked edit. Revert a tracked row or column by replaying the grid's `grid_at`. To revert just the prose and inline insets, replay the cell layout.

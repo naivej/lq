@@ -71,7 +71,7 @@ Pick the workflow up front — it chooses the author name, the selection scale, 
 
 ## Ground-up writing and autonomous drafting
 
-Structural work. Set the per-task author name so the whole draft is one review unit, check `lq schema`, and confirm layouts resolve. Build the skeleton first — headings and blocks with `insert --layout` — then fill in with `--text`, `split-after`, `--table` / `lq table` for tables, and `--raw-file` for citations, references, and math. Verify each section with `read --text-only`; run a LyX export at milestones as the structural acceptance check. The payload recipes behind `--ref`, `--cite`, `--table` / `lq table`, and `--raw-file` live in `references/Domain_recipes.md`; opaque formula, ERT, and preamble payloads are covered in `references/Inset_data.md`.
+Structural work. Set the per-task author name so the whole draft is one review unit, check `lq schema`, and confirm layouts resolve. Build the skeleton with `insert --layout`. Use `split-after` to insert inline content. Follow the [table and inset recipes](references/Domain_recipes.md) for editing JSON grids and inserting formulas, citations, or references. Verify each section with `read --text-only` and run a LyX export at structural milestones.
 
 ## Proofreading and surgical typo fixes
 

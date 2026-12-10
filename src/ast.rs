@@ -95,6 +95,25 @@ impl Document {
     }
 }
 
+pub(crate) fn alloc_text(doc: &mut Document, text: &str) -> NodeId {
+    doc.alloc(NodeKind::Text { text: text.into() })
+}
+
+pub(crate) fn alloc_prop(doc: &mut Document, key: &str, value: Option<&str>) -> NodeId {
+    doc.alloc(NodeKind::Property {
+        key: key.into(),
+        value: value.map(str::to_owned),
+    })
+}
+
+pub(crate) fn alloc_block(doc: &mut Document, tag: &str, args: Option<&str>) -> NodeId {
+    doc.alloc(NodeKind::Block {
+        tag: tag.into(),
+        args: args.map(str::to_owned),
+        is_begin_variant: true,
+    })
+}
+
 impl Default for Document {
     fn default() -> Self {
         Self::new()

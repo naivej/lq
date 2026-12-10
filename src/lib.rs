@@ -11,6 +11,7 @@ mod counters;
 mod help;
 mod help_render;
 mod html_escape;
+mod inline_inset;
 mod latex_math;
 mod lyxserver;
 mod math_alphanum;

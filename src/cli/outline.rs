@@ -42,13 +42,13 @@ impl List {
     }
 }
 
-struct Entry {
-    node: NodeId,
-    parent: Option<usize>,
-    nth: usize,
+pub(super) struct Entry {
+    pub(super) node: NodeId,
+    pub(super) parent: Option<usize>,
+    pub(super) nth: usize,
     level: Option<i32>,
-    value: Value,
-    container: bool,
+    pub(super) value: Value,
+    pub(super) container: bool,
 }
 
 #[derive(Default)]
@@ -74,6 +74,18 @@ struct Source<'a> {
     layout: OutlineLayout,
     numbers: DocumentNumbers,
     needs_master: bool,
+}
+
+pub(super) fn table_entries(
+    doc: &Document,
+    file: &Path,
+    config: &UserConfig,
+) -> (QueryIndex, Vec<Entry>) {
+    let body = find_body(doc);
+    let source = Source::new(doc, file, config, &body);
+    let mut catalog = Catalog::default();
+    source.walk(&body, None, &mut catalog);
+    (source.addresses, catalog.tables)
 }
 
 pub(super) fn run_outline(
@@ -105,33 +117,8 @@ pub(super) fn run_outline(
         }
     };
     let pick = Selection::parse(flags, list)?;
-    let class = extract_document_layout_context(doc);
-    let roots = resolve_document_layout_roots(config);
-    let modules: Vec<_> = class.modules.iter().map(String::as_str).collect();
-    let layout = get_layout_render_metadata(
-        class.textclass.as_deref().unwrap_or("article"),
-        &roots.search_paths,
-        &modules,
-        Some(&class.local),
-    )
-    .outline;
     let body = find_body(doc);
-    let source = Source {
-        doc,
-        addresses: build_query_index(doc, doc.root()),
-        traversal: build_traversal_state_index(doc, doc.root()),
-        levels: heading_levels(&layout),
-        numbers: number_document(
-            doc,
-            &body,
-            &layout,
-            &document_branches(doc),
-            Some(file),
-            Some(&roots.system.join("..").join("doc")),
-        ),
-        needs_master: crate::counters::requires_master(doc),
-        layout,
-    };
+    let source = Source::new(doc, file, config, &body);
     let scope = flags
         .str("scope")
         .map(|selector| scoped_nodes(doc, selector, &source.addresses.visibility))
@@ -302,7 +289,36 @@ fn set_heading_parents(entries: &mut [Entry], visibility: &crate::text_utils::No
     }
 }
 
-impl Source<'_> {
+impl<'a> Source<'a> {
+    fn new(doc: &'a Document, file: &Path, config: &UserConfig, body: &[NodeId]) -> Self {
+        let class = extract_document_layout_context(doc);
+        let roots = resolve_document_layout_roots(config);
+        let modules: Vec<_> = class.modules.iter().map(String::as_str).collect();
+        let layout = get_layout_render_metadata(
+            class.textclass.as_deref().unwrap_or("article"),
+            &roots.search_paths,
+            &modules,
+            Some(&class.local),
+        )
+        .outline;
+        Self {
+            doc,
+            addresses: build_query_index(doc, doc.root()),
+            traversal: build_traversal_state_index(doc, doc.root()),
+            levels: heading_levels(&layout),
+            numbers: number_document(
+                doc,
+                body,
+                &layout,
+                &document_branches(doc),
+                Some(file),
+                Some(&roots.system.join("..").join("doc")),
+            ),
+            needs_master: crate::counters::requires_master(doc),
+            layout,
+        }
+    }
+
     fn walk(&self, nodes: &[NodeId], owner: Option<usize>, catalog: &mut Catalog) {
         for &node in nodes {
             let block = self.doc.node(node);
@@ -505,7 +521,12 @@ impl Source<'_> {
         }
     }
 
-    fn table_labels<'a>(&'a self, owner: NodeId, nodes: &[NodeId], labels: &mut Vec<&'a str>) {
+    fn table_labels<'source>(
+        &'source self,
+        owner: NodeId,
+        nodes: &[NodeId],
+        labels: &mut Vec<&'source str>,
+    ) {
         for &node in nodes {
             if !self.same_output(owner, node) {
                 continue;

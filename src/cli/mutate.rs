@@ -466,26 +466,7 @@ pub fn collect_text_parents(doc: &Document) -> HashMap<NodeId, (NodeId, usize)> 
     map
 }
 
-pub fn alloc_text(doc: &mut Document, text: &str) -> NodeId {
-    doc.alloc(NodeKind::Text {
-        text: text.to_string(),
-    })
-}
-
-pub fn alloc_prop(doc: &mut Document, key: &str, value: Option<&str>) -> NodeId {
-    doc.alloc(NodeKind::Property {
-        key: key.to_string(),
-        value: value.map(str::to_string),
-    })
-}
-
-pub fn alloc_block(doc: &mut Document, tag: &str, args: Option<&str>) -> NodeId {
-    doc.alloc(NodeKind::Block {
-        tag: tag.to_string(),
-        args: args.map(str::to_string),
-        is_begin_variant: true,
-    })
-}
+pub(crate) use crate::ast::{alloc_block, alloc_prop, alloc_text};
 
 pub fn set_text(doc: &mut Document, id: NodeId, text: &str) {
     doc.set_kind(

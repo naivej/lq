@@ -1200,57 +1200,55 @@ in its edit scope, including an occurrence inside a longer word."#,
     },
     HelpPage {
         id: "commands/table",
-        title: "list and edit tables",
+        title: "read and edit a table grid",
         sections: &[
             HelpSection {
                 heading: "Purpose",
-                body: "lq table - List tables as a catalog, or edit one table's numbers and size without recreating it.",
+                body: "lq table - Read or edit one LyX grid. Find grids with 'lq outline FILE table'.",
             },
             HelpSection {
                 heading: "Usage",
-                body: r#"  lq table <file>                      Catalog of every table.
-  lq table <file> <n>                  The catalog row whose index is n.
-  lq table <file> <selector>           Catalog rows for tables that selector finds.
-  lq table <file> [<n>|<selector>] set --data <text>
-              Replace cell prose while keeping insets. A write wipes that
-              cell's properties. Empty fields of a merge must stay empty.
-  lq table <file> [<n>|<selector>] add-row [--index N] [--data <text>]
-  lq table <file> [<n>|<selector>] add-column [--index N] [--data <text>]
-  lq table <file> [<n>|<selector>] delete-row --index N
-  lq table <file> [<n>|<selector>] delete-column --index N
-              Deletion refuses the last remaining row or column.
+                body: r#"  lq table FILE [PICKER] [--scope SELECTOR] [OPERATION]
+  lq table FILE [PICKER] set (--data JSON | --data-file PATH)
+  lq table FILE [PICKER] add-row [--index N] [--data JSON | --data-file PATH]
+  lq table FILE [PICKER] add-column [--index N] [--data JSON | --data-file PATH]
+  lq table FILE [PICKER] delete-row --index N
+  lq table FILE [PICKER] delete-column --index N
 
-Omit n and selector when the file has exactly one table."#,
+Omit OPERATION to read. Omit PICKER when there is exactly one grid in scope."#,
             },
             HelpSection {
                 heading: "Arguments",
-                body: r#"  <file>      The path to the .lyx file.
-  <n>         File-order index of every Tabular, including unnumbered and
-              change-deleted tables and tables inside hidden insets.
-  <selector>  A CSS-like selector. A cell, caption, float, or host paragraph
-              finds the table(s) it belongs to. Listing keeps every match; a
-              mutation needs exactly one table. Such a selector can be found
-              in the catalog's `at` field.
-  --data      The same text as `insert --table`: comma-separated fields, one
-              row per line. Quotes wrap a field that contains a comma or a
-              quote; `""` inside quotes is a literal quote. Not a file path,
-              and not tab- or semicolon-separated.
-  --index     The Nth row or column to be added or deleted."#,
+                body: r#"  PICKER      Choose one grid_at selector, --nth N (Outline position), or
+              --number VALUE (displayed table number). A float with one
+              eligible grid opens that grid.
+  --scope     Limit selection to the same scope as 'lq outline FILE table'.
+  --data      For set, supply a rectangular JSON grid matching the saved
+              dimensions or a sparse patch such as {"2,1":"Total"}.
+              For add-row or add-column, supply one JSON array of cells.
+              Omit data to add a blank row or column.
+  --data-file Read the same JSON from a UTF-8 file. Use '-' for stdin.
+  --index     One-based row or column. Add at the end by default. Keep at
+              least one row and one column."#,
             },
             HelpSection {
-                heading: "Catalog",
-                body: r#"A JSON catalog of `{ "tables": [ … ] }`. Each row has
-`n`, `kind` (float / inline / longtable), `at`, `caption`, `label`, `region`
-(current / inserted / deleted — the table as a whole), and `data` (the
-physical rectangle of prose, including rows still marked deleted).
-Optional `merges` lists each merged range from its top-left cell;
-the other cells of the merge are empty fields in `data`.
-Optional `row_changes` / `column_changes` list pending `change=` marks
-(`index`, `region`). Optional `cell_changes` lists cells with `\change_*`
-words (`r`, `c`, plus `deleted` and/or `inserted` text).
-`kind` is longtable when the Tabular has islongtable=true; else float when an
-ancestor is a table float; else inline. Caption and label come from the table
-float, or from a longtable's Caption Standard cell (not Caption Unnumbered)."#,
+                heading: "Data",
+                body: r#"The result has the grid's nth, number, grid_at, rows, columns, and data.
+Cells are strings or arrays of prose and inline insets such as
+["Estimate ", {"formula":"$0.42$"}]. A single inset object also works
+as input. Use \n in prose for a new paragraph where LyX supports it.
+
+Pass data back to set to round-trip the grid. A write preserves untouched
+cells and the LyX parameters of retained insets. Keep the at selector on a
+pass-through inset or when you need to distinguish equal inset values.
+Insets with status, such as footnotes, appear in insets_with_status.
+
+Data uses physical cell coordinates, including pending-deleted rows and
+columns. Use the top-left cell to edit a merge and keep the other positions
+empty. The result includes pending row, column, and cell changes when present.
+
+With save-reload enabled, set checks the saved grid before refreshing.
+Save grid creation or dimension changes in LyX before running set."#,
             },
         ],
         further_reading: &[
@@ -1268,7 +1266,7 @@ float, or from a longtable's Caption Standard cell (not Caption Unnumbered)."#,
             },
             FurtherReading {
                 page: "concepts/selectors",
-                hint: "at is a normal selector",
+                hint: "use grid_at to open the grid",
             },
         ],
     },
@@ -1383,10 +1381,12 @@ With tracking on, editing inset metadata is rejected."#,
               Insert a CommandInset label with the given name.
   lq insert <file> <selector> <position> --footnote <text>
               Insert a Foot inset containing a Plain Layout with <text>.
-  lq insert <file> <selector> before|after --table <text>
-              Insert a table float with an empty caption. <text> is comma-
-              separated fields, one row per line (quotes wrap a field that
-              contains a comma or a quote).
+  lq insert <file> <selector> <position> --formula <tex>
+              Insert a Formula. Use $...$ for inline math or $$...$$,
+              \[...\], or a matching \begin and \end for display math.
+  lq insert <file> <selector> before|after (--table JSON | --table-file PATH)
+              Insert a table float with an empty caption. Use a JSON grid
+              such as [["Label",{"formula":"$x$"}]]. Use '-' as PATH for stdin.
   lq insert <file> <selector> <position> --raw-file <path>
               Read raw LyX syntax from a file, parse it into CST nodes, validate,
               and insert."#,

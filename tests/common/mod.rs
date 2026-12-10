@@ -10,8 +10,9 @@
 
 use serde_json::{Value, json};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -306,6 +307,25 @@ impl MutationSession {
 
     pub fn run(&self, args: &[&str]) -> Value {
         parse_cli_json(&run_cli_with(args, &self.home, self.work.path()))
+    }
+
+    pub fn run_stdin(&self, args: &[&str], input: &str) -> Value {
+        let mut command = Command::new(lq_bin());
+        command.args(args).current_dir(self.work.path());
+        self.home.apply_env(&mut command);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        parse_cli_json(&CliOutput::from_output(child.wait_with_output().unwrap()))
     }
 
     pub fn run_env(&self, args: &[&str], extra_env: &[(&str, &str)]) -> Value {

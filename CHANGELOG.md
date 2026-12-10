@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.5
+
+Feature
+- Read and edit a single grid with `lq table`. Pick it by selector, Outline position, or displayed number.
+- Round-trip cell prose and inline insets as JSON, including formulas, references, citations, graphics, and scripts. Use sparse patches for individual cells or send a JSON payload from a file or stdin.
+- Insert math in prose with `lq insert --formula`.
+
+Change
+- Find tables with `lq outline FILE table`. `lq table` uses `--nth` for Outline positions. Table edits and insertion use JSON data.
+
+Fix
+- Preserve inset placement and paragraph breaks in tracked cell edits so Reject All restores the original placement.
+
 ## 0.9.4
 
 Feature

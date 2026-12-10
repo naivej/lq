@@ -1,7 +1,8 @@
 //! `lq insert` (Deno `cli.ts` insert branch).
 
 use super::common::{
-    CliError, UserConfig, print_json, push_warning, read_utf8_file, resolve_document_layout_roots,
+    CliError, UserConfig, print_json, push_warning, read_payload, read_utf8_file,
+    resolve_document_layout_roots,
 };
 use super::mutate::{
     MutationEnv, OpenRegion, alloc_block, alloc_prop, alloc_text, assert_tracking_header,
@@ -9,6 +10,10 @@ use super::mutate::{
     no_mutation_match, node_label, now_ts, open_region_info, set_prop_value, validate_raw_insets,
 };
 use crate::ast::{Document, NodeId, NodeKind};
+use crate::inline_inset::{
+    CITE_CMDS, DEFAULT_CITE_CMD, DEFAULT_REF_CMD, REF_CMDS, build_citation, build_formula,
+    build_label, build_ref, validate_formula,
+};
 use crate::parser::parse;
 use crate::query::{ScopePredicate, mutation_scopes};
 use crate::schema::{extract_document_layout_context, get_schema_for_class};
@@ -24,33 +29,6 @@ use crate::tracked_changes::{
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
 use std::collections::HashMap;
-
-const CITE_CMDS: &[&str] = &[
-    "cite",
-    "citet",
-    "citep",
-    "citeauthor",
-    "citeyear",
-    "citeyearpar",
-    "citebyear",
-    "footcite",
-    "autocite",
-    "citetitle",
-    "fullcite",
-    "footfullcite",
-    "nocite",
-    "keyonly",
-];
-const REF_CMDS: &[&str] = &[
-    "ref",
-    "eqref",
-    "pageref",
-    "vpageref",
-    "vref",
-    "nameref",
-    "formatted",
-    "labelonly",
-];
 
 pub fn run_insert(
     doc: &mut Document,
@@ -90,32 +68,24 @@ pub fn run_insert(
     }
     let flags = env.flags;
 
-    let mut flag_count = 0u32;
-    if flags.str("raw-file").is_some() {
-        flag_count += 1;
-    }
-    if flags.str("layout").is_some() {
-        flag_count += 1;
-    }
-    if flags.str("cite").is_some() {
-        flag_count += 1;
-    }
-    if flags.str("ref").is_some() {
-        flag_count += 1;
-    }
-    if flags.str("label").is_some() {
-        flag_count += 1;
-    }
-    if flags.str("footnote").is_some() {
-        flag_count += 1;
-    }
-    if flags.str("table").is_some() {
-        flag_count += 1;
-    }
+    let flag_count = [
+        "raw-file",
+        "layout",
+        "cite",
+        "ref",
+        "label",
+        "footnote",
+        "table",
+        "table-file",
+        "formula",
+    ]
+    .into_iter()
+    .filter(|flag| flags.str(flag).is_some())
+    .count();
     if flag_count > 1 {
         return Err(CliError::new(
             "FLAG_CONFLICT",
-            "You cannot mix --raw-file, --layout, --cite, --ref, --label, --footnote, or --table. Please provide exactly one generation strategy.",
+            "Choose one of --raw-file, --layout, --cite, --ref, --label, --footnote, --table, --table-file, or --formula.",
         ));
     }
 
@@ -125,10 +95,11 @@ pub fn run_insert(
             "Position cannot be 'split-after' with --layout. Use before, after, prepend, or append.",
         ));
     }
-    if flags.str("table").is_some() && !matches!(position, "before" | "after") {
+    let table = flags.str("table").is_some() || flags.str("table-file").is_some();
+    if table && !matches!(position, "before" | "after") {
         return Err(CliError::new(
             "INVALID_POSITION",
-            "Position must be 'before' or 'after' with --table.",
+            "Use 'before' or 'after' with --table or --table-file.",
         ));
     }
 
@@ -194,7 +165,7 @@ pub fn run_insert(
         doc.set_children(block, vec![t]);
         templates.push(block);
     } else if let Some(cite) = flags.str("cite") {
-        let cite_cmd = flags.str("cite-cmd").unwrap_or("citet");
+        let cite_cmd = flags.str("cite-cmd").unwrap_or(DEFAULT_CITE_CMD);
         if !CITE_CMDS.contains(&cite_cmd) {
             return Err(CliError::new(
                 "INVALID_FLAG",
@@ -204,9 +175,9 @@ pub fn run_insert(
                 ),
             ));
         }
-        templates.push(build_citation(doc, cite_cmd, cite));
+        templates.push(build_citation(doc, cite_cmd, cite, None, None));
     } else if let Some(r) = flags.str("ref") {
-        let ref_cmd = flags.str("ref-cmd").unwrap_or("ref");
+        let ref_cmd = flags.str("ref-cmd").unwrap_or(DEFAULT_REF_CMD);
         if !REF_CMDS.contains(&ref_cmd) {
             return Err(CliError::new(
                 "INVALID_FLAG",
@@ -221,10 +192,13 @@ pub fn run_insert(
         templates.push(build_label(doc, label));
     } else if let Some(fn_text) = flags.str("footnote") {
         templates.push(build_footnote(doc, fn_text));
-    } else if let Some(table_text) = flags.str("table") {
-        let rect =
-            crate::table::parse_rect(table_text).map_err(|e| CliError::new(e.code, e.message))?;
-        templates.push(crate::table::build_create_layout(doc, &rect));
+    } else if let Some(formula) = flags.str("formula") {
+        let tex =
+            validate_formula(formula).map_err(|message| CliError::new("INVALID_DATA", message))?;
+        templates.push(build_formula(doc, tex));
+    } else if let Some(data) = read_payload(flags, "table", "table-file")? {
+        let rect = crate::table::parse_new_grid(&data).map_err(super::table::map_error)?;
+        templates.push(crate::table::build_create_layout(doc, rect));
     } else if let Some(text) = flags.str("text") {
         if position == "split-after" {
             templates.push(alloc_text(doc, text));
@@ -238,10 +212,10 @@ pub fn run_insert(
     if templates.is_empty() {
         return Err(CliError::new(
             "MISSING_CONTENT",
-            "You must provide --layout, --raw-file, --cite, --ref, --label, --footnote, or --table to insert.",
+            "Supply --layout, --raw-file, --cite, --ref, --label, --footnote, --table, --table-file, or --formula.",
         ));
     }
-    if flags.str("table").is_some() {
+    if table {
         for &target in nodes {
             if !crate::table::is_document_layout_target(doc, target) {
                 return Err(CliError::new(
@@ -886,45 +860,6 @@ fn copy_subtree(dest: &mut Document, src: &Document, id: NodeId) -> NodeId {
         dest.push_child(new_id, c);
     }
     new_id
-}
-
-fn build_citation(doc: &mut Document, cmd: &str, key: &str) -> NodeId {
-    let inset = alloc_block(doc, "inset", Some("CommandInset citation"));
-    let kids = vec![
-        alloc_text(doc, &format!("LatexCommand {cmd}")),
-        alloc_text(doc, &format!("key \"{key}\"")),
-        alloc_text(doc, "literal \"false\""),
-        alloc_text(doc, ""),
-    ];
-    doc.set_children(inset, kids);
-    inset
-}
-
-fn build_ref(doc: &mut Document, cmd: &str, reference: &str) -> NodeId {
-    let inset = alloc_block(doc, "inset", Some("CommandInset ref"));
-    let kids = vec![
-        alloc_text(doc, &format!("LatexCommand {cmd}")),
-        alloc_text(doc, &format!("reference \"{reference}\"")),
-        alloc_text(doc, "plural \"false\""),
-        alloc_text(doc, "caps \"false\""),
-        alloc_text(doc, "noprefix \"false\""),
-        alloc_text(doc, "nolink \"false\""),
-        alloc_text(doc, "tuple \"list\""),
-        alloc_text(doc, ""),
-    ];
-    doc.set_children(inset, kids);
-    inset
-}
-
-fn build_label(doc: &mut Document, name: &str) -> NodeId {
-    let inset = alloc_block(doc, "inset", Some("CommandInset label"));
-    let kids = vec![
-        alloc_text(doc, "LatexCommand label"),
-        alloc_text(doc, &format!("name \"{name}\"")),
-        alloc_text(doc, ""),
-    ];
-    doc.set_children(inset, kids);
-    inset
 }
 
 fn build_footnote(doc: &mut Document, text: &str) -> NodeId {

@@ -3,7 +3,7 @@
 mod common;
 
 use common::{MutationSession, json_warnings, path_arg};
-use lq::{parse, query};
+use lq::{NodeKind, parse, query};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -23,7 +23,7 @@ fn code(v: &Value) -> &str {
 #[test]
 fn tracked_table_ops_snapshot_undo_restores_original_header_and_bytes() {
     for (op, flags) in [
-        ("set", vec!["--data", "W,X\nY,Z"]),
+        ("set", vec!["--data", r#"[["W","X"],["Y","Z"]]"#]),
         ("add-row", vec!["--index", "1"]),
         ("add-column", vec!["--index", "1"]),
         ("delete-row", vec!["--index", "1"]),
@@ -80,6 +80,10 @@ fn one_cell_tabular(text: &str) -> String {
          </lyxtabular>\n",
         cell(text)
     )
+}
+
+fn single_cell(text: &str) -> String {
+    wrap_tabular(&one_cell_tabular(text))
 }
 
 fn two_tables_one_para() -> String {
@@ -502,7 +506,7 @@ fn insert_table_two_row_is_float_shell() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "Year,GDP\n2020,1.2\n2021,1.4",
+        r#"[["Year","GDP"],["2020","1.2"],["2021","1.4"]]"#,
     ]);
     assert_eq!(result["matched_nodes"], json!(1), "{result}");
     let text = read_file(&file);
@@ -524,10 +528,10 @@ fn insert_table_empty_grid_is_two_by_three() {
         "layout[Standard]:last",
         "after",
         "--table",
-        ",,\n,,",
+        r#"[["","",""],["","",""]]"#,
     ]);
     let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"][0]["data"], json!(",,\n,,"));
+    assert_eq!(cat["data"], json!([["", "", ""], ["", "", ""]]));
 }
 
 #[test]
@@ -555,10 +559,10 @@ fn insert_table_path_like_string_is_text() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "a/b.csv,x",
+        r#"[["a/b.csv","x"]]"#,
     ]);
     let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"][0]["data"], json!("a/b.csv,x"));
+    assert_eq!(cat["data"], json!([["a/b.csv", "x"]]));
 }
 
 #[test]
@@ -571,10 +575,10 @@ fn insert_table_quoted_comma_round_trips() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "\"a,b\",c\n1,2",
+        r#"[["a,b","c"],["1","2"]]"#,
     ]);
     let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"][0]["data"], json!("\"a,b\",c\n1,2"));
+    assert_eq!(cat["data"], json!([["a,b", "c"], ["1", "2"]]));
 }
 
 #[test]
@@ -587,10 +591,10 @@ fn insert_table_tab_is_not_two_columns() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "a\tb,c",
+        r#"[["a\tb","c"]]"#,
     ]);
     let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"][0]["data"], json!("a\tb,c"));
+    assert_eq!(cat["data"], json!([["a\tb", "c"]]));
 }
 
 #[test]
@@ -603,7 +607,7 @@ fn insert_table_conflicts_with_cite() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "a,b",
+        r#"[["a","b"]]"#,
         "--cite",
         "x",
     ]);
@@ -620,7 +624,7 @@ fn insert_table_append_is_invalid_position() {
         "layout[Standard]:last",
         "append",
         "--table",
-        "a,b",
+        r#"[["a","b"]]"#,
     ]);
     assert_eq!(code(&result), "INVALID_POSITION");
 }
@@ -635,7 +639,7 @@ fn insert_table_inside_note_is_invalid_context() {
         "inset[Note Note] layout[Plain Layout]",
         "after",
         "--table",
-        "a,b",
+        r#"[["a","b"]]"#,
     ]);
     assert_eq!(code(&result), "INVALID_CONTEXT");
 }
@@ -650,99 +654,117 @@ fn insert_table_tracking_wraps_new_layout() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "a,b",
+        r#"[["a","b"]]"#,
     ]);
     let text = read_file(&file);
     assert!(text.contains("\\change_inserted"), "{text}");
 }
 
-#[test]
-fn catalog_wraps_one_table_and_lists_two() {
-    let env = MutationSession::new();
-    let file = env.write_lyx("t.lyx", PARA, HEADER);
-    env.run(&[
-        "insert",
-        path_arg(&file),
-        "layout[Standard]:last",
-        "after",
-        "--table",
-        "A,B\nC,D",
-    ]);
-    env.run(&[
-        "insert",
-        path_arg(&file),
-        "layout[Standard]:last",
-        "after",
-        "--table",
-        "E,F",
-    ]);
-    let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"].as_array().unwrap().len(), 2);
-    assert!(cat["tables"][0]["data"].as_str().is_some());
-    assert!(cat["tables"][0].get("cells").is_none());
-    assert!(cat["tables"][0].get("rows").is_none());
-    assert_eq!(cat["tables"][0]["kind"], json!("float"));
-    assert!(cat["tables"][0].get("row_changes").is_none());
-    assert!(cat["tables"][0].get("column_changes").is_none());
-    assert!(cat["tables"][0].get("cell_changes").is_none());
-    let one = env.run(&["table", path_arg(&file), "2"]);
-    assert_eq!(one["tables"].as_array().unwrap().len(), 1);
-    assert_eq!(one["tables"][0]["n"], json!(2));
-    let zero = env.run(&["table", path_arg(&file), "0"]);
-    assert_eq!(code(&zero), "NO_MATCH");
+fn numbered_float(grid: &str, caption: &str) -> String {
+    format!(
+        r"\begin_layout Standard
+\begin_inset Float table
+status open
+\begin_layout Plain Layout
+\begin_inset Caption Standard
+\begin_layout Plain Layout
+{caption}
+\end_layout
+\end_inset
+\end_layout
+{grid}
+\end_inset
+\end_layout
+"
+    )
 }
 
 #[test]
-fn catalog_at_addresses_the_tabular_inset() {
+fn grid_pickers_share_outline_identity() {
     let env = MutationSession::new();
-    let file = env.write_lyx("t.lyx", PARA, HEADER);
-    env.run(&[
-        "insert",
-        path_arg(&file),
-        "layout[Standard]:last",
-        "after",
-        "--table",
-        "A,B",
-    ]);
-    let cat = env.run(&["table", path_arg(&file)]);
-    let at = cat["tables"][0]["at"].as_str().unwrap();
-    assert_eq!(at, "inset[Tabular]:nth-match(1)");
-    let slice = env.run(&["table", path_arg(&file), at]);
-    assert_eq!(slice["tables"].as_array().unwrap().len(), 1);
-    let doc = parse(&read_file(&file), false).unwrap();
-    let hits = query(&doc, at).unwrap();
-    assert_eq!(hits.len(), 1);
-}
-
-#[test]
-fn catalog_keeps_hidden_tables_in_saved_file_order() {
-    let env = MutationSession::new();
-    let body = format!("{}{}", note_table(), two_tables_one_para());
+    let body = format!(
+        "{}{}",
+        ab_cd_table(),
+        numbered_float(&ab_cd_table(), "Estimates")
+    );
     let file = env.write_lyx("t.lyx", &body, HEADER);
-    let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"].as_array().unwrap().len(), 3);
-    let at = cat["tables"][0]["at"].as_str().unwrap();
-    assert_eq!(at, "inset[Note Note]:nth-match(1) inset[Tabular]");
+    let outline = env.run(&["outline", path_arg(&file), "table"]);
+    assert_eq!(outline["items"][1]["nth"], 2);
+    let grid_at = outline["items"][1]["children"][0]["grid_at"]
+        .as_str()
+        .unwrap();
+    let expected = env.run(&["table", path_arg(&file), grid_at]);
+    assert_eq!(expected["kind"], "grid");
+    assert_eq!(expected["nth"], 3);
+    assert_eq!(expected["number"], "1");
+    assert_eq!(expected["data"], json!([["A", "B"], ["C", "D"]]));
+    for picker in [["--nth", "2"], ["--nth", "3"], ["--number", "1"]] {
+        assert_eq!(
+            env.run(&["table", path_arg(&file), picker[0], picker[1]]),
+            expected
+        );
+    }
     assert_eq!(
-        env.run(&["table", path_arg(&file), "inset[Tabular]:nth-match(1)"])["tables"][0]["at"],
-        at
+        code(&env.run(&["table", path_arg(&file)])),
+        "INVALID_CONTEXT"
     );
     assert_eq!(
-        env.run(&["table", path_arg(&file), "2"])["tables"][0]["at"],
-        "inset[Tabular]:nth-match(2)"
+        code(&env.run(&["table", path_arg(&file), "2"])),
+        "INVALID_FLAG"
+    );
+    assert_eq!(
+        code(&env.run(&["table", path_arg(&file), "--nth", "999"])),
+        "NO_MATCH"
     );
 }
 
 #[test]
-fn two_tables_in_one_host_get_distinct_nth_match() {
+fn grid_at_addresses_the_tabular_inset() {
     let env = MutationSession::new();
-    let file = env.write_lyx("t.lyx", &two_tables_one_para(), HEADER);
-    let cat = env.run(&["table", path_arg(&file)]);
-    let a = cat["tables"][0]["at"].as_str().unwrap();
-    let b = cat["tables"][1]["at"].as_str().unwrap();
-    assert!(a.contains("nth-match(1)"), "{a}");
-    assert!(b.contains("nth-match(2)"), "{b}");
-    assert_ne!(a, b);
+    let file = env.write_lyx("t.lyx", &ab_cd_table(), HEADER);
+    let grid = env.run(&["table", path_arg(&file)]);
+    let at = grid["grid_at"].as_str().unwrap();
+    assert_eq!(env.run(&["table", path_arg(&file), at]), grid);
+    let doc = parse(&read_file(&file), false).unwrap();
+    assert_eq!(query(&doc, at).unwrap().len(), 1);
+}
+
+#[test]
+fn hidden_grids_keep_outline_positions_and_open_in_scope() {
+    let env = MutationSession::new();
+    let body = format!("{}{}", note_table(), ab_cd_table());
+    let file = env.write_lyx("t.lyx", &body, HEADER);
+    let visible = env.run(&["table", path_arg(&file)]);
+    assert_eq!(visible["nth"], 2);
+    assert_eq!(
+        code(&env.run(&["table", path_arg(&file), "--nth", "1"])),
+        "NO_MATCH"
+    );
+    let hidden = env.run(&[
+        "table",
+        path_arg(&file),
+        "--scope",
+        "inset[Note Note]",
+        "--nth",
+        "1",
+    ]);
+    assert_eq!(hidden["nth"], 1);
+    let at = hidden["grid_at"].as_str().unwrap();
+    assert_eq!(env.run(&["table", path_arg(&file), at]), hidden);
+}
+
+#[test]
+fn two_grids_in_one_float_require_a_grid_picker() {
+    let env = MutationSession::new();
+    let body = numbered_float(&two_tables_one_para(), "Panel results");
+    let file = env.write_lyx("t.lyx", &body, HEADER);
+    let err = env.run(&["table", path_arg(&file), "--number", "1"]);
+    assert_eq!(code(&err), "INVALID_CONTEXT", "{err}");
+    let choices = err["candidates"].as_array().unwrap();
+    assert_eq!(choices.len(), 2);
+    assert_eq!(choices[0]["nth"], 2);
+    assert_eq!(choices[1]["nth"], 3);
+    assert_ne!(choices[0]["grid_at"], choices[1]["grid_at"]);
 }
 
 #[test]
@@ -755,7 +777,7 @@ fn selector_resolves_from_float_cell_and_caption() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "Year,GDP\n2020,1.2",
+        r#"[["Year","GDP"],["2020","1.2"]]"#,
     ]);
     env.run(&[
         "set",
@@ -768,15 +790,15 @@ fn selector_resolves_from_float_cell_and_caption() {
         path_arg(&file),
         "inset[Caption Standard]:contains(Results)",
     ]);
-    assert_eq!(from_cap["tables"].as_array().unwrap().len(), 1);
+    assert_eq!(from_cap["nth"], 2);
     let from_float = env.run(&["table", path_arg(&file), "inset[Float table]:last"]);
-    assert_eq!(from_float["tables"].as_array().unwrap().len(), 1);
+    assert_eq!(from_float["nth"], 2);
     let from_cell = env.run(&[
         "table",
         path_arg(&file),
         "inset[Tabular]:last inset[Text]:nth-match(1)",
     ]);
-    assert_eq!(from_cell["tables"].as_array().unwrap().len(), 1);
+    assert_eq!(from_cell["nth"], 2);
 }
 
 #[test]
@@ -789,7 +811,7 @@ fn set_without_picker_errors_when_two_tables() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "A,B",
+        r#"[["A","B"]]"#,
     ]);
     env.run(&[
         "insert",
@@ -797,9 +819,9 @@ fn set_without_picker_errors_when_two_tables() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "C,D",
+        r#"[["C","D"]]"#,
     ]);
-    let result = env.run(&["table", path_arg(&file), "set", "--data", "A,B"]);
+    let result = env.run(&["table", path_arg(&file), "set", "--data", r#"[["A","B"]]"#]);
     assert_eq!(code(&result), "INVALID_CONTEXT");
 }
 
@@ -813,14 +835,30 @@ fn set_round_trip_and_dimension_mismatch() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "Year,GDP\n2020,1.2",
+        r#"[["Year","GDP"],["2020","1.2"]]"#,
     ]);
     let cat = env.run(&["table", path_arg(&file)]);
-    let data = cat["tables"][0]["data"].as_str().unwrap();
-    let ok = env.run(&["table", path_arg(&file), "1", "set", "--data", data]);
+    let data = cat["data"].to_string();
+    let ok = env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "set",
+        "--data",
+        &data,
+    ]);
     assert_eq!(ok["op"], json!("set"));
-    let bad = env.run(&["table", path_arg(&file), "1", "set", "--data", "only"]);
-    assert_eq!(code(&bad), "INVALID_FLAG");
+    let bad = env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "set",
+        "--data",
+        r#"[["only"]]"#,
+    ]);
+    assert_eq!(code(&bad), "INVALID_DATA");
     assert_eq!(bad["rows"], json!(2));
     assert_eq!(bad["columns"], json!(2));
 }
@@ -828,30 +866,26 @@ fn set_round_trip_and_dimension_mismatch() {
 #[test]
 fn set_preserves_formula_and_skips_unchanged() {
     let env = MutationSession::tracked("Alice");
-    let file = env.write_lyx(
-        "t.lyx",
-        &formula_table(),
-        &format!("{HEADER}{AUTHOR_ALICE}"),
-    );
-    let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"][0]["data"], json!("n,"));
-    env.run(&[
+    let file = env.write_lyx("t.lyx", &formula_table(), HEADER);
+    let expected = json!([["n", [{"formula": "$x$"}]]]);
+    let grid = env.run(&["table", path_arg(&file)]);
+    assert_eq!(grid["data"], expected);
+    let original = fs::read(&file).unwrap();
+    let result = env.run(&[
         "table",
         path_arg(&file),
-        "1",
         "set",
         "--data",
-        cat["tables"][0]["data"].as_str().unwrap(),
+        &expected.to_string(),
     ]);
-    let after = read_file(&file);
-    assert!(
-        !after.contains("\\change_inserted") && !after.contains("\\change_deleted"),
-        "{after}"
+    assert_eq!(result["op"], "set");
+    assert_eq!(fs::read(&file).unwrap(), original);
+    let result = env.run(&["table", path_arg(&file), "set", "--data", r#"{"1,1":"m"}"#]);
+    assert_eq!(result["op"], "set");
+    assert_eq!(
+        env.run(&["table", path_arg(&file)])["data"],
+        json!([["m", [{"formula": "$x$"}]]])
     );
-    env.run(&["table", path_arg(&file), "1", "set", "--data", "m,"]);
-    let text = read_file(&file);
-    assert!(text.contains("$x$"), "{text}");
-    assert!(text.contains("m"), "{text}");
 }
 
 #[test]
@@ -859,18 +893,18 @@ fn longtable_reports_caption_not_unnumbered() {
     let env = MutationSession::new();
     let file = env.write_lyx("t.lyx", &longtable_with_caption(), HEADER);
     let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"][0]["kind"], json!("longtable"));
-    assert_eq!(cat["tables"][0]["caption"], json!("Data"));
-    assert_eq!(cat["tables"][0]["label"], json!("tab:data"));
+    assert_eq!(cat["kind"], json!("longtable"));
+    assert_eq!(cat["caption"], json!("Data"));
+    assert_eq!(cat["label"], json!("tab:data"));
 }
 
 #[test]
-fn catalog_figure_hosted_tabular_is_inline() {
+fn figure_hosted_grid_is_inline() {
     let env = MutationSession::new();
     let file = env.write_lyx("t.lyx", &figure_hosted_table(), HEADER);
     let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"][0]["kind"], json!("inline"));
-    assert_eq!(cat["tables"][0]["data"], json!("in-figure"));
+    assert_eq!(cat["kind"], json!("inline"));
+    assert_eq!(cat["data"], json!([["in-figure"]]));
 }
 
 #[test]
@@ -883,13 +917,21 @@ fn add_row_and_delete_row() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "A,B\nC,D",
+        r#"[["A","B"],["C","D"]]"#,
     ]);
-    let added = env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F"]);
+    let added = env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F"]"#,
+    ]);
     assert_eq!(added["op"], json!("add-row"));
     assert_eq!(added["index"], json!(3));
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D\nE,F"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"], ["E", "F"]]));
     let text = read_file(&file);
     assert!(
         !text.contains("change=\"inserted"),
@@ -899,9 +941,17 @@ fn add_row_and_delete_row() {
         !text.contains("\\change_inserted"),
         "untracked --data must not mark cells: {text}"
     );
-    env.run(&["table", path_arg(&file), "1", "delete-row", "--index", "2"]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nE,F"));
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "delete-row",
+        "--index",
+        "2",
+    ]);
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["E", "F"]]));
 }
 
 #[test]
@@ -914,20 +964,21 @@ fn add_row_index_1_prepends() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "A,B\nC,D",
+        r#"[["A","B"],["C","D"]]"#,
     ]);
     env.run(&[
         "table",
         path_arg(&file),
+        "--nth",
         "1",
         "add-row",
         "--index",
         "1",
         "--data",
-        "E,F",
+        r#"["E","F"]"#,
     ]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("E,F\nA,B\nC,D"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["E", "F"], ["A", "B"], ["C", "D"]]));
 }
 
 #[test]
@@ -940,20 +991,21 @@ fn add_column_index_1_prepends() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "A,B\nC,D",
+        r#"[["A","B"],["C","D"]]"#,
     ]);
     env.run(&[
         "table",
         path_arg(&file),
+        "--nth",
         "1",
         "add-column",
         "--index",
         "1",
         "--data",
-        "x,y",
+        r#"["x","y"]"#,
     ]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("x,A,B\ny,C,D"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["x", "A", "B"], ["y", "C", "D"]]));
 }
 
 #[test]
@@ -966,12 +1018,20 @@ fn add_row_tracked_and_hard_delete_own() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "A,B\nC,D",
+        r#"[["A","B"],["C","D"]]"#,
     ]);
-    env.run(&["table", path_arg(&file), "1", "add-row"]);
+    env.run(&["table", path_arg(&file), "--nth", "1", "add-row"]);
     let text = read_file(&file);
     assert!(text.contains("change=\"inserted"), "{text}");
-    env.run(&["table", path_arg(&file), "1", "delete-row", "--index", "3"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "delete-row",
+        "--index",
+        "3",
+    ]);
     let text = read_file(&file);
     assert!(!text.contains("change=\"deleted"), "{text}");
 }
@@ -980,7 +1040,7 @@ fn add_row_tracked_and_hard_delete_own() {
 fn add_row_tracked_without_data_has_no_cell_insert() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row"]);
+    env.run(&["table", path_arg(&file), "--nth", "1", "add-row"]);
     let text = read_file(&file);
     assert!(text.contains("change=\"inserted"), "{text}");
     assert!(
@@ -993,57 +1053,81 @@ fn add_row_tracked_without_data_has_no_cell_insert() {
 fn add_row_data_tracked_marks_cells_insert_only() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F"]"#,
+    ]);
     let text = read_file(&file);
     assert!(text.contains("change=\"inserted"), "{text}");
     assert!(cell_is_insert_only(&text, "E"), "{text}");
     assert!(cell_is_insert_only(&text, "F"), "{text}");
     assert!(!text.contains("\\change_deleted"), "{text}");
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D\nE,F"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"], ["E", "F"]]));
 }
 
 #[test]
-fn catalog_tracked_delete_row_lists_row_changes_only() {
+fn read_tracked_delete_row_lists_row_changes_only() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "delete-row", "--index", "2"]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D"));
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "delete-row",
+        "--index",
+        "2",
+    ]);
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"]]));
     assert_eq!(
-        cat["tables"][0]["row_changes"],
+        cat["row_changes"],
         json!([{"index": 2, "region": "deleted"}])
     );
-    assert!(cat["tables"][0].get("cell_changes").is_none());
-    assert!(cat["tables"][0].get("column_changes").is_none());
+    assert!(cat.get("cell_changes").is_none());
+    assert!(cat.get("column_changes").is_none());
 }
 
 #[test]
-fn catalog_tracked_add_row_blank_lists_row_changes_only() {
+fn read_tracked_add_row_blank_lists_row_changes_only() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row"]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
+    env.run(&["table", path_arg(&file), "--nth", "1", "add-row"]);
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
     assert_eq!(
-        cat["tables"][0]["row_changes"],
+        cat["row_changes"],
         json!([{"index": 3, "region": "inserted"}])
     );
-    assert!(cat["tables"][0].get("cell_changes").is_none());
+    assert!(cat.get("cell_changes").is_none());
 }
 
 #[test]
-fn catalog_tracked_add_row_data_lists_row_and_cell_inserts() {
+fn read_tracked_add_row_data_lists_row_and_cell_inserts() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F"]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D\nE,F"));
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F"]"#,
+    ]);
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"], ["E", "F"]]));
     assert_eq!(
-        cat["tables"][0]["row_changes"],
+        cat["row_changes"],
         json!([{"index": 3, "region": "inserted"}])
     );
     assert_eq!(
-        cat["tables"][0]["cell_changes"],
+        cat["cell_changes"],
         json!([
             {"r": 3, "c": 1, "inserted": "E"},
             {"r": 3, "c": 2, "inserted": "F"}
@@ -1052,31 +1136,47 @@ fn catalog_tracked_add_row_data_lists_row_and_cell_inserts() {
 }
 
 #[test]
-fn catalog_tracked_cell_set_lists_deleted_and_inserted() {
+fn read_tracked_cell_set_lists_deleted_and_inserted() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "set", "--data", "A,Bee\nC,D"]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,Bee\nC,D"));
-    assert!(cat["tables"][0].get("row_changes").is_none());
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "set",
+        "--data",
+        r#"[["A","Bee"],["C","D"]]"#,
+    ]);
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "Bee"], ["C", "D"]]));
+    assert!(cat.get("row_changes").is_none());
     assert_eq!(
-        cat["tables"][0]["cell_changes"],
-        json!([{"r": 1, "c": 2, "deleted": "B", "inserted": "Bee"}])
+        cat["cell_changes"],
+        json!([{"r": 1, "c": 2, "inserted": "ee"}])
     );
 }
 
 #[test]
-fn catalog_tracked_add_column_lists_column_changes() {
+fn read_tracked_add_column_lists_column_changes() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-column", "--data", "x,y"]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-column",
+        "--data",
+        r#"["x","y"]"#,
+    ]);
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
     assert_eq!(
-        cat["tables"][0]["column_changes"],
+        cat["column_changes"],
         json!([{"index": 3, "region": "inserted"}])
     );
     assert_eq!(
-        cat["tables"][0]["cell_changes"],
+        cat["cell_changes"],
         json!([
             {"r": 1, "c": 3, "inserted": "x"},
             {"r": 2, "c": 3, "inserted": "y"}
@@ -1085,49 +1185,38 @@ fn catalog_tracked_add_column_lists_column_changes() {
 }
 
 #[test]
-fn catalog_nested_inset_warning_named_for_one_table() {
+fn formula_cells_read_without_the_legacy_nested_warning() {
     let env = MutationSession::new();
     let file = env.write_lyx("t.lyx", &formula_table(), HEADER);
-    let cat = env.run(&["table", path_arg(&file)]);
-    let warnings = json_warnings(&cat);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(
-        warnings[0].starts_with("Table 1 has nested insets"),
-        "{warnings:?}"
-    );
+    let grid = env.run(&["table", path_arg(&file)]);
+    assert_eq!(grid["data"][0][1], json!([{"formula": "$x$"}]));
+    assert!(json_warnings(&grid).is_empty(), "{grid}");
 }
 
 #[test]
-fn catalog_nested_inset_warnings_collapse_when_several() {
+fn legacy_csv_payload_fails_without_a_write() {
     let env = MutationSession::new();
-    let file = env.write_lyx(
-        "t.lyx",
-        &format!("{}{}", formula_table(), formula_table()),
-        HEADER,
-    );
-    let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"].as_array().unwrap().len(), 2);
-    let warnings = json_warnings(&cat);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(
-        warnings[0].starts_with("2 tables have nested insets"),
-        "{warnings:?}"
-    );
-    assert!(warnings[0].contains("Slice with n"), "{warnings:?}");
-    let one = env.run(&["table", path_arg(&file), "1"]);
-    let one_w = json_warnings(&one);
-    assert_eq!(one_w.len(), 1, "{one_w:?}");
-    assert!(
-        one_w[0].starts_with("Table 1 has nested insets"),
-        "{one_w:?}"
-    );
+    let file = env.write_lyx("t.lyx", &ab_cd_table(), HEADER);
+    let original = fs::read(&file).unwrap();
+    let err = env.run(&["table", path_arg(&file), "set", "--data", "x,y\nw,z"]);
+    assert_eq!(code(&err), "INVALID_DATA", "{err}");
+    assert!(err["message"].as_str().unwrap().contains("[[\"Label\""));
+    assert_eq!(fs::read(&file).unwrap(), original);
 }
 
 #[test]
 fn add_row_data_empty_field_stays_unmarked() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E",""]"#,
+    ]);
     let text = read_file(&file);
     assert!(text.contains("change=\"inserted"), "{text}");
     assert!(cell_is_insert_only(&text, "E"), "{text}");
@@ -1141,7 +1230,15 @@ fn add_row_data_empty_field_stays_unmarked() {
 fn add_column_data_empty_field_stays_unmarked() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-column", "--data", "x,"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-column",
+        "--data",
+        r#"["x",""]"#,
+    ]);
     let text = read_file(&file);
     assert!(text.contains("change=\"inserted"), "{text}");
     assert!(cell_is_insert_only(&text, "x"), "{text}");
@@ -1155,21 +1252,37 @@ fn add_column_data_empty_field_stays_unmarked() {
 fn add_column_data_tracked_marks_cells_insert_only() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-column", "--data", "x,y"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-column",
+        "--data",
+        r#"["x","y"]"#,
+    ]);
     let text = read_file(&file);
     assert!(text.contains("change=\"inserted"), "{text}");
     assert!(cell_is_insert_only(&text, "x"), "{text}");
     assert!(cell_is_insert_only(&text, "y"), "{text}");
     assert!(!text.contains("\\change_deleted"), "{text}");
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B,x\nC,D,y"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B", "x"], ["C", "D", "y"]]));
 }
 
 #[test]
 fn add_row_data_replay_undo_keeps_row_change() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F"]"#,
+    ]);
     let undone = env.run(&[
         "undo",
         path_arg(&file),
@@ -1185,15 +1298,23 @@ fn add_row_data_replay_undo_keeps_row_change() {
         !cell_is_insert_only(&text, "E"),
         "replay must drop --data marks: {text}"
     );
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D\n,"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"], ["", ""]]));
 }
 
 #[test]
 fn table_replay_drops_inserted_row_and_line_mark() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F"]"#,
+    ]);
     let undone = env.run(&["undo", path_arg(&file), "inset[Tabular]"]);
     assert_eq!(undone["method"], json!("replay"));
     assert!(undone["undone_changes"].as_u64().unwrap() >= 1, "{undone}");
@@ -1204,8 +1325,8 @@ fn table_replay_drops_inserted_row_and_line_mark() {
             .any(|w| w.contains("No tracked changes found")),
         "{warnings:?}"
     );
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"]]));
     let text = read_file(&file);
     assert!(!text.contains("change=\"inserted"), "{text}");
     let labels: Vec<&str> = undone["changes"]
@@ -1223,27 +1344,43 @@ fn table_replay_drops_inserted_row_and_line_mark() {
 }
 
 #[test]
-fn table_replay_via_catalog_at() {
+fn table_replay_via_grid_at() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F"]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    let at = cat["tables"][0]["at"].as_str().unwrap().to_string();
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F"]"#,
+    ]);
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    let at = cat["grid_at"].as_str().unwrap().to_string();
     let undone = env.run(&["undo", path_arg(&file), &at]);
     assert_eq!(undone["method"], json!("replay"));
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"]]));
 }
 
 #[test]
 fn table_replay_drops_inserted_column() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-column", "--data", "x,y"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-column",
+        "--data",
+        r#"["x","y"]"#,
+    ]);
     let undone = env.run(&["undo", path_arg(&file), "inset[Tabular]"]);
     assert_eq!(undone["method"], json!("replay"));
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"]]));
     let text = read_file(&file);
     assert!(!text.contains("change=\"inserted"), "{text}");
 }
@@ -1252,14 +1389,23 @@ fn table_replay_drops_inserted_column() {
 fn table_replay_substring_picks_one_axis() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F"]);
     env.run(&[
         "table",
         path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F"]"#,
+    ]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
         "1",
         "add-column",
         "--data",
-        "x,y,z",
+        r#"["x","y","z"]"#,
     ]);
     let row_only = env.run(&["undo", path_arg(&file), "inset[Tabular]", "E"]);
     assert_eq!(row_only["method"], json!("replay"));
@@ -1267,31 +1413,48 @@ fn table_replay_substring_picks_one_axis() {
         row_only["undone_changes"].as_u64().unwrap() >= 1,
         "{row_only}"
     );
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B,x\nC,D,y"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B", "x"], ["C", "D", "y"]]));
 
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F,z"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F","z"]"#,
+    ]);
     let col_only = env.run(&["undo", path_arg(&file), "inset[Tabular]", "x"]);
     assert!(
         col_only["undone_changes"].as_u64().unwrap() >= 1,
         "{col_only}"
     );
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D\nE,F"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"], ["E", "F"]]));
 }
 
 #[test]
 fn table_replay_mixed_axis_substring_reverts_nothing() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F"]);
     env.run(&[
         "table",
         path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F"]"#,
+    ]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
         "1",
         "add-column",
         "--data",
-        "x,y,z",
+        r#"["x","y","z"]"#,
     ]);
     let before = read_file(&file);
     let undone = env.run(&["undo", path_arg(&file), "inset[Tabular]", "z"]);
@@ -1316,12 +1479,28 @@ fn table_replay_mixed_axis_substring_reverts_nothing() {
 fn table_replay_two_inserted_rows_both_drop() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,1"]);
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,2"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","1"]"#,
+    ]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","2"]"#,
+    ]);
     let undone = env.run(&["undo", path_arg(&file), "inset[Tabular]", "E"]);
     assert_eq!(undone["undone_changes"], json!(2));
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"]]));
 }
 
 #[test]
@@ -1347,8 +1526,24 @@ fn table_replay_skips_other_author_line() {
 fn table_replay_unmarks_deleted_row_keeps_cell_markers() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "set", "--data", "X,B\nC,D"]);
-    env.run(&["table", path_arg(&file), "1", "delete-row", "--index", "1"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "set",
+        "--data",
+        r#"[["X","B"],["C","D"]]"#,
+    ]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "delete-row",
+        "--index",
+        "1",
+    ]);
     let undone = env.run(&["undo", path_arg(&file), "inset[Tabular]"]);
     assert_eq!(undone["method"], json!("replay"));
     assert!(undone["undone_changes"].as_u64().unwrap() >= 1, "{undone}");
@@ -1358,11 +1553,8 @@ fn table_replay_unmarks_deleted_row_keeps_cell_markers() {
         text.contains("\\change_deleted") || text.contains("\\change_inserted"),
         "cell markers must survive restoring the line: {text}"
     );
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(
-        cat["tables"][0]["data"].as_str().unwrap().lines().count(),
-        2
-    );
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -1386,8 +1578,8 @@ fn table_replay_last_line_warns_and_keeps_table() {
             .any(|w| w.contains("No tracked changes found")),
         "{warnings:?}"
     );
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"]]));
     let text = read_file(&file);
     assert!(text.contains("change=\"inserted"), "{text}");
 }
@@ -1396,7 +1588,15 @@ fn table_replay_last_line_warns_and_keeps_table() {
 fn table_selector_cell_only_nested_warning() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "set", "--data", "X,B\nC,D"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "set",
+        "--data",
+        r#"[["X","B"],["C","D"]]"#,
+    ]);
     let before = read_file(&file);
     let undone = env.run(&["undo", path_arg(&file), "inset[Tabular]"]);
     assert_eq!(undone["undone_changes"], json!(0));
@@ -1412,11 +1612,19 @@ fn table_selector_cell_only_nested_warning() {
 fn host_paragraph_replay_does_not_drop_table_line() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F"]"#,
+    ]);
     let undone = env.run(&["undo", path_arg(&file), "layout[Standard]"]);
     assert_eq!(undone["undone_changes"], json!(0));
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D\nE,F"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"], ["E", "F"]]));
     let text = read_file(&file);
     assert!(text.contains("change=\"inserted"), "{text}");
 }
@@ -1444,22 +1652,46 @@ fn snapshot_fallback_with_only_table_change_is_not_stale() {
 fn delete_row_last_line_still_refused() {
     let env = MutationSession::new();
     let file = env.write_lyx("t.lyx", &ab_cd_table(), HEADER);
-    env.run(&["table", path_arg(&file), "1", "delete-row", "--index", "2"]);
-    let last = env.run(&["table", path_arg(&file), "1", "delete-row", "--index", "1"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "delete-row",
+        "--index",
+        "2",
+    ]);
+    let last = env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "delete-row",
+        "--index",
+        "1",
+    ]);
     assert_eq!(code(&last), "INVALID_FLAG");
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"]]));
 }
 
 #[test]
 fn add_row_data_snapshot_undo_restores() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
-    env.run(&["table", path_arg(&file), "1", "add-row", "--data", "E,F"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--data",
+        r#"["E","F"]"#,
+    ]);
     let undone = env.run(&["undo", path_arg(&file)]);
     assert_eq!(undone["method"], json!("snapshot"));
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B\nC,D"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B"], ["C", "D"]]));
     let text = read_file(&file);
     assert!(!text.contains("change=\"inserted"), "{text}");
     assert!(!text.contains("\\change_inserted"), "{text}");
@@ -1470,24 +1702,33 @@ fn merge_part_empty_and_add_row_extends() {
     let env = MutationSession::new();
     let file = env.write_lyx("t.lyx", &merge_header_table(), HEADER);
     let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"][0]["data"], json!("Head,\na,b"));
-    let merges = &cat["tables"][0]["merges"];
+    assert_eq!(cat["data"], json!([["Head", ""], ["a", "b"]]));
+    let merges = &cat["merges"];
     assert_eq!(merges[0]["r"], json!(1));
     assert_eq!(merges[0]["c"], json!(1));
     assert_eq!(merges[0]["colspan"], json!(2));
     let bad = env.run(&[
         "table",
         path_arg(&file),
+        "--nth",
         "1",
         "set",
         "--data",
-        "Head,x\na,b",
+        r#"[["Head","x"],["a","b"]]"#,
     ]);
-    assert_eq!(code(&bad), "INVALID_FLAG");
-    env.run(&["table", path_arg(&file), "1", "add-row", "--index", "2"]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("Head,\n,\na,b"));
-    assert_eq!(cat["tables"][0]["merges"][0]["r"], json!(1));
+    assert_eq!(code(&bad), "INVALID_DATA");
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--index",
+        "2",
+    ]);
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["Head", ""], ["", ""], ["a", "b"]]));
+    assert_eq!(cat["merges"][0]["r"], json!(1));
     let text = read_file(&file);
     assert_eq!(
         text.matches("multicolumn=\"1\"").count(),
@@ -1500,10 +1741,18 @@ fn merge_part_empty_and_add_row_extends() {
 fn add_row_under_multirow_begin_marks_part() {
     let env = MutationSession::new();
     let file = env.write_lyx("t.lyx", &multirow_table(), HEADER);
-    env.run(&["table", path_arg(&file), "1", "add-row", "--index", "2"]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("Head\n\n"));
-    assert_eq!(cat["tables"][0]["merges"][0]["rowspan"], json!(3));
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-row",
+        "--index",
+        "2",
+    ]);
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["Head"], [""], [""]]));
+    assert_eq!(cat["merges"][0]["rowspan"], json!(3));
     let text = read_file(&file);
     assert_eq!(text.matches("multirow=\"4\"").count(), 2, "{text}");
 }
@@ -1518,23 +1767,32 @@ fn add_column_and_delete_column() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "A,B\nC,D",
+        r#"[["A","B"],["C","D"]]"#,
     ]);
-    let added = env.run(&["table", path_arg(&file), "1", "add-column", "--data", "x,y"]);
+    let added = env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "add-column",
+        "--data",
+        r#"["x","y"]"#,
+    ]);
     assert_eq!(added["op"], json!("add-column"));
     assert_eq!(added["index"], json!(3));
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,B,x\nC,D,y"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "B", "x"], ["C", "D", "y"]]));
     env.run(&[
         "table",
         path_arg(&file),
+        "--nth",
         "1",
         "delete-column",
         "--index",
         "2",
     ]);
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,x\nC,y"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["A", "x"], ["C", "y"]]));
 }
 
 #[test]
@@ -1547,17 +1805,18 @@ fn add_column_rejects_vertical_data() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "A,B\nC,D",
+        r#"[["A","B"],["C","D"]]"#,
     ]);
     let result = env.run(&[
         "table",
         path_arg(&file),
+        "--nth",
         "1",
         "add-column",
         "--data",
-        "x\ny",
+        r#"[["x"],["y"]]"#,
     ]);
-    assert_eq!(code(&result), "INVALID_FLAG");
+    assert_eq!(code(&result), "INVALID_DATA");
 }
 
 #[test]
@@ -1570,15 +1829,16 @@ fn unused_flags_are_rejected() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "A,B\nC,D",
+        r#"[["A","B"],["C","D"]]"#,
     ]);
     let set = env.run(&[
         "table",
         path_arg(&file),
+        "--nth",
         "1",
         "set",
         "--data",
-        "A,B\nC,D",
+        r#"[["A","B"],["C","D"]]"#,
         "--index",
         "1",
     ]);
@@ -1586,12 +1846,13 @@ fn unused_flags_are_rejected() {
     let del = env.run(&[
         "table",
         path_arg(&file),
+        "--nth",
         "1",
         "delete-row",
         "--index",
         "1",
         "--data",
-        "x",
+        r#"[["x"]]"#,
     ]);
     assert_eq!(code(&del), "INVALID_FLAG");
 }
@@ -1606,10 +1867,26 @@ fn delete_already_deleted_is_noop_warning() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "A,B\nC,D",
+        r#"[["A","B"],["C","D"]]"#,
     ]);
-    env.run(&["table", path_arg(&file), "1", "delete-row", "--index", "1"]);
-    let again = env.run(&["table", path_arg(&file), "1", "delete-row", "--index", "1"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "delete-row",
+        "--index",
+        "1",
+    ]);
+    let again = env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "delete-row",
+        "--index",
+        "1",
+    ]);
     assert_eq!(again["op"], json!("delete-row"));
     let warnings = json_warnings(&again);
     assert!(
@@ -1618,11 +1895,8 @@ fn delete_already_deleted_is_noop_warning() {
             .any(|w| w.contains("already") && w.contains("deleted")),
         "{warnings:?}"
     );
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(
-        cat["tables"][0]["data"].as_str().unwrap().lines().count(),
-        2
-    );
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -1633,7 +1907,15 @@ fn delete_pending_change_warns_and_proceeds() {
         &other_author_inserted_row(),
         &format!("{HEADER}{AUTHOR_ALICE}"),
     );
-    let result = env.run(&["table", path_arg(&file), "1", "delete-row", "--index", "1"]);
+    let result = env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "delete-row",
+        "--index",
+        "1",
+    ]);
     assert_eq!(result["op"], json!("delete-row"));
     let warnings = json_warnings(&result);
     assert!(
@@ -1648,22 +1930,31 @@ fn delete_pending_change_warns_and_proceeds() {
 fn set_keeps_booktabs_and_topline() {
     let env = MutationSession::new();
     let file = env.write_lyx("t.lyx", &booktabs_table(), HEADER);
-    env.run(&["table", path_arg(&file), "1", "set", "--data", "E,F\nG,H"]);
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "set",
+        "--data",
+        r#"[["E","F"],["G","H"]]"#,
+    ]);
     let text = read_file(&file);
     assert!(text.contains("booktabs=\"true\""), "{text}");
     assert!(text.contains("topline=\"true\""), "{text}");
     assert!(text.contains("bottomline=\"true\""), "{text}");
-    let cat = env.run(&["table", path_arg(&file), "1"]);
-    assert_eq!(cat["tables"][0]["data"], json!("E,F\nG,H"));
+    let cat = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    assert_eq!(cat["data"], json!([["E", "F"], ["G", "H"]]));
 }
 
 #[test]
-fn caption_unnumbered_is_ignored_when_standard_exists() {
+fn longtable_uses_outline_caption_metadata() {
     let env = MutationSession::new();
     let file = env.write_lyx("t.lyx", &longtable_standard_and_unnumbered(), HEADER);
     let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"][0]["caption"], json!("Data"));
-    assert_ne!(cat["tables"][0]["caption"], json!("continued"));
+    let outline = env.run(&["outline", path_arg(&file), "table"]);
+    assert_eq!(cat["caption"], outline["items"][0]["caption"]);
+    assert_eq!(cat["number"], outline["items"][0]["number"]);
 }
 
 #[test]
@@ -1676,13 +1967,670 @@ fn one_cell_is_lq_set_not_one_by_one_table_set() {
         "layout[Standard]:last",
         "after",
         "--table",
-        "A,B\nC,D",
+        r#"[["A","B"],["C","D"]]"#,
     ]);
     let cat = env.run(&["table", path_arg(&file)]);
-    let at = cat["tables"][0]["at"].as_str().unwrap();
+    let at = cat["grid_at"].as_str().unwrap();
     let cell_sel = format!("{at} inset[Text]:nth-match(2) layout[Plain Layout]");
     let set_r = env.run(&["set", path_arg(&file), &cell_sel, "Bee"]);
     assert!(set_r.get("code").is_none(), "{set_r}");
     let cat = env.run(&["table", path_arg(&file)]);
-    assert_eq!(cat["tables"][0]["data"], json!("A,Bee\nC,D"));
+    assert_eq!(cat["data"], json!([["A", "Bee"], ["C", "D"]]));
+}
+
+#[test]
+fn table_picker_errors_leave_file_bytes_alone() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx("t.lyx", &numbered_float("", "Empty"), HEADER);
+    let bytes = fs::read(&file).unwrap();
+    for (picker, expected) in [
+        (vec!["--nth", "1"], "INVALID_CONTEXT"),
+        (vec!["--nth", "0"], "INVALID_FLAG"),
+        (vec!["--number", ""], "INVALID_FLAG"),
+        (vec!["--nth", "1", "--number", "1"], "FLAG_CONFLICT"),
+        (vec!["inset[Float table]", "--nth", "1"], "FLAG_CONFLICT"),
+        (vec!["12345678901234567890"], "INVALID_FLAG"),
+    ] {
+        let mut args = vec!["table", path_arg(&file)];
+        args.extend(picker);
+        args.extend(["set", "--data", r#"{"1,1":"X"}"#]);
+        let error = env.run(&args);
+        assert_eq!(code(&error), expected, "{error}");
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn table_selects_appendix_by_displayed_number() {
+    let env = MutationSession::new();
+    let body = format!(
+        "\\begin_layout Chapter\n\\start_of_appendix\nSupplement\n\\end_layout\n{}",
+        numbered_float(&ab_cd_table(), "Additional measurements"),
+    );
+    let file = env.write_lyx("appendix.lyx", &body, "\\textclass book\n");
+    let grid = env.run(&["table", path_arg(&file), "--number", "A.1"]);
+    assert_eq!(grid["number"], "A.1", "{grid}");
+    assert_eq!(grid["kind"], "grid");
+}
+
+#[test]
+fn table_file_flags_accept_stdin_and_line_files() {
+    let env = MutationSession::new();
+    let file = env.write_lyx("t.lyx", PARA, HEADER);
+    let inserted = env.run_stdin(
+        &[
+            "insert",
+            path_arg(&file),
+            "layout[Standard]",
+            "after",
+            "--table-file",
+            "-",
+        ],
+        r#"[["label",{"formula":"$x$"}]]"#,
+    );
+    assert_eq!(inserted["matched_nodes"], 1, "{inserted}");
+    let added = env.run_stdin(
+        &["table", path_arg(&file), "add-column", "--data-file", "-"],
+        r#"[{"superscript":"*"}]"#,
+    );
+    assert_eq!(added["columns"], 3, "{added}");
+    let data = env.write_file("row.json", r#"["Total",{"formula":"$1$"},""]"#);
+    let added = env.run(&[
+        "table",
+        path_arg(&file),
+        "add-row",
+        "--data-file",
+        path_arg(&data),
+    ]);
+    assert_eq!(added["rows"], 2, "{added}");
+    let changed = env.run_stdin(
+        &["table", path_arg(&file), "set", "--data-file", "-"],
+        r#"{"2,1":"All"}"#,
+    );
+    assert_eq!(changed["op"], "set", "{changed}");
+    let conflict = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        "{}",
+        "--data-file",
+        path_arg(&data),
+    ]);
+    assert_eq!(code(&conflict), "FLAG_CONFLICT", "{conflict}");
+    assert_eq!(
+        env.run(&["table", path_arg(&file)])["data"],
+        json!([
+            ["label", [{"formula":"$x$"}], [{"superscript":"*"}]],
+            ["All", [{"formula":"$1$"}], ""]
+        ]),
+    );
+}
+
+#[test]
+fn table_read_write_round_trips_inline_insets() {
+    let env = MutationSession::new();
+    let file = env.write_lyx("t.lyx", PARA, HEADER);
+    let inserted = env.run(&[
+        "insert", path_arg(&file), "layout[Standard]", "after", "--table",
+        r#"[["45,200","Mean ($)",["[",{"formula":"$(0, 1]$"},"]",{"ref":"eq:one","cmd":"eqref"}]], [{"ref":"tab:one"},{"citation":"One,Two","cmd":"citep","before":"see","after":"p. 2"},[{"label":"tab:one"},{"graphics":"chart.png"},{"subscript":"i"}]]]"#,
+    ]);
+    assert_eq!(inserted["matched_nodes"], 1, "{inserted}");
+    let read = env.run(&["table", path_arg(&file)]);
+    assert_eq!(
+        read["data"],
+        json!([
+            ["45,200", "Mean ($)", ["[", {"formula":"$(0, 1]$"}, "]", {"ref":"eq:one","cmd":"eqref"}]],
+            [[{"ref":"tab:one"}], [{"citation":"One,Two","cmd":"citep","before":"see","after":"p. 2"}],
+             [{"label":"tab:one"},{"graphics":"chart.png"},{"subscript":"i"}]]
+        ])
+    );
+    let bytes = fs::read(&file).unwrap();
+    let no_op = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        &read["data"].to_string(),
+    ]);
+    assert_eq!(no_op["op"], "set", "{no_op}");
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+}
+
+#[test]
+fn rejected_late_cell_and_noop_preserve_the_previous_undo() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx("t.lyx", &ab_cd_table(), HEADER);
+    let before = fs::read(&file).unwrap();
+    let first = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        r#"{"1,1":"0.42"}"#,
+    ]);
+    assert_eq!(first["op"], "set");
+    let saved = fs::read(&file).unwrap();
+    let grid = env.run(&["table", path_arg(&file)]);
+    fs::write(
+        env.home.path().join(".lq/config.json"),
+        r#"{"trackChanges":true,"authorName":"Bob","refresh":"save-reload"}"#,
+    )
+    .unwrap();
+    let no_op = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        &grid["data"].to_string(),
+    ]);
+    assert_eq!(no_op["op"], "set", "{no_op}");
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    let failed = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        r#"{"1,1":"0.45","2,2":{"formula":"unframed"}}"#,
+    ]);
+    assert_eq!(code(&failed), "INVALID_DATA", "{failed}");
+    assert_eq!(failed["r"], 2);
+    assert_eq!(failed["c"], 2);
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    fs::write(
+        env.home.path().join(".lq/config.json"),
+        r#"{"trackChanges":true,"authorName":"Bob","refresh":"none"}"#,
+    )
+    .unwrap();
+    let undo = env.run(&["undo", path_arg(&file)]);
+    assert_eq!(undo["method"], "snapshot", "{undo}");
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+const FOOT: &str = r"\begin_inset Foot
+status collapsed
+\begin_layout Plain Layout
+Weights
+\end_layout
+\end_inset";
+
+fn projected_cell(file: &Path, rejected: bool) -> String {
+    let doc = parse(&read_file(file), false).unwrap();
+    let cells = query(&doc, "inset[Tabular]:nth-match(1) inset[Text]:nth-match(1)").unwrap();
+    let layouts = doc.node(cells[0]).children.iter().copied().filter(
+        |&node| matches!(&doc.node(node).kind, NodeKind::Block { tag, .. } if tag == "layout"),
+    );
+    let mut result = String::new();
+    let mut previous_break = false;
+    for layout in layouts {
+        if previous_break {
+            result.push('\n');
+        }
+        let mut visible = true;
+        for &child in &doc.node(layout).children {
+            match &doc.node(child).kind {
+                NodeKind::Property { key, .. } if key == "change_deleted" => visible = rejected,
+                NodeKind::Property { key, .. } if key == "change_inserted" => visible = !rejected,
+                NodeKind::Property { key, .. } if key == "change_unchanged" => visible = true,
+                NodeKind::Text { text } if visible => result.push_str(text),
+                NodeKind::Block { tag, args, .. } if visible && tag == "inset" => {
+                    let kind = args.as_deref().unwrap_or("");
+                    if let Some(tex) = kind.strip_prefix("Formula ") {
+                        result.push_str(tex);
+                    } else {
+                        result.push_str(&format!("[{kind}]"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        previous_break = visible;
+    }
+    result
+}
+
+#[test]
+fn tracked_footnotes_use_one_node_until_they_cross_an_inset() {
+    let env = MutationSession::tracked("Alice");
+    for crosses in [false, true] {
+        let math = if crosses {
+            "\n\\begin_inset Formula $x$\n\\end_inset"
+        } else {
+            ""
+        };
+        let count = if crosses { 1 } else { 2 };
+        let insets = vec![FOOT; count].join("\n");
+        let file = env.write_lyx(
+            &format!("move_{crosses}.lyx"),
+            &single_cell(&format!("total \n{insets}\n costs{math}")),
+            HEADER,
+        );
+        let before = projected_cell(&file, true);
+        let data = if crosses {
+            r#"{"1,1":["expenses ",{"formula":"$x$"}]}"#
+        } else {
+            r#"{"1,1":"expenses"}"#
+        };
+        let result = env.run(&["table", path_arg(&file), "set", "--data", data]);
+        assert_eq!(result["op"], "set", "{result}");
+        assert_eq!(json_warnings(&result).len(), count);
+        assert_eq!(projected_cell(&file, true), before);
+        assert_eq!(
+            projected_cell(&file, false),
+            if crosses {
+                "expenses $x$[Foot]"
+            } else {
+                "expenses[Foot][Foot]"
+            },
+        );
+        assert_eq!(read_file(&file).matches("\\begin_inset Foot").count(), 2);
+        let grid = env.run(&["table", path_arg(&file)]);
+        let reported = grid["insets_with_status"].as_array().unwrap();
+        assert_eq!(reported.len(), count);
+        let doc = parse(&read_file(&file), false).unwrap();
+        for info in reported {
+            assert_eq!(query(&doc, info["at"].as_str().unwrap()).unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn ambiguous_untracked_footnote_moves_to_end() {
+    let env = MutationSession::new();
+    let body = single_cell(&format!("total \n{FOOT}\n costs"));
+    let file = env.write_lyx("t.lyx", &body, HEADER);
+    let edit = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        r#"{"1,1":"total fees"}"#,
+    ]);
+    assert!(json_warnings(&edit).is_empty(), "{edit}");
+    assert_eq!(projected_cell(&file, false), "total [Foot]fees");
+    let edit = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        r#"{"1,1":"expenses"}"#,
+    ]);
+    assert_eq!(json_warnings(&edit).len(), 1, "{edit}");
+    assert_eq!(projected_cell(&file, false), "expenses[Foot]");
+}
+
+#[test]
+fn pending_paragraph_breaks_survive_chained_cell_edits() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "t.lyx",
+        &single_cell("Estimate\n\\end_layout\n\\begin_layout Plain Layout\n0.05"),
+        HEADER,
+    );
+    let original = projected_cell(&file, true);
+    for text in ["Estimate", "Estimate 0.42", "Estimate 0.42\n(0.05)"] {
+        let value = json!({"1,1":text}).to_string();
+        let edit = env.run(&["table", path_arg(&file), "set", "--data", &value]);
+        assert_eq!(edit["op"], "set", "{edit}");
+        assert_eq!(
+            env.run(&["table", path_arg(&file)])["data"],
+            json!([[text]])
+        );
+        assert_eq!(projected_cell(&file, true), original);
+    }
+}
+
+#[test]
+fn guardrails_preserve_layouts_merges_and_footnotes() {
+    let env = MutationSession::tracked("Alice");
+    for (table, patch) in [
+        (
+            single_cell("x").replace("Plain Layout", "Itemize"),
+            r#"{"1,1":"x\ny"}"#,
+        ),
+        (merge_header_table(), r#"{"1,1":"x\ny"}"#),
+        (
+            single_cell(&format!(
+                "x\n\\end_layout\n\\begin_layout Plain Layout\n{FOOT}"
+            )),
+            r#"{"1,1":"x"}"#,
+        ),
+    ] {
+        let file = env.write_lyx("t.lyx", &table, HEADER);
+        let before = fs::read(&file).unwrap();
+        let result = env.run(&["table", path_arg(&file), "set", "--data", patch]);
+        assert_eq!(code(&result), "INVALID_CONTEXT", "{result}");
+        assert_eq!(result["r"], 1);
+        assert_eq!(result["c"], 1);
+        assert!(result["at"].is_string());
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+}
+
+#[test]
+fn equal_graphics_values_keep_the_selected_crops() {
+    let env = MutationSession::new();
+    let table = single_cell(
+        r"\begin_inset Graphics
+	filename fig.png
+	scale 25
+\end_inset
+\begin_inset Graphics
+	filename fig.png
+	scale 50
+\end_inset",
+    );
+    let file = env.write_lyx("t.lyx", &table, HEADER);
+    let grid = env.run(&["table", path_arg(&file)]);
+    let a = &grid["data"][0][0][0];
+    let b = &grid["data"][0][0][1];
+    assert_eq!(a["graphics"], b["graphics"]);
+    assert_ne!(a["at"], b["at"]);
+    for payload in [json!({"1,1":{"graphics":"fig.png"}}), json!({"1,1":[a,a]})] {
+        let result = env.run(&[
+            "table",
+            path_arg(&file),
+            "set",
+            "--data",
+            &payload.to_string(),
+        ]);
+        assert_eq!(code(&result), "INVALID_CONTEXT", "{result}");
+    }
+    let reordered = json!({"1,1":[b,a]}).to_string();
+    let result = env.run(&["table", path_arg(&file), "set", "--data", &reordered]);
+    assert_eq!(result["op"], "set", "{result}");
+    let lyx = read_file(&file);
+    assert!(
+        lyx.find("scale 50").unwrap() < lyx.find("scale 25").unwrap(),
+        "{lyx}"
+    );
+    let grid = env.run(&["table", path_arg(&file)]);
+    let kept = json!({"1,1": grid["data"][0][0][0]}).to_string();
+    let result = env.run(&["table", path_arg(&file), "set", "--data", &kept]);
+    assert_eq!(result["op"], "set", "{result}");
+    let lyx = read_file(&file);
+    assert!(
+        lyx.contains("scale 50") && !lyx.contains("scale 25"),
+        "{lyx}"
+    );
+}
+
+#[test]
+fn duplicate_displayed_numbers_report_both_grid_selectors() {
+    let env = MutationSession::new();
+    env.write_file(
+        "duplicate.layout",
+        "Format 111\nCounter table\n LabelString \"Same\"\nEnd\n",
+    );
+    fs::write(
+        env.home.path().join(".lq/config.json"),
+        json!({"layoutsDir":env.work.path(), "trackChanges":false, "refresh":"none"}).to_string(),
+    )
+    .unwrap();
+    let body = format!(
+        "{}{}",
+        numbered_float(&ab_cd_table(), "Estimates"),
+        numbered_float(&ab_cd_table(), "Results"),
+    );
+    let file = env.write_lyx("t.lyx", &body, "\\textclass duplicate\n");
+    let original = fs::read(&file).unwrap();
+    let error = env.run(&[
+        "table",
+        path_arg(&file),
+        "--number",
+        "Same",
+        "delete-row",
+        "--index",
+        "1",
+    ]);
+    assert_eq!(code(&error), "INVALID_CONTEXT", "{error}");
+    let candidates = error["candidates"].as_array().unwrap();
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|item| item["grid_at"].is_string())
+            .count(),
+        2
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+}
+
+#[test]
+fn pass_through_runs_and_private_notes_stay_addressable() {
+    let env = MutationSession::new();
+    let inner = one_cell_tabular("nested grid");
+    let body = single_cell(&format!(
+        r"before \SpecialChar LaTeX
+\begin_inset Quotes eld
+\end_inset
+\begin_inset space ~
+\end_inset
+\begin_inset Tabular
+{inner}\end_inset
+\begin_inset Note Comment
+status collapsed
+\begin_layout Plain Layout
+private body
+\end_layout
+\end_inset
+after"
+    ));
+    let file = env.write_lyx("t.lyx", &body, HEADER);
+    let grid = env.run(&["table", path_arg(&file), "--nth", "1"]);
+    let runs = grid["data"][0][0].as_array().unwrap();
+    let doc = parse(&read_file(&file), false).unwrap();
+    for kind in ["SpecialChar LaTeX", "Quotes eld", "space ~", "Tabular"] {
+        let inset = runs
+            .iter()
+            .find(|inset| inset["inset"] == kind)
+            .unwrap_or_else(|| panic!("{kind}: {runs:?}"));
+        let at = inset["at"].as_str().unwrap();
+        assert_eq!(query(&doc, at).unwrap().len(), 1, "{at}");
+    }
+    assert_eq!(grid["insets_with_status"][0]["kind"], "Note Comment");
+    assert!(!grid.to_string().contains("private body"), "{grid}");
+    let before = fs::read(&file).unwrap();
+    let copied = env.run(&[
+        "table",
+        path_arg(&file),
+        "--nth",
+        "1",
+        "set",
+        "--data",
+        &grid["data"].to_string(),
+    ]);
+    assert_eq!(copied["op"], "set");
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn a_crossing_footnote_edit_preserves_another_authors_pending_change() {
+    let env = MutationSession::tracked("Alice");
+    let note = format!(
+        "old \n\\change_inserted 2 123\n{FOOT}\n\\change_unchanged\n end\n\\begin_inset Formula $x$\n\\end_inset"
+    );
+    let body = ab_cd_table().replace(&cell("D"), &cell(&note));
+    let header = format!("{HEADER}{AUTHOR_ALICE}\\author 2 \"Bob\"\n");
+    let file = env.write_lyx("t.lyx", &body, &header);
+    let original = fs::read(&file).unwrap();
+    env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        r#"{"1,1":"First"}"#,
+    ]);
+    let saved = fs::read(&file).unwrap();
+    let error = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        r#"{"1,1":"new","2,2":["expenses ",{"formula":"$x$"}]}"#,
+    ]);
+    assert_eq!(code(&error), "INVALID_CONTEXT", "{error}");
+    assert_eq!(error["r"], 2);
+    assert_eq!(error["c"], 2);
+    assert!(error["at"].is_string());
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    assert_eq!(env.run(&["undo", path_arg(&file)])["method"], "snapshot");
+    assert_eq!(fs::read(&file).unwrap(), original);
+}
+
+#[test]
+fn table_tracks_inline_inset_edits_by_author() {
+    let env = MutationSession::tracked("Alice");
+    for (before, expected_deleted, expected_inserted) in [
+        ("", true, false),
+        ("\\change_inserted 1 123\n", false, true),
+        ("\\change_inserted 2 123\n", true, false),
+    ] {
+        let body = single_cell(&format!(
+            "{before}\\begin_inset Formula $x$\n\\end_inset\n\\change_unchanged",
+        ));
+        let file = env.write_lyx(
+            "t.lyx",
+            &body,
+            &format!("{HEADER}{AUTHOR_ALICE}\\author 2 \"Bob\"\n"),
+        );
+        let result = env.run(&[
+            "table",
+            path_arg(&file),
+            "set",
+            "--data",
+            r#"{"1,1":{"formula":"$y$"}}"#,
+        ]);
+        assert_eq!(result["op"], "set", "{result}");
+        let grid = env.run(&["table", path_arg(&file)]);
+        assert_eq!(grid["data"], json!([[[{"formula":"$y$"}]]]));
+        assert_eq!(
+            grid["cell_changes"][0]["deleted"].is_string(),
+            expected_deleted
+        );
+        assert_eq!(
+            read_file(&file).contains("\\change_inserted 1 123\n"),
+            expected_inserted
+        );
+    }
+}
+
+#[test]
+fn table_formula_framing_distinguishes_escaped_dollars() {
+    let env = MutationSession::new();
+    let file = env.write_lyx("t.lyx", &single_cell("value"), HEADER);
+    let valid = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        &json!({"1,1":{"formula":r"$x=\$$"}}).to_string(),
+    ]);
+    assert_eq!(valid["op"], "set", "{valid}");
+    assert_eq!(
+        env.run(&["table", path_arg(&file)])["data"],
+        json!([[[{"formula":r"$x=\$$"}]]])
+    );
+    let before = fs::read(&file).unwrap();
+    let invalid = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        &json!({"1,1":{"formula":r"$x\$"}}).to_string(),
+    ]);
+    assert_eq!(code(&invalid), "INVALID_DATA", "{invalid}");
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn a_footnote_with_nested_changes_stays_at_its_rejectable_anchor() {
+    let env = MutationSession::tracked("Alice");
+    let footnote = FOOT.replace(
+        "Weights",
+        "Weights\n\\change_deleted 2 123\nRestored on Reject\n\\change_unchanged",
+    );
+    let body = single_cell(&format!(
+        "total \n{footnote}\n costs \n\\begin_inset Formula $x$\n\\end_inset"
+    ));
+    let file = env.write_lyx(
+        "t.lyx",
+        &body,
+        &format!("{HEADER}{AUTHOR_ALICE}\\author 2 \"Bob\"\n"),
+    );
+    let original = fs::read(&file).unwrap();
+    let error = env.run(&[
+        "table",
+        path_arg(&file),
+        "set",
+        "--data",
+        r#"{"1,1":["expenses ",{"formula":"$x$"}]}"#,
+    ]);
+    assert_eq!(code(&error), "INVALID_CONTEXT", "{error}");
+    assert_eq!(error["r"], 1);
+    assert_eq!(error["c"], 1);
+    assert!(error["at"].as_str().unwrap().contains("inset[Foot]"));
+    assert_eq!(fs::read(&file).unwrap(), original);
+}
+
+#[test]
+fn editing_a_graphics_filename_keeps_the_other_insets_crop() {
+    let env = MutationSession::new();
+    let images = r"\begin_inset Graphics
+	filename a.png
+	scale 25
+\end_inset
+ vs
+\begin_inset Graphics
+	filename b.png
+	scale 50
+\end_inset";
+    for prefix in ["", "\\begin_inset Formula $y$\n\\end_inset\n"] {
+        let body = single_cell(&format!("{prefix}{images}"));
+        let file = env.write_lyx("t.lyx", &body, HEADER);
+        let edit = env.run(&[
+            "table",
+            path_arg(&file),
+            "set",
+            "--data",
+            r#"{"1,1":[{"graphics":"b.png"}," vs",{"graphics":"b.png"}]}"#,
+        ]);
+        assert_eq!(edit["op"], "set", "{edit}");
+        let text = read_file(&file);
+        assert_eq!(text.matches("filename b.png").count(), 2);
+        assert!(!text.contains("\\begin_inset Formula"), "{text}");
+        assert!(
+            text.find("scale 25").unwrap() < text.find("scale 50").unwrap(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn read_and_set_use_physical_dimensions_with_incomplete_column_metadata() {
+    let env = MutationSession::new();
+    let column = "<column alignment=\"left\" valignment=\"top\">\n";
+    for metadata in [String::new(), column.repeat(2)] {
+        let body = single_cell("value").replace(column, &metadata);
+        let file = env.write_lyx("t.lyx", &body, HEADER);
+        let bytes = fs::read(&file).unwrap();
+        let grid = env.run(&["table", path_arg(&file)]);
+        assert_eq!(grid["columns"], 1, "{grid}");
+        let result = env.run(&[
+            "table",
+            path_arg(&file),
+            "set",
+            "--data",
+            &grid["data"].to_string(),
+        ]);
+        assert_eq!(result["op"], "set", "{result}");
+        let error = env.run(&[
+            "table",
+            path_arg(&file),
+            "set",
+            "--data",
+            r#"{"1,2":"extra"}"#,
+        ]);
+        assert_eq!(code(&error), "INVALID_DATA", "{error}");
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
 }

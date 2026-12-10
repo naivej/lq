@@ -87,7 +87,7 @@ fn selector_arg(tag: Tag, args: &str) -> &str {
 }
 
 impl QueryIndex {
-    fn ancestors(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    pub(crate) fn ancestors(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(self.parents.get(&node).copied(), |id| {
             self.parents.get(id).copied()
         })

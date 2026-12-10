@@ -2,6 +2,74 @@
 
 mod common;
 
+#[test]
+fn insert_formula_at_each_inline_position() {
+    let env = common::MutationSession::tracked("Alice");
+    let paragraph = "\\begin_layout Standard\nDefine x here.\n\\end_layout\n";
+    for (position, selector, formula) in [
+        ("before", "layout[Standard] text:nth-match(1)", r"$\$$"),
+        ("after", "layout[Standard] text:nth-match(1)", "$x$"),
+        ("prepend", "layout[Standard]", r"\[x=1\]"),
+        ("append", "layout[Standard]", "$$x % price in $\n+y$$"),
+        (
+            "split-after",
+            "layout[Standard]",
+            "\\begin{align}\nx &= 1\n\\end{align}",
+        ),
+    ] {
+        let file = env.write_lyx(
+            &format!("formula_{position}.lyx"),
+            paragraph,
+            "\\textclass article\n",
+        );
+        let mut args = vec!["insert", common::path_arg(&file), selector, position];
+        if position == "split-after" {
+            args.push("Define ");
+        }
+        args.extend(["--formula", formula]);
+        let result = env.run(&args);
+        assert_eq!(result["matched_nodes"], 1, "{position}: {result}");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains(&format!("\\begin_inset Formula {formula}")),
+            "{position}: {text}"
+        );
+        assert!(text.contains("\\change_inserted"), "{position}: {text}");
+        let doc = lq::parse(&text, false).unwrap();
+        assert_eq!(lq::query(&doc, "inset[Formula]").unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn invalid_formula_is_rejected_before_saving() {
+    let env = common::MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "formula.lyx",
+        "\\begin_layout Standard\nDefine x.\n\\end_layout\n",
+        "\\textclass article\n",
+    );
+    let original = std::fs::read(&file).unwrap();
+    for tex in [
+        "x",
+        "$x",
+        r"$x\$",
+        "$x$ $y$",
+        "$$x % missing close$$",
+        r"\begin{align} x \end{equation}",
+    ] {
+        let result = env.run(&[
+            "insert",
+            common::path_arg(&file),
+            "layout[Standard]",
+            "append",
+            "--formula",
+            tex,
+        ]);
+        assert_eq!(result["code"], "INVALID_DATA", "{result}");
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+    }
+}
+
 use common::{MutationSession, host_layouts_dir, path_arg};
 use lq::{Document, NodeId, NodeKind, advance_change_depths, parse, query};
 use serde_json::{Value, json};
