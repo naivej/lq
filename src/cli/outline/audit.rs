@@ -1,7 +1,7 @@
 use super::lists::split_keys;
 use super::{BROKEN_REFS, LABEL, Selection, Source};
 use crate::ast::{NodeId, NodeKind};
-use crate::bib::{bibliography_filename, parse_bibtex_with_coverage};
+use crate::bib::{bibliography_filenames, parse_bibtex_with_coverage};
 use crate::cli::common::with_line;
 use crate::counters::{
     IncludedDocument, NumberedInclude, declared_master, float_kind, include_is_listings,
@@ -598,12 +598,12 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                 }
             }
             "CommandInset bibtex" => {
-                for name in split_keys(inset_param(doc, node, "bibfiles").unwrap_or("")) {
-                    let name = bibliography_filename(name);
-                    let path = resolve_document_asset(
-                        &name,
-                        file.path.parent().into_iter().chain(self.file.parent()),
-                    );
+                let dirs = file.path.parent().into_iter().chain(self.file.parent());
+                for name in bibliography_filenames(
+                    inset_param(doc, node, "bibfiles").unwrap_or(""),
+                    |name| resolve_document_asset(name, dirs.clone()).is_file(),
+                ) {
+                    let path = resolve_document_asset(&name, dirs.clone());
                     if !paths.contains(&path) {
                         paths.push(path);
                     }

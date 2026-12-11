@@ -309,14 +309,108 @@ fn cli_bib_resolves_a_dotted_stem_and_an_explicit_bib_path() {
 }
 
 #[test]
-fn cli_bib_reports_missing_undotted_stems_and_explicit_bib_paths() {
+fn bibliography_consumers_keep_spaced_paths_and_report_missing_dotted_stems() {
     let work = WorkDir::new();
     fs::create_dir(work.path().join("refs")).unwrap();
+    write_temp_file(
+        &work,
+        "primary.bib",
+        "@book{first, title={Primary source}, author={One, Alice}, year={2025}}\n",
+    );
+    let companion = write_temp_file(
+        &work,
+        "refs/review draft.v2.bib",
+        "@book{second, title={Companion source}, author={Two, Bob}, year={2026}}\n",
+    );
+    let document = write_temp_file(
+        &work,
+        "paper.lyx",
+        &lyx_with_bibfiles("primary, refs/review draft.v2, style.bst, archive.bst").replace(
+            "A citation.",
+            "\\begin_inset CommandInset citation\nLatexCommand cite\nkey \"first,second,archive\"\n\\end_inset",
+        ),
+    );
+    let path = document.to_str().unwrap();
+
+    write_temp_file(
+        &work,
+        "archive.bst.bib",
+        "@book{archive, title={Archive source}, author={Archive}, year={2025}}",
+    );
+    let bib = bib_data(&document, &[]);
+    assert_eq!(
+        bib.iter().map(|entry| &entry["key"]).collect::<Vec<_>>(),
+        ["first", "second", "archive"]
+    );
+    let preview = json_stdout(&run_cli(&["preview", path]));
+    let warnings = common::json_warnings(&preview);
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| warning.contains("bibliography file")),
+        "{warnings:?}"
+    );
+    assert!(
+        preview["html"]
+            .as_str()
+            .unwrap()
+            .contains("Companion source"),
+        "{preview}"
+    );
+    let audit = json_stdout(&run_cli(&["outline", path, "brokenrefs"]));
+    assert_eq!(audit["coverage"]["unscanned"], json!([]), "{audit}");
+
+    fs::remove_file(companion).unwrap();
+
+    let out = run_bib(&document, &[]);
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    let bib = json_stdout(&out);
+    assert_eq!(bib["code"], "BIB_READ_ERROR");
+    assert!(
+        bib["message"]
+            .as_str()
+            .unwrap()
+            .contains("review draft.v2.bib")
+    );
+    let preview = json_stdout(&run_cli(&["preview", path]));
+    let warnings = common::json_warnings(&preview);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("refs/review draft.v2.bib")),
+        "{warnings:?}"
+    );
+    assert!(
+        !warnings.iter().any(|warning| warning.contains("style.bst")),
+        "{warnings:?}"
+    );
+    let audit = json_stdout(&run_cli(&["outline", path, "brokenrefs"]));
+    let unscanned = audit["coverage"]["unscanned"].as_array().unwrap();
+    assert_eq!(unscanned.len(), 1, "{unscanned:?}");
+    assert_eq!(unscanned[0]["reason"], "missing");
+    assert!(
+        unscanned[0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("review draft.v2.bib")
+    );
+}
+
+#[test]
+fn cli_bib_reports_missing_stems_and_explicit_bib_paths() {
+    let work = WorkDir::new();
+    fs::create_dir(work.path().join("refs")).unwrap();
+    write_temp_file(&work, "primary.bib", "@book{present, title={Present}}\n");
     for (reference, filename) in [
         ("refs/missing", "missing.bib"),
+        ("refs/missing.v2", "missing.v2.bib"),
         ("refs/missing.v2.bib", "missing.v2.bib"),
     ] {
-        let document = write_temp_file(&work, "paper.lyx", &lyx_with_bibfiles(reference));
+        let document = write_temp_file(
+            &work,
+            "paper.lyx",
+            &lyx_with_bibfiles(&format!("primary,{reference}")),
+        );
 
         let out = run_bib(&document, &[]);
 

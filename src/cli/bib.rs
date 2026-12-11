@@ -2,10 +2,10 @@
 
 use super::common::{CliError, ParsedArgs, print_json};
 use crate::Document;
-use crate::ast::NodeKind;
-use crate::bib::{Citation, bibliography_filename, parse_bibtex};
+use crate::bib::{Citation, bibliography_filenames, parse_bibtex};
 use crate::paths::resolve_document_asset;
 use crate::query::query;
+use crate::text_utils::inset_param;
 use regex::RegexSetBuilder;
 use serde_json::json;
 use std::collections::HashMap;
@@ -98,21 +98,6 @@ fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), Cl
     Ok(())
 }
 
-fn strip_wrapping_quotes(s: &str) -> String {
-    let mut out = s.to_string();
-    if out.starts_with('"') {
-        out.remove(0);
-    }
-    if out.ends_with('"') {
-        out.pop();
-    }
-    out
-}
-
-fn final_segment(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
-}
-
 fn lyx_dir(file_path: &str) -> PathBuf {
     let path = Path::new(file_path);
     let abs = if path.is_absolute() {
@@ -139,30 +124,13 @@ fn collect_bib_paths(ast: &Document, file_path: &str) -> Result<Vec<PathBuf>, Cl
     let lyx_dir = lyx_dir(file_path);
     let mut bib_paths = Vec::new();
     for node in nodes {
-        for &child in &ast.node(node).children {
-            let NodeKind::Text { text } = &ast.node(child).kind else {
-                continue;
-            };
-            if !text.starts_with("bibfiles ") {
-                continue;
-            }
-            let value = text
-                .strip_prefix("bibfiles")
-                .map(str::trim_start)
-                .unwrap_or(text);
-            for file in value.split(',') {
-                let bib_file = strip_wrapping_quotes(file.trim());
-                let filename = bibliography_filename(&bib_file);
-                let resolved = resolve_document_asset(&filename, [lyx_dir.as_path()]);
-                // A dotted name can be a stem or an unrelated file such as a .bst style.
-                if filename.as_ref() != bib_file
-                    && final_segment(&bib_file).contains('.')
-                    && !resolved.is_file()
-                {
-                    continue;
-                }
-                bib_paths.push(resolved);
-            }
+        if let Some(value) = inset_param(ast, node, "bibfiles") {
+            bib_paths.extend(
+                bibliography_filenames(value, |name| {
+                    resolve_document_asset(name, [lyx_dir.as_path()]).is_file()
+                })
+                .map(|name| resolve_document_asset(&name, [lyx_dir.as_path()])),
+            );
         }
     }
     Ok(bib_paths)

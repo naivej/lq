@@ -5,12 +5,12 @@ use super::insets;
 use super::mapping::{self, find_property, inset_kind, xml_id};
 use super::{FloatListEntry, LabelKind, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::bib::{bibliography_filename, parse_bibtex};
+use crate::bib::{bibliography_filenames, parse_bibtex};
 use crate::latex_math::{MathMacroMap, parse_newcommands};
 use crate::paths::{TextReadError, read_text_file};
 use crate::text_utils::{
     TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
-    is_non_output_inset,
+    inset_param, is_non_output_inset,
 };
 use std::path::Path;
 
@@ -344,8 +344,8 @@ fn walk_index(
             }
         }
         if kind.starts_with("CommandInset bibtex") {
-            if let Some(v) = find_property(ctx.doc(), id, "bibfiles") {
-                ctx.bibfiles = v;
+            if let Some(v) = inset_param(ctx.doc(), id, "bibfiles") {
+                ctx.bibfiles = v.to_owned();
             }
             if let Some(v) = find_property(ctx.doc(), id, "btprint") {
                 ctx.btprint = v;
@@ -377,12 +377,15 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
         return;
     }
     let dir = file_path.parent().unwrap_or_else(|| Path::new("."));
-    let names: Vec<String> = ctx
-        .bibfiles
-        .split_whitespace()
-        .filter(|s| !s.is_empty())
-        .map(|raw| bibliography_filename(raw).into_owned())
-        .collect();
+    let names: Vec<String> = bibliography_filenames(&ctx.bibfiles, |name| {
+        dir.join(name).is_file()
+            || ctx
+                .system_doc_dir
+                .as_ref()
+                .is_some_and(|root| root.join(name).is_file())
+    })
+    .map(|name| name.into_owned())
+    .collect();
     for name in names {
         let mut tries = vec![dir.join(&name)];
         if let Some(doc) = &ctx.system_doc_dir {

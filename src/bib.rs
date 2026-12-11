@@ -3,12 +3,30 @@
 use serde::Serialize;
 use std::borrow::Cow;
 
-pub(crate) fn bibliography_filename(name: &str) -> Cow<'_, str> {
-    if name.to_ascii_lowercase().ends_with(".bib") {
-        Cow::Borrowed(name)
-    } else {
-        Cow::Owned(format!("{name}.bib"))
-    }
+pub(crate) fn bibliography_filenames<'a>(
+    value: &'a str,
+    exists: impl Fn(&str) -> bool + 'a,
+) -> impl Iterator<Item = Cow<'a, str>> {
+    // LyX's bibfiles parameter is a comma-separated list, with spaces allowed in paths.
+    value.split(',').map(str::trim).filter_map(move |name| {
+        let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+        match extension {
+            Some(ext) if ext.eq_ignore_ascii_case("bib") => Some(Cow::Borrowed(name)),
+            _ if name.is_empty() => None,
+            _ => {
+                let filename = format!("{name}.bib");
+                // A stray style file is ignored. A database named e.g. review.bst.bib
+                // is still a valid companion when saved as the stem review.bst.
+                if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("bst"))
+                    && !exists(&filename)
+                {
+                    None
+                } else {
+                    Some(Cow::Owned(filename))
+                }
+            }
+        }
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
