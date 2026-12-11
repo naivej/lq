@@ -10,20 +10,11 @@ use std::time::SystemTime;
 
 static MAX_CACHE_ENTRIES: AtomicUsize = AtomicUsize::new(50);
 
-#[cfg(test)]
-std::thread_local! {
-    static TEST_MAX_CACHE_ENTRIES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
 pub fn set_max_cache_entries(n: usize) {
     MAX_CACHE_ENTRIES.store(n, Ordering::Relaxed);
 }
 
 pub(crate) fn max_cache_entries() -> usize {
-    #[cfg(test)]
-    if let Some(n) = TEST_MAX_CACHE_ENTRIES.with(std::cell::Cell::get) {
-        return n;
-    }
     MAX_CACHE_ENTRIES.load(Ordering::Relaxed)
 }
 
@@ -41,9 +32,8 @@ pub(crate) fn hash_file(path: &Path) -> std::io::Result<String> {
     Ok(hash_bytes(&data))
 }
 
-/// Prune `cache/raster/*.png` to `max_cache_entries`.
-pub(crate) fn prune_raster_dir(dir: &Path) {
-    let max = max_cache_entries();
+/// Prune cached PNGs to the configured limit.
+pub(crate) fn prune_raster_dir(dir: &Path, max: usize) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
@@ -176,14 +166,6 @@ mod tests {
 
     #[test]
     fn raster_pruning_caps_pngs_and_preserves_other_files() {
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                TEST_MAX_CACHE_ENTRIES.with(|slot| slot.set(None));
-            }
-        }
-        let _reset = Reset;
-        TEST_MAX_CACHE_ENTRIES.with(|slot| slot.set(Some(2)));
         let raster = std::env::temp_dir().join(format!(
             "lq_raster_prune_{}_{}",
             std::process::id(),
@@ -197,7 +179,7 @@ mod tests {
             fs::write(raster.join(name), []).unwrap();
         }
 
-        prune_raster_dir(&raster);
+        prune_raster_dir(&raster, 2);
 
         let pngs = fs::read_dir(&raster)
             .unwrap()

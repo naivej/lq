@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, it } from "node:test";
 import type * as vscode from "vscode";
 import type { LiveRender } from "./previewSession";
@@ -40,7 +42,7 @@ const treeReveals: any[][] = [];
 let outlineProvider: vscode.TreeDataProvider<vscode.TreeItem>;
 let provider: vscode.CustomTextEditorProvider;
 let providerOptions: any;
-let pending: ((file: string) => Promise<LiveRender>) | undefined;
+let pending: ((file: string, assetDir: string | undefined) => Promise<LiveRender>) | undefined;
 const context = { subscriptions: [] as any[] };
 const windowHost: any = {
   activeTextEditor: undefined,
@@ -98,7 +100,10 @@ try {
   Module._load = (request, parent, isMain) => {
     if (request === "vscode") return fakeVscode;
     if (request === "./lqClient") return { ensureCompanionLq: async () => {}, discoverLqBinary: () => "fake-lq" };
-    if (request === "./lqRunner") return { runLivePreview: async (_exe: string, file: string) => { rendered.push(file); return pending ? pending(file) : render(file); } };
+    if (request === "./lqRunner") return { runLivePreview: async (
+      _exe: string, file: string, _timeout: number, _signal: AbortSignal,
+      _stdout: undefined, _stderr: undefined, _spawn: undefined, assetDir?: string,
+    ) => { rendered.push(file); return pending ? pending(file, assetDir) : render(file); } };
     if (request === "./liveSelection") return { ...liveSelection, LiveSelectionPersister: class {
       persist(file: string, record: liveSelection.LiveSelectionRecord | undefined) {
         persisted.push(file);
@@ -140,6 +145,12 @@ const token = { isCancellationRequested: false, onCancellationRequested: event()
 async function resolve(doc: any, p: any, canceled = false) {
   await provider.resolveCustomTextEditor(doc, p, { ...token, isCancellationRequested: canceled } as vscode.CancellationToken);
   await new Promise<void>((done) => setImmediate(done));
+}
+
+async function waitUntilRemoved(dir: string): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (existsSync(dir) && Date.now() < deadline) await delay(20);
+  assert.ok(!existsSync(dir), `Preview asset directory still exists: ${dir}`);
 }
 
 afterEach(() => {
@@ -200,7 +211,7 @@ describe("native Preview provider and commands", () => {
   });
 
   it("uses the original graphics filename when requesting a webview URI", async () => {
-    const file = join(tmpdir(), "author's &quot; note.png");
+    const file = join(tmpdir(), "author's &quot; %26 # (é).png");
     const encoded = file.replace("'", "&#39;").replace("&quot;", "&amp;quot;");
     pending = async path => ({
       ...render(path),
@@ -210,11 +221,79 @@ describe("native Preview provider and commands", () => {
     const requested: string[] = [];
     p.webview.asWebviewUri = (uri: Uri) => {
       requested.push(uri.fsPath);
-      return Uri.file("mapped");
+      return new Uri("https", "mapped/image%20%2526.png?a=1&b=2");
     };
     await resolve(document(A), p);
     assert.deepEqual(requested, [file]);
-    assert.match(p.webview.html, /src="file:\/\/mapped"/);
+    assert.ok(p.webview.html.includes('src="https://mapped/image%20%2526.png?a=1&amp;b=2"'));
+  });
+
+  it("keeps displayed rasters through failed and concurrent renders, then retires them on replacement or close", async () => {
+    const dirs: string[] = [];
+    pending = async (file, dir) => {
+      if (!dir) throw new Error("missing preview asset directory");
+      dirs.push(dir);
+      const asset = join(dir, "converted.png");
+      writeFileSync(asset, "rendered asset");
+      if (dirs.length === 3) throw new Error("render failed");
+      return { ...render(file), html: `<img data-filepath="${asset}">` };
+    };
+    const doc = document(A), first = panel(true), second = panel();
+    await resolve(doc, first);
+    await resolve(document(B), second);
+    assert.equal(dirs.length, 2);
+    assert.notEqual(dirs[0], dirs[1]);
+
+    const asset = join(dirs[0], "converted.png");
+    const hasRoot = (p: ReturnType<typeof panel>, dir: string) =>
+      p.webview.options.localResourceRoots.some((uri: Uri) => uri.fsPath === dir);
+    assert.ok(hasRoot(first, dirs[0]));
+    assert.ok(hasRoot(second, dirs[1]));
+    assert.ok(!hasRoot(first, dirs[1]));
+    assert.ok(first.webview.html.includes(asset));
+
+    await doc.save();
+    await new Promise<void>(done => setImmediate(done));
+    assert.match(first.webview.html, /render failed/);
+    assert.ok(first.webview.html.includes(asset));
+    assert.ok(existsSync(asset));
+    await waitUntilRemoved(dirs[2]);
+
+    await doc.save();
+    await new Promise<void>(done => setImmediate(done));
+    assert.ok(hasRoot(first, dirs[3]));
+    assert.ok(!hasRoot(first, dirs[0]));
+    assert.ok(first.webview.html.includes(join(dirs[3], "converted.png")));
+    await waitUntilRemoved(dirs[0]);
+    assert.ok(existsSync(dirs[1]));
+
+    first.dispose();
+    await waitUntilRemoved(dirs[3]);
+    assert.ok(existsSync(dirs[1]));
+    second.dispose();
+    await waitUntilRemoved(dirs[1]);
+  });
+
+  it("removes a superseded or closed render's assets after its process finishes writing", async () => {
+    const renders: { dir: string; finish: () => void }[] = [];
+    pending = (file, dir) => new Promise<LiveRender>((resolveRender, reject) => {
+      if (!dir) return reject(new Error("missing preview asset directory"));
+      renders.push({ dir, finish: () => {
+        writeFileSync(join(dir, "converted.png"), "rendered asset");
+        resolveRender(render(file));
+      } });
+    });
+    const doc = document(A), p = panel(true);
+    await resolve(doc, p);
+    await doc.save();
+    await new Promise<void>(done => setImmediate(done));
+    assert.equal(renders.length, 2);
+    renders[0].finish();
+    await waitUntilRemoved(renders[0].dir);
+
+    p.dispose();
+    renders[1].finish();
+    await waitUntilRemoved(renders[1].dir);
   });
 
   it("clears the unsaved-edits banner when undo returns to the saved document", async () => {

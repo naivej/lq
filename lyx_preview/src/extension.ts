@@ -1,4 +1,6 @@
-import { homedir } from "node:os";
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
@@ -59,6 +61,7 @@ class LivePreviewPanel {
   private disposed = false;
   private webviewReady = false;
   private abort: AbortController | undefined;
+  private assetDir: string | undefined;
   private diskTimer: ReturnType<typeof setTimeout> | undefined;
   /** DL133 per-session view mode: default Tracked, reset when the panel closes. */
   private mode: ChangeViewMode = "tracked";
@@ -71,6 +74,7 @@ class LivePreviewPanel {
     private document: vscode.TextDocument,
     private readonly outlineTree: LyxOutlineTreeProvider,
     private readonly host: LiveSelectionHost,
+    private readonly resourceRoots: vscode.Uri[],
     private readonly onChangeFocus?: (entry: LiveChangeEntry | undefined) => void,
     token?: vscode.CancellationToken,
   ) {
@@ -235,8 +239,9 @@ class LivePreviewPanel {
       addLqCacheRoot(roots, walk);
     }
     addLqCacheRoot(roots, homedir());
-    panel.webview.options = { enableScripts: true, localResourceRoots: [...roots.values()] };
-    new LivePreviewPanel(panel, document, outlineTree, host, onChangeFocus, token);
+    const resourceRoots = [...roots.values()];
+    panel.webview.options = { enableScripts: true, localResourceRoots: resourceRoots };
+    new LivePreviewPanel(panel, document, outlineTree, host, resourceRoots, onChangeFocus, token);
   }
 
   static find(path: string): LivePreviewPanel | undefined {
@@ -326,13 +331,24 @@ class LivePreviewPanel {
     this.pending = true;
     this.paint();
     const timeoutMs = vscode.workspace.getConfiguration("lyx-preview", this.document.uri).get<number>("timeoutMs") ?? 30000;
+    let assetDir: string | undefined;
+    let previousAssetDir: string | undefined;
     try {
       await ensureCompanionLq(this.document.uri);
       if (this.disposed || abort.signal.aborted) return;
       const lqPath = discoverLqBinary(this.document.uri);
-      const render = await runLivePreview(lqPath, this.filePath, timeoutMs, abort.signal);
+      assetDir = mkdtempSync(join(tmpdir(), "lyx-preview-"));
+      const render = await runLivePreview(
+        lqPath, this.filePath, timeoutMs, abort.signal, undefined, undefined, undefined, assetDir,
+      );
       if (abort.signal.aborted || generation !== this.session.generation) return;
       if (!this.session.applySuccess(generation, render)) return;
+      previousAssetDir = this.assetDir;
+      this.assetDir = assetDir;
+      this.panel.webview.options = {
+        enableScripts: true,
+        localResourceRoots: [...this.resourceRoots, vscode.Uri.file(assetDir)],
+      };
       this.authors = retainAuthors(this.authors, render.changes);
       // A successful render reflects the saved file; keep the banner when the
       // editor buffer still differs (edits during the render) — DL132 P2.
@@ -363,6 +379,10 @@ class LivePreviewPanel {
         ? error.message
         : error instanceof Error ? error.message : String(error);
       this.paint(message);
+    } finally {
+      if (this.abort === abort) this.abort = undefined;
+      removePreviewAssets(previousAssetDir);
+      if (assetDir !== this.assetDir) removePreviewAssets(assetDir);
     }
   }
 
@@ -416,6 +436,8 @@ class LivePreviewPanel {
     if (this.diskTimer) clearTimeout(this.diskTimer);
     this.abort?.abort();
     this.abort = undefined;
+    removePreviewAssets(this.assetDir);
+    this.assetDir = undefined;
     const wasActive = LivePreviewPanel.active() === this;
     const ownedOutline = roster.showsOutline(this.filePath);
     const lastPanel = LivePreviewPanel.panels.remove(this);
@@ -446,6 +468,10 @@ class LivePreviewPanel {
     }
     for (const d of this.disposables) d.dispose();
   }
+}
+
+function removePreviewAssets(dir: string | undefined): void {
+  if (dir) void rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
 }
 
 function addLqCacheRoot(roots: Map<string, vscode.Uri>, dir: string): void {

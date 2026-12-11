@@ -3180,17 +3180,26 @@ fn resolve_graphic_path(filename: &str, ctx: &RenderCtx<'_>) -> PathBuf {
 }
 
 fn path_to_file_url(p: &Path) -> String {
-    let s = encode_uri_path(&p.to_string_lossy().replace('\\', "/"));
-    if s.starts_with('/') {
-        format!("file://{s}")
-    } else {
-        format!("file:///{s}")
+    let path = p.to_string_lossy();
+    if cfg!(windows) {
+        let path = path.replace('\\', "/");
+        let (prefix, path) = if let Some(unc) = path.strip_prefix("//?/UNC/") {
+            ("file://", unc)
+        } else if let Some(local) = path.strip_prefix("//?/") {
+            ("file:///", local)
+        } else if let Some(unc) = path.strip_prefix("//") {
+            ("file://", unc)
+        } else {
+            ("file:///", path.trim_start_matches('/'))
+        };
+        return format!("{prefix}{}", encode_uri_path(path));
     }
+    let root = if path.starts_with('/') { "" } else { "/" };
+    format!("file://{root}{}", encode_uri_path(&path))
 }
 
-/// Deno `@std/path` `toFileUrl`: `%` → `%25`, then `encodeURI`.
+/// Escape URL delimiters and percent-encode the UTF-8 path once.
 fn encode_uri_path(s: &str) -> String {
-    let s = s.replace('%', "%25");
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         if matches!(
@@ -3209,7 +3218,6 @@ fn encode_uri_path(s: &str) -> String {
                 | ')'
                 | ';'
                 | '/'
-                | '?'
                 | ':'
                 | '@'
                 | '&'
@@ -3217,7 +3225,6 @@ fn encode_uri_path(s: &str) -> String {
                 | '+'
                 | '$'
                 | ','
-                | '#'
         ) {
             out.push(ch);
         } else {
@@ -3229,6 +3236,20 @@ fn encode_uri_path(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn file_url_for_windows_network_paths_uses_the_server_as_host() {
+    for path in [
+        r"\\server\shared\image %26 # (é).png",
+        r"\\?\UNC\server\shared\image %26 # (é).png",
+    ] {
+        assert_eq!(
+            path_to_file_url(Path::new(path)),
+            "file://server/shared/image%20%2526%20%23%20(%C3%A9).png"
+        );
+    }
 }
 
 const WEB_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"];
@@ -3249,21 +3270,30 @@ fn graphic_lyxscale(ast: &Document, block: NodeId) -> u32 {
 fn graphic_box_style(
     block: NodeId,
     ctx: &RenderCtx<'_>,
-    displayed: Option<&Path>,
+    pixel_width: Option<u32>,
     rasterized: bool,
 ) -> String {
     if ctx.in_wrap {
         return r#" style="width: 100%""#.into();
     }
     let lyxscale = graphic_lyxscale(ctx.doc(), block);
-    let Some(path) = displayed else {
-        return String::new();
-    };
-    let Some(pixel_w) = graphics::png_pixel_width(path) else {
+    let Some(pixel_w) = pixel_width else {
         return String::new();
     };
     let css_w = graphics::graphic_display_width_px(pixel_w, lyxscale, rasterized);
     format!(r#" style="width: {css_w}px""#)
+}
+
+pub(super) fn graphic_file_attrs(path: &Path) -> String {
+    format!(
+        r#" src="{}" data-filepath="{}""#,
+        escape_live_html(&path_to_file_url(path)),
+        escape_live_html(&path.to_string_lossy())
+    )
+}
+
+pub(super) fn graphic_inline_attrs(uri: &str) -> String {
+    format!(r#" src="{}""#, escape_live_html(uri))
 }
 
 fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
@@ -3273,8 +3303,7 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or(&filename)
         .to_string();
-    let mut src = String::new();
-    let mut filepath = String::new();
+    let mut src_attrs = String::new();
     let owner = token_owner(ctx, block);
     let id = take_owner_id(ctx, None);
     emit_token(ctx, &id, &owner);
@@ -3286,52 +3315,29 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         );
     }
     let mut rasterized = false;
-    let mut displayed: Option<PathBuf> = None;
+    let mut pixel_width = None;
     if !filename.is_empty() {
         let path = resolve_graphic_path(&filename, ctx);
-        filepath = path.to_string_lossy().into_owned();
-        if path.is_file() && is_web_image(&path) {
-            displayed = Some(path.clone());
-        }
-        if path.is_file() && !is_web_image(&path) {
-            let key = path.to_string_lossy().into_owned();
-            if let Some(hit) = ctx.preview_uri_memo.get(&key) {
-                src = hit.clone();
-                if let Some(p) = ctx.preview_path_memo.get(&key) {
-                    filepath = p.clone();
-                    displayed = Some(PathBuf::from(p));
-                    rasterized = true;
-                }
-            } else if let Some(png) = graphics::ensure_raster_png(
-                &path,
-                ctx.magick_path.as_deref(),
-                ctx.raster_dir.as_deref(),
-            ) {
-                src = path_to_file_url(&png);
-                filepath = png.to_string_lossy().into_owned();
-                displayed = Some(png.clone());
-                rasterized = true;
-                ctx.preview_uri_memo.insert(key.clone(), src.clone());
-                ctx.preview_path_memo.insert(key, filepath.clone());
+        if is_web_image(&path) {
+            if path.is_file() {
+                pixel_width = graphics::png_pixel_width(&path);
             }
+        } else if let Some(raster) = ctx.rasters.get(&path, ctx.magick_path.as_deref()) {
+            pixel_width = Some(raster.pixel_width);
+            rasterized = true;
+            src_attrs = match &raster.source {
+                graphics::RasterSource::File(png) => graphic_file_attrs(png),
+                graphics::RasterSource::Inline(uri) => graphic_inline_attrs(uri),
+                graphics::RasterSource::Deferred(id) => format!(r#" data-lq-raster="{id}""#),
+            };
         }
-        if src.is_empty() {
-            src = path_to_file_url(&path);
+        if src_attrs.is_empty() {
+            src_attrs = graphic_file_attrs(&path);
         }
     }
-    let src_attr = if src.is_empty() {
-        String::new()
-    } else {
-        format!(r#" src="{}""#, escape_live_html(&src))
-    };
-    let fp_attr = if !filepath.is_empty() && !src.starts_with("data:") {
-        format!(r#" data-filepath="{}""#, escape_live_html(&filepath))
-    } else {
-        String::new()
-    };
     format!(
-        r#"<img{src_attr}{fp_attr}{}{} data-filename="{}" alt="{}">"#,
-        graphic_box_style(block, ctx, displayed.as_deref(), rasterized),
+        r#"<img{src_attrs}{}{} data-filename="{}" alt="{}">"#,
+        graphic_box_style(block, ctx, pixel_width, rasterized),
         mapping_attrs(&id),
         escape_live_html(&base),
         escape_live_html(&base)

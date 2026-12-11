@@ -17,6 +17,14 @@ Performance
 - Bulk tracked edits locate their undo targets in one pass through the document and validate selected paragraphs without searching for each one again.
 
 Fix
+- Author-scoped undo joins paragraphs when rejecting an inserted paragraph break, preserves other authors’ edits, and leaves changes with ambiguous saved author records untouched.
+- In save-reload mode, a failed buffer switch stops the disk edit before LyX can reload it.
+- Bibliography paths with spaces work in Preview, and a missing local database with a dotted name is reported by `bib`.
+- Schema and Outline follow the order of LyX layout declarations, including same-line counter settings, redefined styles, and underscores in layout names.
+- Structural sibling reads return nested matches in saved-file order. Preview protects the unmanaged executable when the managed path is an alias of the same file.
+- Raw insertion rejects prose outside a block before saving the document.
+- Preview image URLs open the saved file when its name contains a literal percent sign or other URL delimiters.
+- Converted figures remain visible after shared-cache eviction. Standalone Preview embeds them in ordinary output and uses per-document files for large output when caching is enabled. The extension keeps one file per converted figure for the life of its render, including with the cache disabled. Invalid cached PNGs are regenerated.
 - Section ranges stop at their requested boundary even when earlier parts of the selector reach the same anchor twice. Malformed `:nth-match()` expressions are rejected before an edit.
 - Author-scoped undo handles a final tracked run ending at the paragraph boundary. Editing prose preserves an existing tracked paragraph break and its author.
 - Tracked `set --find` on a selected text node only replaces matches within the selected text. An occurrence in another run of the same paragraph stays untouched.

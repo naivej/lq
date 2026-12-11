@@ -1,13 +1,18 @@
 //! ImageMagick discovery and rasterization (DL148). Info icons (031).
 
-use crate::cache::{hash_file, max_cache_entries, prune_raster_dir};
+use super::insets::{graphic_file_attrs, graphic_inline_attrs};
+use crate::cache::{hash_bytes, hash_file, max_cache_entries, prune_raster_dir};
 use crate::paths::{TextReadError, read_text_file};
 use flate2::read::GzDecoder;
+use regex::Regex;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 /// Resolve ImageMagick (`magick`). Exported for discovery tests (DL148).
 pub fn find_magick(layouts_dir: Option<&Path>) -> Option<PathBuf> {
@@ -74,6 +79,8 @@ pub fn raster_magick_args(path: &Path) -> Vec<String> {
         args.push("pdf:use-cropbox=true".into());
     }
     args.push(format!("{}[0]", path.to_string_lossy()));
+    args.push("-define".into());
+    args.push("png:exclude-chunk=date,tIME".into());
     args.push("png:-".into());
     args
 }
@@ -122,6 +129,11 @@ const RASTER_RECIPE: &str = "d120-p0c";
 const RASTER_DENSITY: f64 = 120.0;
 const GUI_DISPLAY_DPI: f64 = 72.0;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+const PNG_DATA_URI_PREFIX: &str = "data:image/png;base64,";
+
+// The deployed extension limits stdout to 16 MiB. Reserve half for the rest of the response.
+const INLINE_PREVIEW_BUDGET: usize = 8 * 1024 * 1024;
+const LEGACY_ASSET_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Screen CSS pixels for a graphic, matching the LyX window (lyxscale, not print width).
 /// Magick rasters at 120 dpi; LyX's loader shows the same PDF around 72 dpi.
@@ -154,53 +166,34 @@ fn png_pixel_width_bytes(bytes: &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(bytes[16..20].try_into().ok()?))
 }
 
-fn png_has_complete_chunks(mut png: impl Read + Seek, size: u64) -> io::Result<bool> {
-    let mut header = [0; 33];
-    png.read_exact(&mut header)?;
-    if !png_pixel_width_bytes(&header).is_some_and(|width| (1..=i32::MAX as u32).contains(&width))
-        || header[8..12] != 13u32.to_be_bytes()
-        || !(1..=i32::MAX as u32).contains(&u32::from_be_bytes(header[20..24].try_into().unwrap()))
-    {
-        return Ok(false);
-    }
-
-    let mut remaining = size.saturating_sub(header.len() as u64);
-    let mut has_image_data = false;
-    let mut chunk = [0; 8];
-    // Check chunk boundaries while skipping payloads to keep warm-cache reads small.
-    while remaining >= 12 {
-        png.read_exact(&mut chunk)?;
-        let data_len = u32::from_be_bytes(chunk[..4].try_into().unwrap());
-        let chunk_len = u64::from(data_len) + 12; // length, type, payload, and CRC
-        if data_len > i32::MAX as u32 || chunk_len > remaining {
-            return Ok(false);
-        }
-        match &chunk[4..] {
-            b"IHDR" => return Ok(false),
-            b"IDAT" if data_len > 0 => has_image_data = true,
-            b"IEND" => {
-                if !has_image_data || data_len != 0 || remaining != chunk_len {
-                    return Ok(false);
-                }
-                let mut crc = [0; 4];
-                png.read_exact(&mut crc)?;
-                return Ok(crc == [0xae, 0x42, 0x60, 0x82]);
-            }
-            _ => {}
-        }
-        png.seek(SeekFrom::Current(i64::from(data_len) + 4))?;
-        remaining -= chunk_len;
-    }
-    Ok(false)
+fn validated_png_width(mut png: impl BufRead + Seek, size: u64) -> Option<u32> {
+    let mut options = png::DecodeOptions::default();
+    options.set_ignore_checksums(false);
+    options.set_skip_ancillary_crc_failures(false);
+    options.set_ignore_text_chunk(true);
+    options.set_ignore_iccp_chunk(true);
+    let width = {
+        let mut reader = png::Decoder::new_with_options(&mut png, options)
+            .read_info()
+            .ok()?;
+        let width = reader.info().width;
+        // Decode and unfilter each row using the decoder's bounded buffers.
+        while reader.next_row().ok()?.is_some() {}
+        reader.finish().ok()?;
+        width
+    };
+    (png.stream_position().ok()? == size).then_some(width)
 }
 
-fn cached_raster_is_complete(path: &Path) -> bool {
-    let Ok(file) = fs::File::open(path) else {
-        return false;
-    };
-    file.metadata().is_ok_and(|meta| {
-        meta.is_file() && png_has_complete_chunks(file, meta.len()).unwrap_or(false)
-    })
+fn open_cached_raster(path: &Path) -> Option<(BufReader<fs::File>, u64, u32)> {
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut reader = BufReader::new(file);
+    let width = validated_png_width(&mut reader, meta.len())?;
+    Some((reader, meta.len(), width))
 }
 
 fn publish_raster(dest: &Path, png: &[u8]) -> io::Result<()> {
@@ -223,45 +216,325 @@ fn publish_raster(dest: &Path, png: &[u8]) -> io::Result<()> {
     result
 }
 
-/// Magick PNG on disk for a non-web figure (031). `None` if Magick skipped or failed.
-pub(crate) fn ensure_raster_png(
+#[derive(Debug)]
+pub(crate) enum RasterSource {
+    File(PathBuf),
+    Inline(String),
+    Deferred(usize),
+}
+
+#[derive(Debug)]
+pub(crate) struct RasterImage {
+    pub source: RasterSource,
+    pub pixel_width: u32,
+}
+
+impl RasterImage {
+    fn inline(png: &[u8], pixel_width: u32) -> Self {
+        Self {
+            source: RasterSource::Inline(png_data_uri(png)),
+            pixel_width,
+        }
+    }
+
+    fn file(path: PathBuf, pixel_width: u32) -> Self {
+        Self {
+            source: RasterSource::File(path),
+            pixel_width,
+        }
+    }
+}
+
+pub(crate) struct RasterImages {
+    cache_dir: Option<PathBuf>,
+    asset_dir: Option<PathBuf>,
+    max_entries: usize,
+    memo: HashMap<PathBuf, Option<RasterImage>>,
+    legacy: Option<LegacyRasters>,
+}
+
+impl RasterImages {
+    pub(crate) fn new(cache_dir: Option<PathBuf>, asset_dir: Option<&Path>) -> Self {
+        let max_entries = max_cache_entries();
+        Self {
+            cache_dir: cache_dir.filter(|_| max_entries > 0),
+            asset_dir: asset_dir.map(Path::to_path_buf),
+            max_entries,
+            memo: HashMap::new(),
+            legacy: None,
+        }
+    }
+
+    pub(crate) fn enable_legacy_output(&mut self, cache: &Path, document: &Path) {
+        if self.max_entries > 0 {
+            let document = document
+                .canonicalize()
+                .unwrap_or_else(|_| document.to_path_buf());
+            let identity = hash_bytes(document.as_os_str().as_encoded_bytes());
+            self.legacy = Some(LegacyRasters {
+                cache: cache.to_path_buf(),
+                identity,
+                images: Vec::new(),
+                inline_size: 0,
+            });
+        }
+    }
+
+    pub(crate) fn get(&mut self, source: &Path, magick: Option<&Path>) -> Option<&RasterImage> {
+        let result = self
+            .memo
+            .entry(source.to_path_buf())
+            .or_insert_with(|| {
+                resolve_raster(
+                    source,
+                    magick,
+                    self.cache_dir.as_deref(),
+                    self.asset_dir.as_deref(),
+                    self.max_entries,
+                    self.legacy.as_mut(),
+                )
+            })
+            .as_ref()?;
+        if let RasterSource::Deferred(id) = result.source
+            && let Some(legacy) = &mut self.legacy
+        {
+            let encoded_size = legacy.images[id].png.len().div_ceil(3).saturating_mul(4);
+            legacy.inline_size = legacy
+                .inline_size
+                .saturating_add(encoded_size)
+                .saturating_add(PNG_DATA_URI_PREFIX.len());
+        }
+        Some(result)
+    }
+
+    pub(crate) fn finish(&mut self, html: String) -> String {
+        if let Some(legacy) = self.legacy.take() {
+            return legacy.finish(html);
+        }
+        html
+    }
+}
+
+fn resolve_raster(
     source: &Path,
     magick: Option<&Path>,
-    raster_dir: Option<&Path>,
-) -> Option<PathBuf> {
+    cache_dir: Option<&Path>,
+    asset_dir: Option<&Path>,
+    max_entries: usize,
+    legacy: Option<&mut LegacyRasters>,
+) -> Option<RasterImage> {
     if !source.is_file() {
         return None;
     }
-    let dest = raster_dest(source, raster_dir)?;
-    if cached_raster_is_complete(&dest) {
-        return Some(dest);
+    let filename = (cache_dir.is_some() || asset_dir.is_some() || legacy.is_some())
+        .then(|| raster_name(source))
+        .flatten();
+    if let Some(asset) = asset_dir
+        .zip(filename.as_deref())
+        .map(|(dir, name)| dir.join(name))
+        && let Some((_, _, width)) = open_cached_raster(&asset)
+    {
+        return Some(RasterImage::file(asset, width));
     }
-    let png = magick_png_bytes(source, magick).filter(|bytes| {
-        png_has_complete_chunks(Cursor::new(bytes), bytes.len() as u64).unwrap_or(false)
-    });
-    if max_cache_entries() == 0 {
-        return None;
+
+    let cache = cache_dir.zip(filename.as_deref());
+    let (png, width) = if let Some((png, width)) =
+        cache.and_then(|(dir, name)| read_cached_raster(&dir.join(name)))
+    {
+        (png, width)
+    } else {
+        let png = magick_png_bytes(source, magick)?;
+        let width = validated_png_width(Cursor::new(&png), png.len() as u64)?;
+        if let Some((dir, name)) = cache
+            && fs::create_dir_all(dir).is_ok()
+            && publish_raster(&dir.join(name), &png).is_ok()
+        {
+            prune_raster_dir(dir, max_entries);
+        }
+        (png, width)
+    };
+
+    if let Some(dir) = asset_dir {
+        let asset = match &filename {
+            Some(name) => dir.join(name),
+            None => dir.join(format!("{}-{RASTER_RECIPE}.png", hash_bytes(&png))),
+        };
+        if publish_raster(&asset, &png).is_ok() {
+            return Some(RasterImage::file(asset, width));
+        }
     }
-    if cached_raster_is_complete(&dest) {
-        return Some(dest);
+    if let Some(legacy) = legacy {
+        let id = legacy.images.len();
+        // The source and recipe stay stable when ImageMagick varies PNG metadata.
+        let identity =
+            filename.map_or_else(|| hash_bytes(&png), |name| hash_bytes(name.as_bytes()));
+        legacy.images.push(LegacyRaster { identity, png });
+        return Some(RasterImage {
+            source: RasterSource::Deferred(id),
+            pixel_width: width,
+        });
     }
-    let png = png?;
-    let dir = dest.parent()?;
-    fs::create_dir_all(dir).ok()?;
-    if publish_raster(&dest, &png).is_err() {
-        return cached_raster_is_complete(&dest).then_some(dest);
-    }
-    prune_raster_dir(dir);
-    Some(dest)
+    Some(RasterImage::inline(&png, width))
 }
 
-fn raster_dest(source: &Path, raster_dir: Option<&Path>) -> Option<PathBuf> {
-    let dir = raster_dir?;
-    if max_cache_entries() == 0 {
-        return None;
+fn png_data_uri(png: &[u8]) -> String {
+    format!("{PNG_DATA_URI_PREFIX}{}", base64_encode(png))
+}
+
+struct LegacyRasters {
+    cache: PathBuf,
+    identity: String,
+    images: Vec<LegacyRaster>,
+    inline_size: usize,
+}
+
+struct LegacyRaster {
+    identity: String,
+    png: Vec<u8>,
+}
+
+impl LegacyRasters {
+    fn finish(self, html: String) -> String {
+        let use_files = self.inline_size.saturating_add(html.len()) > INLINE_PREVIEW_BUDGET
+            && !self.images.is_empty();
+        let assets = self.open_asset_directory(use_files).ok();
+        let mut referenced = HashSet::new();
+        let now = SystemTime::now();
+        let attrs: Vec<_> = self
+            .images
+            .iter()
+            .map(|image| {
+                if use_files && let Some((dir, _lock)) = &assets {
+                    let file = dir.join(format!("{}.png", image.identity));
+                    let available = if raster_file_matches(&file, &image.png).unwrap_or(false) {
+                        if let Ok(existing) = fs::OpenOptions::new().write(true).open(&file) {
+                            let _ = existing.set_modified(now);
+                        }
+                        true
+                    } else {
+                        publish_raster(&file, &image.png).is_ok()
+                            // This filename already identifies the source bytes and recipe.
+                            // A Windows reader can deny replacement of a valid older encoding.
+                            || open_cached_raster(&file).is_some()
+                    };
+                    if available {
+                        referenced.insert(file.clone());
+                        return graphic_file_attrs(&file);
+                    }
+                }
+                graphic_inline_attrs(&png_data_uri(&image.png))
+            })
+            .collect();
+        if let Some((dir, _lock)) = assets {
+            prune_legacy_assets(&dir, now, &referenced);
+        }
+        if attrs.is_empty() {
+            return html;
+        }
+        static MARKER: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r#" data-lq-raster="([0-9]+)""#).unwrap());
+        MARKER
+            .replace_all(&html, |capture: &regex::Captures<'_>| {
+                capture[1]
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|id| attrs.get(id))
+                    .map(String::as_str)
+                    .unwrap_or_default()
+            })
+            .into_owned()
     }
+
+    fn open_asset_directory(&self, create: bool) -> io::Result<(PathBuf, fs::File)> {
+        if create {
+            fs::create_dir_all(&self.cache)?;
+        }
+        let root = asset_subdir(&self.cache, "preview-assets", create)?;
+        let dir = asset_subdir(&root, &self.identity, create)?;
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(".lock"))?;
+        lock.lock()?;
+        Ok((dir, lock))
+    }
+}
+
+fn raster_file_matches(path: &Path, png: &[u8]) -> io::Result<bool> {
+    let mut file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != png.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = [0; 16 * 1024];
+    for chunk in png.chunks(buffer.len()) {
+        let bytes = &mut buffer[..chunk.len()];
+        file.read_exact(bytes)?;
+        if bytes != chunk {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn asset_subdir(parent: &Path, name: &str, create: bool) -> io::Result<PathBuf> {
+    let path = parent.join(name);
+    if create {
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    if !path.is_dir() || path.canonicalize()? != parent.canonicalize()?.join(name) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(path)
+}
+
+fn prune_legacy_assets(dir: &Path, now: SystemTime, referenced: &HashSet<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(hash) = name.to_str().and_then(|name| name.strip_suffix(".png")) else {
+            continue;
+        };
+        let path = entry.path();
+        if !referenced.contains(&path)
+            && hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| {
+                    now.duration_since(modified)
+                        .is_ok_and(|age| age > LEGACY_ASSET_RETENTION)
+                })
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn read_cached_raster(path: &Path) -> Option<(Vec<u8>, u32)> {
+    let (mut file, len, width) = open_cached_raster(path)?;
+    let mut png = Vec::new();
+    // Read from the validated handle so a concurrent eviction or replacement cannot change it.
+    file.rewind().ok()?;
+    let read = file.take(len).read_to_end(&mut png).ok()?;
+    (read as u64 == len).then_some((png, width))
+}
+
+fn raster_name(source: &Path) -> Option<String> {
     let hash = hash_file(source).ok()?;
-    Some(dir.join(format!("{hash}-{RASTER_RECIPE}.png")))
+    Some(format!("{hash}-{RASTER_RECIPE}.png"))
 }
 
 fn magick_png_bytes(path: &Path, magick: Option<&Path>) -> Option<Vec<u8>> {
@@ -524,9 +797,8 @@ fn icon_file_bases(name: &str, aliases: &[(String, String)]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::Compression;
-    use flate2::write::GzEncoder;
-    use std::collections::HashMap;
+    use flate2::write::{GzEncoder, ZlibEncoder};
+    use flate2::{Compression, Crc};
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -567,9 +839,8 @@ mod tests {
         let fake_magick = dir.join("magick.exe");
         fs::write(&fake_magick, b"x").unwrap();
         let missing = dir.join("nope.pdf");
-        let none = with_magick_call_log(&log, || {
-            ensure_raster_png(&missing, Some(&fake_magick), Some(&dir.join("raster")))
-        });
+        let mut cache = RasterImages::new(Some(dir.join("raster")), None);
+        let none = with_magick_call_log(&log, || cache.get(&missing, Some(&fake_magick)));
         assert!(none.is_none());
         assert!(!log.exists() || fs::read_to_string(&log).unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
@@ -582,17 +853,206 @@ mod tests {
         fs::write(&src, b"%PDF-1.4 fake").unwrap();
         let raster = dir.join("raster");
         fs::create_dir_all(&raster).unwrap();
-        let dest = raster_dest(&src, Some(&raster)).unwrap();
+        let dest = raster.join(raster_name(&src).unwrap());
         fs::write(&dest, PNG_FIXTURE).unwrap();
         let log = dir.join("calls.txt");
         let fake_magick = dir.join("magick.exe");
         fs::write(&fake_magick, b"x").unwrap();
-        let got = with_magick_call_log(&log, || {
-            ensure_raster_png(&src, Some(&fake_magick), Some(&raster)).unwrap()
-        });
-        assert_eq!(got, dest);
+        let mut cache = RasterImages::new(Some(raster), None);
+        let got = with_magick_call_log(&log, || cache.get(&src, Some(&fake_magick))).unwrap();
+        let expected = format!("data:image/png;base64,{}", base64_encode(PNG_FIXTURE));
+        assert!(matches!(&got.source, RasterSource::Inline(uri) if *uri == expected));
         assert!(!log.exists() || fs::read_to_string(&log).unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn materialized_asset_survives_eviction_and_can_be_reused() {
+        let dir = temp_dir("eviction");
+        let raster = dir.join("raster");
+        let assets = dir.join("assets");
+        fs::create_dir(&raster).unwrap();
+        fs::create_dir(&assets).unwrap();
+        let source = dir.join("fig.eps");
+        fs::write(&source, b"figure").unwrap();
+        let name = raster_name(&source).unwrap();
+        let cached = raster.join(&name);
+        let asset = assets.join(name);
+        fs::write(&cached, PNG_FIXTURE).unwrap();
+
+        let mut images = RasterImages::new(Some(raster.clone()), Some(&assets));
+        let image = images.get(&source, None).unwrap();
+        assert!(matches!(&image.source, RasterSource::File(path) if *path == asset));
+        fs::remove_file(cached).unwrap();
+        assert_eq!(fs::read(&asset).unwrap(), PNG_FIXTURE);
+        let mut next_render = RasterImages::new(Some(raster), Some(&assets));
+        let image = next_render.get(&source, None).unwrap();
+        assert!(matches!(&image.source, RasterSource::File(path) if *path == asset));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_preview_embeds_small_outputs_and_keeps_large_documents_separate() {
+        let dir = temp_dir("legacy-preview");
+        let cache = dir.join("cache");
+        let raster_dir = cache.join("raster");
+        fs::create_dir_all(&raster_dir).unwrap();
+        let source = dir.join("fig.eps");
+        fs::write(&source, b"figure").unwrap();
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 1024, 1024);
+        encoder.set_compression(png::Compression::NoCompression);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&vec![7; 1024 * 1024]).unwrap();
+        writer.finish().unwrap();
+        fs::write(raster_dir.join(raster_name(&source).unwrap()), &png).unwrap();
+
+        let render = |name: &str, repeats: usize| {
+            let document = dir.join(name);
+            fs::write(&document, b"document").unwrap();
+            let mut images = RasterImages::new(Some(raster_dir.clone()), None);
+            images.enable_legacy_output(&cache, &document);
+            let mut html = String::new();
+            for _ in 0..repeats {
+                let result = images.get(&source, None).unwrap();
+                let RasterSource::Deferred(id) = result.source else {
+                    panic!("expected deferred raster");
+                };
+                html.push_str(&format!(r#"<img data-lq-raster="{id}">"#));
+            }
+            images.finish(html)
+        };
+        assert!(render("small.lyx", 1).contains("data:image/png;base64,"));
+        assert!(!cache.join("preview-assets").exists());
+
+        let repeats = INLINE_PREVIEW_BUDGET / png.len().div_ceil(3) / 4 + 1;
+        let extract = Regex::new(r#"data-filepath="([^"]+)""#).unwrap();
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| render("first.lyx", repeats));
+            let second = render("second.lyx", repeats);
+            (first.join().unwrap(), second)
+        });
+        assert_eq!(extract.captures_iter(&first).count(), repeats);
+        assert_eq!(extract.captures_iter(&second).count(), repeats);
+        let first_asset = PathBuf::from(&extract.captures(&first).unwrap()[1]);
+        let second_asset = PathBuf::from(&extract.captures(&second).unwrap()[1]);
+        assert_ne!(first_asset.parent(), second_asset.parent());
+        assert_eq!(fs::read(first_asset).unwrap(), png);
+        assert_eq!(fs::read(second_asset).unwrap(), png);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_preview_reuses_the_asset_when_only_png_metadata_changes() {
+        let dir = temp_dir("legacy-metadata");
+        let cache = dir.join("cache");
+        let raster_dir = cache.join("raster");
+        fs::create_dir_all(&raster_dir).unwrap();
+        let source = dir.join("figure.eps");
+        let document = dir.join("document.lyx");
+        fs::write(&document, "document").unwrap();
+        fs::write(&source, "original figure").unwrap();
+        let render = |timestamp: &str, pixels: [u8; 2]| {
+            let mut png = Vec::new();
+            let mut encoder = png::Encoder::new(&mut png, 2, 1);
+            encoder
+                .add_text_chunk("date:create".into(), timestamp.into())
+                .unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&pixels).unwrap();
+            writer.finish().unwrap();
+            fs::write(raster_dir.join(raster_name(&source).unwrap()), &png).unwrap();
+
+            let mut images = RasterImages::new(Some(raster_dir.clone()), None);
+            images.enable_legacy_output(&cache, &document);
+            let result = images.get(&source, None).unwrap();
+            let RasterSource::Deferred(id) = result.source else {
+                panic!("expected deferred raster");
+            };
+            images.legacy.as_mut().unwrap().inline_size = INLINE_PREVIEW_BUDGET;
+            let html = images.finish(format!(r#"<img data-lq-raster="{id}">"#));
+            let path = Regex::new(r#"data-filepath="([^"]+)""#).unwrap();
+            (PathBuf::from(&path.captures(&html).unwrap()[1]), png)
+        };
+
+        let (first, first_png) = render("2026-12-11T19:00:00Z", [0, 255]);
+        let (rerendered, newer_png) = render("2026-12-11T19:00:01Z", [0, 255]);
+        assert_ne!(first_png, newer_png);
+        assert_eq!(rerendered, first);
+        assert_eq!(fs::read(&first).unwrap(), newer_png);
+        let retained = || {
+            fs::read_dir(first.parent().unwrap())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
+                .count()
+        };
+        assert_eq!(retained(), 1);
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+            let stale = SystemTime::now() - LEGACY_ASSET_RETENTION - Duration::from_secs(60);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&first)
+                .unwrap()
+                .set_modified(stale)
+                .unwrap();
+            let held = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(&first)
+                .unwrap();
+            assert!(publish_raster(&first, &newer_png).is_err());
+            let (still_held, _) = render("2026-12-11T19:00:01Z", [0, 255]);
+            assert_eq!(still_held, first);
+            let (changed_metadata, _) = render("2026-12-11T19:00:02Z", [0, 255]);
+            assert_eq!(changed_metadata, first);
+            assert_eq!(fs::read(&first).unwrap(), newer_png);
+            assert_eq!(retained(), 1);
+            drop(held);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&first)
+                .unwrap()
+                .set_modified(SystemTime::now())
+                .unwrap();
+        }
+
+        fs::write(&source, "changed figure").unwrap();
+        let (changed, changed_png) = render("2026-12-11T19:00:02Z", [255, 0]);
+        assert_ne!(changed, first);
+        assert_eq!(fs::read(&first).unwrap(), newer_png);
+        assert_eq!(fs::read(changed).unwrap(), changed_png);
+        assert_eq!(retained(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_cleanup_keeps_recent_rasters_and_unrelated_files() {
+        let dir = temp_dir("legacy-cleanup");
+        let older = SystemTime::now() - LEGACY_ASSET_RETENTION - Duration::from_secs(60);
+        let stale = dir.join(format!("{}.png", "a".repeat(64)));
+        let recent = dir.join(format!("{}.png", "b".repeat(64)));
+        let referenced = dir.join(format!("{}.png", "c".repeat(64)));
+        let unrelated = dir.join("other.png");
+        for old in [&stale, &unrelated, &referenced] {
+            fs::File::create(old).unwrap().set_modified(older).unwrap();
+        }
+        fs::write(&recent, b"raster").unwrap();
+        prune_legacy_assets(
+            &dir,
+            SystemTime::now(),
+            &HashSet::from([referenced.clone()]),
+        );
+        assert!(!stale.exists());
+        assert!(recent.is_file());
+        assert!(unrelated.is_file());
+        assert!(referenced.is_file());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -602,22 +1062,62 @@ mod tests {
         fs::write(&source, b"%PDF-1.4 fake").unwrap();
         let raster = dir.join("raster");
         fs::create_dir_all(&raster).unwrap();
-        let dest = raster_dest(&source, Some(&raster)).unwrap();
+        let dest = raster.join(raster_name(&source).unwrap());
         let truncated = &PNG_FIXTURE[..PNG_FIXTURE.len() - 5];
         fs::write(&dest, truncated).unwrap();
         let log = dir.join("calls.txt");
         let fake_magick = dir.join("magick.exe");
         fs::write(&fake_magick, b"invalid executable").unwrap();
 
-        let got = with_magick_call_log(&log, || {
-            ensure_raster_png(&source, Some(&fake_magick), Some(&raster))
-        });
+        let mut cache = RasterImages::new(Some(raster), None);
+        let got = with_magick_call_log(&log, || cache.get(&source, Some(&fake_magick)));
         let calls = fs::read_to_string(&log);
         let remaining = fs::read(&dest).unwrap();
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(got, None);
+        assert!(got.is_none());
         assert_eq!(calls.unwrap(), "1\n");
         assert_eq!(remaining, truncated);
+    }
+
+    #[test]
+    fn idat_corruption_is_rejected_even_with_a_recomputed_crc() {
+        let mut png = PNG_FIXTURE.to_vec();
+        let idat = png.windows(4).position(|bytes| bytes == b"IDAT").unwrap();
+        let chunk_len = u32::from_be_bytes(png[idat - 4..idat].try_into().unwrap()) as usize;
+        let checksum = idat + 4 + chunk_len;
+        png[checksum] ^= 1;
+        assert!(validated_png_width(Cursor::new(&png), png.len() as u64).is_none());
+        // Corrupt the zlib header and leave the chunk framing intact.
+        png[idat + 4] ^= 0x80;
+        assert!(validated_png_width(Cursor::new(&png), png.len() as u64).is_none());
+        let mut crc = Crc::new();
+        crc.update(&png[idat..checksum]);
+        png[checksum..checksum + 4].copy_from_slice(&crc.sum().to_be_bytes());
+        assert!(validated_png_width(Cursor::new(&png), png.len() as u64).is_none());
+    }
+
+    #[test]
+    fn invalid_png_scanline_filter_invalidates_the_cache() {
+        let dir = temp_dir("filter");
+        let source = dir.join("fig.eps");
+        fs::write(&source, b"figure").unwrap();
+        let mut bad_raster = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bad_raster, 1, 1);
+        encoder.set_color(png::ColorType::Grayscale);
+        let mut writer = encoder.write_header().unwrap();
+        let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
+        // Filter 5 is invalid. Recompression and write_chunk give both checksums valid values.
+        zlib.write_all(&[5, 127]).unwrap();
+        writer
+            .write_chunk(png::chunk::IDAT, &zlib.finish().unwrap())
+            .unwrap();
+        writer.finish().unwrap();
+        let cached = dir.join(raster_name(&source).unwrap());
+        fs::write(&cached, bad_raster).unwrap();
+        assert!(open_cached_raster(&cached).is_none());
+        let mut images = RasterImages::new(Some(dir.clone()), None);
+        assert!(images.get(&source, None).is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -628,7 +1128,9 @@ mod tests {
         let barrier = std::sync::Barrier::new(2);
         let write = || {
             barrier.wait();
-            assert!(publish_raster(&dest, PNG_FIXTURE).is_ok() || cached_raster_is_complete(&dest));
+            assert!(
+                publish_raster(&dest, PNG_FIXTURE).is_ok() || open_cached_raster(&dest).is_some()
+            );
         };
         std::thread::scope(|scope| {
             scope.spawn(write);
@@ -683,8 +1185,7 @@ mod tests {
         let dir = temp_dir("recipe");
         let src = dir.join("fig.pdf");
         fs::write(&src, b"%PDF-1.4 fake").unwrap();
-        let dest = raster_dest(&src, Some(&dir.join("raster"))).unwrap();
-        let name = dest.file_name().unwrap().to_string_lossy();
+        let name = raster_name(&src).unwrap();
         assert!(
             name.ends_with("-d120-p0c.png"),
             "crop recipe in cache name: {name}"
@@ -693,17 +1194,15 @@ mod tests {
             !name.ends_with("-d120-p0.png"),
             "old page recipe must not be reused: {name}"
         );
-        let old = dest.with_file_name(name.replace("-d120-p0c.png", "-d120-p0.png"));
+        let old = dir
+            .join("raster")
+            .join(name.replace("-d120-p0c.png", "-d120-p0.png"));
         fs::create_dir_all(old.parent().unwrap()).unwrap();
         fs::write(&old, b"old-page-png").unwrap();
         let fake_magick = dir.join("magick.exe");
         fs::write(&fake_magick, b"x").unwrap();
-        let got = ensure_raster_png(&src, Some(&fake_magick), Some(&dir.join("raster")));
-        assert_ne!(
-            got.as_deref(),
-            Some(old.as_path()),
-            "must not return the old page PNG"
-        );
+        let mut cache = RasterImages::new(Some(dir.join("raster")), None);
+        assert!(cache.get(&src, Some(&fake_magick)).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -719,16 +1218,17 @@ mod tests {
         let dir = temp_dir("croppdf");
         let raster = dir.join("raster");
         fs::create_dir_all(&raster).unwrap();
-        let cached = raster_dest(&src, Some(&raster)).unwrap();
+        let cached = raster.join(raster_name(&src).unwrap());
         fs::write(&cached, &PNG_FIXTURE[..33]).unwrap();
-        let Some(png) = ensure_raster_png(&src, Some(&magick), Some(&raster)) else {
+        let mut cache = RasterImages::new(Some(raster), None);
+        let Some(raster) = cache.get(&src, Some(&magick)) else {
             eprintln!("skip: Magick/Ghostscript failed to raster crop-box fixture");
             let _ = fs::remove_dir_all(&dir);
             return;
         };
-        assert_eq!(png, cached);
-        let Some((w, h)) = png_ihdr_size(&png) else {
-            panic!("raster is not a PNG: {}", png.display());
+        assert_eq!(raster.pixel_width, 120);
+        let Some((w, h)) = png_ihdr_size(&cached) else {
+            panic!("raster is not a PNG: {}", cached.display());
         };
         assert_eq!(
             (w, h),

@@ -14,7 +14,7 @@ export type PreviewChild = ChildProcess & {
 export type SpawnFn = (
   command: string,
   args: string[],
-  options: { cwd: string; windowsHide: boolean; stdio: ["ignore", "pipe", "pipe"] },
+  options: { cwd: string; windowsHide: boolean; stdio: ["ignore", "pipe", "pipe"]; env?: NodeJS.ProcessEnv },
 ) => PreviewChild;
 
 /**
@@ -30,19 +30,26 @@ export function runLivePreview(
   maxStdoutBytes = DEFAULT_MAX_STDOUT_BYTES,
   maxStderrBytes = DEFAULT_MAX_STDERR_BYTES,
   spawnFn: SpawnFn = spawn,
+  assetDir?: string,
 ): Promise<LiveRender> {
   return new Promise((resolve, reject) => {
+    const cancelled = () => new AdapterError("CANCELLED", "Preview superseded or panel closed.");
+    if (signal?.aborted) {
+      reject(cancelled());
+      return;
+    }
     let stdout = "";
     let stderr = "";
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let settled = false;
-    let child;
+    let child: PreviewChild;
     try {
       child = spawnFn(lqPath, ["preview", filePath], {
         cwd: dirname(filePath),
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
+        ...(assetDir ? { env: { ...process.env, LQ_PREVIEW_ASSET_DIR: assetDir } } : {}),
       });
     } catch (error) {
       reject(new AdapterError("MISSING_BINARY", missingBinaryMessage(lqPath, error)));
@@ -59,7 +66,7 @@ export function runLivePreview(
 
     const onAbort = (): void => {
       child.kill();
-      finish(new AdapterError("CANCELLED", "Preview superseded or panel closed."));
+      finish(cancelled());
     };
 
     function cleanup(): void {
@@ -75,17 +82,9 @@ export function runLivePreview(
       if (extra && !error.message.includes(extra.slice(0, 80))) {
         error.message = `${error.message} (${extra.slice(0, 200)})`;
       }
-      reject(error);
-    }
-
-    if (signal) {
-      if (signal.aborted) {
-        child.kill();
-        cleanup();
-        reject(new AdapterError("CANCELLED", "Preview superseded or panel closed."));
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
+      // The caller can remove its asset directory once the child stops writing.
+      if (assetDir) child.once("close", () => reject(error));
+      else reject(error);
     }
 
     child.on("error", (error: Error) => {
@@ -94,6 +93,7 @@ export function runLivePreview(
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
+      if (settled) return;
       stdoutBytes += Buffer.byteLength(chunk, "utf8");
       if (stdoutBytes > maxStdoutBytes) {
         child.kill();
@@ -106,6 +106,7 @@ export function runLivePreview(
       stdout += chunk;
     });
     child.stderr.on("data", (chunk: string) => {
+      if (settled) return;
       stderrBytes += Buffer.byteLength(chunk, "utf8");
       if (stderrBytes > maxStderrBytes) {
         child.kill();
@@ -127,6 +128,8 @@ export function runLivePreview(
         reject(error instanceof Error ? error : new AdapterError("PROCESS_ERROR", String(error)));
       }
     });
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 

@@ -4,7 +4,7 @@ mod common;
 
 use common::{
     IsolatedHome, MutationSession, WorkDir, fixtures_root, json_stdout, path_arg, run_cli_no_home,
-    run_cli_with,
+    run_cli_with, run_cli_with_env,
 };
 use std::fs;
 
@@ -303,7 +303,7 @@ fn cli_preview_uses_cwd_state_for_raster_cache() {
     let doc_png = doc_raster.join(&cache_name);
     let png = include_bytes!("fixtures/Synthetic/live-figure.png");
     fs::write(&cwd_png, png).unwrap();
-    fs::write(&doc_png, png).unwrap();
+    fs::write(&doc_png, b"invalid document-directory cache").unwrap();
 
     let doc = doc_dir.path().join("paper.lyx");
     fs::write(
@@ -313,18 +313,191 @@ fn cli_preview_uses_cwd_state_for_raster_cache() {
     .unwrap();
 
     let home = IsolatedHome::new();
-    let out = run_cli_with(&["preview", path_arg(&doc)], &home, project.path());
+    let assets = WorkDir::new();
+    let out = run_cli_with_env(
+        &["preview", path_arg(&doc)],
+        &home,
+        project.path(),
+        &[("LQ_PREVIEW_ASSET_DIR", path_arg(assets.path()))],
+    );
     assert_eq!(out.code, 0, "{}", out.stdout);
     let v = json_stdout(&out);
     let html = v["html"].as_str().unwrap_or("");
-    let cwd_png_str = cwd_png.to_string_lossy();
-    let doc_png_str = doc_png.to_string_lossy();
-    assert!(
-        html.contains(cwd_png_str.as_ref()),
-        "expected cwd raster cache {cwd_png_str} in html: {html}"
+    let asset = assets.path().join(cache_name);
+    assert!(html.contains(path_arg(&asset)), "{html}");
+    assert_eq!(fs::read(asset).unwrap(), png);
+    assert_eq!(fs::read(cwd_png).unwrap(), png);
+    assert_eq!(
+        fs::read(doc_png).unwrap(),
+        b"invalid document-directory cache"
     );
-    assert!(
-        !html.contains(doc_png_str.as_ref()),
-        "must not read document-dir raster cache {doc_png_str}: {html}"
+}
+
+#[test]
+fn cli_preview_keeps_rasters_visible_when_the_cache_is_small_or_unavailable() {
+    let Some(magick) = lq::find_magick(None) else {
+        eprintln!("skip: ImageMagick is unavailable");
+        return;
+    };
+    let project = WorkDir::new();
+    let home = IsolatedHome::new();
+    let layouts = project.path().join("layouts");
+    fs::create_dir(&layouts).unwrap();
+    fs::write(
+        layouts.join("article.layout"),
+        "Format 104\nStyle Standard\nEnd\n",
+    )
+    .unwrap();
+    let init = |cap| {
+        let out = run_cli_with(
+            &[
+                "init",
+                "--layouts-dir",
+                path_arg(&layouts),
+                "--max-cache-entries",
+                cap,
+            ],
+            &home,
+            project.path(),
+        );
+        assert_eq!(out.code, 0, "{}", out.stdout);
+    };
+    let document = project.path().join("paper.lyx");
+    let mut lyx = String::from(
+        "#LyX 2.5 created this file.\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\\begin_layout Standard\n",
     );
+    let eps_template = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 72 72\n%%EndComments\n";
+    for (name, color) in [("red.eps", "1 0 0"), ("green.eps", "0 1 0")] {
+        fs::write(
+            project.path().join(name),
+            format!("{eps_template}{color} setrgbcolor\n0 0 72 72 rectfill\nshowpage\n%%EOF\n"),
+        )
+        .unwrap();
+    }
+    let jpeg = project.path().join("native.jpg");
+    fs::copy(fixtures_root().join("Presentations/beamer-g4.jpg"), &jpeg).unwrap();
+    for name in ["red.eps", "green.eps", "red.eps", "native.jpg"] {
+        lyx.push_str(&format!(
+            "\\begin_inset Graphics\n\tfilename {name}\n\tlyxscale 50\n\n\\end_inset\n\n"
+        ));
+    }
+    lyx.push_str("\\end_layout\n\\end_body\n\\end_document\n");
+    fs::write(&document, lyx).unwrap();
+
+    let preview = |document: &std::path::Path, assets: Option<&std::path::Path>| {
+        let out = run_cli_with_env(
+            &["preview", path_arg(document)],
+            &home,
+            project.path(),
+            &[
+                ("MAGICK_BINARY", path_arg(&magick)),
+                ("LQ_PREVIEW_ASSET_DIR", assets.map_or("", path_arg)),
+            ],
+        );
+        assert_eq!(out.code, 0, "{}", out.stdout);
+        json_stdout(&out)["html"].as_str().unwrap().to_owned()
+    };
+    let raster_dir = project.path().join(".lq").join("cache").join("raster");
+    init("1");
+    let limited = preview(&document, None);
+    if !limited.contains("style=\"width: 36px\"") && !raster_dir.exists() {
+        eprintln!("skip: ImageMagick could not render EPS with Ghostscript");
+        return;
+    }
+    assert_eq!(limited.matches("data:image/png;base64,").count(), 3);
+    let cached = fs::read_dir(&raster_dir)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(cached.len(), 1);
+    let cached = cached[0].path();
+    assert!(!limited.contains(path_arg(&cached)));
+    let valid_png = fs::read(&cached).unwrap();
+
+    let mut corrupt = valid_png.clone();
+    let idat = corrupt
+        .windows(4)
+        .position(|bytes| bytes == b"IDAT")
+        .unwrap();
+    corrupt[idat + 4] ^= 0x80;
+    fs::write(&cached, corrupt).unwrap();
+    init("2");
+    let repaired = preview(&document, None);
+    assert_eq!(repaired.matches("data:image/png;base64,").count(), 3);
+    let repaired_png = fs::read(&cached).unwrap();
+    assert_eq!(repaired_png[idat + 4], valid_png[idat + 4]);
+
+    let red_doc = project.path().join("red.lyx");
+    let green_doc = project.path().join("green.lyx");
+    for (doc, name) in [(&red_doc, "red"), (&green_doc, "green")] {
+        fs::write(
+            doc,
+            format!(
+                "#LyX 2.5 created this file.\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\\begin_layout Standard\n\\begin_inset Graphics\n\tfilename {name}.eps\n\n\\end_inset\n\n\\end_layout\n\\end_body\n\\end_document\n"
+            ),
+        )
+        .unwrap();
+    }
+    init("1");
+    let clear_cache = || {
+        for entry in fs::read_dir(&raster_dir).unwrap() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+    };
+    clear_cache();
+    let (red, green) = std::thread::scope(|scope| {
+        let red = scope.spawn(|| preview(&red_doc, None));
+        let green = preview(&green_doc, None);
+        (red.join().unwrap(), green)
+    });
+    assert_eq!(red.matches("data:image/png;base64,").count(), 1);
+    assert_eq!(green.matches("data:image/png;base64,").count(), 1);
+    assert!(fs::read_dir(&raster_dir).unwrap().count() <= 1);
+
+    let red_assets = WorkDir::new();
+    let green_assets = WorkDir::new();
+    let (red, green) = std::thread::scope(|scope| {
+        let red = scope.spawn(|| preview(&red_doc, Some(red_assets.path())));
+        let green = preview(&green_doc, Some(green_assets.path()));
+        (red.join().unwrap(), green)
+    });
+    clear_cache();
+    for (html, assets) in [(&red, red_assets.path()), (&green, green_assets.path())] {
+        let files = fs::read_dir(assets)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(files.len(), 1);
+        let asset = files[0].path();
+        assert!(asset.is_file());
+        assert!(html.contains(path_arg(&asset)), "{html}");
+    }
+
+    init("0");
+    let disabled = preview(&document, None);
+    assert_eq!(fs::read_dir(&raster_dir).unwrap().count(), 0);
+    fs::remove_dir(&raster_dir).unwrap();
+    let assets = WorkDir::new();
+    let materialized = preview(&document, Some(assets.path()));
+    assert_eq!(materialized.matches("data:image/png;base64,").count(), 0);
+    assert_eq!(materialized.matches(path_arg(assets.path())).count(), 3);
+    assert_eq!(fs::read_dir(assets.path()).unwrap().count(), 2);
+    assert!(!raster_dir.exists());
+
+    init("1");
+    fs::write(&raster_dir, "a regular file blocks publication").unwrap();
+    let unavailable = preview(&document, None);
+    assert_eq!(
+        fs::read_to_string(raster_dir).unwrap(),
+        "a regular file blocks publication"
+    );
+
+    for html in [&limited, &repaired, &disabled, &materialized, &unavailable] {
+        assert_eq!(html.matches("style=\"width: 36px\"").count(), 3);
+        assert_eq!(html.matches("data-filename=\"red.eps\"").count(), 2);
+        assert_eq!(html.matches("data-filename=\"green.eps\"").count(), 1);
+        assert_eq!(html.matches(path_arg(&jpeg)).count(), 1);
+    }
+    assert_eq!(disabled.matches("data:image/png;base64,").count(), 3);
+    assert_eq!(unavailable.matches("data:image/png;base64,").count(), 3);
 }

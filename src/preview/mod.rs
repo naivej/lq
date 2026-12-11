@@ -591,13 +591,20 @@ pub fn render_live_html(
     ast: &Document,
     options: LiveRenderOptions,
 ) -> Result<LiveHtml, PreviewError> {
-    render_html(ast, options, false)
+    render_html(ast, options, false, PreviewAssetOutput::Embedded)
+}
+
+pub(crate) enum PreviewAssetOutput<'a> {
+    Embedded,
+    Directory(&'a Path),
+    LegacyCache(&'a Path),
 }
 
 fn render_html(
     ast: &Document,
     options: LiveRenderOptions,
     source_lines: bool,
+    asset_output: PreviewAssetOutput<'_>,
 ) -> Result<LiveHtml, PreviewError> {
     let (search_paths, system_layouts_dir) = if options.overlay_layouts_dir.is_none()
         && options.system_layouts_dir.is_none()
@@ -632,6 +639,26 @@ fn render_html(
         system_docs.as_deref(),
         false,
     );
+    let raster_dir = options.raster_dir.clone().or_else(|| {
+        let cwd = options
+            .file_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .unwrap_or_else(|| Path::new("."));
+        crate::paths::resolve_state_paths(cwd, None).map(|s| s.cache.join("raster"))
+    });
+    let mut rasters = graphics::RasterImages::new(
+        raster_dir,
+        match asset_output {
+            PreviewAssetOutput::Directory(dir) => Some(dir),
+            _ => None,
+        },
+    );
+    if let PreviewAssetOutput::LegacyCache(cache) = asset_output
+        && let Some(document) = options.file_path.as_deref()
+    {
+        rasters.enable_legacy_output(cache, document);
+    }
     let mut ctx = RenderCtx {
         warnings,
         diagnostics: loaded_layouts.diagnostics,
@@ -645,16 +672,7 @@ fn render_html(
         system_doc_dir: system_docs,
         system_images_dir: images_dir_from_layouts(system_ref),
         magick_path: graphics::find_magick(system_ref),
-        raster_dir: options.raster_dir.clone().or_else(|| {
-            let cwd = options
-                .file_path
-                .as_deref()
-                .and_then(|p| p.parent())
-                .unwrap_or_else(|| Path::new("."));
-            crate::paths::resolve_state_paths(cwd, None).map(|s| s.cache.join("raster"))
-        }),
-        preview_uri_memo: HashMap::new(),
-        preview_path_memo: HashMap::new(),
+        rasters,
         icon_uri_memo: HashMap::new(),
         icon_aliases: None,
         labels: HashMap::new(),
@@ -712,6 +730,7 @@ fn render_html(
     index::index_document(&body, &mut ctx);
     index::load_bibliography(&mut ctx);
     let inner = flow::render_flow_items(&flow::flatten_flow(ast, &body, 0), &mut ctx, None);
+    let inner = ctx.rasters.finish(inner);
     let navigate = index::build_navigate(&ctx);
     let mut changes = ctx.changes;
     changes.sort_by_key(|e| e.ordinal);
@@ -748,6 +767,7 @@ pub fn build_live_response(
             ..Default::default()
         },
         false,
+        PreviewAssetOutput::Embedded,
     )
 }
 
@@ -758,10 +778,11 @@ pub(crate) fn build_live_response_with_options(
     disk_hash: Option<&str>,
     mut options: LiveRenderOptions,
     source_lines: bool,
+    asset_output: PreviewAssetOutput<'_>,
 ) -> Result<LiveRenderResult, PreviewError> {
     let resolved = resolve_path(file_path);
     options.file_path = Some(resolved.clone());
-    let rendered = render_html(ast, options, source_lines)?;
+    let rendered = render_html(ast, options, source_lines, asset_output)?;
     let hash = match disk_hash {
         Some(h) => h.to_string(),
         None => hash_file(&resolved).unwrap_or_else(|_| crate::cache::hash_text(text)),
@@ -851,9 +872,7 @@ pub(crate) struct RenderCtx<'a> {
     pub system_doc_dir: Option<PathBuf>,
     pub system_images_dir: Option<PathBuf>,
     pub magick_path: Option<PathBuf>,
-    pub raster_dir: Option<PathBuf>,
-    pub preview_uri_memo: HashMap<String, String>,
-    pub preview_path_memo: HashMap<String, String>,
+    pub rasters: graphics::RasterImages,
     pub icon_uri_memo: HashMap<String, Option<String>>,
     pub icon_aliases: Option<Vec<(String, String)>>,
     pub labels: HashMap<String, String>,

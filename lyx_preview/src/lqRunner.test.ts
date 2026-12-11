@@ -92,6 +92,27 @@ describe("runLivePreview", () => {
     }
   });
 
+  it("passes the asset directory to the child and waits for it to close on cancellation", async () => {
+    const dir = tempDir();
+    try {
+      const base = writeFake(dir, "slow", "setTimeout(function () {}, 5000);\n");
+      let closed = false;
+      const spawnWithAssets: SpawnFn = (command, args, options) => {
+        assert.equal(options.env?.LQ_PREVIEW_ASSET_DIR, dir);
+        const child = base(command, args, options);
+        child.once("close", () => { closed = true; });
+        return child;
+      };
+      const ac = new AbortController();
+      const result = runLivePreview("fake", join(dir, "a.lyx"), 5000, ac.signal, undefined, undefined, spawnWithAssets, dir);
+      ac.abort();
+      await assert.rejects(result, isAdapterError("CANCELLED"));
+      assert.equal(closed, true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects immediately for an already-aborted signal", async () => {
     const dir = tempDir();
     try {

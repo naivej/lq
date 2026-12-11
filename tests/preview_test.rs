@@ -721,6 +721,8 @@ fn raster_magick_args_eps_keep_density_and_first_page() {
             "-density".to_string(),
             "120".to_string(),
             "/tmp/clip.eps[0]".to_string(),
+            "-define".to_string(),
+            "png:exclude-chunk=date,tIME".to_string(),
             "png:-".to_string(),
         ]
     );
@@ -738,6 +740,8 @@ fn raster_magick_args_pdf_use_lyx_cropbox() {
             "-define".to_string(),
             "pdf:use-cropbox=true".to_string(),
             "/tmp/fig.PDF[0]".to_string(),
+            "-define".to_string(),
+            "png:exclude-chunk=date,tIME".to_string(),
             "png:-".to_string(),
         ]
     );
@@ -1136,6 +1140,60 @@ fn live_renderer_table_figure_footnote_formula() {
     assert!(html.contains("data-filepath="));
     assert!(html.contains(r#"src="file:"#));
     assert_float_chip_in_standard(&html, r#"class="disclose float float-figure""#);
+}
+
+#[test]
+fn live_renderer_graphics_file_url_resolves_to_the_image() {
+    let work = WorkDir::new();
+    fs::write(work.path().join("article.layout"), "Style Standard\nEnd\n").unwrap();
+    let filename = "image %26 # (é) & 'notes'.png";
+    let image_path = work.path().join(filename);
+    fs::copy(synthetic("live-figure.png"), &image_path).unwrap();
+    let text = mini_lyx(
+        "\\textclass article\n",
+        &format!(
+            "\\begin_layout Standard\n\\begin_inset Graphics\n\tfilename {filename}\n\\end_inset\n\\end_layout\n"
+        ),
+    );
+    let ast = parse(&text, false).unwrap();
+    let html = render_live_html(
+        &ast,
+        LiveRenderOptions {
+            file_path: Some(work.path().join("graphics.lyx")),
+            layouts_dir: Some(work.path().to_path_buf()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .html;
+    assert!(html.contains(&format!(
+        r#"data-filepath="{}""#,
+        escape_live_html(&image_path.to_string_lossy())
+    )));
+
+    let (_, image_src) = html.split_once(r#"<img src="file://"#).unwrap();
+    let url_path = image_src
+        .split('"')
+        .next()
+        .unwrap()
+        .replace("&amp;", "&")
+        .replace("&#39;", "'");
+    assert!(!url_path.contains(['?', '#']), "{url_path}");
+    let url_path = if cfg!(windows) {
+        url_path.strip_prefix('/').unwrap()
+    } else {
+        &url_path
+    };
+    let mut parts = url_path.split('%');
+    let mut decoded = parts.next().unwrap().as_bytes().to_vec();
+    for part in parts {
+        let (hex, remaining) = part.split_at(2);
+        decoded.push(u8::from_str_radix(hex, 16).unwrap());
+        decoded.extend_from_slice(remaining.as_bytes());
+    }
+    let resolved = PathBuf::from(String::from_utf8(decoded).unwrap());
+    assert_eq!(resolved, image_path);
+    assert!(resolved.is_file());
 }
 
 #[test]
@@ -3645,9 +3703,11 @@ fn live_renderer_help_embeddedobjects_lyx_margin_notes_wrap_listings() {
         html[wrap_chip_at..wrap_at].contains(r#"--wrap-width: 40%"#),
         "wrap chip carries the stored width so open layout can sit text beside it"
     );
-    let wrap_region_end = (wrap_at + 12_000).min(html.len());
-    let wrap_plot = img_tag_for(&html[wrap_at..wrap_region_end], "2D-intensity-plot.pdf")
-        .expect("plot inside the wrap");
+    let (wrapped_figure, _) = html[wrap_at..]
+        .split_once("</figure>")
+        .expect("wrapped figure");
+    let wrap_plot =
+        img_tag_for(wrapped_figure, "2D-intensity-plot.pdf").expect("plot inside the wrap");
     assert!(
         wrap_plot.contains(r#"style="width: 100%""#),
         "plot inside a wrap fills the wrap box, not the pane"

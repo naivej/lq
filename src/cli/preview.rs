@@ -5,8 +5,9 @@ use crate::ast::Document;
 use crate::paths::StatePaths;
 use crate::preview::{
     DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions, PREVIEW_INCOMPLETE_WARNING,
-    build_live_response_with_options,
+    PreviewAssetOutput, build_live_response_with_options,
 };
+use std::env;
 use std::path::{Path, PathBuf};
 
 pub fn run_preview(
@@ -18,6 +19,9 @@ pub fn run_preview(
     state: &StatePaths,
     structure_recovered: bool,
 ) -> Result<(), CliError> {
+    let asset_dir = env::var_os("LQ_PREVIEW_ASSET_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && dir.is_dir());
     match build_live_response_with_options(
         Path::new(file_path),
         ast,
@@ -29,6 +33,10 @@ pub fn run_preview(
             ..Default::default()
         },
         config.source_lines.unwrap_or_default(),
+        asset_dir.as_deref().map_or(
+            PreviewAssetOutput::LegacyCache(&state.cache),
+            PreviewAssetOutput::Directory,
+        ),
     ) {
         Ok(mut result) => {
             if structure_recovered {
