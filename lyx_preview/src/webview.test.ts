@@ -254,10 +254,19 @@ describe("renderWebviewHtml change views", () => {
     }
   });
 
-  it("centers a float caption as a unit and reserves space for its label", () => {
-    const body = `<figure class="float-table"><figcaption><span class="float-caption-prefix">Table 1: </span>
-      <span>Table caption</span></figcaption></figure>`;
+  it("centers a short caption across the available float width", () => {
+    const float = (caption: string) => `<details open class="disclose float float-table"><summary>Float: Table</summary>
+      <span class="disclose-body"><figure class="float-table"><div class="float-body">A</div>${caption}</figure></span>
+      </details>`;
+    const labeled = float('<figcaption><span class="float-caption-prefix">Table 1: </span><span>Reading</span></figcaption>');
+    const body = `<div id="wide">${labeled}</div><div id="compact">${float("")}</div><table><tr><td>${labeled}</td></tr></table>`;
     const { window } = new JSDOM(render("tracked", [], body));
+    const styleFor = (selector: string) => window.getComputedStyle(window.document.querySelector(selector)!);
+    assert.equal(styleFor("#wide details").display, "block");
+    assert.equal(styleFor("#wide details").width, "auto");
+    assert.equal(styleFor("#wide .disclose-body").width, "auto");
+    assert.equal(styleFor("#compact details").width, "max-content");
+    assert.equal(styleFor("td details").width, "max-content");
     const caption = window.document.querySelector("figcaption")!;
     const style = window.getComputedStyle(caption);
     assert.equal(style.display, "flex");
@@ -367,7 +376,7 @@ describe("renderWebviewHtml change views", () => {
     );
   });
 
-  it("open float chips hug content; open wrap floats at stored width (DL043/DL045)", () => {
+  it("uses the saved width and side for open wraps", () => {
     const html = render("tracked");
     const wrapStart = html.indexOf("details.disclose.wrap[open] {");
     assert.notEqual(wrapStart, -1);
@@ -379,14 +388,6 @@ describe("renderWebviewHtml change views", () => {
     assert.doesNotMatch(wrapBlock, /^\s*width:\s*100%/m);
     assert.match(html, /details\.disclose\.wrap\.wrap-left\[open\]\s*\{[^}]*float:\s*left/);
     assert.match(html, /details\.disclose\.wrap\.wrap-right\[open\]\s*\{[^}]*float:\s*right/);
-    assert.doesNotMatch(
-      html,
-      /details\.disclose\.float\[open\],\s*details\.disclose\.wrap\[open\]/,
-    );
-    const floatWidth = html.match(
-      /details\.disclose\.float\[open\]\s*\{[^}]*width:\s*100%/,
-    );
-    assert.equal(floatWidth, null);
   });
 
   it("figure float-body is a block so a note with inline math is not two columns", () => {

@@ -611,8 +611,15 @@ details.disclose[open] > .disclose-body > .standard {
   max-width: 100%;
   box-sizing: border-box;
 }
-/* Open wrap chip uses the wrap's stored width and side so following text
- * sits beside it, like the LyX window (DL043). Open floats hug (DL045). */
+/* LyX expands a float with multiple paragraphs to the available text width.
+ * A figure or table and its caption usually occupy separate paragraphs.
+ * Table cells use LyX's tight inset sizing. */
+details.disclose.float[open]:not(td *, th *):has(> .disclose-body > figure > :nth-child(2)) {
+  display: block;
+  width: auto;
+}
+details.disclose.float[open] > .disclose-body { width: auto; }
+/* Open wraps use their stored width and side so text can sit beside them. */
 details.disclose.wrap[open] {
   display: block;
   width: var(--wrap-width, 50%);
