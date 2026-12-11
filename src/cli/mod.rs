@@ -16,6 +16,7 @@ mod set;
 mod table;
 mod undo;
 
+use crate::ast::{Document, NodeId, NodeKind};
 use crate::cache::{hash_text, set_max_cache_entries};
 use crate::help::{find_by_alias, find_by_reach, home_page};
 use crate::help_render::{RichMode, render_page};
@@ -30,9 +31,10 @@ use common::{
     reject_unexpected_args, scan_help_flags,
 };
 use mutate::{
-    MutationEnv, blast_radius_warning, handle_refresh_pre, is_core_node, node_label,
-    parse_refresh_mode,
+    MutationEnv, blast_radius_warning, collect_text_parents, handle_refresh_pre, is_core_node,
+    node_label, parse_refresh_mode,
 };
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub const KNOWN_COMMANDS: &[&str] = &[
@@ -400,8 +402,24 @@ or create a local .lq directory and run the command from that project.",
         ));
     }
 
+    let text_parents = if (command == "set" || (track_changes && command == "delete"))
+        && nodes
+            .iter()
+            .any(|&node| matches!(ast.node(node).kind, NodeKind::Text { .. }))
+    {
+        collect_text_parents(&ast)
+    } else {
+        HashMap::new()
+    };
     if track_changes && matches!(command, "set" | "delete") {
-        tracking_target_guards(&ast, &nodes, command, file_path, selector.unwrap_or(""))?;
+        tracking_target_guards(
+            &ast,
+            &nodes,
+            command,
+            file_path,
+            selector.unwrap_or(""),
+            &text_parents,
+        )?;
     }
 
     if matches!(command, "set" | "delete" | "insert") {
@@ -422,7 +440,7 @@ or create a local .lq directory and run the command from that project.",
     };
 
     match command {
-        "set" => set::run_set(&mut ast, &nodes, &env)?,
+        "set" => set::run_set(&mut ast, &nodes, &env, &text_parents)?,
         "delete" => delete::run_delete(&mut ast, &nodes, &env)?,
         "insert" => insert::run_insert(&mut ast, &nodes, &env, &user_config)?,
         "undo" => undo::run_undo(&mut ast, &nodes, &env)?,
@@ -440,15 +458,15 @@ fn table_has_op(positionals: &[String]) -> bool {
 }
 
 fn tracking_target_guards(
-    ast: &crate::ast::Document,
-    nodes: &[crate::ast::NodeId],
+    ast: &Document,
+    nodes: &[NodeId],
     command: &str,
     file_path: &str,
     selector: &str,
+    text_parents: &HashMap<NodeId, (NodeId, usize)>,
 ) -> Result<(), CliError> {
-    use crate::ast::NodeKind;
     for &node in nodes {
-        match &ast.node(node).kind {
+        let in_layout = match &ast.node(node).kind {
             NodeKind::Property { key, .. } => {
                 if command == "delete" {
                     let in_layout = has_layout_ancestor(ast, node, ast.root());
@@ -471,12 +489,9 @@ Alternatives:\n{alternatives}Run 'lq read {file_path} \"{selector}\" --count' to
                 continue;
             }
             NodeKind::Block { tag, .. } if tag == "inset" => continue,
-            NodeKind::Block { tag, .. } if command == "delete" && tag == "layout" => {
-                if !ast
-                    .node(node)
-                    .children
-                    .iter()
-                    .any(|&c| is_content_node(ast, c))
+            NodeKind::Block { tag, .. } if tag == "layout" => {
+                if command == "delete"
+                    && !ast.node(node).children.iter().any(|&c| is_content_node(ast, c))
                 {
                     return Err(CliError::new(
                         "TRACKING_ERROR",
@@ -488,31 +503,23 @@ Run 'lq read {file_path} \"{selector}\" --count' to verify the target.",
                         ),
                     ));
                 }
-                if !has_layout_ancestor(ast, node, ast.root()) {
-                    return Err(CliError::new(
-                        "TRACKING_ERROR",
-                        format!(
-                            "LyX cannot track changes to '{}' — change markers are only valid inside a layout's text.\n\
+                continue;
+            }
+            NodeKind::Text { .. } => text_parents.get(&node).is_some_and(|&(parent, _)| {
+                matches!(&ast.node(parent).kind, NodeKind::Block { tag, .. } if tag == "layout")
+            }),
+            _ => false,
+        };
+        if !in_layout {
+            return Err(CliError::new(
+                "TRACKING_ERROR",
+                format!(
+                    "LyX cannot track changes to '{}' — change markers are only valid inside a layout's text.\n\
 Alternatives:\n  - Disable tracking first ('lq init --track-changes off'), then re-run this command\n  - Target text inside a layout paragraph instead\n\
 Run 'lq read {file_path} \"{selector}\" --count' to verify the target.",
-                            node_label(ast, node)
-                        ),
-                    ));
-                }
-            }
-            _ => {
-                if !has_layout_ancestor(ast, node, ast.root()) {
-                    return Err(CliError::new(
-                        "TRACKING_ERROR",
-                        format!(
-                            "LyX cannot track changes to '{}' — change markers are only valid inside a layout's text.\n\
-Alternatives:\n  - Disable tracking first ('lq init --track-changes off'), then re-run this command\n  - Target text inside a layout paragraph instead\n\
-Run 'lq read {file_path} \"{selector}\" --count' to verify the target.",
-                            node_label(ast, node)
-                        ),
-                    ));
-                }
-            }
+                    node_label(ast, node)
+                ),
+            ));
         }
     }
     Ok(())

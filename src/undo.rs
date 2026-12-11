@@ -6,7 +6,7 @@ use crate::paths::{StatePaths, read_text_file};
 use crate::serializer::{SavedLines, serialize_for_save};
 use crate::tracked_changes::get_header;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -51,34 +51,36 @@ fn same_snapshot_file(a: &str, b: &str) -> bool {
     snapshot_file_identity(a) == snapshot_file_identity(b)
 }
 
-fn path_key(path: &[usize]) -> String {
-    path.iter()
-        .map(|i| i.to_string())
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 fn is_block(doc: &Document, id: NodeId) -> bool {
     matches!(doc.node(id).kind, NodeKind::Block { .. })
 }
 
-pub fn find_node_path(doc: &Document, target: NodeId) -> Option<Vec<usize>> {
-    fn walk(doc: &Document, list: &[NodeId], target: NodeId) -> Option<Vec<usize>> {
-        for (i, &id) in list.iter().enumerate() {
-            if id == target {
-                return Some(vec![i]);
-            }
-            if is_block(doc, id)
-                && let Some(sub) = walk(doc, &doc.node(id).children, target)
-            {
-                let mut path = vec![i];
-                path.extend(sub);
-                return Some(path);
-            }
+/// Visit block descendants in preorder. The visitor returns true to stop.
+fn walk_node_paths(
+    doc: &Document,
+    parent: NodeId,
+    path: &mut Vec<usize>,
+    visit: &mut impl FnMut(NodeId, &[usize]) -> bool,
+) -> bool {
+    for (i, &id) in doc.node(parent).children.iter().enumerate() {
+        path.push(i);
+        if visit(id, path) || (is_block(doc, id) && walk_node_paths(doc, id, path, visit)) {
+            return true;
         }
-        None
+        path.pop();
     }
-    walk(doc, &doc.node(doc.root()).children, target)
+    false
+}
+
+pub fn find_node_path(doc: &Document, target: NodeId) -> Option<Vec<usize>> {
+    let mut found = None;
+    walk_node_paths(doc, doc.root(), &mut Vec::new(), &mut |id, path| {
+        if id == target {
+            found = Some(path.to_vec());
+        }
+        found.is_some()
+    });
+    found
 }
 
 pub fn node_at_path(doc: &Document, path: &[usize]) -> Option<NodeId> {
@@ -98,43 +100,43 @@ pub fn collect_snapshots(
     nodes: &[NodeId],
     mode: SnapshotMode,
 ) -> Vec<SnapshotEntry> {
+    let header = get_header(doc);
+    let mut remaining: HashSet<_> = nodes.iter().copied().chain(header).collect();
+    let mut paths = HashMap::with_capacity(remaining.len());
+    if !remaining.is_empty() {
+        walk_node_paths(doc, doc.root(), &mut Vec::new(), &mut |id, path| {
+            if remaining.remove(&id) {
+                paths.insert(id, path.to_vec());
+            }
+            remaining.is_empty()
+        });
+    }
+
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
-    for &node in nodes {
-        let Some(node_path) = find_node_path(doc, node) else {
+    let targets = nodes
+        .iter()
+        .map(|&node| (node, mode))
+        .chain(header.map(|node| (node, SnapshotMode::OnNode)));
+    for (node, mode) in targets {
+        let Some(mut path) = paths.get(&node).map(Vec::as_slice) else {
             continue;
         };
-        let path = if mode == SnapshotMode::OnParent || !is_block(doc, node) {
-            if node_path.is_empty() {
-                continue;
-            }
-            node_path[..node_path.len() - 1].to_vec()
-        } else {
-            node_path
-        };
-        let key = path_key(&path);
-        if !seen.insert(key) {
+        if mode == SnapshotMode::OnParent || !is_block(doc, node) {
+            path = &path[..path.len() - 1];
+        }
+        if !seen.insert(path) {
             continue;
         }
-        let Some(target) = node_at_path(doc, &path) else {
+        let Some(target) = node_at_path(doc, path) else {
             continue;
         };
         let kids = doc.node(target).children.clone();
         let children = kids.into_iter().map(|c| doc.clone_subtree(c)).collect();
-        entries.push(SnapshotEntry { path, children });
-    }
-    if let Some(header) = get_header(doc)
-        && let Some(header_path) = find_node_path(doc, header)
-    {
-        let header_key = path_key(&header_path);
-        if seen.insert(header_key) {
-            let kids = doc.node(header).children.clone();
-            let children = kids.into_iter().map(|c| doc.clone_subtree(c)).collect();
-            entries.push(SnapshotEntry {
-                path: header_path,
-                children,
-            });
-        }
+        entries.push(SnapshotEntry {
+            path: path.to_vec(),
+            children,
+        });
     }
     entries
 }

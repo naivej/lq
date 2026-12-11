@@ -451,8 +451,7 @@ pub fn open_region_info(doc: &Document, parent: NodeId, index: usize) -> Option<
 pub fn collect_text_parents(doc: &Document) -> HashMap<NodeId, (NodeId, usize)> {
     let mut map = HashMap::new();
     fn walk(doc: &Document, owner: NodeId, map: &mut HashMap<NodeId, (NodeId, usize)>) {
-        let kids = doc.node(owner).children.clone();
-        for (i, &id) in kids.iter().enumerate() {
+        for (i, &id) in doc.node(owner).children.iter().enumerate() {
             match &doc.node(id).kind {
                 NodeKind::Text { .. } => {
                     map.insert(id, (owner, i));

@@ -430,6 +430,29 @@ fn tracked_find_trims_context_on_layout_and_direct_text_targets() {
 }
 
 #[test]
+fn bulk_tracked_find_on_layouts_and_text_restores_every_paragraph() {
+    let env = MutationSession::tracked("Alice");
+    const PARAGRAPHS: usize = 512;
+    let body = (0..PARAGRAPHS)
+        .map(|i| format!("\\begin_layout Standard\nNeedle {i}\n\\end_layout\n\n"))
+        .collect::<String>();
+    for selector in ["layout[Standard]", "layout[Standard] text"] {
+        let file = env.write_lyx("bulk.lyx", &body, "");
+        let path = path_arg(&file);
+        let original = fs::read_to_string(&file).unwrap();
+        let result = env.run(&["set", path, selector, "Survey", "--find", "Needle"]);
+        assert_eq!(result["modified_nodes"], PARAGRAPHS);
+
+        let saved = fs::read_to_string(&file).unwrap();
+        assert_eq!(saved.matches("\\change_deleted ").count(), PARAGRAPHS);
+        assert_eq!(saved.matches("\\change_inserted ").count(), PARAGRAPHS);
+        assert_eq!(saved.matches("Survey").count(), PARAGRAPHS);
+        assert_eq!(env.run(&["undo", path])["method"], "snapshot");
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    }
+}
+
+#[test]
 fn tracked_find_keeps_inline_properties_in_the_unchanged_context() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx(

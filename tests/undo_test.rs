@@ -129,6 +129,53 @@ fn collect_snapshots_parent_for_text_node() {
 }
 
 #[test]
+fn collect_snapshots_preserves_first_paths_and_target_order() {
+    let mut doc = sample_doc();
+    let root = doc.root();
+    let root_comment = doc.node(root).children[0];
+    let document = doc.node(root).children[1];
+    let header = doc.node(document).children[0];
+    let body = doc.node(document).children[1];
+    let first = doc.node(body).children[0];
+    let second = doc.node(body).children[1];
+    let first_text = doc.node(first).children[0];
+    let second_text = doc.node(second).children[0];
+    doc.push_child(first, second_text);
+    let detached = doc.alloc(NodeKind::Text {
+        text: "detached".into(),
+    });
+    let targets = [
+        detached,
+        root,
+        second_text,
+        first,
+        first_text,
+        body,
+        second,
+        header,
+        root_comment,
+        second_text,
+    ];
+
+    for (mode, expected) in [
+        (
+            SnapshotMode::OnNode,
+            vec![vec![1, 1, 0], vec![1, 1], vec![1, 1, 1], vec![1, 0], vec![]],
+        ),
+        (
+            SnapshotMode::OnParent,
+            vec![vec![1, 1, 0], vec![1, 1], vec![1], vec![], vec![1, 0]],
+        ),
+    ] {
+        let paths = collect_snapshots(&mut doc, &targets, mode)
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        assert_eq!(paths, expected, "{mode:?}");
+    }
+}
+
+#[test]
 fn snapshot_clone_is_independent_of_later_mutation() {
     let mut doc = sample_doc();
     let layout = first_layout(&doc);

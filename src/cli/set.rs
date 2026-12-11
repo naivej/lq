@@ -2,9 +2,9 @@
 
 use super::common::{CliError, print_json, push_warning, with_line};
 use super::mutate::{
-    MutationEnv, alloc_text, assert_tracking_header, brief_text, collect_text_parents,
-    commit_and_refresh, count_occurrences, hidden_prose_hint, no_mutation_match, node_label,
-    now_ts, set_prop_value, set_text,
+    MutationEnv, alloc_text, assert_tracking_header, brief_text, commit_and_refresh,
+    count_occurrences, hidden_prose_hint, no_mutation_match, node_label, now_ts, set_prop_value,
+    set_text,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::{ScopePredicate, mutation_scopes};
@@ -20,12 +20,13 @@ use crate::tracked_changes::{
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub fn run_set(
     doc: &mut Document,
     nodes: &[NodeId],
     env: &MutationEnv<'_>,
+    text_parents: &HashMap<NodeId, (NodeId, usize)>,
 ) -> Result<(), CliError> {
     let flags = env.flags;
     let replace_all = flags.bool("replace-all");
@@ -67,7 +68,6 @@ pub fn run_set(
     let mut total_crossed_inset = 0usize;
     let mut find_per_node: Vec<(String, usize)> = Vec::new();
 
-    let text_parents = collect_text_parents(doc);
     let mut processed_parents: HashSet<NodeId> = HashSet::new();
     let selected_text: HashSet<_> = if find_str.is_some() {
         nodes
