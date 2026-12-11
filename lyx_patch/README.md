@@ -9,13 +9,13 @@ LyX was slow or stuck. These two files repair the pipe server that delivers thos
 
 ## Quick install (no building — about 2 minutes)
 
-If you just want the fix and don't want to compile anything, everything you need is in this folder. **Double-click `swap_to_patched.cmd`**. It will:
+The bundled executable targets LyX 2.5.1 for 64-bit x86 Windows with Qt 6.10.2. Check the version under **Help → About LyX** before installing. Save your documents, close LyX, and **double-click `swap_to_patched.cmd`**. The script will:
 
-- find your installed LyX 2.5 (the usual install locations; edit the `LYXDIR` line at the top of the script if yours is elsewhere),
+- find your installed LyX 2.5 (set the `LYXDIR` environment variable to your installation folder if it is elsewhere),
 - keep your official `LyX.exe` aside as `LyX.exe.orig`,
 - install the patched `LyX2.5.1.exe` as your `LyX.exe`.
 
-To go back to the official LyX later, double-click `swap_back_original.cmd`.
+To go back to the official LyX later, save your documents, close LyX, and double-click `swap_back_original.cmd`.
 
 ---
 
@@ -25,6 +25,7 @@ To go back to the official LyX later, double-click `swap_back_original.cmd`.
 |------|-----------|
 | `swap_to_patched.cmd` | Double-click to install the patched LyX over your official one (backup + swap, no build). |
 | `swap_back_original.cmd` | Double-click to restore your original official LyX from the backup. |
+| `swap.ps1` | Windows PowerShell implementation used by both shortcuts. |
 | `runtime/LyX2.5.1.exe` | The patched binary. |
 | `src/Server.cpp` | Patched source file — replaces `src/Server.cpp` in the LyX source code. |
 | `src/Server.h`   | Patched source file — replaces `src/Server.h` in the LyX source code. |
