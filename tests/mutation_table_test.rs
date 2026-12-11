@@ -1305,7 +1305,7 @@ fn add_row_data_replay_undo_keeps_row_change() {
 #[test]
 fn table_replay_drops_inserted_row_and_line_mark() {
     let env = MutationSession::tracked("Alice");
-    let file = env.write_lyx("t.lyx", &ab_cd_table(), &format!("{HEADER}{AUTHOR_ALICE}"));
+    let file = env.write_lyx("t.lyx", &ab_cd_table(), HEADER);
     env.run(&[
         "table",
         path_arg(&file),

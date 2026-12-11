@@ -1785,6 +1785,45 @@ fn live_navigate_labels_lists_only_leftover_anchors() {
 }
 
 #[test]
+fn preview_keeps_ambiguous_legacy_authors_labeled_by_id() {
+    let layouts = WorkDir::new();
+    fs::write(
+        layouts.path().join("article.layout"),
+        "Style Standard\nEnd\n",
+    )
+    .unwrap();
+    let path = layouts.path().join("legacy-author.lyx");
+    let text = r#"#LyX 2.5 created this file.
+\begin_document
+\begin_header
+\textclass article
+\author 301 "Alice" Reviewer"
+\author 302 "Bob" bob@example.com
+\end_header
+\begin_body
+\begin_layout Standard
+\change_inserted 301 1710000010
+Legacy change.
+\change_inserted 302 1710000011
+Bob's change.
+\change_unchanged
+\end_layout
+\end_body
+\end_document
+"#;
+    let ast = parse(text, false).unwrap();
+    let response = build_live_response(&path, &ast, text, None, Some(layouts.path()), None)
+        .unwrap()
+        .response;
+    let authors: Vec<_> = response
+        .changes
+        .iter()
+        .map(|change| change.author.as_str())
+        .collect();
+    assert_eq!(authors, ["Author 301", "Bob"]);
+}
+
+#[test]
 fn review_changes_parity_matches_extension_outline_fixture() {
     let layouts = WorkDir::new();
     fs::write(

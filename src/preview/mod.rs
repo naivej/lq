@@ -682,7 +682,7 @@ fn render_html(
         float_stack: Vec::new(),
         float_list_entries: Vec::new(),
         nav_equations: Vec::new(),
-        authors: index::document_authors(ast),
+        authors: crate::tracked_changes::document_authors(ast),
         changes: Vec::new(),
         change_seq: 0,
         author_slots: HashMap::new(),

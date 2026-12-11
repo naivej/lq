@@ -160,60 +160,108 @@ fn parse_author_line(value: &str) -> Option<(i32, Option<&str>)> {
         .next()
         .and_then(|rest| rest.trim_start_matches(is_space).strip_prefix('"'))
         .and_then(|rest| rest.split_once('"'))
-        .filter(|(_, tail)| tail.is_empty() || tail.starts_with(is_space))
+        .filter(|(name, tail)| {
+            !name.trim().is_empty()
+                && (tail.is_empty() || tail.starts_with(is_space))
+                // LyX saves an optional unquoted email. Another quote makes
+                // this record indistinguishable from an older name with quotes.
+                && !tail.contains('"')
+        })
         .map(|(name, _)| name);
     Some((id, name))
 }
 
-pub fn resolve_author_id(doc: &mut Document, author_name: &str) -> i32 {
+fn author_records(doc: &Document, header: NodeId) -> impl Iterator<Item = (i32, Option<&str>)> {
+    doc.node(header)
+        .children
+        .iter()
+        .filter_map(|&id| match &doc.node(id).kind {
+            NodeKind::Property { key, value } if key == "author" => {
+                parse_author_line(value.as_deref()?)
+            }
+            _ => None,
+        })
+}
+
+fn author_names(doc: &Document, header: NodeId) -> HashMap<i32, Option<&str>> {
+    let mut authors = HashMap::new();
+    for (id, name) in author_records(doc, header) {
+        authors
+            .entry(id)
+            .and_modify(|previous| {
+                if *previous != name {
+                    *previous = None;
+                }
+            })
+            .or_insert(name);
+    }
+    authors
+}
+
+pub(crate) fn document_authors(doc: &Document) -> HashMap<i32, String> {
     let Some(header) = get_header(doc) else {
-        return 0;
+        return HashMap::new();
     };
-    let (id, register) = author_assignment(doc, header, author_name);
-    if register {
-        let prop = doc.alloc(NodeKind::Property {
-            key: "author".into(),
-            value: Some(format!("{id} \"{author_name}\"")),
-        });
-        doc.push_child(header, prop);
+    author_names(doc, header)
+        .into_iter()
+        .filter_map(|(id, name)| Some((id, name?.to_owned())))
+        .collect()
+}
+
+pub fn resolve_author_id(doc: &mut Document, author_name: &str) -> i32 {
+    let (id, new_author_header) = prepare_author_id(doc, author_name);
+    if let Some(header) = new_author_header {
+        register_author(doc, header, id, author_name);
     }
     id
 }
 
-pub(crate) fn prospective_author_id(doc: &Document, author_name: &str) -> i32 {
-    get_header(doc).map_or(0, |header| author_assignment(doc, header, author_name).0)
+/// Plan an identity before changing the document. Register it only if the edit is saved.
+pub(crate) fn prepare_author_id(doc: &Document, author_name: &str) -> (i32, Option<NodeId>) {
+    let Some(header) = get_header(doc) else {
+        return (0, None);
+    };
+    let (id, is_new) = author_assignment(doc, header, author_name);
+    (id, is_new.then_some(header))
+}
+
+pub(crate) fn register_author(doc: &mut Document, header: NodeId, id: i32, name: &str) {
+    let record = doc.alloc(NodeKind::Property {
+        key: "author".into(),
+        value: Some(format!("{id} \"{name}\"")),
+    });
+    doc.push_child(header, record);
+}
+
+pub(crate) fn saved_author_id(doc: &Document, author_name: &str) -> Option<i32> {
+    let header = get_header(doc)?;
+    let authors = author_names(doc, header);
+    matching_author_id(doc, header, &authors, author_name)
+}
+
+fn matching_author_id(
+    doc: &Document,
+    header: NodeId,
+    authors: &HashMap<i32, Option<&str>>,
+    author_name: &str,
+) -> Option<i32> {
+    author_records(doc, header)
+        .map(|(id, _)| id)
+        .find(|id| authors.get(id).copied().flatten() == Some(author_name))
 }
 
 fn author_assignment(doc: &Document, header: NodeId, author_name: &str) -> (i32, bool) {
-    let mut max_id = 0i32;
-    let mut positive_ids = HashSet::new();
-    for &id in &doc.node(header).children {
-        let NodeKind::Property { key, value } = &doc.node(id).kind else {
-            continue;
-        };
-        if key != "author" {
-            continue;
-        }
-        let Some(value) = value else {
-            continue;
-        };
-        let Some((id_num, name)) = parse_author_line(value) else {
-            continue;
-        };
-        if name == Some(author_name) {
-            return (id_num, false);
-        }
-        // A saved change can reference this ID even if its name could not be read.
-        if id_num > 0 {
-            positive_ids.insert(id_num);
-        }
-        if id_num > max_id {
-            max_id = id_num;
-        }
+    let authors = author_names(doc, header);
+    if let Some(id) = matching_author_id(doc, header, &authors, author_name) {
+        return (id, false);
     }
+    // Older documents can retain a text or table change after losing its author record.
+    let mut reserved: HashSet<_> = authors.into_keys().collect();
+    reserve_change_authors(doc, doc.root(), &mut reserved);
+    let max_id = reserved.iter().copied().max().unwrap_or_default().max(0);
     let new_id = if max_id == i32::MAX {
         let mut candidate = 1;
-        while positive_ids.contains(&candidate) {
+        while reserved.contains(&candidate) {
             candidate += 1;
         }
         candidate
@@ -221,6 +269,26 @@ fn author_assignment(doc: &Document, header: NodeId, author_name: &str) -> (i32,
         max_id + 1
     };
     (new_id, true)
+}
+
+fn reserve_change_authors(doc: &Document, parent: NodeId, reserved: &mut HashSet<i32>) {
+    let tabular = crate::table::is_tabular(doc, parent);
+    for &id in &doc.node(parent).children {
+        match &doc.node(id).kind {
+            NodeKind::Block { .. } => reserve_change_authors(doc, id, reserved),
+            NodeKind::Property { key, value } if is_change_opener(key) => {
+                reserved.insert(parse_change_marker(value.as_deref()).author_id);
+            }
+            NodeKind::Text { text } if tabular && is_tabular_line_change_text(text) => {
+                for line in text.lines() {
+                    if let Some((_, author)) = crate::table::parse_change_attr(line) {
+                        reserved.insert(author);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 pub fn ensure_tracking_changes_in_header(doc: &mut Document) {

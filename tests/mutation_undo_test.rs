@@ -816,8 +816,8 @@ Next paragraph.
 }
 
 #[test]
-fn replay_removes_terminal_insertion_without_consuming_the_next_paragraph() {
-    let env = MutationSession::tracked("Alice");
+fn replay_rejects_an_inserted_break_and_keeps_the_next_paragraphs_content() {
+    let env = MutationSession::with_config(json!({ "authorName": "Alice", "sourceLines": true }));
     let file = env.write_lyx(
         "terminal-insertion.lyx",
         r"\begin_layout Standard
@@ -843,12 +843,163 @@ Next paragraph.
     );
     assert_eq!(fs::read(&file).unwrap(), before);
 
-    let replay = env.run(&["undo", path, "layout[Standard]"]);
+    let replay = env.run(&["undo", path, "layout[Standard]:first", "Alice's insertion"]);
     assert_eq!(labels(&replay), ["change_inserted{Alice's insertion}"]);
     let saved = fs::read_to_string(&file).unwrap();
     assert!(!saved.contains("Alice's insertion"));
-    assert!(saved.contains("\\change_deleted 2 1700000000\nBob's deletion"));
-    assert!(saved.contains("\\begin_layout Standard\nNext paragraph.\n\\end_layout"));
+    assert!(saved.contains("\\change_deleted 2 1700000000\nBob's deletion\n\\change_unchanged\nNext paragraph.\n\\end_layout"));
+    assert_eq!(saved.matches("\\begin_layout Standard").count(), 1);
+    assert_eq!(replay["changes"][0]["line"], 8);
+    assert_eq!(env.run(&["undo", path])["method"], "snapshot");
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn replay_joins_selected_breaks_and_keeps_an_unselected_terminal_mark() {
+    let env = MutationSession::with_config(json!({ "authorName": "Alice", "sourceLines": true }));
+    let file = env.write_lyx(
+        "several-breaks.lyx",
+        r"\begin_layout Standard
+First
+\change_inserted 1 1700000000
+Alice's first edit
+\end_layout
+
+\begin_layout Standard
+ second
+\change_inserted 1 1700000001
+Alice's second edit
+\end_layout
+
+\begin_layout Standard
+ third
+\change_inserted 2 1700000002
+ Bob
+\end_layout
+",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+    );
+    let path = path_arg(&file);
+    let before = fs::read(&file).unwrap();
+    let replay = env.run(&[
+        "undo",
+        path,
+        "layout[Standard]:nth-match(2), layout[Standard]:first",
+    ]);
+    assert_eq!(
+        labels(&replay),
+        [
+            "change_inserted{Alice's second edit}",
+            "change_inserted{Alice's first edit}"
+        ]
+    );
+    assert_eq!(replay["changes"][0]["line"], replay["changes"][1]["line"]);
+    let saved = fs::read_to_string(&file).unwrap();
+    assert_eq!(saved.matches("\\begin_layout Standard").count(), 1);
+    assert!(
+        saved
+            .contains("First\n second\n third\n\\change_inserted 2 1700000002\n Bob\n\\end_layout")
+    );
+    assert_eq!(env.run(&["undo", path])["method"], "snapshot");
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn replay_joins_paragraphs_inside_the_same_inset_and_clears_its_final_break() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "nested-breaks.lyx",
+        r"\begin_layout Standard
+Outside
+\begin_inset Foot
+status collapsed
+
+\begin_layout Plain Layout
+Inside
+\change_inserted 1 1700000000
+\end_layout
+
+\begin_layout Plain Layout
+ footnote
+\change_inserted 1 1700000001
+\end_layout
+
+\end_inset
+\end_layout
+
+\begin_layout Standard
+Another paragraph
+\end_layout
+",
+        "\\author 1 \"Alice\"\n",
+    );
+    let path = path_arg(&file);
+    let before = fs::read(&file).unwrap();
+    let replay = env.run(&["undo", path, "layout[Plain Layout]"]);
+    assert_eq!(labels(&replay), ["change_inserted{}", "change_inserted{}"]);
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("Inside\n footnote\n\\end_layout"));
+    assert_eq!(saved.matches("\\begin_layout Plain Layout").count(), 1);
+    assert_eq!(saved.matches("\\begin_layout Standard").count(), 2);
+    assert!(!saved.contains("\\change_inserted"));
+    assert_eq!(env.run(&["undo", path])["method"], "snapshot");
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn replay_joins_list_paragraphs_across_depth_and_keeps_inline_formatting() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "list-breaks.lyx",
+        r"\begin_layout Itemize
+First
+\emph on
+ left
+\change_inserted 1 1700000000
+\end_layout
+\begin_deeper
+\begin_layout Itemize
+ second
+\change_inserted 1 1700000001
+\end_layout
+\end_deeper
+\begin_layout Itemize
+ third
+\end_layout
+",
+        "\\author 1 \"Alice\"\n",
+    );
+    let path = path_arg(&file);
+    let before = fs::read(&file).unwrap();
+    let replay = env.run(&["undo", path, "layout[Itemize]"]);
+    assert_eq!(labels(&replay), ["change_inserted{}", "change_inserted{}"]);
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(
+        saved.contains("First\n\\emph on\n left\n\\emph default\n second\n third\n\\end_layout")
+    );
+    assert_eq!(saved.matches("\\begin_layout Itemize").count(), 1);
+    assert!(!saved.contains("\\begin_deeper"));
+    assert_eq!(env.run(&["undo", path])["method"], "snapshot");
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn replay_preserves_changes_with_an_ambiguous_legacy_author() {
+    let env = MutationSession::with_config(json!({ "authorName": "Alice" }));
+    let file = env.write_lyx(
+        "legacy-author.lyx",
+        r"\begin_layout Standard
+\change_inserted 301 1710000010
+Legacy change.
+\change_unchanged
+\end_layout
+",
+        "\\author 301 \"Alice\" Reviewer\"\n",
+    );
+    let before = fs::read(&file).unwrap();
+    let replay = env.run(&["undo", path_arg(&file), "layout[Standard]"]);
+    assert_eq!(replay["undone_changes"], 0);
+    assert_eq!(fs::read(&file).unwrap(), before);
 }
 
 #[test]

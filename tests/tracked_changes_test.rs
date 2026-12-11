@@ -332,6 +332,28 @@ fn an_unreadable_legacy_author_name_keeps_its_id_reserved() {
 }
 
 #[test]
+fn new_author_preserves_orphaned_inline_and_table_authors() {
+    let source = serialize(&header_doc(&[r#"\author 1 "Bob""#])).replace(
+        "Hello",
+        "\\change_inserted 2 10\nOther author\n\\change_unchanged\n\\begin_inset Tabular\n<lyxtabular version=\"3\" rows=\"1\" columns=\"1\">\n<column change=\"inserted 3 12\">\n<row change=\"deleted 4 12\">\n</row>\n</lyxtabular>\n\\end_inset",
+    );
+    let mut doc = parse(&source, false).unwrap();
+    assert_eq!(resolve_author_id(&mut doc, "Alice"), 5);
+}
+
+#[test]
+fn ambiguous_legacy_authors_reserve_their_ids_without_reusing_the_apparent_name() {
+    let mut doc = header_doc(&[
+        r#"\author 301 "Alice" Reviewer""#,
+        r#"\author 302 "Alice""#,
+        r#"\author 302 "Carol""#,
+    ]);
+    assert_eq!(resolve_author_id(&mut doc, "Alice"), 303);
+    assert_eq!(resolve_author_id(&mut doc, "Alice"), 303);
+    assert_eq!(author_values(&doc).last().unwrap(), r#"303 "Alice""#);
+}
+
+#[test]
 fn core_maintenance_author_minimum_hash_id_is_reused_without_header_changes() {
     let mut doc = header_doc(&[r#"\author -2147483648 "AeFLZsV""#]);
     let original = serialize(&doc);

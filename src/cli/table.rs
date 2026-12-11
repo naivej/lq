@@ -15,7 +15,7 @@ use crate::query::{group_non_output_scope, parse_selector, query_groups};
 use crate::table::{self, TableError, is_op, parse_index_token};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::tracked_changes::{
-    ensure_tracking_changes_in_header, prospective_author_id, resolve_author_id,
+    ensure_tracking_changes_in_header, prepare_author_id, register_author,
 };
 use crate::undo::{SnapshotEntry, SnapshotMode, collect_snapshots};
 use serde_json::{Value, json};
@@ -175,10 +175,10 @@ fn execute(
         });
     };
     output["op"] = json!(op);
-    let author = if env.track_changes {
-        prospective_author_id(doc, env.author_name)
+    let (author, new_author_header) = if env.track_changes {
+        prepare_author_id(doc, env.author_name)
     } else {
-        0
+        (0, None)
     };
     let ts = now_ts();
     let mut warnings = Vec::new();
@@ -277,7 +277,9 @@ fn execute(
     };
     if env.track_changes {
         ensure_tracking_changes_in_header(doc);
-        resolve_author_id(doc, env.author_name);
+        if let Some(header) = new_author_header {
+            register_author(doc, header, author, env.author_name);
+        }
     }
     Ok(ResultEnvelope {
         output,

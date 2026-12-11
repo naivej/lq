@@ -1525,7 +1525,13 @@ With tracking on, editing inset metadata is rejected."#,
                 heading: "Replay targets block nodes",
                 body: r#"Replay undo targets block nodes: a selector that matches only text or property
 nodes, or a block whose changes sit inside a nested inset, produces a
-warning and reverts nothing."#,
+warning and reverts nothing.
+
+Rejecting an inserted paragraph break joins the selected paragraph to the next one
+in the document body or the same inset. The next paragraph's text and any changes
+outside the replay selection are preserved. At the end of the body or inset, replay
+clears the break mark.
+An inserted break with no changed text can be reverted by omitting <substring>."#,
             },
             HelpSection {
                 heading: "Saved source lines",

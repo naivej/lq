@@ -864,7 +864,7 @@ fn write_grid(doc: &mut Document, tabular: NodeId, grid: &GridModel) {
     doc.set_children(tabular, kids);
 }
 
-fn parse_change_attr(open: &str) -> Option<(String, i32)> {
+pub(crate) fn parse_change_attr(open: &str) -> Option<(String, i32)> {
     let raw = xml_attr(open, "change")?;
     let mut parts = raw.split_whitespace();
     let kind = parts.next()?.to_string();
@@ -1227,7 +1227,7 @@ struct LineTarget {
 pub(crate) fn replay_table_lines(
     doc: &mut Document,
     tabular: NodeId,
-    author_id: i32,
+    author_id: Option<i32>,
     substring: Option<&str>,
 ) -> LineReplayOutcome {
     let mut out = LineReplayOutcome::default();
@@ -1270,8 +1270,10 @@ pub(crate) fn replay_table_lines(
 
     own_rows.sort_by_key(|t| std::cmp::Reverse(t.index));
     own_cols.sort_by_key(|t| std::cmp::Reverse(t.index));
-    apply_line_targets(doc, tabular, author_id, own_rows, &mut out);
-    apply_line_targets(doc, tabular, author_id, own_cols, &mut out);
+    if let Some(author_id) = author_id {
+        apply_line_targets(doc, tabular, author_id, own_rows, &mut out);
+        apply_line_targets(doc, tabular, author_id, own_cols, &mut out);
+    }
     out.last_line_skipped = out.skipped_last_row || out.skipped_last_column;
     out
 }
@@ -1282,7 +1284,7 @@ fn collect_line_target(
     prose: String,
     axis: LineAxis,
     index: usize,
-    author_id: i32,
+    author_id: Option<i32>,
     substring: Option<&str>,
     own: &mut Vec<LineTarget>,
     other_author_substring: &mut bool,
@@ -1294,10 +1296,10 @@ fn collect_line_target(
         return;
     }
     let matches_sub = substring.is_none_or(|s| prose.contains(s));
-    if substring.is_some() && matches_sub && aid != author_id {
+    if substring.is_some() && matches_sub && Some(aid) != author_id {
         *other_author_substring = true;
     }
-    if aid == author_id && matches_sub {
+    if Some(aid) == author_id && matches_sub {
         own.push(LineTarget {
             axis,
             index,

@@ -12,7 +12,6 @@ use crate::text_utils::{
     TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
     is_non_output_inset,
 };
-use std::collections::HashMap;
 use std::path::Path;
 
 pub(crate) fn extract_math_macros(ast: &Document) -> Option<MathMacroMap> {
@@ -21,37 +20,6 @@ pub(crate) fn extract_math_macros(ast: &Document) -> Option<MathMacroMap> {
     collect_text(ast, preamble, &mut text);
     let map = parse_newcommands(&text);
     if map.is_empty() { None } else { Some(map) }
-}
-
-pub(crate) fn document_authors(ast: &Document) -> HashMap<i32, String> {
-    let mut out = HashMap::new();
-    walk_authors(ast, ast.root(), &mut out);
-    out
-}
-
-fn walk_authors(ast: &Document, id: NodeId, out: &mut HashMap<i32, String>) {
-    for &c in &ast.node(id).children {
-        if let NodeKind::Property { key, value } = &ast.node(c).kind
-            && key == "author"
-            && let Some(v) = value
-        {
-            // `\author <id> "<name>"` — id may be negative (DL124).
-            let rest = v.trim();
-            if let Some((id_s, name_part)) = rest.split_once(' ')
-                && let Ok(id) = id_s.parse::<i32>()
-            {
-                let name = name_part
-                    .trim()
-                    .trim_start_matches('"')
-                    .split('"')
-                    .next()
-                    .unwrap_or("")
-                    .to_string();
-                out.insert(id, name);
-            }
-        }
-        walk_authors(ast, c, out);
-    }
 }
 
 pub(crate) fn index_document(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
