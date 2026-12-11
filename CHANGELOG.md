@@ -7,6 +7,8 @@ Feature
 
 Change
 - Preview centers prose on wide panes and uses theme-aware colors for tracked edits, toolbar controls, and diagnostic banners.
+- Open the table of contents and standard float lists in LyX Outline from Preview. The List of Listings leads to code captions. The index, nomenclature, and custom float lists expand in place.
+- Included chapters show a scrolling filename label. Program listings and foldable module source honor their saved state, and graphics with **Show in LyX** disabled show their filename.
 
 ## 0.9.7
 

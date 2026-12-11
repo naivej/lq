@@ -732,11 +732,11 @@ fn render_inset_body(
         return space_html(ctx.doc(), block, kind);
     }
     if kind.starts_with("Index ") || kind == "Index" {
-        let entry = collect_index_entry(block, ctx);
+        let id = ctx.inset_anchor("idx", block);
         let inner = render_inset_layouts(block, parent_state, ctx);
         return format!(
             r#"<a id="{}"></a>{}"#,
-            escape_live_html(&entry.id),
+            id,
             wrap_disclosure(ctx, "index-marker", "Idx", &inner, None)
         );
     }
@@ -751,15 +751,14 @@ fn render_inset_body(
         );
     }
     if kind == "Nomenclature" || kind.starts_with("Nomenclature ") {
-        let entry = collect_nomencl_entry(block, ctx);
-        ctx.nomencl.push(entry.clone());
+        let id = ctx.inset_anchor("nomencl", block);
         let prev = ctx.in_nomencl;
         ctx.in_nomencl = true;
         let inner = render_inset_layouts(block, parent_state, ctx);
         ctx.in_nomencl = prev;
         return format!(
             r#"<a id="{}"></a>{}"#,
-            escape_live_html(&entry.id),
+            id,
             wrap_disclosure(ctx, "nomencl", "Nom", &inner, None)
         );
     }
@@ -958,7 +957,7 @@ fn render_inset_body(
         return render_ipa_deco(block, parent_state, ctx);
     }
     if kind == "FloatList" || kind.starts_with("FloatList ") {
-        return render_float_list(kind, ctx);
+        return render_float_list(kind.trim_start_matches("FloatList").trim(), ctx);
     }
     if let Some(name) = kind.strip_prefix("Branch ") {
         let name = name.trim();
@@ -2584,35 +2583,28 @@ pub(crate) fn note_float_list_entry(
         number: number.to_string(),
         text,
         id,
+        line: None,
         children: None,
     };
-    if nested {
-        if let Some(owner) = ctx.float_stack.last_mut() {
-            owner
-                .children
-                .get_or_insert_with(Vec::new)
-                .push(entry.clone());
-        }
+    let slot = if nested {
+        None
     } else {
+        let slot = ctx.float_list_entries.len();
         ctx.float_list_entries.push(entry.clone());
-    }
-    ctx.float_stack.push(entry);
+        Some(slot)
+    };
+    ctx.float_stack.push((entry, slot));
     true
 }
 
-pub(crate) fn pop_float_list_entry(ctx: &mut RenderCtx<'_>, nested: bool) {
-    let Some(done) = ctx.float_stack.pop() else {
+pub(crate) fn pop_float_list_entry(ctx: &mut RenderCtx<'_>) {
+    let Some((done, slot)) = ctx.float_stack.pop() else {
         return;
     };
-    if nested {
-        if let Some(parent) = ctx.float_stack.last_mut()
-            && let Some(kids) = parent.children.as_mut()
-            && let Some(last) = kids.last_mut()
-        {
-            last.children = done.children;
-        }
-    } else if let Some(last) = ctx.float_list_entries.last_mut() {
-        last.children = done.children;
+    if let Some(slot) = slot {
+        ctx.float_list_entries[slot] = done;
+    } else if let Some((parent, _)) = ctx.float_stack.last_mut() {
+        parent.children.get_or_insert_with(Vec::new).push(done);
     }
 }
 
@@ -2877,6 +2869,31 @@ fn listing_line_walk(ast: &Document, id: NodeId, line: &mut String) {
     }
 }
 
+fn saved_open_attr(ast: &Document, block: NodeId) -> &'static str {
+    if find_property(ast, block, "status").as_deref() == Some("collapsed") {
+        ""
+    } else {
+        " open"
+    }
+}
+
+fn listing_anchor_attr(block: NodeId, ctx: &RenderCtx<'_>) -> String {
+    format!(r#" id="{}""#, ctx.inset_anchor("listing", block))
+}
+
+fn listing_excerpt(doc: &Document, line: NodeId, multiline: bool) -> String {
+    let accepted = crate::prose::Prose::new(doc).project(line, &create_traversal_state());
+    let mut chars = accepted
+        .runs
+        .iter()
+        .flat_map(|run| accepted.text[run.bytes.clone()].chars());
+    let mut excerpt: String = chars.by_ref().take(15).collect();
+    if chars.next().is_some() || multiline {
+        excerpt.push_str("...");
+    }
+    excerpt
+}
+
 fn render_listings(
     block: NodeId,
     parent_state: &TraversalState,
@@ -2898,6 +2915,7 @@ fn render_listings(
         format!("listings {}", escape_live_html(&lang))
     };
     let mut lines = Vec::new();
+    let mut summary = "Listing".to_owned();
     let items = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
     for item in &items {
         let only_caption = !collect_blocks(
@@ -2914,13 +2932,24 @@ fn render_listings(
         if only_caption {
             continue;
         }
+        let line = listing_line_text(ctx.doc(), item.node);
+        let show_excerpt = lines.is_empty() && !inline && captions.is_empty();
         lines.push(with_layout(ctx, item, |ctx, owner| {
             let id = take_owner_id(ctx, None);
             emit_token(ctx, &id, owner);
+            if show_excerpt {
+                let excerpt = listing_excerpt(ctx.doc(), item.node, items.len() > 1);
+                if !excerpt.is_empty() {
+                    summary = format!(
+                        r#"<span data-ref="{id}">{}</span>"#,
+                        escape_live_html(&excerpt)
+                    );
+                }
+            }
             format!(
                 "<span{}>{}</span>",
                 mapping_attrs(&id),
-                escape_live_html(&listing_line_text(ctx.doc(), item.node))
+                escape_live_html(&line)
             )
         }));
     }
@@ -2928,16 +2957,9 @@ fn render_listings(
     if inline {
         return code;
     }
-    let mut html = String::from(r#"<div class="float-listings">"#);
     if !caption_html.is_empty() {
         let deleted = parent_state.deleted_depth > 0 || parent_state.outer_deleted_depth > 0;
-        let takes_number = {
-            let inline_flag = find_property(ctx.doc(), block, "inline")
-                .unwrap_or_default()
-                .eq_ignore_ascii_case("true");
-            let caps = caption_blocks(ctx.doc(), block);
-            !inline_flag && !caps.is_empty() && !captions_are_unnumbered(ctx.doc(), &caps)
-        };
+        let takes_number = !captions_are_unnumbered(ctx.doc(), &captions);
         let prefix_raw = if takes_number {
             let number = match ctx.number_at(block) {
                 Some(number) => number.counter.clone(),
@@ -2955,13 +2977,16 @@ fn render_listings(
                 escape_live_html(&prefix_raw)
             )
         };
-        html.push_str(&format!(
-            r#"<div class="listings-caption"{}>{prefix}{caption_html}</div>"#,
+        summary = format!(
+            r#"<span class="listings-caption"><span{}>{prefix}{caption_html}</span></span>"#,
             caption_class_attr(ctx.doc(), &captions)
-        ));
+        );
     }
-    html.push_str(&format!("{code}</div>"));
-    html
+    format!(
+        r#"<details class="float-listings"{}{}><summary>{summary}</summary>{code}</details>"#,
+        listing_anchor_attr(block, ctx),
+        saved_open_attr(ctx.doc(), block)
+    )
 }
 
 fn read_include_child(resolved: &Path, filename: &str, ctx: &mut RenderCtx<'_>) -> Option<String> {
@@ -2989,11 +3014,15 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     let command = find_property(ctx.doc(), block, "LatexCommand")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let listing = command.contains("verbatim") || command.contains("lstinput");
-    let resolved = resolve_graphic_path(&filename, ctx);
+    let listing = command.contains("verbatim") || include_is_listings(ctx.doc(), block);
     if listing {
+        let resolved = resolve_graphic_path(&filename, ctx);
         let Some(raw) = read_include_child(&resolved, &filename, ctx) else {
-            return String::new();
+            return format!(
+                r#"<span{}>{}</span>"#,
+                listing_anchor_attr(block, ctx),
+                escape_live_html(&filename)
+            );
         };
         let params = find_property(ctx.doc(), block, "lstparams").unwrap_or_default();
         let first: usize = listing_param(&params, "firstline").parse().unwrap_or(1);
@@ -3012,7 +3041,10 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         };
         let body = escape_live_html(&slice.join("\n"));
         if !include_is_listings(ctx.doc(), block) {
-            return format!(r#"<pre class="include">{body}</pre>"#);
+            return format!(
+                r#"<details class="external-listing"><summary>Verbatim: {}</summary><pre class="include">{body}</pre></details>"#,
+                escape_live_html(&filename)
+            );
         }
         let num = match ctx.number_at(block) {
             Some(number) => number.counter.clone(),
@@ -3040,39 +3072,65 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
                 escape_live_html(&prefix_raw)
             )
         };
-        let mut html = format!(r#"<div class="float-listings"{id}>"#);
+        let mut html = format!(
+            r#"<div class="float-listings"{id}><details class="external-listing"{}><summary>Listing: {}"#,
+            listing_anchor_attr(block, ctx),
+            escape_live_html(&filename)
+        );
         if !prefix.is_empty() || !caption.is_empty() {
             html.push_str(&format!(
-                r#"<div class="listings-caption">{prefix}{}</div>"#,
+                r#" <span class="listings-caption">{prefix}{}</span>"#,
                 escape_live_html(&caption)
             ));
         }
         html.push_str(&format!(
-            r#"<pre class="include"><code class="{cls}">{body}</code></pre></div>"#
+            r#"</summary><pre class="include"><code class="{cls}">{body}</code></pre></details></div>"#
         ));
         return html;
     }
-    let base = Path::new(&filename)
+    let Some(html) = with_child_document(block, &filename, ctx, |body, ctx| {
+        let items = flatten_flow(ctx.doc(), body, 0);
+        flow::render_flow_items(&items, ctx, None)
+    }) else {
+        return String::new();
+    };
+    let label = if command == "include" {
+        "Include"
+    } else {
+        "Input"
+    };
+    format!(
+        r#"<div class="included-document"><div class="included-source">{label}: {}</div>{html}</div>"#,
+        escape_live_html(&filename)
+    )
+}
+
+pub(super) fn with_child_document<R>(
+    block: NodeId,
+    filename: &str,
+    ctx: &mut RenderCtx<'_>,
+    visit: impl FnOnce(&[NodeId], &mut RenderCtx<'_>) -> R,
+) -> Option<R> {
+    let base = Path::new(filename)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or(&filename);
+        .unwrap_or(filename);
     if !base.to_ascii_lowercase().ends_with(".lyx") {
-        return String::new();
+        return None;
     }
+    let resolved = resolve_graphic_path(filename, ctx);
     let resolved_s = resolved
         .canonicalize()
         .unwrap_or_else(|_| resolved.clone())
         .to_string_lossy()
         .into_owned();
     if ctx.include_stack.iter().any(|p| p == &resolved_s) {
-        return String::new();
+        return None;
     }
-    let Some(child_text) = read_include_child(&resolved, &filename, ctx) else {
-        return String::new();
-    };
+    let child_text = read_include_child(&resolved, filename, ctx)?;
     let Ok(child_ast) = parse(&child_text, false) else {
         mapping::warn_once(ctx, &format!("Could not parse included file '{filename}'."));
-        return String::new();
+        return None;
     };
     let include = ctx
         .current_inset
@@ -3082,10 +3140,7 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         ctx.file_path
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
-    });
-    let Some(parent_file) = parent_file else {
-        return String::new();
-    };
+    })?;
     let via = LiveTokenVia {
         file: parent_file,
         selector: include.selector,
@@ -3109,25 +3164,28 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         ))
     });
     ctx.include_stack.push(resolved_s);
+    let occurrence = ctx.inset_anchor("include", block);
+    let master_line = ctx.master_line(block);
     let prev_foreign = ctx.foreign.take();
     let prev_inset = ctx.current_inset.take();
     let prev_layout = ctx.current_layout.take();
     ctx.foreign = Some(super::ForeignInclude {
         file: child_file.to_string_lossy().into_owned(),
         disk_hash: child_hash,
+        occurrence,
+        master_line,
         via,
         query_index: child_index,
         branches,
         numbers,
         ast: child_ast,
     });
-    let items = flatten_flow(ctx.doc(), &body, 0);
-    let html = flow::render_flow_items(&items, ctx, None);
+    let result = visit(&body, ctx);
     ctx.foreign = prev_foreign;
     ctx.current_inset = prev_inset;
     ctx.current_layout = prev_layout;
     ctx.include_stack.pop();
-    html
+    Some(result)
 }
 
 fn resolve_graphic_path(filename: &str, ctx: &RenderCtx<'_>) -> PathBuf {
@@ -3241,6 +3299,16 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         .to_string();
     let mut src = String::new();
     let mut filepath = String::new();
+    let owner = token_owner(ctx, block);
+    let id = take_owner_id(ctx, None);
+    emit_token(ctx, &id, &owner);
+    if find_property(ctx.doc(), block, "display").as_deref() == Some("false") {
+        return format!(
+            r#"<span class="graphic-hidden"{}>{}<small>Not shown.</small></span>"#,
+            mapping_attrs(&id),
+            escape_live_html(&base)
+        );
+    }
     let mut rasterized = false;
     let mut displayed: Option<PathBuf> = None;
     if !filename.is_empty() {
@@ -3285,9 +3353,6 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     } else {
         String::new()
     };
-    let owner = token_owner(ctx, block);
-    let id = take_owner_id(ctx, None);
-    emit_token(ctx, &id, &owner);
     format!(
         r#"<img{src_attr}{fp_attr}{}{} data-filename="{}" alt="{}">"#,
         graphic_box_style(block, ctx, displayed.as_deref(), rasterized),
@@ -3297,50 +3362,11 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     )
 }
 
-fn render_toc(ctx: &RenderCtx<'_>) -> String {
-    if ctx.outline.is_empty() {
-        return String::new();
-    }
-    let items = &ctx.outline;
-    let mut html = String::from(r#"<nav class="toc"><h2 class="toc">Contents</h2><ol>"#);
-    let mut prev = items[0].level;
-    for (i, e) in items.iter().enumerate() {
-        if i > 0 {
-            if e.level > prev {
-                html.push_str("<ol>");
-            } else if e.level == prev {
-                html.push_str("</li>");
-            } else {
-                html.push_str("</li>");
-                let mut l = prev;
-                while l > e.level {
-                    html.push_str("</ol></li>");
-                    l -= 1;
-                }
-            }
-        }
-        let label = if e.number.is_empty() {
-            e.text.clone()
-        } else {
-            format!("{} {}", e.number, e.text)
-        };
-        html.push_str(&format!(
-            r##"<li><a href="#{}">{}</a>"##,
-            escape_live_html(&e.id),
-            escape_live_html(&label)
-        ));
-        prev = e.level;
-    }
-    html.push_str("</li>");
-    let first = items[0].level;
-    let last = items.last().expect("invariant: outline nonempty").level;
-    let mut l = last;
-    while l > first {
-        html.push_str("</ol></li>");
-        l -= 1;
-    }
-    html.push_str("</ol></nav>");
-    html
+fn outline_button(group: &str, title: &str, populated: bool) -> String {
+    let disabled = if populated { "" } else { " disabled" };
+    format!(
+        r#"<button type="button" class="outline-list" data-outline-group="{group}"{disabled}>{title}</button>"#
+    )
 }
 
 fn render_bibliography(ctx: &RenderCtx<'_>) -> String {
@@ -3462,7 +3488,11 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
         return render_bibliography(ctx);
     }
     if subtype == "toc" {
-        return render_toc(ctx);
+        return if command == "lstlistoflistings" {
+            render_float_list("listing", ctx)
+        } else {
+            outline_button("outline", "Table of Contents", !ctx.outline.is_empty())
+        };
     }
     if subtype == "label" {
         if name.is_empty() {
@@ -3476,14 +3506,11 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
         }
         return format!(r#"<a id="{}"></a>"#, escape_live_html(&preferred));
     }
-    if subtype == "nomenclature_print" {
-        return String::new();
-    }
     if subtype == "index_print" {
         let title = find_property(ctx.doc(), block, "name").unwrap_or_else(|| "Index".into());
         return render_index(ctx, &title);
     }
-    if subtype == "nomencl_print" {
+    if matches!(subtype, "nomencl_print" | "nomenclature_print") {
         return render_nomenclature(ctx);
     }
     if subtype == "line" {
@@ -3533,8 +3560,7 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
 }
 
 pub(crate) fn collect_nomencl_entry(block: NodeId, ctx: &mut RenderCtx<'_>) -> NomenclEntry {
-    ctx.nomencl_seq += 1;
-    let id = format!("nomencl-{}", ctx.nomencl_seq);
+    let id = ctx.inset_anchor("nomencl", block);
     let mut symbol = String::new();
     let mut desc = String::new();
     let mut prefix = String::new();
@@ -3603,8 +3629,7 @@ fn collect_nomencl_walk(
 }
 
 pub(crate) fn collect_index_entry(block: NodeId, ctx: &mut RenderCtx<'_>) -> super::IndexEntry {
-    ctx.index_seq += 1;
-    let id = format!("idx-{}", ctx.index_seq);
+    let id = ctx.inset_anchor("idx", block);
     let mut term = String::new();
     let mut terms = Vec::new();
     let mut see = String::new();
@@ -3691,13 +3716,11 @@ fn collect_index_walk(
 }
 
 fn render_nomenclature(ctx: &RenderCtx<'_>) -> String {
-    if ctx.nomencl.is_empty() {
-        return String::new();
-    }
     let mut items = ctx.nomencl.clone();
     items.sort_by(|a, b| a.sort.cmp(&b.sort));
-    let mut html =
-        String::from(r#"<div class="nomencl"><h2 class="nomencl">Nomenclature</h2><dl>"#);
+    let mut html = String::from(
+        r#"<details class="generated-list nomencl"><summary>Nomenclature</summary><dl>"#,
+    );
     for e in &items {
         html.push_str(&format!(
             r##"<dt><a class="nomencl" href="#{}">{}</a></dt><dd>{}</dd>"##,
@@ -3706,14 +3729,11 @@ fn render_nomenclature(ctx: &RenderCtx<'_>) -> String {
             escape_live_html(&e.desc)
         ));
     }
-    html.push_str("</dl></div>");
+    html.push_str("</dl></details>");
     html
 }
 
 fn render_index(ctx: &RenderCtx<'_>, title: &str) -> String {
-    if ctx.index.is_empty() {
-        return String::new();
-    }
     let mut items = ctx.index.clone();
     items.sort_by_key(|a| a.sort.to_lowercase());
     let mut groups: Vec<(String, Vec<&super::IndexEntry>)> = Vec::new();
@@ -3735,7 +3755,7 @@ fn render_index(ctx: &RenderCtx<'_>, title: &str) -> String {
     }
     let t = if title.is_empty() { "Index" } else { title };
     let mut html = format!(
-        r#"<div class="index"><h2 class="index">{}</h2><ul class="index">"#,
+        r#"<details class="generated-list index"><summary>{}</summary><ul class="index">"#,
         escape_live_html(t)
     );
     for (_, group) in groups {
@@ -3760,61 +3780,57 @@ fn render_index(ctx: &RenderCtx<'_>, title: &str) -> String {
             escape_live_html(&label)
         ));
     }
-    html.push_str("</ul></div>");
+    html.push_str("</ul></details>");
     html
 }
 
-fn render_float_list(kind: &str, ctx: &RenderCtx<'_>) -> String {
-    let type_ = kind.strip_prefix("FloatList ").map(str::trim).unwrap_or("");
-    let entries: Vec<&FloatListEntry> = ctx
+fn render_float_list(type_: &str, ctx: &RenderCtx<'_>) -> String {
+    let mut entries = ctx
         .float_list_entries
         .iter()
         .filter(|e| e.type_ == type_)
-        .collect();
-    if entries.is_empty() {
-        return String::new();
-    }
-    let title = match type_ {
-        "figure" => "List of Figures".to_string(),
-        "table" => "List of Tables".to_string(),
-        "" => "List of Floats".to_string(),
-        t => format!("List of {}", float_nameref_prefix(t)),
+        .peekable();
+    let known = match type_ {
+        "figure" => Some(("figures", "List of Figures")),
+        "table" => Some(("tables", "List of Tables")),
+        "listing" => Some(("listings", "List of Listings")),
+        "algorithm" => Some(("algorithms", "List of Algorithms")),
+        _ => None,
     };
-    format_float_list_titled(&title, type_, &entries)
-}
-
-fn format_float_list_titled(title: &str, type_: &str, entries: &[&FloatListEntry]) -> String {
-    fn items(list: &[FloatListEntry]) -> String {
-        let mut out = String::new();
-        for e in list {
-            let label = if e.text.is_empty() {
-                e.number.clone()
-            } else {
-                format!("{} {}", e.number, e.text)
-            };
-            out.push_str(&format!(
-                r##"<li><a href="#{}">{}</a>"##,
-                escape_live_html(&e.id),
-                escape_live_html(label.trim())
-            ));
-            if let Some(ch) = &e.children
-                && !ch.is_empty()
-            {
-                out.push_str(&format!("<ol>{}</ol>", items(ch)));
-            }
-            out.push_str("</li>");
-        }
-        out
+    if let Some((group, title)) = known {
+        return outline_button(group, title, entries.peek().is_some());
     }
-    let owned: Vec<FloatListEntry> = entries.iter().map(|e| (*e).clone()).collect();
+    fn item(e: &FloatListEntry) -> String {
+        let label = format!("{} {}", e.number, e.text);
+        let mut html = format!(
+            r##"<li><a href="#{}">{}</a>"##,
+            escape_live_html(&e.id),
+            escape_live_html(label.trim())
+        );
+        if let Some(children) = &e.children {
+            html.push_str("<ol>");
+            html.extend(children.iter().map(item));
+            html.push_str("</ol>");
+        }
+        html.push_str("</li>");
+        html
+    }
+    let title = if let Some(name) = ctx
+        .numbering
+        .floats
+        .get(type_)
+        .and_then(|float| float.list_name.as_deref())
+    {
+        name.to_string()
+    } else if type_.is_empty() {
+        "List of Floats".into()
+    } else {
+        format!("List of {}", float_nameref_prefix(type_))
+    };
+    let body: String = entries.map(item).collect();
     format!(
-        r#"<nav class="toc toc-floats"><h2 class="tochead toc-{}">{}</h2><ol>{}</ol></nav>"#,
-        escape_live_html(&{
-            let s = layout_slug(type_);
-            if s.is_empty() { "float".into() } else { s }
-        }),
-        escape_live_html(title),
-        items(&owned)
+        r#"<details class="generated-list"><summary>{}</summary><ol>{body}</ol></details>"#,
+        escape_live_html(&title)
     )
 }
 
@@ -4098,17 +4114,18 @@ fn render_flex_default(
             None,
         );
     }
-    if kind.starts_with("Flex Structure Tree") {
-        return format!(
-            r#"<pre class="structure-tree">{}</pre>"#,
+    if kind.starts_with("Flex Structure Tree") || kind.starts_with("Flex LilyPond") {
+        let (class, label) = if kind.starts_with("Flex Structure Tree") {
+            ("structure-tree", "Tree")
+        } else {
+            ("lilypond", "LilyPond")
+        };
+        let body = format!(
+            r#"<pre class="{class}">{}</pre>"#,
             escape_live_html(&collect_visible_text(ctx, block))
         );
-    }
-    if kind.starts_with("Flex LilyPond") {
-        return format!(
-            r#"<pre class="lilypond">{}</pre>"#,
-            escape_live_html(&collect_visible_text(ctx, block))
-        );
+        let open = saved_open_attr(ctx.doc(), block);
+        return wrap_disclosure_attrs(ctx, "module-source", label, &body, None, open);
     }
     if kind.starts_with("Flex ChessBoard") {
         let box_html = format!(

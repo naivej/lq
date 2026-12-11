@@ -19,6 +19,14 @@ Expand **LyX Outline → Changes** and choose an entry under an author's name to
 
 In Preview, open **Changes → Tracked** and tick the authors whose edits you want to see marked. Unchecked authors' insertions read as plain text and their deletions are hidden. **All authors** selects or clears everyone. Each split Preview remembers its own choices across saves and view changes. Authors with the same displayed name share a checkbox.
 
+### Read included chapters and generated lists
+
+Included LyX documents read continuously with the parent document. A label such as **Input: field-note.lyx** or **Include: chapters/results.lyx** stays visible while you scroll through that file. The line beside the text ends where the parent resumes.
+
+Choose **Table of Contents**, **List of Figures**, **List of Tables**, **List of Listings**, or **List of Algorithms** in the document to open its LyX Outline group. Select an entry there to jump to its heading or caption. Custom float lists, the index, and nomenclature expand in place. References stay visible at the bibliography.
+
+Block program listings, LilyPond source, and structure trees start in their saved open or collapsed state. Select the label to toggle the source. External listings and verbatim files open from their filename. A graphic with **Show in LyX** turned off shows its filename and **Not shown.**
+
 ## Getting Started
 
 1. Install this extension.

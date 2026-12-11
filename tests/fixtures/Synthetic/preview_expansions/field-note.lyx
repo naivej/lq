@@ -1,0 +1,25 @@
+#LyX 2.5 created this file.
+\lyxformat 643
+\begin_document
+\begin_header
+\textclass article
+\language english
+\inputencoding utf8
+\fontencoding auto
+\cite_engine basic
+\cite_engine_type default
+\biblio_style plain
+\use_indices false
+\secnumdepth 3
+\tocdepth 3
+\end_header
+
+\begin_body
+
+\begin_layout Standard
+Morning shift field note: Gauge A collected 12 mm overnight. This sentence lives in the child file.
+\end_layout
+
+\end_body
+
+\end_document

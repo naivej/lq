@@ -675,8 +675,6 @@ fn render_html(
         math_macros: index::extract_math_macros(ast),
         nomencl: Vec::new(),
         index: Vec::new(),
-        nomencl_seq: 0,
-        index_seq: 0,
         layout_counters: HashMap::new(),
         in_float: false,
         longtable_number: None,
@@ -795,6 +793,8 @@ pub(crate) fn build_live_response_with_options(
 }
 
 pub(crate) struct ForeignInclude {
+    pub occurrence: String,
+    pub master_line: Option<i32>,
     pub file: String,
     pub disk_hash: String,
     pub via: LiveTokenVia,
@@ -818,6 +818,7 @@ pub(crate) struct FloatListEntry {
     pub number: String,
     pub text: String,
     pub id: String,
+    pub line: Option<i32>,
     pub children: Option<Vec<FloatListEntry>>,
 }
 
@@ -873,14 +874,13 @@ pub(crate) struct RenderCtx<'a> {
     pub math_macros: Option<MathMacroMap>,
     pub nomencl: Vec<NomenclEntry>,
     pub index: Vec<IndexEntry>,
-    pub nomencl_seq: u32,
-    pub index_seq: u32,
     pub layout_counters: HashMap<String, u32>,
     pub in_float: bool,
     /// Number taken for the current multi-page table (LyX steps once per longtable).
     pub longtable_number: Option<String>,
     pub float_number_stack: Vec<String>,
-    pub float_stack: Vec<FloatListEntry>,
+    /// The top-level list slot stays reserved while we visit the float's contents.
+    pub float_stack: Vec<(FloatListEntry, Option<usize>)>,
     pub float_list_entries: Vec<FloatListEntry>,
     pub nav_equations: Vec<LiveNavEntry>,
     pub authors: HashMap<i32, String>,
@@ -905,6 +905,23 @@ pub(crate) struct RenderCtx<'a> {
 }
 
 impl RenderCtx<'_> {
+    fn inset_anchor(&self, kind: &str, node: NodeId) -> String {
+        match &self.foreign {
+            Some(child) => format!("{kind}-{}-{}", child.occurrence, node.index()),
+            None => format!("{kind}-{}", node.index()),
+        }
+    }
+
+    // The raw editor for this preview shows the master, including the input line.
+    fn master_line(&self, node: NodeId) -> Option<i32> {
+        if let Some(child) = &self.foreign {
+            return child.master_line;
+        }
+        self.doc()
+            .line(node)
+            .and_then(|n| i32::try_from(n - 1).ok())
+    }
+
     fn source_line(&self, node: NodeId) -> Option<u32> {
         self.source_lines.then(|| self.doc().line(node)).flatten()
     }

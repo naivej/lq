@@ -36,6 +36,8 @@ const executed: any[][] = [], opened: string[] = [], rendered: string[] = [], la
 const selectionWrites: { file: string; record: liveSelection.LiveSelectionRecord | undefined }[] = [];
 const savedEvent = event(), changedEvent = event(), configEvent = event(), editorEvent = event();
 const docs: any[] = [], panels: any[] = [];
+const treeReveals: any[][] = [];
+let outlineProvider: vscode.TreeDataProvider<vscode.TreeItem>;
 let provider: vscode.CustomTextEditorProvider;
 let providerOptions: any;
 let pending: ((file: string) => Promise<LiveRender>) | undefined;
@@ -46,7 +48,10 @@ const windowHost: any = {
   registerCustomEditorProvider(_view: string, p: vscode.CustomTextEditorProvider, options: any) {
     provider = p; providerOptions = options; return { dispose() {} };
   },
-  createTreeView: () => ({ dispose() {} }),
+  createTreeView: (_id: string, options: vscode.TreeViewOptions<vscode.TreeItem>) => {
+    outlineProvider = options.treeDataProvider;
+    return { dispose() {}, reveal: async (...args: any[]) => { treeReveals.push(args); } };
+  },
   createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
   showWarningMessage: async (s: string) => { errors.push(s); },
   showErrorMessage: async (s: string) => { errors.push(s); },
@@ -56,6 +61,10 @@ const windowHost: any = {
 };
 const env = { uiKind: 1, remoteName: undefined as string | undefined };
 const fakeVscode = {
+  EventEmitter: class { private changed = event(); event = this.changed.listen; fire(value: any) { this.changed.fire(value); } },
+  TreeItem: class { constructor(public label: string, public collapsibleState: number) {} },
+  TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+  ThemeIcon: class { constructor(public id: string) {} },
   Uri, TabInputText: TextInput, TabInputCustom: CustomInput,
   ViewColumn: { Active: -1 }, UIKind: { Desktop: 1 }, ConfigurationTarget: { Global: 1 }, StatusBarAlignment: { Right: 2 },
   RelativePattern: class { constructor(_base: any, _pattern: any) {} },
@@ -88,7 +97,6 @@ let extension: typeof import("./extension");
 try {
   Module._load = (request, parent, isMain) => {
     if (request === "vscode") return fakeVscode;
-    if (request === "./outlineTree") return { LyxOutlineTreeProvider: class { refresh() {} clear() {} } };
     if (request === "./lqClient") return { ensureCompanionLq: async () => {}, discoverLqBinary: () => "fake-lq" };
     if (request === "./lqRunner") return { runLivePreview: async (_exe: string, file: string) => { rendered.push(file); return pending ? pending(file) : render(file); } };
     if (request === "./liveSelection") return { ...liveSelection, LiveSelectionPersister: class {
@@ -137,13 +145,30 @@ async function resolve(doc: any, p: any, canceled = false) {
 afterEach(() => {
   for (const p of panels) p.dispose();
   panels.length = 0; docs.length = 0;
-  for (const calls of [executed, opened, rendered, launched, persisted, errors, selectionWrites]) calls.length = 0;
+  for (const calls of [executed, opened, rendered, launched, persisted, errors, selectionWrites, treeReveals]) calls.length = 0;
   pending = undefined; env.remoteName = undefined; env.uiKind = 1;
   windowHost.tabGroups.activeTabGroup.activeTab = undefined; windowHost.activeTextEditor = undefined;
   configEvent.fire({ affectsConfiguration: () => true });
 });
 
 describe("native Preview provider and commands", () => {
+  it("reveals and expands the clicked document's Listings group and preserves its caption target", async () => {
+    pending = async file => {
+      const result = render(file);
+      result.navigate.listings = [{ kind: "listing", id: "listing-101", number: "1", text: "Gauge", line: 126 }];
+      return result;
+    };
+    const p = panel(true);
+    await resolve(document(A), p);
+    p.message.fire({ type: "openOutlineGroup", group: "listings" });
+    const [group, options] = treeReveals[0]!;
+    assert.deepEqual(options, { focus: true, select: true, expand: 1 });
+    assert.ok((await outlineProvider.getChildren())!.includes(group));
+    const [caption] = (await outlineProvider.getChildren(group))!;
+    assert.equal(group.label, "Listings");
+    assert.equal(await outlineProvider.getParent!(caption!), group);
+    assert.deepEqual(caption!.command?.arguments, ["listing-101", 126]);
+  });
   it("uses the supplied panel/document and preserves an initial dirty banner", async () => {
     const doc = document(A, true), p = panel(true);
     await resolve(doc, p);

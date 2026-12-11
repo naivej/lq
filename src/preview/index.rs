@@ -75,8 +75,6 @@ pub(crate) fn index_document(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
     ctx.float_stack.clear();
     ctx.in_float = false;
     ctx.longtable_number = None;
-    ctx.nomencl_seq = 0;
-    ctx.index_seq = 0;
 }
 
 #[allow(clippy::too_many_arguments)] // Deno indexDocument extras (headings + float + inherited)
@@ -191,6 +189,9 @@ fn walk_index(
         if is_non_output_inset(ctx.doc(), id, ctx.branches()) || kind == "ERT" {
             continue;
         }
+        if index_generated_inset(ctx, id, &kind, &state) {
+            continue;
+        }
         if let Some(variant) = crate::counters::float_kind(&kind) {
             let deleted = state.deleted_depth > 0 || state.outer_deleted_depth > 0;
             let nested = in_float;
@@ -247,7 +248,7 @@ fn walk_index(
                 ctx.float_number_stack.pop();
             }
             if listed {
-                insets::pop_float_list_entry(ctx, nested);
+                insets::pop_float_list_entry(ctx);
             }
             *current_float_caption = prev_cap;
             continue;
@@ -280,13 +281,14 @@ fn walk_index(
                 current_float_caption,
             );
             if listed {
-                insets::pop_float_list_entry(ctx, false);
+                insets::pop_float_list_entry(ctx);
             }
             *current_float_caption = prev_cap;
             continue;
         }
         if kind == "listings" || kind.starts_with("listings ") {
             let taken = ctx.number_at(id).and_then(|number| number.counter.clone());
+
             walk_index(
                 &children,
                 ctx,
@@ -306,6 +308,7 @@ fn walk_index(
             let taken = ctx.number_at(id).and_then(|number| number.counter.clone());
             let params = find_property(ctx.doc(), id, "lstparams").unwrap_or_default();
             let label = insets::listing_param(&params, "label");
+
             if !deleted
                 && !label.is_empty()
                 && let Some(ref taken) = taken
@@ -383,20 +386,6 @@ fn walk_index(
                 ctx.biboptions = v;
             }
         }
-        if kind == "Nomenclature" || kind.starts_with("Nomenclature ") {
-            let entry = insets::collect_nomencl_entry(id, ctx);
-            if !entry.symbol.is_empty() || !entry.desc.is_empty() {
-                ctx.nomencl.push(entry);
-            }
-            continue;
-        }
-        if kind == "Index" || kind.starts_with("Index ") {
-            let entry = insets::collect_index_entry(id, ctx);
-            if !entry.terms.is_empty() || !entry.see.is_empty() {
-                ctx.index.push(entry);
-            }
-            continue;
-        }
         walk_index(
             &children,
             ctx,
@@ -464,6 +453,105 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
     }
 }
 
+// Printed lists can precede their entries. Visit included files in document order
+// here, before rendering, using the same child context as the reading pane.
+fn index_child_lists(nodes: &[NodeId], ctx: &mut RenderCtx<'_>, inherited: &TraversalState) {
+    let mut state = enter_traversal_state(inherited);
+    for &id in nodes {
+        match &ctx.doc().node(id).kind {
+            NodeKind::Property { key, value } => {
+                advance_traversal_state(&mut state, key, value.as_deref())
+            }
+            NodeKind::Block { tag, args, .. } => {
+                if tag == "layout"
+                    && matches!(
+                        flow::role(args.as_deref().unwrap_or(""), ctx),
+                        LayoutRole::Omit
+                    )
+                {
+                    continue;
+                }
+                if tag == "inset" {
+                    let kind = inset_kind(ctx.doc(), id);
+                    if is_non_output_inset(ctx.doc(), id, ctx.branches())
+                        || kind == "ERT"
+                        || index_generated_inset(ctx, id, &kind, &state)
+                    {
+                        continue;
+                    }
+                }
+                let children = ctx.doc().node(id).children.clone();
+                index_child_lists(&children, ctx, &state);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn index_generated_inset(
+    ctx: &mut RenderCtx<'_>,
+    id: NodeId,
+    kind: &str,
+    state: &TraversalState,
+) -> bool {
+    if kind == "Nomenclature" || kind.starts_with("Nomenclature ") {
+        let entry = insets::collect_nomencl_entry(id, ctx);
+        if !entry.symbol.is_empty() || !entry.desc.is_empty() {
+            ctx.nomencl.push(entry);
+        }
+        return true;
+    }
+    if kind == "Index" || kind.starts_with("Index ") {
+        let entry = insets::collect_index_entry(id, ctx);
+        if !entry.terms.is_empty() || !entry.see.is_empty() {
+            ctx.index.push(entry);
+        }
+        return true;
+    }
+    if state.deleted_depth > 0 || state.outer_deleted_depth > 0 {
+        return false;
+    }
+    if kind == "listings" || kind.starts_with("listings ") {
+        if let Some(number) = ctx.number_at(id).and_then(|n| n.counter.clone()) {
+            let text = insets::float_own_captions(ctx.doc(), id)
+                .iter()
+                .map(|&c| insets::collect_visible_text(ctx, c))
+                .collect::<Vec<_>>()
+                .join(" ");
+            note_listing(ctx, id, &number, &text);
+        }
+    } else if matches!(kind, "CommandInset include" | "CommandInset input") {
+        if insets::include_is_listings(ctx.doc(), id) {
+            let params = find_property(ctx.doc(), id, "lstparams").unwrap_or_default();
+            let caption = insets::listing_param(&params, "caption");
+            if !caption.is_empty()
+                && let Some(number) = ctx.number_at(id).and_then(|n| n.counter.clone())
+            {
+                note_listing(ctx, id, &number, &caption);
+            }
+        } else if find_property(ctx.doc(), id, "LatexCommand")
+            .is_some_and(|c| matches!(c.as_str(), "input" | "include"))
+            && let Some(filename) = find_property(ctx.doc(), id, "filename")
+        {
+            insets::with_child_document(id, &filename, ctx, |body, ctx| {
+                index_child_lists(body, ctx, state)
+            });
+        }
+    }
+    false
+}
+
+fn note_listing(ctx: &mut RenderCtx<'_>, block: NodeId, number: &str, caption: &str) {
+    ctx.float_list_entries.push(FloatListEntry {
+        type_: "listing".into(),
+        number: number.into(),
+        text: caption.split_whitespace().collect::<Vec<_>>().join(" "),
+        id: ctx.inset_anchor("listing", block),
+        line: ctx.master_line(block),
+        children: None,
+    });
+}
+
 pub(crate) fn build_navigate(ctx: &RenderCtx<'_>) -> LiveNavigate {
     fn to_nav(e: &FloatListEntry) -> LiveNavEntry {
         LiveNavEntry {
@@ -472,7 +560,7 @@ pub(crate) fn build_navigate(ctx: &RenderCtx<'_>) -> LiveNavigate {
             text: e.text.clone(),
             id: e.id.clone(),
             name: None,
-            line: None,
+            line: e.line,
             children: e
                 .children
                 .as_ref()

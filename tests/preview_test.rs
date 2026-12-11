@@ -1944,6 +1944,7 @@ fn live_renderer_disclosure_collapsibles_covers_foldable_inset_set() {
         r#"class="disclose index-macro""#,
         r#"class="disclose nomencl""#,
         r#"class="disclose argument""#,
+        r#">print(&quot;hello&quot;)</span></summary>"#,
     ] {
         assert!(html.contains(needle), "missing {needle}");
     }
@@ -2822,6 +2823,120 @@ fn live_renderer_nested_float_is_a_subfloat() {
     );
 }
 
+#[test]
+fn subfigures_stay_under_the_figure_when_it_also_contains_a_code_listing() {
+    let path = synthetic("subfloat_figures.lyx");
+    let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    let subfigure = "\\begin_layout Plain Layout\n\\begin_inset Float figure";
+    let listing = "\\begin_layout Plain Layout\n\\begin_inset listings\ninline false\nstatus open\n\\begin_layout Plain Layout\n\\begin_inset Caption Standard\n\\begin_layout Plain Layout\nNested code\n\\end_layout\n\\end_inset\n\\end_layout\n\\begin_layout Plain Layout\nprint(1)\n\\end_layout\n\\end_inset\n\\end_layout\n";
+    let text = text.replacen(subfigure, &format!("{listing}{subfigure}"), 1);
+    let bare = "\\begin_layout Standard\n\\begin_inset listings\ninline false\nstatus collapsed\n\\begin_layout Plain Layout\n\\change_deleted 0 1\nold\n\\change_unchanged\nnew\n\\end_layout\n\\end_inset\n\\end_layout\n";
+    let text = text.replace("\\end_body", &format!("{bare}\\end_body"));
+    let ast = parse(&text, false).unwrap();
+    let r = build_live_response(&path, &ast, &text, None, None, None)
+        .unwrap()
+        .response;
+    assert_eq!(r.navigate.figures[0].children.as_ref().unwrap().len(), 2);
+    let [listing] = r.navigate.listings.as_slice() else {
+        panic!("expected one code listing")
+    };
+    assert!(listing.children.is_none());
+    assert!(r.html.contains(">new</span></summary>"));
+    assert!(
+        r.html
+            .contains(&format!(r#"id="{}" open><summary>"#, listing.id))
+    );
+}
+
+#[test]
+fn generated_lists_before_repeated_inputs_link_to_each_child_occurrence() {
+    let work = WorkDir::new();
+    let paragraph = |kind: &str, props: &str| {
+        format!(
+            "\\begin_layout Standard\n\\begin_inset {kind}\n{props}\n\\end_inset\n\\end_layout\n"
+        )
+    };
+    let input = paragraph(
+        "CommandInset include",
+        "LatexCommand input\nfilename \"child.lyx\"",
+    );
+    let index = paragraph("CommandInset index_print", "LatexCommand printindex");
+    let nomencl = paragraph(
+        "CommandInset nomencl_print",
+        "LatexCommand printnomenclature",
+    );
+    let listings = paragraph("CommandInset toc", "LatexCommand lstlistoflistings");
+    let term = |name| {
+        paragraph(
+            "Index idx",
+            &format!("status collapsed\n\\begin_layout Plain Layout\n{name}\n\\end_layout"),
+        )
+    };
+    let body = format!(
+        "{listings}{index}{nomencl}{input}{input}{}",
+        term("Master term")
+    );
+    let master = mini_lyx("\\textclass article\n", &body);
+    let path = work.path().join("master.lyx");
+    let symbol = paragraph(
+        "Nomenclature",
+        "status collapsed\n\\begin_layout Plain Layout\nmm\n\\end_layout",
+    );
+    fs::write(&path, &master).unwrap();
+    let ext = paragraph(
+        "CommandInset include",
+        "LatexCommand lstinputlisting\nfilename \"code.py\"\nlstparams \"caption={Sample code}\"",
+    );
+    let footer = term("Omitted footer term").replacen(
+        "\\begin_layout Standard",
+        "\\begin_layout Right Footer",
+        1,
+    );
+    let child = mini_lyx(
+        "\\textclass article\n",
+        &(term("Child term") + &symbol + &ext + &footer),
+    );
+    fs::write(work.path().join("code.py"), "print(1)").unwrap();
+    fs::write(work.path().join("child.lyx"), child).unwrap();
+    let r = build_live_response(
+        &path,
+        &parse(&master, false).unwrap(),
+        &master,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .response;
+    let (lists, occurrences) = r
+        .html
+        .split_once(r#"<div class="included-document">"#)
+        .unwrap();
+    assert!(lists.contains(r#"data-outline-group="listings">List of Listings"#));
+    assert!(lists.contains("Child term") && lists.contains("Master term"));
+    assert!(!r.html.contains("Omitted footer term"));
+    assert_eq!(lists.matches(">mm</a>").count(), 2);
+    let hrefs = regex::Regex::new(r##"href="#((?:idx|nomencl)-[^"]+)""##).unwrap();
+    let targets: std::collections::HashSet<_> = hrefs
+        .captures_iter(lists)
+        .map(|c| c[1].to_owned())
+        .collect();
+    assert_eq!(targets.len(), 5);
+    for target in targets {
+        assert_eq!(occurrences.matches(&format!(r#"id="{target}""#)).count(), 1);
+    }
+    assert_eq!(r.navigate.listings.len(), 2);
+    assert_ne!(r.navigate.listings[0].id, r.navigate.listings[1].id);
+    for listing in &r.navigate.listings {
+        assert_eq!(listing.text, "Sample code");
+        assert!(occurrences.contains(&format!(r#"id="{}""#, listing.id)));
+        assert_eq!(
+            master.lines().nth(listing.line.unwrap() as usize),
+            Some("\\begin_inset CommandInset include")
+        );
+    }
+}
+
 fn eqno_after(html: &str, needle: &str) -> String {
     let at = html
         .find(needle)
@@ -2980,7 +3095,7 @@ fn live_renderer_help_math_lyx_phantom_chips_no_math_mode_unknown_dump() {
     );
     assert!(html.contains(r#"mathsize="75%""#));
     assert!(html.contains(r#"class="href""#));
-    assert!(html.contains(r#"<nav class="toc">"#));
+    assert!(html.contains(r#"data-outline-group="outline">Table of Contents</button>"#));
     assert!(html.contains("„"));
     assert!(html.contains("“"));
     assert!(html.contains(">Command Scheme</h3>"));
@@ -3010,9 +3125,10 @@ fn live_renderer_help_additional_lyx_numbering_toc_and_specialchar() {
     assert!(html.contains("How "));
     assert!(html.contains("Uses "));
     assert!(html.contains(r#"id="sec-2-1""#));
-    assert!(html.contains(r#"<nav class="toc">"#));
-    assert!(html.contains(r##"href="#sec-2-1""##));
-    assert!(html.contains("2.1 How LyX Uses LaTeX") || html.contains("2.1 How "));
+    assert!(html.contains(r#"data-outline-group="outline">Table of Contents</button>"#));
+    assert!(response.outline.iter().any(|entry| entry.id == "sec-2-1"
+        && entry.number == "2.1"
+        && entry.text.starts_with("How ")));
     let labeling = html
         .find("The final output contains no page numbers")
         .expect("Additional.lyx Labeling example missing");
@@ -3043,7 +3159,12 @@ fn live_renderer_help_additional_lyx_numbering_toc_and_specialchar() {
     assert!(html.contains(r#"class="Frameless""#));
     assert!(html.contains(r#"<span class="noun">"#));
     assert_eq!(unknown_inset_messages(&response), Vec::<&str>::new());
-    assert!(html.contains("4.10.1.4 List Spacing"));
+    assert!(
+        response
+            .outline
+            .iter()
+            .any(|entry| entry.number == "4.10.1.4" && entry.text == "List Spacing")
+    );
     assert!(
         !html.contains("List SpacingLists"),
         "Index inset must not leak into heading/TOC text"
@@ -3120,7 +3241,7 @@ fn live_renderer_help_userguide_lyx_script_line_nomencl_flex_emph() {
     assert!(html.contains("<hr>"));
     assert!(html.contains(r#"<em class="flex_emph""#) && html.contains("Emph"));
     assert!(html.contains(r#"<strong class="flex_strong""#) && html.contains("Strong"));
-    assert!(html.contains(r#"<div class="nomencl">"#));
+    assert!(html.contains(r#"<details class="generated-list nomencl">"#));
     assert!(html.contains(">Tab</a></dt>"));
     assert!(html.contains(">Tabulator key</dd>"));
     assert!(html.contains(r#">Nom</summary>"#));
@@ -3162,7 +3283,7 @@ fn live_renderer_help_userguide_lyx_script_line_nomencl_flex_emph() {
     assert!(!html.contains(r#"class="right_footer""#));
     assert!(html.contains(r#"class="href""#));
     assert!(html.contains(r#"href="lyx-docs@lists.lyx.org""#));
-    assert!(html.contains(r#"<nav class="toc">"#));
+    assert!(html.contains(r#"data-outline-group="outline">Table of Contents</button>"#));
     assert!(html.contains("note-greyedout"));
     assert!(html.contains("<kbd"));
     assert!(html.contains("<br>"));
@@ -3280,8 +3401,8 @@ fn live_renderer_help_userguide_lyx_script_line_nomencl_flex_emph() {
         !html.contains("status collapsedFonts"),
         "Index status must not leak into Description"
     );
-    assert!(html.contains(r#"<div class="index">"#));
-    assert!(html.contains(r#"<h2 class="index">Index</h2>"#));
+    assert!(html.contains(r#"<details class="generated-list index">"#));
+    assert!(html.contains(r#"<summary>Index</summary>"#));
     assert!(html.contains("Font, Types"));
     assert!(html.contains("Short Titles"));
     assert!(
@@ -3525,7 +3646,7 @@ fn live_renderer_help_embeddedobjects_lyx_margin_notes_wrap_listings() {
     );
     assert!(html.contains(r#"<code class="listings C++">"#));
     assert!(html.contains("int a=5;"));
-    assert!(html.contains(r#"<div class="float-listings">"#));
+    assert!(html.contains(r#"<details class="float-listings""#));
     assert!(html.contains("listings-caption"));
     assert!(html.contains("Listing 8.1: "));
     assert!(html.contains("Example Listing float"));
@@ -3608,7 +3729,7 @@ fn live_renderer_help_embeddedobjects_lyx_margin_notes_wrap_listings() {
     );
     assert!(html[mp_open..mp_at + 20].contains("rotated cell"));
     assert!(html.contains(r#"class="href""#));
-    assert!(html.contains(r#"<nav class="toc">"#));
+    assert!(html.contains(r#"data-outline-group="outline">Table of Contents</button>"#));
     assert!(html.contains("note-greyedout"));
     assert!(html.contains("<kbd"));
     assert!(html.contains("“"));
@@ -3680,7 +3801,7 @@ fn live_renderer_help_intro_lyx_toc_href_quotes_table() {
     assert_eq!(unknown_inset_messages(&response), Vec::<&str>::new());
     assert!(html.contains(r#"<h1 class="title""#));
     assert!(html.contains("Introduction to"));
-    assert!(html.contains(r#"<nav class="toc">"#));
+    assert!(html.contains(r#"data-outline-group="outline">Table of Contents</button>"#));
     assert!(html.contains(r#"class="href""#));
     assert!(html.contains("lyx-docs@lists.lyx.org"));
     assert!(html.contains("“"));
@@ -3702,7 +3823,7 @@ fn live_renderer_help_tutorial_lyx_toc_info_lyx_code_quotes() {
     };
     assert!(html.contains(r#"<article class="lyx-live""#));
     assert_eq!(unknown_inset_messages(&response), Vec::<&str>::new());
-    assert!(html.contains(r#"<nav class="toc">"#));
+    assert!(html.contains(r#"data-outline-group="outline">Table of Contents</button>"#));
     assert!(html.contains(r#"class="href""#));
     assert!(html.contains("<kbd"));
     assert!(html.contains(r#"<pre class="lyx_code">"#));
@@ -3796,7 +3917,7 @@ fn live_renderer_help_customization_lyx_description_flex_code_labels() {
         "deselected OutDated branch intro must omit"
     );
     assert!(html.contains(r#"class="href""#));
-    assert!(html.contains(r#"<nav class="toc">"#));
+    assert!(html.contains(r#"data-outline-group="outline">Table of Contents</button>"#));
     assert!(html.contains("note-greyedout"));
     assert!(html.contains(r#"class="noun""#));
     assert!(html.contains(r#"class="flex_url""#));
@@ -3818,7 +3939,7 @@ fn live_renderer_help_development_lyx_listings_flex_code_paragraph() {
     assert!(html.contains(r#"<article class="lyx-live""#));
     assert_eq!(unknown_inset_messages(&response), Vec::<&str>::new());
     assert!(html.contains(r#"class="href""#));
-    assert!(html.contains(r#"<nav class="toc">"#));
+    assert!(html.contains(r#"data-outline-group="outline">Table of Contents</button>"#));
     assert!(html.contains("note-greyedout"));
     assert!(html.contains(r#"class="flex_code""#));
     assert!(html.contains(r#"class="flex_url""#));
@@ -3907,6 +4028,14 @@ fn live_renderer_chunk_structure_tree_lilypond_chessboard_wrappers() {
     assert!(ling.0.contains(r#"class="structure-tree""#));
     let lily = render_path(&fixture_rel("Modules/LilyPond_Book.lyx")).expect("LilyPond");
     assert!(lily.0.contains(r#"class="lilypond""#));
+    let sources: Vec<_> = lily
+        .0
+        .split(r#"<details class="disclose module-source""#)
+        .skip(1)
+        .map(|rest| rest.split_once('>').unwrap().0)
+        .collect();
+    assert!(sources.iter().any(|attrs| attrs.ends_with(" open")));
+    assert!(sources.iter().any(|attrs| !attrs.ends_with(" open")));
     let chess = render_path(&fixture_rel("Modules/Chessboard.lyx")).expect("Chessboard");
     assert!(chess.0.contains(r#"class="chessboard""#));
 }
@@ -4072,7 +4201,7 @@ fn live_renderer_hp_pdf_comment_form_tablenotemark_wrappers() {
 }
 
 #[test]
-fn live_renderer_floatlist_emits_list_of_floats() {
+fn live_renderer_floatlist_links_to_outline_group() {
     if !require_textclass("scrbook") {
         return;
     }
@@ -4092,7 +4221,67 @@ fn live_renderer_floatlist_emits_list_of_floats() {
             .iter()
             .all(|m| !m.contains("FloatList"))
     );
-    assert!(html.contains(r#"class="toc toc-floats""#));
-    assert!(html.contains("List of "));
-    assert!(html.contains(r##"href="#float-"##));
+    assert!(html.contains(r#"data-outline-group="figures">List of Figures</button>"#));
+    assert!(!response.navigate.figures.is_empty());
+}
+
+#[test]
+fn preview_expansions_match_the_work_area_and_keep_reference_targets() {
+    let path = synthetic("preview_expansions/compare.lyx");
+    let text = fs::read_to_string(&path).unwrap();
+    let ast = parse(&text, false).unwrap();
+    let render = build_live_response(&path, &ast, &text, None, None, None)
+        .unwrap()
+        .response;
+    let html = &render.html;
+    for (group, label) in [
+        ("outline", "Table of Contents"),
+        ("figures", "List of Figures"),
+        ("tables", "List of Tables"),
+        ("listings", "List of Listings"),
+    ] {
+        assert_eq!(
+            html.matches(&format!(r#"data-outline-group="{group}">{label}</button>"#))
+                .count(),
+            1
+        );
+    }
+    assert!(!html.contains(r#"<nav class="toc"#));
+    assert_eq!(render.outline.len(), 4);
+    let [listing] = render.navigate.listings.as_slice() else {
+        panic!("expected one captioned listing")
+    };
+    assert_eq!(listing.text, "Convert millimetres to centimetres");
+    assert_eq!(
+        text.lines().nth(listing.line.unwrap() as usize),
+        Some("\\begin_inset listings")
+    );
+    assert!(html.contains(&format!(
+        r#"<details class="float-listings" id="{}"><summary>"#,
+        listing.id
+    )));
+    assert!(html.contains(r#"<details class="generated-list index"><summary>Index</summary>"#));
+    assert!(
+        html.contains(r#"<details class="generated-list nomencl"><summary>Nomenclature</summary>"#)
+    );
+    assert_eq!(html.matches("<dd>millimetres of rainfall</dd>").count(), 1);
+    assert!(html.contains("Sample Field Guide to Rain Gauges"));
+    assert!(html.contains(r##"href="#LyXCite-field_guide""##));
+    assert!(html.contains(r#"id="LyXCite-field_guide""#));
+    assert_eq!(html.matches("<img").count(), 1);
+    assert!(html.contains("LyXNoteImage.png<small>Not shown.</small>"));
+    let (_, child) = html
+        .split_once(r#"<div class="included-source">Input: field-note.lyx</div>"#)
+        .unwrap();
+    let (note, parent) = child
+        .split_once("This sentence lives in the child file.")
+        .unwrap();
+    assert!(parent.starts_with("</div></div>"));
+    assert!(render.tokens.iter().any(|t| {
+        t.bundle
+            .file
+            .as_deref()
+            .is_some_and(|f| f.ends_with("field-note.lyx"))
+            && note.contains(&format!(r#"data-ref="{}""#, t.id))
+    }));
 }

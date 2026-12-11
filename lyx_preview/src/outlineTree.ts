@@ -13,7 +13,6 @@ import {
   type LiveNavigate,
   type LiveOutlineEntry,
 } from "./previewSession";
-import { emptyNavigate } from "./previewSession";
 import {
   buildNavigateRoots,
   type NavNode,
@@ -129,11 +128,9 @@ export class NavigateTreeItem extends vscode.TreeItem {
 export class LyxOutlineTreeProvider implements vscode.TreeDataProvider<NavigateTreeItem> {
   private readonly _onDidChange = new vscode.EventEmitter<NavigateTreeItem | undefined | null>();
   readonly onDidChangeTreeData = this._onDidChange.event;
-  private outline: OutlineEntryLike[] = [];
-  private navigate: LiveNavigate = emptyNavigate();
-  private changes: LiveChangeEntry[] = [];
-  /** Stable id → node, so getChildren works after VS Code drops custom fields. */
-  private readonly nodesById = new Map<string, NavNode>();
+  private roots: NavigateTreeItem[] = [];
+  private readonly childrenById = new Map<string, NavigateTreeItem[]>();
+  private readonly parents = new Map<string, NavigateTreeItem>();
 
   refresh(
     _filePath: string | undefined,
@@ -141,16 +138,17 @@ export class LyxOutlineTreeProvider implements vscode.TreeDataProvider<NavigateT
     navigate?: LiveNavigate,
     changes?: LiveChangeEntry[],
   ): void {
-    this.outline = Array.isArray(outline) ? outline : [];
-    this.navigate = navigate ?? emptyNavigate();
-    this.changes = Array.isArray(changes) ? changes : [];
-    this.nodesById.clear();
-    const register = (n: NavNode) => {
-      this.nodesById.set(nodeId(n), n);
-      for (const c of childNodes(n)) register(c);
+    this.childrenById.clear();
+    this.parents.clear();
+    const register = (node: NavNode, parent?: NavigateTreeItem): NavigateTreeItem => {
+      const item = new NavigateTreeItem(node);
+      const id = nodeId(node);
+      if (parent) this.parents.set(id, parent);
+      this.childrenById.set(id, childNodes(node).map(child => register(child, item)));
+      return item;
     };
-    for (const r of buildNavigateRoots(this.outline, this.navigate, this.changes)) register(r);
-    const has = this.nodesById.size > 0;
+    this.roots = buildNavigateRoots(outline, navigate, changes).map(node => register(node));
+    const has = this.roots.length > 0;
     void vscode.commands.executeCommand("setContext", "lyxPreview.hasOutline", has);
     this._onDidChange.fire(undefined);
   }
@@ -164,15 +162,15 @@ export class LyxOutlineTreeProvider implements vscode.TreeDataProvider<NavigateT
   }
 
   getChildren(element?: NavigateTreeItem): NavigateTreeItem[] {
-    if (!element) {
-      return buildNavigateRoots(this.outline, this.navigate, this.changes)
-        .map((n) => new NavigateTreeItem(n));
-    }
-    const id = element.id;
-    if (!id) return [];
-    const node = this.nodesById.get(id);
-    if (!node) return [];
-    return childNodes(node).map((n) => new NavigateTreeItem(n));
+    return element ? this.childrenById.get(element.id ?? "") ?? [] : this.roots;
+  }
+
+  getParent(element: NavigateTreeItem): NavigateTreeItem | undefined {
+    return this.parents.get(element.id ?? "");
+  }
+
+  rootGroup(key: string): NavigateTreeItem | undefined {
+    return this.roots.find(root => root.id === `group:${key}`);
   }
 }
 

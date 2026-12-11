@@ -46,6 +46,7 @@ export type { ChangeViewMode } from "./changeView";
 const roster = new PreviewRoster();
 
 interface LiveSelectionHost {
+  showOutlineGroup: (key: string) => Thenable<void> | undefined;
   selection: LiveSelectionStore;
   persistSelection: (record: LiveSelectionRecord | undefined, previewFile: string) => void;
   onSelectionChange: (record: LiveSelectionRecord | undefined) => void;
@@ -93,7 +94,20 @@ class LivePreviewPanel {
         roster.markPreviewInactive(this.filePath);
       }
     }, null, this.disposables);
-    this.panel.webview.onDidReceiveMessage((msg: unknown) => {
+    this.panel.webview.onDidReceiveMessage(async (msg: unknown) => {
+      if (msg && typeof msg === "object" && "type" in msg && msg.type === "openOutlineGroup"
+        && "group" in msg && typeof msg.group === "string") {
+        if (!roster.showsOutline(this.filePath)) {
+          roster.activatePreview(this.filePath);
+          this.syncOutline();
+        }
+        try {
+          await this.host.showOutlineGroup(msg.group);
+        } catch {
+          void vscode.window.showWarningMessage("Could not open the Outline group. Open LyX Outline in the Explorer to browse this document.");
+        }
+        return;
+      }
       const mode = parseChangeViewMessage(msg);
       if (mode) {
         this.setMode(mode);
@@ -518,7 +532,13 @@ export function activate(context: vscode.ExtensionContext): void {
     selectStatus.tooltip = record.selector;
     selectStatus.show();
   };
-  const host: LiveSelectionHost = { selection, persistSelection, onSelectionChange };
+  const host: LiveSelectionHost = {
+    selection, persistSelection, onSelectionChange,
+    showOutlineGroup(key) {
+      const group = outlineTree.rootGroup(key);
+      return group && treeView.reveal(group, { focus: true, select: true, expand: 1 });
+    },
+  };
   context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((change) => {
     const previewFile = selection.previewFile;
     if (!previewFile || change.contentChanges.length === 0) return;

@@ -75,6 +75,15 @@ describe("Changes menu", () => {
     return { window, doc, $, tick, receive, messages, scrolled };
   }
 
+  it("opens the requested Outline group, then reveals the listing selected there", () => {
+    const ui = controls('<button type="button" data-outline-group="listings">List of Listings</button><details id="listing-101"><summary>Gauge</summary>Code</details>', []);
+    ui.$("article button").click();
+    assert.deepEqual(ui.messages, [{ type: "openOutlineGroup", group: "listings" }]);
+    ui.receive({ type: "scrollToId", id: "listing-101" });
+    assert.equal(ui.$<HTMLDetailsElement>("#listing-101").open, true);
+    assert.deepEqual(ui.scrolled, ["listing-101"]);
+  });
+
   it("renders each saved cart range for all four author selections", () => {
     const ui = controls();
     const ranges = () => Array.from(ui.doc.querySelectorAll("article ins, article del"), el => {

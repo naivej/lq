@@ -66,6 +66,12 @@ export function renderWebviewHtml(options: {
     ? `<script nonce="${escapeHostText(nonce)}">
 (function () {
   var vscode = acquireVsCodeApi();
+  var toolbar = document.getElementById("lyx-controls");
+  if (toolbar && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(function () {
+      document.documentElement.style.setProperty("--lyx-toolbar-height", toolbar.offsetHeight + "px");
+    }).observe(toolbar);
+  }
   var focusedChangeId = null;
   var changeMenu = (${bindChangeMenu.toString()})(function (msg) { vscode.postMessage(msg); }, function () {
     if (focusedChangeId && !markedChange(document.getElementById(focusedChangeId))) postChangeFocus(null);
@@ -265,6 +271,11 @@ export function renderWebviewHtml(options: {
     var el = t && t.nodeType === 1 ? t : t && t.parentElement;
     if (!el || !el.closest) return;
     if (el.closest("#lyx-controls")) return;
+    var outlineButton = el.closest("button[data-outline-group]");
+    if (outlineButton) {
+      vscode.postMessage({ type: "openOutlineGroup", group: outlineButton.dataset.outlineGroup });
+      return;
+    }
     var details = el.closest("details.disclose");
     if (details) {
       var sum = details.querySelector(":scope > summary");
@@ -326,6 +337,23 @@ article.lyx-live [id] { scroll-margin-top: 3.5rem; }
 .banner.error { --banner-accent: var(--vscode-errorForeground); }
 .banner.pending { --banner-accent: var(--vscode-editorInfo-foreground); }
 article.lyx-live { max-width: 52rem; margin: 0 auto; line-height: 1.45; overflow-x: auto; }
+/* A scrolling article would trap sticky child labels above the visible page. */
+article.lyx-live:has(.included-document) { overflow: visible; }
+article.lyx-live:has(.included-document) :is(.standard, figure):has(table, img):not(:has(.included-document)) { overflow-x: auto; }
+.included-document { text-indent: 0; border-inline-start: 2px solid var(--vscode-descriptionForeground); padding-inline-start: 0.65rem; margin-block: 0.6rem; }
+.included-document .included-document { margin-inline-start: calc(-0.65rem - 2px); }
+.included-source { position: sticky; top: var(--lyx-toolbar-height, 2.6rem); z-index: 2; padding-block: 0.15rem; background: var(--vscode-editor-background); color: var(--vscode-descriptionForeground); font: 0.85em var(--vscode-font-family); text-align: start; overflow-wrap: anywhere; user-select: none; }
+.outline-list, .generated-list > summary, .external-listing > summary, details.float-listings > summary {
+  box-sizing: border-box; width: fit-content; max-width: 100%; padding: 0.12em 0.45em;
+  border: 1px solid var(--vscode-contrastBorder, var(--vscode-descriptionForeground)); border-radius: 3px;
+  color: var(--vscode-foreground); background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  font: inherit; font-size: 0.88em; text-indent: 0; text-align: start; cursor: pointer;
+}
+.outline-list:disabled { color: var(--vscode-disabledForeground); cursor: default; }
+.outline-list:focus-visible, summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); }
+.generated-list, .external-listing, .float-listings { text-indent: 0; }
+.graphic-hidden { display: inline-block; padding: 0.2em 0.55em; border: 1px solid var(--vscode-descriptionForeground); text-indent: 0; }
+.graphic-hidden small { display: block; color: var(--vscode-descriptionForeground); }
 article.lyx-live section { margin: 0 0 1rem; }
 article.lyx-live h1, article.lyx-live h2, article.lyx-live h3, article.lyx-live h4 { margin: 0.8em 0 0.4em; }
 h1.title { font-size: 1.85em; text-align: center; font-weight: bold; margin: 0.4em 0 0.6em; }
@@ -862,7 +890,7 @@ span.bibitemlabel:after, span.bibtexlabel:after { content: "] "; }
  * Disclosure <summary> stays selectable so Hosts can object-select the CST inset
  * (click/highlight chip → rebuild this inset). Summary-only text is forced empty below. */
 h2.toc, h2.tochead, h2.bibliography, h2.bibtex,
-h2.nomencl, h2.index,
+h2.nomencl, h2.index, .generated-list, .outline-list,
 nav.toc, nav.toc.toc-floats,
 div.nomencl, div.index,
 span.bibitemlabel, span.bibtexlabel,
@@ -985,12 +1013,11 @@ div.ovalbox { border: groove medium currentColor; padding: 0.5ex; border-radius:
 div.Ovalbox { border: ridge thick currentColor; padding: 0.5ex; border-radius: 1em; }
 div.Shaded { background: color-mix(in srgb, currentColor 12%, transparent); padding: 0.5ex; }
 div.Frameless { margin: 1em 0; }
-div.float-listings {
+.float-listings {
   margin: 0.8em 0;
   width: fit-content;
   max-width: 100%;
 }
-div.listings-caption { margin: 0 0 0.35em; }
 code.listings, pre.include {
   display: block;
   width: fit-content;

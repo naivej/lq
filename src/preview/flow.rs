@@ -477,8 +477,6 @@ struct CounterSnap {
     footnote: u32,
     title_foot: u32,
     counters: crate::counters::CounterState,
-    nomencl_seq: u32,
-    index_seq: u32,
     bibitem: u32,
     layout_counters: std::collections::HashMap<String, u32>,
     in_float: bool,
@@ -496,8 +494,6 @@ fn snapshot_counters(ctx: &RenderCtx<'_>) -> CounterSnap {
         footnote: ctx.footnote,
         title_foot: ctx.title_foot,
         counters: ctx.counters.clone(),
-        nomencl_seq: ctx.nomencl_seq,
-        index_seq: ctx.index_seq,
         bibitem: ctx.bibitem,
         layout_counters: ctx.layout_counters.clone(),
         in_float: ctx.in_float,
@@ -515,8 +511,6 @@ fn restore_counters(ctx: &mut RenderCtx<'_>, snap: CounterSnap) {
     ctx.footnote = snap.footnote;
     ctx.title_foot = snap.title_foot;
     ctx.counters = snap.counters;
-    ctx.nomencl_seq = snap.nomencl_seq;
-    ctx.index_seq = snap.index_seq;
     ctx.bibitem = snap.bibitem;
     ctx.layout_counters = snap.layout_counters;
     ctx.in_float = snap.in_float;
