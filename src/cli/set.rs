@@ -13,9 +13,10 @@ use crate::text_utils::{
     rejected_text_contains,
 };
 use crate::tracked_changes::{
-    ChangeKind, apply_cross_node_replace, apply_tracked_delete_to_children,
-    ensure_tracking_changes_in_header, resolve_author_id, rewrite_layout_text,
-    rewrite_tracked_text_node, trim_common_affixes, wrap_in_change_markers,
+    ChangeKind, apply_cross_node_replace, apply_cross_node_replace_in_selection,
+    apply_tracked_delete_to_children, ensure_tracking_changes_in_header, paragraph_break_change,
+    resolve_author_id, restore_paragraph_break, rewrite_layout_text, rewrite_tracked_text_node,
+    trim_common_affixes, wrap_in_change_markers,
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
@@ -68,6 +69,15 @@ pub fn run_set(
 
     let text_parents = collect_text_parents(doc);
     let mut processed_parents: HashSet<NodeId> = HashSet::new();
+    let selected_text: HashSet<_> = if find_str.is_some() {
+        nodes
+            .iter()
+            .copied()
+            .filter(|node| matches!(&doc.node(*node).kind, NodeKind::Text { .. }))
+            .collect()
+    } else {
+        HashSet::new()
+    };
 
     let pre_snapshots = collect_snapshots(doc, nodes, SnapshotMode::OnNode);
     assert_tracking_header(doc, env.track_changes)?;
@@ -184,6 +194,9 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                                 &tc_ts,
                             ));
                         }
+                        if let Some(change) = paragraph_break_change(doc, node) {
+                            restore_paragraph_break(doc, &mut rewritten, &change);
+                        }
                         rewritten
                     } else {
                         vec![new_text]
@@ -229,7 +242,7 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                     {
                         if processed_parents.insert(parent) {
                             let inherited = parent_ctx.and_then(|(p, _)| env.traversal.get(&p));
-                            let result = apply_cross_node_replace(
+                            let result = apply_cross_node_replace_in_selection(
                                 doc,
                                 parent,
                                 find,
@@ -239,6 +252,7 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
                                 &tc_ts,
                                 scope,
                                 inherited,
+                                Some(&selected_text),
                             );
                             total_find_matches += result.match_count;
                             total_crossed_inset += result.crossed_inset_count;

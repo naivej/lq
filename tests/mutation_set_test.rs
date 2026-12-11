@@ -43,6 +43,71 @@ fn first_layout_children(doc: &Document) -> &[NodeId] {
     &doc.node(first_layout(doc)).children
 }
 
+#[test]
+fn layout_replacement_preserves_another_authors_tracked_paragraph_break() {
+    let env = MutationSession::tracked("Alice");
+    for args in [
+        &["new"][..],
+        &["--find", "word", "new"],
+        &["--replace-all", "new"],
+    ] {
+        let file = env.write_lyx(
+            "deleted-break.lyx",
+            r"\begin_layout Standard
+word
+\change_deleted 2 1700000000
+Bob's deletion
+\end_layout
+
+\begin_layout Standard
+Next paragraph.
+\end_layout
+",
+            "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+        );
+        let mut command = vec!["set", path_arg(&file), "layout[Standard]:first"];
+        command.extend(args);
+        assert_eq!(env.run(&command)["modified_nodes"], 1);
+        let saved = fs::read_to_string(&file).unwrap();
+        let doc = parse_lyx(&saved);
+        let markers = change_markers(&doc, first_layout_children(&doc));
+        let last = *markers.last().unwrap();
+        assert!(
+            matches!(&doc.node(last).kind, NodeKind::Property { key, .. } if key == "change_deleted"),
+            "{saved}"
+        );
+        assert_eq!(prop_value(&doc, last), Some("2 1700000000"), "{saved}");
+        assert!(saved.contains("\\begin_layout Standard\nNext paragraph.\n\\end_layout"));
+    }
+}
+
+#[test]
+fn replacement_of_terminal_text_keeps_the_original_paragraph_break_marker() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "inserted-break.lyx",
+        r"\begin_layout Standard
+\change_inserted 2 1700000000
+Bob's insertion
+\end_layout
+",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+    );
+    let result = env.run(&[
+        "set",
+        path_arg(&file),
+        "layout[Standard] text:change(inserted)",
+        "Alice's replacement",
+    ]);
+    assert_eq!(result["modified_nodes"], 1);
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(
+        saved.contains("\\change_inserted 2 1700000000\n\\end_layout"),
+        "{saved}"
+    );
+    assert!(saved.contains("Alice's replacement"), "{saved}");
+}
+
 fn change_markers(doc: &Document, children: &[NodeId]) -> Vec<NodeId> {
     children
         .iter()
@@ -447,6 +512,52 @@ draft
         text.contains("\\change_inserted 1 1700000000\n by Alice"),
         "{text}"
     );
+}
+
+#[test]
+fn tracked_find_stays_within_the_selected_text_nodes() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "selected-text.lyx",
+        r"\begin_layout Standard
+\change_inserted 2 1700000000
+word first
+word second
+\change_unchanged
+\end_layout
+",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+    );
+    let path = path_arg(&file);
+    let selector = "layout[Standard] text:change(inserted):first";
+    let original = fs::read(&file).unwrap();
+    let spanning = env.run(&["set", path, selector, "--find", "firstword", "joined"]);
+    assert_eq!(code(&spanning), "NO_MATCH", "{spanning}");
+    assert_eq!(fs::read(&file).unwrap(), original);
+
+    let result = env.run(&["set", path, selector, "--find", "word", "new"]);
+    assert_eq!(result["modified_nodes"], 1, "{result}");
+    assert!(
+        json_warnings(&result)
+            .join(" ")
+            .contains("matched 1 occurrence")
+    );
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(
+        saved.contains("\\change_inserted 2 1700000000\n first\nword second"),
+        "{saved}"
+    );
+
+    fs::write(&file, original).unwrap();
+    let spanning = env.run(&[
+        "set",
+        path,
+        "layout[Standard]",
+        "--find",
+        "firstword",
+        "joined",
+    ]);
+    assert_eq!(spanning["modified_nodes"], 1, "{spanning}");
 }
 
 #[test]

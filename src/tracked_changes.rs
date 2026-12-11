@@ -790,6 +790,43 @@ fn same_region(a: &RegionState, b: &RegionState) -> bool {
     }
 }
 
+fn last_change(doc: &Document, children: &[NodeId]) -> Option<RegionState> {
+    children
+        .iter()
+        .rev()
+        .find_map(|&child| match &doc.node(child).kind {
+            NodeKind::Property { key, value } => RegionState::from_marker(key, value.as_deref()),
+            _ => None,
+        })
+}
+
+pub(crate) fn paragraph_break_change(doc: &Document, layout: NodeId) -> Option<RegionState> {
+    let node = doc.node(layout);
+    if matches!(&node.kind, NodeKind::Block { tag, .. } if tag == "layout") {
+        return last_change(doc, &node.children).filter(|change| *change != RegionState::Current);
+    }
+    None
+}
+
+/// A layout's last change state also applies to its paragraph break in LyX.
+pub(crate) fn restore_paragraph_break(
+    doc: &mut Document,
+    children: &mut Vec<NodeId>,
+    change: &RegionState,
+) {
+    if last_change(doc, children).is_some_and(|current| same_region(&current, change)) {
+        return;
+    }
+    let marker = change.marker(doc);
+    if let Some(last) = children.last_mut()
+        && matches!(&doc.node(*last).kind, NodeKind::Property { key, .. } if is_change_closer(key))
+    {
+        *last = marker;
+    } else {
+        children.push(marker);
+    }
+}
+
 pub fn apply_tracked_delete_to_children(
     doc: &mut Document,
     children: &[NodeId],
@@ -1149,7 +1186,7 @@ pub(crate) fn rewrite_layout_text(
     }
     insert_replacement(&mut atoms);
     atoms.append(&mut moved);
-    (write_atoms(doc, atoms), moved_count)
+    (write_atoms(doc, layout, atoms), moved_count)
 }
 
 struct EditSpan<'a> {
@@ -1246,7 +1283,7 @@ pub(crate) fn rewrite_tracked_text_node(
         &inserted,
         &deleted,
     );
-    write_atoms(doc, atoms)
+    write_atoms(doc, parent, atoms)
 }
 
 #[allow(clippy::too_many_arguments)] // Public editing interface.
@@ -1261,6 +1298,33 @@ pub fn apply_cross_node_replace(
     scope: Option<&ScopePredicate>,
     inherited_state: Option<&TraversalState>,
 ) -> CrossNodeReplace {
+    apply_cross_node_replace_in_selection(
+        doc,
+        parent,
+        find_str,
+        new_value,
+        tracked,
+        author_id,
+        ts,
+        scope,
+        inherited_state,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // The CLI can also restrict the matched text nodes.
+pub(crate) fn apply_cross_node_replace_in_selection(
+    doc: &mut Document,
+    parent: NodeId,
+    find_str: &str,
+    new_value: &str,
+    tracked: bool,
+    author_id: i32,
+    ts: &str,
+    scope: Option<&ScopePredicate>,
+    inherited_state: Option<&TraversalState>,
+    selected_text: Option<&HashSet<NodeId>>,
+) -> CrossNodeReplace {
     let include_deleted = scope.is_some_and(ScopePredicate::includes_deleted);
     let opts = ConcatOpts {
         include_deleted,
@@ -1271,7 +1335,24 @@ pub fn apply_cross_node_replace(
     let mut edits = Vec::new();
     let mut crossed_inset_count = 0;
     let trimmed = trim_common_affixes(find_str, new_value);
-    let in_scope = |start, end| scope.is_none_or(|scope| scope.matches_span(&segments, start, end));
+    let in_scope = |start, end| {
+        scope.is_none_or(|scope| scope.matches_span(&segments, start, end))
+            && selected_text.is_none_or(|selected| {
+                let (first, _) = map_pos_to_segment(&segments, start);
+                let (last, _) = map_pos_to_segment(&segments, end - 1);
+                let has_tracked_text = segments[first..=last]
+                    .iter()
+                    .any(|segment| traversal_region(&segment.state) != TextRegion::Current);
+                has_tracked_text
+                    && doc.node(parent).children
+                        [segments[first].child_index..=segments[last].child_index]
+                        .iter()
+                        .all(|node| {
+                            selected.contains(node)
+                                || !matches!(&doc.node(*node).kind, NodeKind::Text { text } if !text.is_empty())
+                        })
+            })
+    };
     for (span, crossed_block) in
         direct_text_matches(doc, parent, &segments, &full_text, find_str, in_scope)
     {
@@ -1331,7 +1412,7 @@ pub fn apply_cross_node_replace(
             &inserted,
             &deleted,
         );
-        write_atoms(doc, atoms)
+        write_atoms(doc, parent, atoms)
     };
     CrossNodeReplace {
         new_children,
@@ -1455,7 +1536,7 @@ fn replace_matched_text(
     atoms
 }
 
-fn write_atoms(doc: &mut Document, atoms: Vec<Atom>) -> Vec<NodeId> {
+fn write_atoms(doc: &mut Document, parent: NodeId, atoms: Vec<Atom>) -> Vec<NodeId> {
     let mut result = Vec::new();
     let mut current = RegionState::Current;
     let mut opener = None;
@@ -1504,7 +1585,11 @@ fn write_atoms(doc: &mut Document, atoms: Vec<Atom>) -> Vec<NodeId> {
         }
         result.push(node);
     }
-    if current != RegionState::Current {
+    if let Some(change) = paragraph_break_change(doc, parent) {
+        if !same_region(&current, &change) {
+            result.push(change.marker(doc));
+        }
+    } else if current != RegionState::Current {
         result.push(doc.alloc(NodeKind::Property {
             key: "change_unchanged".into(),
             value: None,

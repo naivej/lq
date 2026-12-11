@@ -1635,32 +1635,31 @@ fn dl122_f1_block_split_after_at_the_end_of_a_deleted_region_shares_the_regions_
 }
 
 #[test]
-fn dl122_f1_split_after_at_the_end_of_a_region_with_no_trailing_closer_keeps_the_block_self_contained()
- {
+fn inline_insertions_preserve_the_existing_tracked_paragraph_break() {
     let env = MutationSession::tracked("Bob");
-    let file = env.write_lyx(
-        "temp_dl122_f1_nocloser.lyx",
-        DL122_SPLIT_END_NO_CLOSER_BODY,
-        AUTHOR_ALICE,
-    );
-    let result = env.run(&[
-        "insert",
-        path_arg(&file),
-        "layout[Standard]",
-        "split-after",
-        "edit",
-        "--text",
-        " TX",
-    ]);
-    assert_eq!(result["matched_nodes"], json!(1));
-    let text = fs::read_to_string(&file).unwrap();
-    let doc = parse_lyx(&text);
-    let children = layout_children(&doc);
-    assert_eq!(
-        change_marker_keys(&doc, children),
-        ["change_inserted", "change_inserted", "change_unchanged"],
-        "region runs to paragraph end: the block closes itself with its own closer (still a single closer)"
-    );
+    for args in [
+        &["split-after", "edit", "--text", " TX"][..],
+        &["append", "--footnote", " TX"],
+    ] {
+        let file = env.write_lyx(
+            "tracked-break.lyx",
+            DL122_SPLIT_END_NO_CLOSER_BODY,
+            AUTHOR_ALICE,
+        );
+        let mut command = vec!["insert", path_arg(&file), "layout[Standard]"];
+        command.extend(args);
+        assert_eq!(env.run(&command)["matched_nodes"], json!(1));
+        let text = fs::read_to_string(&file).unwrap();
+        let doc = parse_lyx(&text);
+        assert_eq!(
+            change_marker_keys(&doc, layout_children(&doc)),
+            ["change_inserted", "change_inserted", "change_inserted"],
+        );
+        assert!(
+            text.contains("\\change_inserted 1 1700000000\n\\end_layout"),
+            "{text}"
+        );
+    }
 }
 
 #[test]

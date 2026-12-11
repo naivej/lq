@@ -780,6 +780,78 @@ fn dl78_replay_undo_substring_still_works_regression() {
 }
 
 #[test]
+fn replay_restores_terminal_deletion_without_reverting_the_previous_author() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "terminal-deletion.lyx",
+        r"\begin_layout Standard
+\change_inserted 2 1700000000
+Bob's insertion
+\change_deleted 1 1700000001
+Alice's deletion
+\end_layout
+
+\begin_layout Standard
+Next paragraph.
+\end_layout
+",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+    );
+    let args = [
+        "undo",
+        path_arg(&file),
+        "layout[Standard]",
+        "Alice's deletion",
+    ];
+    let replay = env.run(&args);
+    assert_eq!(labels(&replay), ["change_deleted{Alice's deletion}"]);
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains(
+        "\\change_inserted 2 1700000000\nBob's insertion\n\\change_unchanged\nAlice's deletion\n\\end_layout"
+    ));
+    assert!(saved.contains("\\begin_layout Standard\nNext paragraph.\n\\end_layout"));
+
+    assert_eq!(env.run(&args)["undone_changes"], 0);
+    assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+}
+
+#[test]
+fn replay_removes_terminal_insertion_without_consuming_the_next_paragraph() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "terminal-insertion.lyx",
+        r"\begin_layout Standard
+\change_deleted 2 1700000000
+Bob's deletion
+\change_inserted 1 1700000001
+Alice's insertion
+\end_layout
+
+\begin_layout Standard
+Next paragraph.
+\end_layout
+",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+    );
+    let path = path_arg(&file);
+    let before = fs::read(&file).unwrap();
+    let mismatch = env.run(&["undo", path, "layout[Standard]", "Bob's deletion"]);
+    assert!(
+        json_warnings(&mismatch)
+            .join(" ")
+            .contains("another author")
+    );
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    let replay = env.run(&["undo", path, "layout[Standard]"]);
+    assert_eq!(labels(&replay), ["change_inserted{Alice's insertion}"]);
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(!saved.contains("Alice's insertion"));
+    assert!(saved.contains("\\change_deleted 2 1700000000\nBob's deletion"));
+    assert!(saved.contains("\\begin_layout Standard\nNext paragraph.\n\\end_layout"));
+}
+
+#[test]
 fn dl102_replay_all_selector_no_substring_reverts_only_the_current_author() {
     let env = MutationSession::tracked("Alice");
     let file = env.write_lyx(

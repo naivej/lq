@@ -24,7 +24,8 @@ use crate::text_utils::{
 };
 use crate::tracked_changes::{
     ChangeKind, ensure_tracking_changes_in_header, is_change_closer, is_change_opener,
-    resolve_author_id, wrap_in_change_markers, wrap_with_tracking,
+    paragraph_break_change, resolve_author_id, restore_paragraph_break, wrap_in_change_markers,
+    wrap_with_tracking,
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
@@ -436,6 +437,9 @@ pub fn run_insert(
             }
         }
 
+        let paragraph_break = split_parent
+            .or(target_parent)
+            .and_then(|parent| paragraph_break_change(doc, parent).map(|change| (parent, change)));
         let payload: Vec<NodeId> = templates.iter().map(|&n| doc.clone_subtree(n)).collect();
         let loop_payload = if env.track_changes {
             let mut expanded = Vec::new();
@@ -710,6 +714,11 @@ pub fn run_insert(
             if position != "split-after" && position != "append" {
                 inserted_so_far += if is_layout_block { 2 } else { 1 };
             }
+        }
+        if let Some((parent, change)) = paragraph_break {
+            let mut kids = std::mem::take(&mut doc.node_mut(parent).children);
+            restore_paragraph_break(doc, &mut kids, &change);
+            doc.set_children(parent, kids);
         }
         inserted_blocks += templates.len();
         inserted_count += 1;

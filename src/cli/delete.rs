@@ -1,13 +1,15 @@
 //! `lq delete` (Deno `cli.ts` delete branch).
 
-use super::common::{CliError, print_json, with_line};
+use super::common::{CliError, print_json, push_warning, with_line};
 use super::mutate::{
     MutationEnv, assert_tracking_header, brief_text, commit_and_refresh, node_label, now_ts,
 };
 use crate::ast::{Document, NodeId, NodeKind};
+use crate::text_utils::{TextRegion, traversal_region};
 use crate::tracked_changes::{
     ChangeKind, apply_tracked_delete_to_children, ensure_tracking_changes_in_header,
-    resolve_author_id, wrap_with_tracking,
+    is_content_node, paragraph_break_change, resolve_author_id, restore_paragraph_break,
+    wrap_with_tracking,
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
@@ -29,10 +31,26 @@ pub fn run_delete(
         ));
     }
 
-    let pre = collect_snapshots(doc, nodes, SnapshotMode::OnParent);
     assert_tracking_header(doc, env.track_changes)?;
 
     if env.track_changes {
+        let selected_count = nodes.len();
+        let nodes: Vec<_> = nodes
+            .iter()
+            .copied()
+            .filter(|&n| can_mark_deleted(doc, n, env))
+            .collect();
+        let skipped = selected_count - nodes.len();
+        if skipped > 0 {
+            push_warning(format!(
+                "Skipped already-deleted content in {skipped} of {selected_count} selected nodes."
+            ));
+        }
+        if nodes.is_empty() {
+            print_json(json!({"tracked_deleted_nodes": 0, "changes": []}));
+            return Ok(());
+        }
+        let pre = collect_snapshots(doc, &nodes, SnapshotMode::OnParent);
         let author_id = resolve_author_id(doc, env.author_name);
         let delete_ts = now_ts();
         ensure_tracking_changes_in_header(doc);
@@ -60,6 +78,7 @@ pub fn run_delete(
         return Ok(());
     }
 
+    let pre = collect_snapshots(doc, nodes, SnapshotMode::OnParent);
     let to_delete: HashSet<NodeId> = nodes.iter().copied().collect();
     let root_kids = doc.node(doc.root()).children.clone();
     let new_root = filter_deleted(doc, &root_kids, &to_delete);
@@ -79,6 +98,25 @@ pub fn run_delete(
         "changes": changes,
     }));
     Ok(())
+}
+
+fn can_mark_deleted(doc: &Document, target: NodeId, env: &MutationEnv<'_>) -> bool {
+    let already_deleted = |id: NodeId| {
+        env.traversal
+            .get(&id)
+            .is_some_and(|state| traversal_region(state) == TextRegion::Deleted)
+    };
+    if already_deleted(target) {
+        return false;
+    }
+    let node = doc.node(target);
+    if matches!(&node.kind, NodeKind::Block { tag, .. } if tag == "layout") {
+        return node
+            .children
+            .iter()
+            .any(|&child| is_content_node(doc, child) && !already_deleted(child));
+    }
+    true
 }
 
 fn filter_deleted(
@@ -166,7 +204,12 @@ Run 'lq read {} \"{}\" --count' to verify the target.",
                 _ => unreachable!("invariant: block"),
             };
             let inner = doc.node(child).children.clone();
-            let next = mark_as_deleted(doc, &inner, tag == "layout", mark, author_id, ts, env)?;
+            let mut next = mark_as_deleted(doc, &inner, tag == "layout", mark, author_id, ts, env)?;
+            if next != inner
+                && let Some(change) = paragraph_break_change(doc, child)
+            {
+                restore_paragraph_break(doc, &mut next, &change);
+            }
             doc.set_children(child, next);
         }
     }

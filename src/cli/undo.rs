@@ -85,20 +85,12 @@ pub fn run_undo(
                 let marker_type = key.clone();
                 let change_author = parse_change_marker(value.as_deref()).author_id;
                 let scanned = scan_region_end(doc, &children, i + 1, &marker_type, true);
-                if scanned.closer.is_none() && scanned.next_opener.is_none() {
-                    new_children.push(child);
-                    i += 1;
-                    continue;
-                }
+                // LyX can keep a change active up to the paragraph break.
                 let region_end = scanned
                     .closer
                     .or(scanned.next_opener)
                     .unwrap_or(children.len());
-                let next_start = scanned
-                    .closer
-                    .map(|c| c + 1)
-                    .or(scanned.next_opener)
-                    .unwrap_or(i + 1);
+                let next_start = scanned.closer.map_or(region_end, |c| c + 1);
                 let mut text_parts = String::new();
                 for &n in &children[i + 1..region_end] {
                     if let NodeKind::Text { text } = &doc.node(n).kind {

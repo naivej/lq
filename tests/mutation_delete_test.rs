@@ -36,6 +36,36 @@ fn parse_file(path: &Path) -> Document {
     parse(&read(path), false).unwrap()
 }
 
+#[test]
+fn deleting_coauthor_text_preserves_their_tracked_paragraph_break() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.write_lyx(
+        "keep-paragraph-break.lyx",
+        r"\begin_layout Standard
+\change_inserted 2 1700000000
+Bob's text
+\end_layout
+
+\begin_layout Standard
+Next paragraph.
+\end_layout
+",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+    );
+    let result = env.run(&[
+        "delete",
+        path_arg(&file),
+        "layout[Standard]:first text:change(inserted)",
+    ]);
+    assert_eq!(result["tracked_deleted_nodes"], 1, "{result}");
+    let saved = read(&file);
+    assert!(saved.contains("\\change_deleted 1 "), "{saved}");
+    assert!(
+        saved.contains("Bob's text\n\\change_inserted 2 1700000000\n\\end_layout"),
+        "{saved}"
+    );
+}
+
 fn body_layouts(doc: &Document) -> Vec<NodeId> {
     let document = doc
         .node(doc.root())
@@ -285,7 +315,14 @@ old
         path_arg(&file),
         "layout[Standard] text:change(deleted)",
     ]);
-    assert_eq!(result["tracked_deleted_nodes"], json!(1));
+    assert_eq!(result["tracked_deleted_nodes"], json!(0));
+    assert_eq!(result["changes"], json!([]));
+    assert!(
+        result["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("already-deleted")
+    );
     let doc = parse_file(&file);
     let children = first_layout_children(&doc);
     assert_eq!(
@@ -297,6 +334,27 @@ old
     assert_eq!(marker_author(markers[0].2), "1", "still Alice's author");
     assert_eq!(all_text(&doc, &children), "old new", "nothing removed");
     assert_eq!(max_marker_depth(&doc, &children), 1, "flat");
+}
+
+#[test]
+fn repeating_a_tracked_delete_preserves_the_last_effective_snapshot() {
+    let env = MutationSession::tracked("Reviewer");
+    let file = env.write_lyx(
+        "repeat.lyx",
+        "\\begin_layout Standard\nLast paragraph.\n\\end_layout\n",
+        "\\textclass article\n",
+    );
+    let original = fs::read(&file).unwrap();
+    let delete = ["delete", path_arg(&file), "layout[Standard]:last"];
+    assert_eq!(env.run(&delete)["tracked_deleted_nodes"], 1);
+    let first_edit = fs::read(&file).unwrap();
+    assert_ne!(first_edit, original);
+    let repeated = env.run(&delete);
+    assert_eq!(repeated["tracked_deleted_nodes"], 0, "{repeated}");
+    assert_eq!(fs::read(&file).unwrap(), first_edit);
+    let undo = env.run(&["undo", path_arg(&file)]);
+    assert_eq!(undo["method"], "snapshot", "{undo}");
+    assert_eq!(fs::read(&file).unwrap(), original);
 }
 
 #[test]

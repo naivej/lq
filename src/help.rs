@@ -1379,7 +1379,7 @@ With tracking on, editing inset metadata is rejected."#,
         sections: &[
             HelpSection {
                 heading: "Purpose",
-                body: "lq delete - Delete targeted nodes. Each matched node is deleted as a unit — a block's whole subtree goes with it.",
+                body: "lq delete - Delete targeted nodes. Each matched node is deleted as a unit. With tracking on, targets already marked deleted are skipped. If all targets are skipped, the previous undo snapshot remains available.",
             },
             HelpSection {
                 heading: "Usage",
