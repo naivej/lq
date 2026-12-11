@@ -4248,6 +4248,11 @@ fn preview_expansions_match_the_work_area_and_keep_reference_targets() {
     }
     assert!(!html.contains(r#"<nav class="toc"#));
     assert_eq!(render.outline.len(), 4);
+    for label in ["Figure 1", "Table 1"] {
+        assert!(html.contains(&format!(
+            r#"<span class="float-caption-prefix">{label}: </span><span style="text-align: justify">"#
+        )));
+    }
     let [listing] = render.navigate.listings.as_slice() else {
         panic!("expected one captioned listing")
     };

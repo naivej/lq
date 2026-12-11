@@ -2719,8 +2719,9 @@ fn render_captioned_float(
             } else {
                 String::new()
             };
+            let align = if ctx.justify { "justify" } else { "start" };
             html.push_str(&format!(
-                "<figcaption{}>{use_prefix}{cap}</figcaption>",
+                r#"<figcaption{}>{use_prefix}<span style="text-align: {align}">{cap}</span></figcaption>"#,
                 caption_class_attr(ctx.doc(), &captions)
             ));
             continue;

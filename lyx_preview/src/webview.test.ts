@@ -238,6 +238,35 @@ describe("renderWebviewHtml change views", () => {
     assert.match(window.getComputedStyle(article).maxWidth, /^(none)?$/);
   });
 
+  it("centers generated-list and external file buttons on their own rows", () => {
+    const body = `<div class="standard" style="text-align: right">
+      <button class="outline-list">Table of Contents</button>
+      <details class="generated-list" open><summary>Index</summary><ul><li>Term</li></ul></details>
+      <div class="float-listings"><details class="external-listing"><summary>Listing: sample.py</summary></details></div>
+    </div>`;
+    const { window } = new JSDOM(render("tracked", [], body));
+    const style = (selector: string) => window.getComputedStyle(window.document.querySelector(selector)!);
+    assert.equal(style(".outline-list").display, "block");
+    assert.equal(style("div.float-listings").width, "auto");
+    for (const selector of [".outline-list", ".generated-list > summary", ".external-listing > summary"]) {
+      assert.equal(style(selector).width, "fit-content");
+      assert.equal(style(selector).marginInline, "auto");
+    }
+  });
+
+  it("centers a float caption as a unit and reserves space for its label", () => {
+    const body = `<figure class="float-table"><figcaption><span class="float-caption-prefix">Table 1: </span>
+      <span>Table caption</span></figcaption></figure>`;
+    const { window } = new JSDOM(render("tracked", [], body));
+    const caption = window.document.querySelector("figcaption")!;
+    const style = window.getComputedStyle(caption);
+    assert.equal(style.display, "flex");
+    assert.equal(style.width, "fit-content");
+    assert.equal(style.marginLeft, "auto");
+    assert.equal(style.marginRight, "auto");
+    assert.equal(window.getComputedStyle(caption.firstElementChild!).flexShrink, "0");
+  });
+
   it("ships the three-view CSS", () => {
     const html = render("tracked");
     assert.match(html, /body\[data-mode="original"\] ins\.change-inserted/);

@@ -349,6 +349,8 @@ article.lyx-live:has(.included-document) :is(.standard, figure):has(table, img):
   color: var(--vscode-foreground); background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
   font: inherit; font-size: 0.88em; text-indent: 0; text-align: start; cursor: pointer;
 }
+.outline-list { display: block; }
+.outline-list, .generated-list > summary, .external-listing > summary { margin-inline: auto; }
 .outline-list:disabled { color: var(--vscode-disabledForeground); cursor: default; }
 .outline-list:focus-visible, summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); }
 .generated-list, .external-listing, .float-listings { text-indent: 0; }
@@ -380,7 +382,8 @@ ol.enumii { list-style-type: lower-alpha; }
 ol.enumiii { list-style-type: lower-roman; }
 ol.enumiv { list-style-type: upper-alpha; }
 figure.float-figure, figure.float-table { display: block; margin: 1.2em auto; text-align: center; }
-figure > figcaption { display: block; text-align: center; margin: 0 0 0.6em; }
+figure > figcaption { display: flex; width: fit-content; max-width: 100%; margin: 0 auto 0.6em; gap: 0.25em; }
+figure > figcaption > .float-caption-prefix { flex: none; }
 /* Block, not flex: a figure note with inline math would otherwise become
  * anonymous flex items and paint as two text columns (DL151). */
 figure > .float-body { display: block; margin: 0.4em 0; }
@@ -1018,6 +1021,7 @@ div.Frameless { margin: 1em 0; }
   width: fit-content;
   max-width: 100%;
 }
+div.float-listings { width: auto; }
 code.listings, pre.include {
   display: block;
   width: fit-content;
