@@ -441,10 +441,6 @@ pub(crate) struct FormulaTag {
 #[derive(Clone, Debug)]
 pub(crate) struct FormulaLinePlan {
     pub display: bool,
-    #[allow(dead_code)] // Deno plan; render uses peeled + lines/display
-    pub numbered: bool,
-    #[allow(dead_code)] // Deno plan; render uses peeled + lines/display
-    pub env: String,
     pub lines: Vec<FormulaLine>,
 }
 
@@ -465,12 +461,15 @@ fn peel_latex_source(source: &str) -> Peeled<'_> {
             raw_body: body.trim(),
         };
     }
-    if s.starts_with("$$") && s.ends_with("$$") {
+    if let Some(rest) = s.strip_prefix("$$")
+        && (rest.is_empty() || rest.ends_with("$$"))
+    {
         return Peeled {
             display: true,
             numbered: false,
             env: "$$".into(),
-            raw_body: s[2..s.len() - 2].trim(),
+            // LyX also reads a lone double dollar as an empty display formula.
+            raw_body: rest.strip_suffix("$$").unwrap_or(rest).trim(),
         };
     }
     if s.starts_with("\\[") && s.ends_with("\\]") {
@@ -780,8 +779,6 @@ pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan {
         .collect();
     FormulaLinePlan {
         display: peeled.display,
-        numbered: peeled.numbered,
-        env: peeled.env,
         lines,
     }
 }

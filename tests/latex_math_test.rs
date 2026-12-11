@@ -11,6 +11,10 @@ fn count_pat(hay: &str, pat: &str) -> usize {
 
 #[test]
 fn unwrap_latex_source_dollar_equation_label() {
+    let empty = unwrap_latex_source("$$");
+    assert!(empty.display && empty.body.is_empty());
+    assert!(!unwrap_latex_source("$ $").display);
+    assert!(unwrap_latex_source("$$x$$").display);
     let u = unwrap_latex_source("$x$");
     assert!(!u.display && !u.numbered && u.env == "$" && u.body == "x");
     let u = unwrap_latex_source("\\begin{equation}\nE=mc^{2}\n\\end{equation}");

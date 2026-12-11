@@ -380,16 +380,6 @@ fn sync_font(
     }
 }
 
-fn own_region(state: &TraversalState) -> &'static str {
-    if state.deleted_depth > 0 {
-        "deleted"
-    } else if state.inserted_depth > 0 {
-        "inserted"
-    } else {
-        "current"
-    }
-}
-
 fn close_wrapper(
     ctx: &mut RenderCtx<'_>,
     html: &mut String,
@@ -428,42 +418,30 @@ fn sync_change(
     inline_open: impl Fn(&str) -> &'static str + Copy,
     inline_close: &impl Fn(&str) -> String,
 ) {
-    let region = own_region(state);
-    if region != "current"
-        && wrapper.as_ref().is_some_and(|w| match w.type_ {
-            LiveChangeType::Inserted => region == "inserted",
-            LiveChangeType::Deleted => region == "deleted",
-        })
+    let (type_, author_id, ts) = if state.deleted_depth > 0 {
+        (
+            LiveChangeType::Deleted,
+            state.deleted_author,
+            &state.deleted_ts,
+        )
+    } else if state.inserted_depth > 0 {
+        (
+            LiveChangeType::Inserted,
+            state.inserted_author,
+            &state.inserted_ts,
+        )
+    } else {
+        close_wrapper(ctx, html, open, wrapper, close_all);
+        sync_font(state, html, open, inline_open, inline_close);
+        return;
+    };
+    if wrapper
+        .as_ref()
+        .is_some_and(|w| w.type_ == type_ && w.author_id == author_id)
     {
-        let author_id = if region == "inserted" {
-            state.inserted_author
-        } else {
-            state.deleted_author
-        };
-        if wrapper.as_ref().is_some_and(|w| w.author_id == author_id) {
-            return;
-        }
-    } else if wrapper.as_ref().is_some_and(|w| match w.type_ {
-        LiveChangeType::Inserted => region == "inserted",
-        LiveChangeType::Deleted => region == "deleted",
-    }) {
         return;
     }
     close_wrapper(ctx, html, open, wrapper, close_all);
-    if region == "current" {
-        sync_font(state, html, open, inline_open, inline_close);
-        return;
-    }
-    let author_id = if region == "inserted" {
-        state.inserted_author
-    } else {
-        state.deleted_author
-    };
-    let ts = if region == "inserted" {
-        state.inserted_ts.clone()
-    } else {
-        state.deleted_ts.clone()
-    };
     let author_slot = if let Some(&slot) = ctx.author_slots.get(&author_id) {
         slot
     } else {
@@ -478,28 +456,25 @@ fn sync_change(
         .get(&author_id)
         .cloned()
         .unwrap_or_else(|| format!("Author {author_id}"));
-    let type_ = if region == "inserted" {
-        LiveChangeType::Inserted
-    } else {
-        LiveChangeType::Deleted
+    let (tag, class) = match type_ {
+        LiveChangeType::Inserted => ("ins", "change-inserted"),
+        LiveChangeType::Deleted => ("del", "change-deleted"),
     };
     *wrapper = Some(ChangeWrapper {
         type_,
         ordinal,
         author,
         author_id,
-        ts: if ts.is_empty() { "0".into() } else { ts },
+        ts: if ts.is_empty() {
+            "0".into()
+        } else {
+            ts.clone()
+        },
         snippet: String::new(),
     });
     close_all(html, open);
-    let cls = if region == "inserted" {
-        "change-inserted"
-    } else {
-        "change-deleted"
-    };
     html.push_str(&format!(
-        r#"<{} class="{cls} change-author-{author_slot}"{}>"#,
-        if region == "inserted" { "ins" } else { "del" },
+        r#"<{tag} class="{class} change-author-{author_slot}"{}>"#,
         mapping_attrs(&format!("change-{ordinal}"))
     ));
     let owner = ctx
