@@ -1,6 +1,6 @@
 mod common;
 
-use common::{MutationSession, parse_cli_json, path_arg, run_cli_with};
+use common::{MutationSession, json_stdout, path_arg, run_cli_with};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ fn search(env: &MutationSession, file: &Path, args: &[&str]) -> (i32, Value) {
     let mut command = vec!["find", path_arg(file)];
     command.extend_from_slice(args);
     let output = run_cli_with(&command, &env.home, env.work.path());
-    (output.code, parse_cli_json(&output))
+    (output.code, json_stdout(&output))
 }
 
 fn found(env: &MutationSession, file: &Path, args: &[&str]) -> Vec<Value> {

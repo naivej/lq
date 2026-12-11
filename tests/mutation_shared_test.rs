@@ -3,7 +3,7 @@
 mod common;
 
 use common::{
-    IsolatedHome, MutationSession, WorkDir, json_warnings, parse_cli_json, path_arg, run_cli_with,
+    IsolatedHome, MutationSession, WorkDir, json_stdout, json_warnings, path_arg, run_cli_with,
 };
 use serde_json::json;
 use std::fs;
@@ -190,7 +190,7 @@ fn dl127_f5b_configless_local_lq_warns_on_mutation() {
     let file = project.path().join("doc.lyx");
     fs::write(&file, MINI_DOC).unwrap();
     let home = IsolatedHome::new();
-    let result = parse_cli_json(&run_cli_with(
+    let result = json_stdout(&run_cli_with(
         &["set", path_arg(&file), "layout[Standard]", "Changed"],
         &home,
         project.path(),
@@ -221,7 +221,7 @@ fn dl127_f5b_configured_local_scope_does_not_warn() {
     let file = project.path().join("doc.lyx");
     fs::write(&file, MINI_DOC).unwrap();
     let home = IsolatedHome::new();
-    let result = parse_cli_json(&run_cli_with(
+    let result = json_stdout(&run_cli_with(
         &["set", path_arg(&file), "layout[Standard]", "Changed"],
         &home,
         project.path(),
@@ -241,7 +241,7 @@ fn dl127_f5b_init_in_configless_local_scope_does_not_warn() {
     let project = WorkDir::new();
     fs::create_dir_all(project.path().join(".lq")).unwrap();
     let home = IsolatedHome::new();
-    let result = parse_cli_json(&run_cli_with(&["init"], &home, project.path()));
+    let result = json_stdout(&run_cli_with(&["init"], &home, project.path()));
     assert_eq!(result["action"], "created");
     assert!(
         !json_warnings(&result)
@@ -258,7 +258,7 @@ fn dl127_f5b_global_scope_without_config_does_not_warn() {
     let file = work.path().join("doc.lyx");
     fs::write(&file, MINI_DOC).unwrap();
     let home = IsolatedHome::new();
-    let result = parse_cli_json(&run_cli_with(
+    let result = json_stdout(&run_cli_with(
         &["set", path_arg(&file), "layout[Standard]", "Changed"],
         &home,
         work.path(),
@@ -281,7 +281,7 @@ fn dl127_f5b_unreadable_local_config_warns_and_defaults_apply() {
     let file = project.path().join("doc.lyx");
     fs::write(&file, MINI_DOC).unwrap();
     let home = IsolatedHome::new();
-    let result = parse_cli_json(&run_cli_with(
+    let result = json_stdout(&run_cli_with(
         &["set", path_arg(&file), "layout[Standard]", "Changed"],
         &home,
         project.path(),

@@ -212,7 +212,7 @@ fn double_dash_allows_a_positional_selector() {
         work.path(),
     );
     assert_eq!(out.code, 0, "{}", out.stdout);
-    assert_eq!(common::parse_cli_json(&out)["count"], 1);
+    assert_eq!(common::json_stdout(&out)["count"], 1);
 }
 
 #[test]

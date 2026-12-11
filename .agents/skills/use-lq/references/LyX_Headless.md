@@ -124,7 +124,7 @@ Import formats for `-i` (any format with a converter chain to `.lyx`):
 
 ### Acceptance check and verification
 
-`deno test` verifies lq's parser, query engine, serializer, and mutation logic; only LyX confirms that a file is acceptable. The acceptance check is a headless export, run with a timeout:
+`cargo test` in the Rust crate checks lq's parser, queries, serialization, and edits. To verify that LyX accepts a saved file, run a headless export with a timeout.
 
 ```text
 "<LyX>/bin/lyx.exe" -e latex document.lyx

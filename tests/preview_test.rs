@@ -3,7 +3,7 @@
 mod common;
 
 use common::{
-    IsolatedHome, WorkDir, fixtures_root, host_layouts_dir, parse_cli_json, path_arg, run_cli_with,
+    IsolatedHome, WorkDir, fixtures_root, host_layouts_dir, json_stdout, path_arg, run_cli_with,
 };
 use lq::{
     ConcatOpts, DIAG_PREVIEW_RECOVERED, DIAG_TEXTCLASS_FALLBACK, LIVE_CAPABILITIES, LIVE_CONTRACT,
@@ -508,7 +508,7 @@ fn live_cli_justification_fixture_preserves_contract_mapping_and_bytes() {
         let before = fs::read(&path).unwrap();
         let output = run_cli_with(&["preview", path_arg(&path)], &home, work.path());
         assert_eq!(output.code, 0, "{}", output.stdout);
-        let value = parse_cli_json(&output);
+        let value = json_stdout(&output);
         assert_eq!(value["contract"], LIVE_CONTRACT);
         assert_eq!(value["source"]["diskHash"], hash_text(&text));
         let html = value["html"].as_str().unwrap();
@@ -708,7 +708,7 @@ fn live_cli_extra_arguments_are_rejected() {
     let work = WorkDir::new();
     let file = synthetic("hostile.lyx");
     let out = run_cli_with(&["preview", path_arg(&file), "layout"], &home, work.path());
-    let parsed = parse_cli_json(&out);
+    let parsed = json_stdout(&out);
     assert_eq!(parsed["code"], "INVALID_FLAG");
 }
 
@@ -783,7 +783,7 @@ fn live_cli_invalid_utf8_is_parse_error_not_file_not_found() {
     .unwrap();
     let out = run_cli_with(&["preview", path_arg(&tmp)], &home, work.path());
     assert_eq!(out.code, 1);
-    let parsed = parse_cli_json(&out);
+    let parsed = json_stdout(&out);
     assert_eq!(parsed["code"], "PARSE_ERROR");
     let msg = parsed["message"].as_str().unwrap_or("");
     assert!(
@@ -799,7 +799,7 @@ fn live_cli_missing_path_is_file_not_found() {
     let missing = work.path().join("no-such-file.lyx");
     let out = run_cli_with(&["preview", path_arg(&missing)], &home, work.path());
     assert_eq!(out.code, 1);
-    let parsed = parse_cli_json(&out);
+    let parsed = json_stdout(&out);
     assert_eq!(parsed["code"], "FILE_NOT_FOUND");
 }
 
@@ -811,7 +811,7 @@ fn live_cli_parse_failure_does_not_emit_html() {
     fs::write(&tmp, "not a lyx file").unwrap();
     let out = run_cli_with(&["preview", path_arg(&tmp)], &home, work.path());
     assert_eq!(out.code, 1);
-    let parsed = parse_cli_json(&out);
+    let parsed = json_stdout(&out);
     assert_eq!(parsed["code"], "PARSE_ERROR");
     assert!(parsed.get("html").is_none() || parsed["html"].is_null());
 }
@@ -838,11 +838,11 @@ fn live_cli_incomplete_file_previews_with_warning_dump_still_fails() {
     .unwrap();
     let dump = run_cli_with(&["dump", path_arg(&tmp)], &home, work.path());
     assert_eq!(dump.code, 1);
-    assert_eq!(parse_cli_json(&dump)["code"], "PARSE_ERROR");
+    assert_eq!(json_stdout(&dump)["code"], "PARSE_ERROR");
     parse(&fs::read_to_string(&tmp).unwrap(), false).expect_err("strict parse must fail");
     parse_recovering(&fs::read_to_string(&tmp).unwrap()).expect("LyX would open this");
     let out = run_cli_with(&["preview", path_arg(&tmp)], &home, work.path());
-    let parsed = parse_cli_json(&out);
+    let parsed = json_stdout(&out);
     if parsed.get("code").and_then(Value::as_str).is_some() {
         eprintln!("skip: Preview CLI render needs LyX layouts ({parsed})");
         return;
@@ -876,7 +876,7 @@ fn live_cli_crlf_is_recorded_as_crlf() {
     let tmp = work.path().join("crlf.lyx");
     fs::write(&tmp, &crlf).unwrap();
     let out = run_cli_with(&["preview", path_arg(&tmp)], &home, work.path());
-    let parsed = parse_cli_json(&out);
+    let parsed = json_stdout(&out);
     if parsed.get("code").and_then(Value::as_str).is_some() {
         eprintln!("skip: Preview CLI render needs LyX layouts ({parsed})");
         return;
@@ -2127,7 +2127,7 @@ fn live_contract_cli_envelope_distinguishes_disk_identity() {
     let work = WorkDir::new();
     let file = synthetic("headings_paragraphs.lyx");
     let out = run_cli_with(&["preview", path_arg(&file)], &home, work.path());
-    let parsed = parse_cli_json(&out);
+    let parsed = json_stdout(&out);
     if parsed.get("code").and_then(Value::as_str).is_some() {
         eprintln!("skip: Preview CLI render needs LyX layouts ({parsed})");
         return;
