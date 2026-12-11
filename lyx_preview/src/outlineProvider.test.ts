@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { LiveChangeEntry } from "./previewSession";
 import { describe, it } from "node:test";
 import {
   attachApproxLines,
@@ -141,16 +144,12 @@ describe("attachNavigateLines", () => {
 });
 
 describe("buildNavigateRoots Changes", () => {
-  const changes = [
-    { ordinal: 1, type: "inserted" as const, author: "Alice", ts: "1724000000", anchorId: "change-1", snippet: "added" },
-    { ordinal: 2, type: "deleted" as const, author: "Bob", ts: "0", anchorId: "change-2", snippet: "removed" },
-  ];
-
-  it("puts Changes right after Table of Contents with ordered rows", () => {
+  it("groups the review fixture's Changes by author and keeps each document anchor", () => {
+    const fixture = resolve(__dirname, "../../tests/fixtures/Synthetic/review_changes_parity.changes.json");
     const roots = buildNavigateRoots(
       [{ level: 1, number: "1", text: "Intro", id: "sec-1" }],
       { figures: [], tables: [], equations: [], labels: [], listings: [], algorithms: [] },
-      changes,
+      JSON.parse(readFileSync(fixture, "utf8")) as LiveChangeEntry[],
     );
     assert.equal(roots[0]!.type, "group");
     assert.equal(roots[0]!.label, "Table of Contents");
@@ -158,9 +157,16 @@ describe("buildNavigateRoots Changes", () => {
     assert.equal(roots[1]!.label, "Changes");
     const rows = roots[1]!.type === "group" ? roots[1]!.children : [];
     assert.equal(rows.length, 2);
-    assert.equal(rows[0]!.type, "change");
-    assert.equal(rows[0]!.type === "change" ? rows[0]!.entry.anchorId : "", "change-1");
-    assert.equal(rows[1]!.type === "change" ? rows[1]!.entry.anchorId : "", "change-2");
+    assert.deepEqual(rows.map(row => {
+      assert.equal(row.type, "group");
+      return [row.label, row.children.map(child => {
+        assert.equal(child.type, "change");
+        return child.entry.anchorId;
+      })];
+    }), [
+      ["Alice (5)", ["change-1", "change-2", "change-4", "change-5", "change-7"]],
+      ["Bob (2)", ["change-3", "change-6"]],
+    ]);
   });
 
   it("omits the group when there are no changes", () => {

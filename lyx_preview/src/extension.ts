@@ -20,7 +20,7 @@ import {
 } from "./outlineProvider";
 import { PreviewRoster } from "./previewRoster";
 import { PreviewPanels } from "./previewPanels";
-import { parseChangeViewMessage, type ChangeViewMode } from "./changeView";
+import { parseAuthorFilterMessage, parseChangeViewMessage, retainAuthors, type AuthorFilter, type ChangeViewMode } from "./changeView";
 import { LyxOpener } from "./lyxOpen";
 import {
   attachApproxLines,
@@ -62,6 +62,7 @@ class LivePreviewPanel {
   private diskTimer: ReturnType<typeof setTimeout> | undefined;
   /** DL133 per-session view mode: default Tracked, reset when the panel closes. */
   private mode: ChangeViewMode = "tracked";
+  private authors: AuthorFilter = null;
   /** Stable path identity for this preview (Windows-safe). */
   private readonly filePath: string;
 
@@ -96,6 +97,11 @@ class LivePreviewPanel {
       const mode = parseChangeViewMessage(msg);
       if (mode) {
         this.setMode(mode);
+        return;
+      }
+      const authors = parseAuthorFilterMessage(msg);
+      if (authors !== undefined) {
+        this.authors = retainAuthors(authors, this.session.lastValid?.changes ?? []);
         return;
       }
       if (msg !== null && typeof msg === "object" && (msg as { type?: unknown }).type === "ready") {
@@ -303,6 +309,7 @@ class LivePreviewPanel {
       const render = await runLivePreview(lqPath, this.filePath, timeoutMs, abort.signal);
       if (abort.signal.aborted || generation !== this.session.generation) return;
       if (!this.session.applySuccess(generation, render)) return;
+      this.authors = retainAuthors(this.authors, render.changes);
       // A successful render reflects the saved file; keep the banner when the
       // editor buffer still differs (edits during the render) — DL132 P2.
       this.session.stale = this.document.isDirty;
@@ -359,6 +366,7 @@ class LivePreviewPanel {
       stale: this.session.stale,
       pending: this.pending,
       mode: this.mode,
+      authors: this.authors,
       error,
       render,
       imgCsp: `${this.panel.webview.cspSource} data:`,

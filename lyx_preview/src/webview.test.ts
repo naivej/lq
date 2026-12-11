@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { runInNewContext } from "node:vm";
+import { JSDOM } from "jsdom";
 import { renderWebviewHtml } from "./webview";
-import { parseChangeViewMessage } from "./changeView";
+import { parseChangeViewMessage, type AuthorFilter, type ChangeViewMode } from "./changeView";
+import type { LiveChangeEntry } from "./previewSession";
 
-function render(mode?: "original" | "tracked" | "clean"): string {
+function render(mode?: ChangeViewMode, changes: LiveChangeEntry[] = [], body = "x", authors: AuthorFilter = null): string {
   return renderWebviewHtml({
     title: "LyX Preview: a.lyx",
     stale: false,
     pending: false,
     mode,
+    authors,
     render: {
       contract: "lyx-preview/live-1",
       projection: "live",
-      html: "<article class=\"lyx-live\">x</article>",
+      html: `<article class="lyx-live">${body}</article>`,
       source: {
         path: "C:/tmp/a.lyx",
         hashAlgorithm: "sha256",
@@ -40,7 +42,7 @@ function render(mode?: "original" | "tracked" | "clean"): string {
         listings: [],
         algorithms: [],
       },
-      changes: [],
+      changes,
       tokens: [],
     },
     imgCsp: "'none'",
@@ -49,63 +51,140 @@ function render(mode?: "original" | "tracked" | "clean"): string {
   });
 }
 
-describe("direct Changes dropdown", () => {
-  function controls(mode: "original" | "tracked" | "clean" = "tracked") {
-    const html = render(mode);
-    const messages: any[] = [], attrs: any[] = [];
-    const selectEvents: Record<string, (...args: any[]) => void> = {};
-    const documentEvents: Record<string, (...args: any[]) => void> = {};
-    const windowEvents: Record<string, (...args: any[]) => void> = {};
-    const select = { value: mode as string, addEventListener: (name: string, callback: any) => { selectEvents[name] = callback; }, closest: () => ({}) };
-    const document: any = {
-      activeElement: undefined,
-      getElementById: (id: string) => id === "lyx-change-view" ? select : undefined,
-      addEventListener: (name: string, callback: any) => { documentEvents[name] = callback; },
-      body: { setAttribute: (name: string, value: string) => { attrs.push([name, value]); } },
-    };
-    const window = { addEventListener: (name: string, callback: any) => { windowEvents[name] = callback; } };
-    const code = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1];
-    runInNewContext(code, { document, window, acquireVsCodeApi: () => ({ postMessage: (m: any) => { messages.push(m); } }) });
+describe("Changes menu", () => {
+  const changes: LiveChangeEntry[] = [
+    { ordinal: 1, type: "inserted", author: "Alice", ts: "1", anchorId: "change-1", snippet: "ca" },
+    { ordinal: 2, type: "deleted", author: "Bob", ts: "2", anchorId: "change-2", snippet: "r" },
+    { ordinal: 3, type: "inserted", author: "Alice", ts: "1", anchorId: "change-3", snippet: "t" },
+  ];
+  const cart = '<div class="standard" data-ref="p"><ins class="change-inserted" id="change-1">ca</ins><del class="change-deleted" id="change-2">r</del><ins class="change-inserted" id="change-3">t</ins></div>';
+
+  function controls(body = cart, entries = changes, filter: AuthorFilter = null, mode: ChangeViewMode = "tracked") {
+    const messages: any[] = [], scrolled: string[] = [];
+    const dom = new JSDOM(render(mode, entries, body, filter), { runScripts: "outside-only" });
+    const { window } = dom;
+    const doc = window.document;
+    window.acquireVsCodeApi = () => ({ postMessage: (message: unknown) => messages.push(structuredClone(message)) });
+    window.requestAnimationFrame = (fn: FrameRequestCallback) => { fn(0); return 1; };
+    window.HTMLElement.prototype.scrollIntoView = function () { scrolled.push(this.id); };
+    window.eval(doc.querySelector("script")!.textContent!);
     messages.length = 0;
-    return { html, messages, attrs, select, document, selectEvents, documentEvents, windowEvents };
+    const $ = <T extends HTMLElement = HTMLElement>(selector: string) => doc.querySelector<T>(selector)!;
+    const tick = (name: string) => $(`input[value="${name}"]`).click();
+    const receive = (data: unknown) => window.dispatchEvent(new window.MessageEvent("message", { data }));
+    return { window, doc, $, tick, receive, messages, scrolled };
   }
 
-  it("shows an accessible label and the current mode even during a repaint", () => {
-    for (const mode of ["original", "tracked", "clean"] as const) {
-      const { html } = controls(mode);
-      assert.match(html, /<label for="lyx-change-view">Changes:<\/label>/);
-      assert.match(html, /aria-describedby="lyx-change-view-help"/);
-      assert.match(html, new RegExp(`<option value="${mode}" selected>`));
-      assert.equal((html.match(/ selected>/g) ?? []).length, 1);
-    }
+  it("renders each saved cart range for all four author selections", () => {
+    const ui = controls();
+    const ranges = () => Array.from(ui.doc.querySelectorAll("article ins, article del"), el => {
+      const style = ui.window.getComputedStyle(el);
+      return style.display === "none" ? "" : `${el.textContent}:${style.textDecoration}`;
+    }).filter(Boolean);
+    assert.deepEqual(ranges(), ["ca:underline", "r:line-through", "t:underline"]);
+    ui.$("#lyx-change-view").click();
+    ui.tick("Bob");
+    assert.deepEqual(ranges(), ["ca:underline", "t:underline"]);
+    assert.equal(ui.$<HTMLInputElement>("#lyx-all-authors").indeterminate, true);
+    assert.equal(ui.$("#lyx-change-view").textContent, "Tracked · 1 of 2 authors");
+    ui.tick("Alice");
+    assert.deepEqual(ranges(), ["ca:none", "t:none"]);
+    ui.tick("Bob");
+    assert.deepEqual(ranges(), ["ca:none", "r:line-through", "t:none"]);
+    ui.$("#lyx-all-authors").click();
+    assert.deepEqual(ui.messages.map(m => m.authors), [["Alice"], [], ["Bob"], null]);
+    assert.equal(ui.$("#lyx-change-menu").hidden, false);
+    ui.$("#lyx-all-authors").click();
+    assert.equal(ui.$("#lyx-change-view").textContent, "Tracked · No authors");
   });
 
-  it("requests a valid view directly, synchronizes host changes, and rejects invalid messages", () => {
-    const ui = controls();
-    ui.select.value = "clean";
-    ui.selectEvents.change();
-    assert.deepEqual(JSON.parse(JSON.stringify(ui.messages)), [{ type: "changeView", mode: "clean" }]);
-    assert.equal(parseChangeViewMessage(ui.messages[0]), "clean");
-    ui.windowEvents.message({ data: { type: "setMode", mode: "original" } });
-    assert.deepEqual(ui.attrs, [["data-mode", "original"]]);
-    assert.equal(ui.select.value, "original");
-    ui.windowEvents.message({ data: { type: "setMode", mode: "bad" } });
-    assert.equal(ui.attrs.length, 1);
-    ui.select.value = "bad";
-    ui.selectEvents.change();
-    assert.equal(ui.messages.length, 1);
-    for (const bad of [null, "clean", { type: "changeView", mode: "bad" }, { type: "setMode", mode: "clean" }]) {
-      assert.equal(parseChangeViewMessage(bad), undefined);
-    }
+  it("keeps nested markup and collapses only fully hidden deleted paragraphs", () => {
+    const nested = '<ins id="change-1" class="change-inserted"><details class="disclose" open><summary>Note</summary><span><del id="change-2" class="change-deleted">r</del></span></details></ins>';
+    const ui = controls(nested, changes.slice(0, 2), ["Bob"]);
+    assert.equal(ui.window.getComputedStyle(ui.$("#change-1")).textDecoration, "none");
+    assert.equal(ui.window.getComputedStyle(ui.$("#change-2")).textDecoration, "line-through");
+    const reverse = controls('<del id="change-2" class="change-deleted"><ins id="change-1" class="change-inserted">ca</ins></del>', changes.slice(0, 2), ["Alice"]);
+    assert.equal(reverse.window.getComputedStyle(reverse.$("#change-2")).display, "none");
+    const mixed = controls('<div class="change-deleted"><del id="change-1" class="change-deleted">ca</del><del id="change-2" class="change-deleted">r</del></div>', changes.slice(0, 2).map(e => ({ ...e, type: "deleted" })));
+    mixed.tick("Alice");
+    assert.equal(mixed.window.getComputedStyle(mixed.$("article div")).display, "block");
+    mixed.tick("Bob");
+    assert.equal(mixed.window.getComputedStyle(mixed.$("article div")).display, "none");
   });
 
-  it("does not publish document selections from control interaction", () => {
-    const ui = controls();
-    ui.document.activeElement = ui.select;
-    ui.documentEvents.selectionchange();
-    ui.documentEvents.click({ target: { nodeType: 1, closest: (s: string) => s === "#lyx-controls" ? {} : undefined } });
+  it("reveals a hidden row's visible context and tells the reader which author to select", () => {
+    const ui = controls('<div id="nearby" data-ref="nearby">Before</div><div class="change-deleted" data-ref="gone"><del class="change-deleted" id="change-2">r</del></div>', changes, ["Alice"]);
+    ui.receive({ type: "scrollToId", id: "change-2" });
+    assert.deepEqual(ui.scrolled, ["nearby"]);
+    assert.match(ui.$('[role="status"]').textContent!, /Select Bob/);
     assert.deepEqual(ui.messages, []);
-    assert.match(ui.html, /scroll-margin-top: 3.5rem/);
+  });
+
+  it("uses the inner footnote's author, deletion mark and dark surface in an inserted box", () => {
+    const body = '<ins class="change-inserted" id="change-1"><details class="disclose" open><summary>Box</summary><span><del class="change-deleted change-author-1" id="change-2"><details class="disclose foot" open><summary>1</summary><span class="foot_inner">Note</span></details></del></span></details></ins>';
+    const ui = controls(body, changes.slice(0, 2));
+    const summary = ui.$("details.foot > summary");
+    assert.equal(ui.window.getComputedStyle(summary).textDecoration, "line-through");
+    for (const theme of ["vscode-dark", "vscode-high-contrast"]) {
+      ui.doc.body.className = theme;
+      assert.equal(ui.window.getComputedStyle(summary).background, "var(--vscode-editor-background)");
+      assert.equal(ui.window.getComputedStyle(ui.$(".foot_inner")).background, "var(--vscode-editor-background)");
+    }
+  });
+
+  it("opens a disclosure and scrolls to an unchecked insertion's text", () => {
+    const body = '<details class="disclose" id="note"><summary>Note</summary><span><ins class="change-inserted" id="change-1">ca</ins></span></details>';
+    const ui = controls(body, changes.slice(0, 1), []);
+    ui.receive({ type: "scrollToId", id: "change-1" });
+    assert.equal(ui.$<HTMLDetailsElement>("#note").open, true);
+    assert.deepEqual(ui.scrolled, ["change-1"]);
+  });
+
+  it("handles keyboard focus, preserves mode commands and keeps menu interaction out of document selections", () => {
+    const ui = controls(cart, changes, ["Alice"], "clean");
+    const trigger = ui.$("#lyx-change-view");
+    trigger.click();
+    assert.equal(ui.doc.activeElement, ui.$('button[data-mode="clean"]'));
+    ui.$('button[data-mode="tracked"]').click();
+    assert.equal(ui.doc.activeElement, ui.$("#lyx-all-authors"));
+    assert.equal(parseChangeViewMessage(ui.messages[0]), "tracked");
+    ui.tick("Bob");
+    ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+    ui.doc.activeElement!.dispatchEvent(new ui.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(ui.doc.activeElement, trigger);
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    ui.receive({ type: "setMode", mode: "original" });
+    assert.equal(ui.doc.body.dataset.mode, "original");
+    ui.receive({ type: "setMode", mode: "bad" });
+    assert.equal(ui.doc.body.dataset.mode, "original");
+    assert.ok(ui.messages.every(msg => msg.type !== "select"));
+    assert.equal(parseChangeViewMessage({ type: "changeView", mode: "bad" }), undefined);
+  });
+
+  it("omits an empty checklist and treats author names as text", () => {
+    const empty = controls("", []);
+    assert.equal(empty.$("#lyx-authors"), null);
+    assert.equal(empty.$("#lyx-change-view").textContent, "Tracked");
+    const name = 'A"></label><script>oops</script>';
+    const ui = controls(cart, [{ ...changes[0], author: name }]);
+    assert.equal(ui.$<HTMLInputElement>("input[name=author]").value, name);
+    assert.equal(ui.doc.querySelectorAll("script").length, 1);
+  });
+
+  it("clears the status for a filtered edit and preserves the document selection", async () => {
+    const ui = controls();
+    const text = ui.$("#change-1").firstChild!;
+    const selection = ui.window.getSelection()!;
+    selection.setBaseAndExtent(text, 0, text, 2);
+    ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+    assert.ok(ui.messages.some(msg => msg.type === "changeFocus" && msg.id === "change-1"));
+    ui.$("#lyx-change-view").click();
+    ui.messages.length = 0;
+    ui.tick("Alice");
+    await Promise.resolve();
+    assert.ok(ui.messages.some(msg => msg.type === "changeFocus" && msg.id === null));
+    assert.ok(ui.messages.every(msg => msg.type !== "select"));
+    assert.equal(selection.toString(), "ca");
   });
 });
 
@@ -332,11 +411,11 @@ describe("renderWebviewHtml change views", () => {
 
   it("marks whole-inset disclosures: inserted underline, deleted label strike + open diagonal", () => {
     const html = render("tracked");
-    assert.match(html, /ins\.change-inserted details\.disclose > \*/);
-    assert.match(html, /del\.change-deleted details\.disclose > summary/);
-    assert.match(html, /del\.change-deleted details\.disclose\[open\] > span::after/);
+    assert.match(html, /details\[data-change-kind="ins"\] > \*/);
+    assert.match(html, /details\[data-change-kind="del"\] > summary/);
+    assert.match(html, /details\[data-change-kind="del"\]\[open\] > span::after/);
     assert.match(html, /linear-gradient\(\s*to top left/);
-    assert.match(html, /body\[data-mode="tracked"\] del\.change-deleted details\.disclose > summary/);
+    assert.match(html, /body\[data-mode="tracked"\] details\[data-change-kind\] > summary/);
     assert.match(html, /body\[data-mode="original"\] del\.change-deleted details\.disclose > summary/);
     assert.match(html, /body\[data-mode="original"\] del\.change-deleted details\.disclose\[open\] > span::after/);
     assert.match(html, /body\[data-mode="clean"\] ins\.change-inserted details\.disclose > \*/);

@@ -6,7 +6,7 @@
     // VS Code extensions load as CommonJS from package.json "main".
     "module": "commonjs",
     "target": "ES2022",
-    "lib": ["ES2022"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     // Node typings for child_process / path used by the lq client.
     "types": ["node"],
     // Compiled JS + .map files; launch.json outFiles point here for debugging.

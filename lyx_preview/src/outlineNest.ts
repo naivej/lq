@@ -6,6 +6,7 @@ import {
   type LiveNavEntry,
   type LiveNavigate,
 } from "./previewSession";
+import { changesByAuthor } from "./changeView";
 
 export interface OutlineEntryLike {
   level: number;
@@ -352,7 +353,12 @@ export function buildNavigateRoots(
   const changeGroup = group(
     "changes",
     "Changes",
-    normalizeChanges(changes).map((e): NavNode => ({ type: "change", entry: e })),
+    Array.from(changesByAuthor(normalizeChanges(changes)), ([author, entries]): NavNode => ({
+      type: "group",
+      key: `changes/author/${author}`,
+      label: `${author} (${entries.length})`,
+      children: entries.map(entry => ({ type: "change", entry })),
+    })),
   );
   if (changeGroup) roots.push(changeGroup);
   const nav = normalizeNavigate(navigate);

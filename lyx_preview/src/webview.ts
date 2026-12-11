@@ -1,4 +1,6 @@
 import type { LiveRender } from "./previewSession";
+import { changesByAuthor, type AuthorFilter, type ChangeViewMode } from "./changeView";
+import { bindChangeMenu } from "./changeMenu";
 
 export function liveWebviewCsp(imgSrc = "'none'", scriptSrc = "'none'"): string {
   return `default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline'; script-src ${scriptSrc}; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
@@ -18,7 +20,8 @@ export function renderWebviewHtml(options: {
   stale: boolean;
   pending: boolean;
   /** DL133 view mode (Original/Tracked/Clean); default Tracked. */
-  mode?: "original" | "tracked" | "clean";
+  mode?: ChangeViewMode;
+  authors?: AuthorFilter;
   error?: string;
   render?: LiveRender;
   imgCsp?: string;
@@ -47,6 +50,14 @@ export function renderWebviewHtml(options: {
   const body = options.render?.html
     ?? (options.pending ? "" : "<p class=\"empty\">No preview yet.</p>");
   const mode = options.mode ?? "tracked";
+  const selected = options.authors == null ? null : new Set(options.authors);
+  const groups = changesByAuthor(options.render?.changes ?? []);
+  const authorRows = Array.from(groups, ([name, entries]) => {
+    const anchors = escapeHostText(JSON.stringify(entries.map(entry => entry.anchorId)));
+    const checked = selected === null || selected.has(name);
+    return `<label><input type="checkbox" name="author" value="${escapeHostText(name)}" data-anchors="${anchors}"${checked ? " checked" : ""}> ${escapeHostText(name)} (${entries.length})</label>`;
+  }).join("");
+  const viewButton = (value: ChangeViewMode) => `<button type="button" data-mode="${value}" aria-pressed="${mode === value}">${value[0].toUpperCase() + value.slice(1)}</button>`;
   const scriptSrc = options.scriptCsp ?? "'none'";
   const nonce = options.scriptNonce;
   // Host posts { type: "scrollToId", id } from Explorer "LyX Outline".
@@ -55,6 +66,10 @@ export function renderWebviewHtml(options: {
     ? `<script nonce="${escapeHostText(nonce)}">
 (function () {
   var vscode = acquireVsCodeApi();
+  var focusedChangeId = null;
+  var changeMenu = (${bindChangeMenu.toString()})(function (msg) { vscode.postMessage(msg); }, function () {
+    if (focusedChangeId && !markedChange(document.getElementById(focusedChangeId))) postChangeFocus(null);
+  });
   vscode.postMessage({ type: "ready" });
   function setStaleBanner() {
     var b = document.getElementById("lyx-banner");
@@ -81,21 +96,17 @@ export function renderWebviewHtml(options: {
   function scrollToId(id) {
     var el = document.getElementById(id);
     if (!el) return;
+    var changeAnchor = el.matches("ins.change-inserted, del.change-deleted");
+    el = changeMenu.revealTarget(el);
+    if (!el) return;
     openAncestorDetails(el);
     // Reveal the disclosure chrome when the target is buried in .disclose-body.
     var chip = el.closest && el.closest("details.disclose");
-    var target = chip || el;
+    var target = changeAnchor ? el : chip || el;
     requestAnimationFrame(function () {
       target.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
-  var modeSelect = document.getElementById("lyx-change-view");
-  if (modeSelect) modeSelect.addEventListener("change", function () {
-    var mode = modeSelect.value;
-    if (mode === "original" || mode === "tracked" || mode === "clean") {
-      vscode.postMessage({ type: "changeView", mode: mode });
-    }
-  });
   window.addEventListener("message", function (e) {
     var msg = e.data;
     if (!msg) return;
@@ -103,8 +114,7 @@ export function renderWebviewHtml(options: {
       msg.type === "setMode" &&
       (msg.mode === "original" || msg.mode === "tracked" || msg.mode === "clean")
     ) {
-      document.body.setAttribute("data-mode", msg.mode);
-      if (modeSelect) modeSelect.value = msg.mode;
+      changeMenu.setMode(msg.mode);
       return;
     }
     if (msg.type === "stale") {
@@ -115,7 +125,12 @@ export function renderWebviewHtml(options: {
     scrollToId(msg.id);
   });
   function postChangeFocus(id) {
+    focusedChangeId = id;
     vscode.postMessage({ type: "changeFocus", id: id || null });
+  }
+  function markedChange(el) {
+    return el && document.body.dataset.mode === "tracked" &&
+      !el.matches(".change-unchecked") && !el.closest("del.change-unchecked");
   }
   /** Eat selectionchange after an empty/chrome dismiss so a nearby caret cannot resurrect the pointer. */
   var suppressSelectUntil = 0;
@@ -176,6 +191,7 @@ export function renderWebviewHtml(options: {
         return;
       }
       if (n.nodeType !== 1) return;
+      if (document.body.dataset.mode === "tracked" && n.matches("del.change-unchecked, .change-hidden-paragraph")) return;
       var cls = n.classList;
       if (
         cls && (
@@ -203,6 +219,7 @@ export function renderWebviewHtml(options: {
   document.addEventListener("mousedown", function (ev) {
     var t = ev.target;
     var el = t && t.nodeType === 1 ? t : t && t.parentElement;
+    if (el && el.closest("#lyx-controls")) return;
     selectGestureFromGlyph = !!(el && clickHitsGlyph(ev, el));
   });
   document.addEventListener("selectionchange", function () {
@@ -215,7 +232,7 @@ export function renderWebviewHtml(options: {
     }
     var node = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
     var changeEl = node && node.closest ? node.closest("ins.change-inserted, del.change-deleted") : null;
-    postChangeFocus(changeEl && changeEl.id ? changeEl.id : null);
+    postChangeFocus(markedChange(changeEl) ? changeEl.id : null);
     var owner = node && node.closest ? node.closest("[data-ref]") : null;
     // Empty selectionchange is focus-collapse and paint(); do not dismiss (DL146 J4 C).
     if (!owner) return;
@@ -290,15 +307,25 @@ export function renderWebviewHtml(options: {
 <title>${escapeHostText(options.title)}</title>
 <style>
 body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); margin: 0; padding: 1rem 1.25rem 2rem; }
-#lyx-controls { position: sticky; top: 0; z-index: 10; display: flex; justify-content: flex-end; align-items: center; gap: 0.4rem; min-height: 2rem; padding: 0.2rem 0 0.4rem; margin-bottom: 0.6rem; background: var(--vscode-editor-background); font-size: 0.85em; user-select: none; }
+#lyx-controls { position: sticky; top: 0; z-index: 10; display: flex; justify-content: flex-end; align-items: center; gap: 0.4rem; min-height: 2rem; padding: 0.25rem 0.4rem; margin-bottom: 0.75rem; border-bottom: 1px solid var(--vscode-panel-border); background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); font-size: 0.85em; user-select: none; }
 #lyx-change-view { font: inherit; color: var(--vscode-dropdown-foreground, var(--vscode-foreground)); background: var(--vscode-dropdown-background, var(--vscode-editor-background)); border: 1px solid var(--vscode-dropdown-border, var(--vscode-contrastBorder, transparent)); border-radius: 3px; padding: 0.25rem 0.4rem; max-width: 100%; }
-#lyx-change-view:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+#lyx-change-view::after { content: " ▾"; }
+#lyx-controls :focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 1px; }
+#lyx-change-notice { flex: 1; overflow-wrap: anywhere; }
+#lyx-change-menu { position: absolute; right: 0; top: 100%; box-sizing: border-box; min-width: min(13rem, 100%); max-width: 100%; max-height: 65vh; overflow: auto; padding: 0.4rem; border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border)); border-radius: 4px; background: var(--vscode-menu-background, var(--vscode-editor-background)); color: var(--vscode-menu-foreground, var(--vscode-foreground)); box-shadow: 0 2px 8px var(--vscode-widget-shadow); }
+#lyx-change-menu button, #lyx-authors label { display: block; width: 100%; box-sizing: border-box; padding: 0.3rem 0.5rem; font: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+#lyx-change-menu button { border: 0; border-radius: 3px; background: transparent; color: inherit; }
+#lyx-change-menu button[aria-pressed="true"] { font-weight: bold; }
+#lyx-change-menu button[aria-pressed="true"]::after { content: " ✓"; }
+#lyx-change-menu button:hover, #lyx-authors label:hover { background: var(--vscode-list-hoverBackground); }
+#lyx-authors { min-width: 0; margin: 0.15rem 0.25rem 0.4rem 0.75rem; padding: 0; border: 0; border-inline-start: 1px solid var(--vscode-panel-border); }
+#lyx-authors legend { padding-inline: 0.5rem; color: var(--vscode-descriptionForeground); }
+#lyx-authors input { accent-color: var(--vscode-focusBorder); }
 article.lyx-live [id] { scroll-margin-top: 3.5rem; }
-.banner { padding: 0.4rem 0.6rem; margin-bottom: 0.75rem; border-left: 3px solid var(--vscode-editorWarning-foreground); }
-.banner.error { border-left-color: var(--vscode-errorForeground); }
-.banner.pending { border-left-color: var(--vscode-editorInfo-foreground); }
-.banner.warning { border-left-color: var(--vscode-editorWarning-foreground); }
-article.lyx-live { max-width: 100%; margin: 0 auto; line-height: 1.45; }
+.banner, .diagnostics { --banner-accent: var(--vscode-editorWarning-foreground); padding: 0.4rem 0.6rem; margin-bottom: 0.75rem; border: 1px solid var(--vscode-panel-border); border-left: 3px solid var(--banner-accent); border-radius: 4px; background: color-mix(in srgb, var(--banner-accent) 8%, var(--vscode-editor-background)); }
+.banner.error { --banner-accent: var(--vscode-errorForeground); }
+.banner.pending { --banner-accent: var(--vscode-editorInfo-foreground); }
+article.lyx-live { max-width: 52rem; margin: 0 auto; line-height: 1.45; overflow-x: auto; }
 article.lyx-live section { margin: 0 0 1rem; }
 article.lyx-live h1, article.lyx-live h2, article.lyx-live h3, article.lyx-live h4 { margin: 0.8em 0 0.4em; }
 h1.title { font-size: 1.85em; text-align: center; font-weight: bold; margin: 0.4em 0 0.6em; }
@@ -1117,10 +1144,10 @@ del.change-deleted {
  * text-decoration cannot reach inside them; apply the marks to the chip's
  * children explicitly. J-A: a deleted chip label keeps its strike, but the
  * expanded box uses a diagonal stamp instead of a body line-through. */
-ins.change-inserted details.disclose > * {
+body[data-mode="tracked"] details[data-change-kind="ins"] > * {
   text-decoration: underline;
 }
-del.change-deleted details.disclose > summary {
+body[data-mode="tracked"] details[data-change-kind="del"] > summary {
   text-decoration: line-through;
 }
 /* J-A: the deleted expanded box gets a diagonal stamp inside the body only,
@@ -1128,10 +1155,10 @@ del.change-deleted details.disclose > summary {
  * gradient is perpendicular to the gradient axis). The body span is the
  * only direct <span> child of a disclosure; footnotes name it foot_inner /
  * foot_intitle_inner instead of disclose-body, so match the span role. */
-del.change-deleted details.disclose[open] > span {
+body[data-mode="tracked"] details[data-change-kind="del"][open] > span {
   position: relative;
 }
-del.change-deleted details.disclose[open] > span::after {
+body[data-mode="tracked"] details[data-change-kind="del"][open] > span::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1145,17 +1172,27 @@ del.change-deleted details.disclose[open] > span::after {
   );
 }
 /* Author-distinct palette: color = who, underline/strike = what happened. */
-ins.change-author-0, del.change-author-0 { color: #1a7f37; }
-ins.change-author-1, del.change-author-1 { color: #0969da; }
-ins.change-author-2, del.change-author-2 { color: #bc4c00; }
-ins.change-author-3, del.change-author-3 { color: #8250df; }
-ins.change-author-4, del.change-author-4 { color: #087e8b; }
-ins.change-author-5, del.change-author-5 { color: #a40e4c; }
-ins.change-author-6, del.change-author-6 { color: #8b6914; }
-ins.change-author-7, del.change-author-7 { color: #cf222e; }
+ins.change-author-0, del.change-author-0 { color: var(--author-0, #1a7f37); }
+ins.change-author-1, del.change-author-1 { color: var(--author-1, #0969da); }
+ins.change-author-2, del.change-author-2 { color: var(--author-2, #bc4c00); }
+ins.change-author-3, del.change-author-3 { color: var(--author-3, #8250df); }
+ins.change-author-4, del.change-author-4 { color: var(--author-4, #087e8b); }
+ins.change-author-5, del.change-author-5 { color: var(--author-5, #a40e4c); }
+ins.change-author-6, del.change-author-6 { color: var(--author-6, #8b6914); }
+ins.change-author-7, del.change-author-7 { color: var(--author-7, #cf222e); }
+body.vscode-dark, body.vscode-high-contrast {
+  --author-0: #7ee787; --author-1: #79c0ff; --author-2: #ffa657; --author-3: #d2a8ff;
+  --author-4: #76e3ea; --author-5: #ff9bce; --author-6: #eacb64; --author-7: #ffa198;
+}
 /* Tracked: typed chip label colors must not override who made the change. */
-body[data-mode="tracked"] ins.change-inserted details.disclose > summary,
-body[data-mode="tracked"] del.change-deleted details.disclose > summary {
+body[data-mode="tracked"] details[data-change-kind] > summary {
+  color: inherit;
+}
+/* Dark-theme author inks need a dark surface on both sides of a disclosure. */
+body[data-mode="tracked"]:is(.vscode-dark, .vscode-high-contrast)
+  details.disclose:is([data-change-kind], :has(:is(ins, del)[data-change-author]:not(.change-unchecked)))
+  > :is(summary, .disclose-body, .foot_inner, .foot_intitle_inner) {
+  background: var(--vscode-editor-background);
   color: inherit;
 }
 /* Original: reject all — show deletions unstruck, hide insertions. */
@@ -1174,6 +1211,7 @@ body[data-mode="original"] del.change-deleted details.disclose[open] > span::aft
 }
 /* Clean: accept all — show insertions plain, hide deletions and whole-deleted
  * containers (J3: no empty-shell gap). */
+body[data-mode="tracked"] ins.change-unchecked,
 body[data-mode="clean"] ins.change-inserted {
   text-decoration: none;
   color: inherit;
@@ -1184,6 +1222,8 @@ body[data-mode="clean"] ins.change-inserted details.disclose > * {
 body[data-mode="clean"] del.change-deleted {
   display: none;
 }
+body[data-mode="tracked"] del.change-unchecked,
+body[data-mode="tracked"] div.change-hidden-paragraph,
 body[data-mode="clean"] div.change-deleted {
   display: none;
 }
@@ -1192,12 +1232,16 @@ body[data-mode="clean"] div.change-deleted {
 </head>
 <body data-mode="${escapeHostText(mode)}">
 <div id="lyx-controls">
-  <label for="lyx-change-view">Changes:</label>
-  <select id="lyx-change-view" aria-label="Tracked-change view" aria-describedby="lyx-change-view-help">
-    <option value="original"${mode === "original" ? " selected" : ""}>Original</option>
-    <option value="tracked"${mode === "tracked" ? " selected" : ""}>Tracked</option>
-    <option value="clean"${mode === "clean" ? " selected" : ""}>Clean</option>
-  </select>
+  <span id="lyx-change-notice" role="status"></span>
+  <label id="lyx-change-label" for="lyx-change-view">Changes:</label>
+  <button type="button" id="lyx-change-view" aria-labelledby="lyx-change-label lyx-change-view" aria-controls="lyx-change-menu" aria-expanded="false" aria-describedby="lyx-change-view-help">${mode[0].toUpperCase() + mode.slice(1)}</button>
+  <div id="lyx-change-menu" role="group" aria-label="Tracked-change view" hidden>
+    ${viewButton("original")}
+    ${viewButton("tracked")}
+    ${authorRows ? `<fieldset id="lyx-authors"${mode === "tracked" ? "" : " hidden"}><legend>Show changes by</legend>
+      <label><input type="checkbox" id="lyx-all-authors"> All authors</label>${authorRows}</fieldset>` : ""}
+    ${viewButton("clean")}
+  </div>
   <span id="lyx-change-view-help" hidden>Original shows the document before tracked edits. Tracked shows edits with markup. Clean shows the document with tracked edits applied. This changes the display only.</span>
 </div>
 ${status}

@@ -1,0 +1,9 @@
+[
+  {"anchorId": "change-1", "author": "Alice", "ordinal": 1, "snippet": "Inserted run", "ts": "1724000000", "type": "inserted"},
+  {"anchorId": "change-2", "author": "Alice", "ordinal": 2, "snippet": "one", "ts": "1724000000", "type": "inserted"},
+  {"anchorId": "change-3", "author": "Bob", "ordinal": 3, "snippet": "two", "ts": "1724000100", "type": "inserted"},
+  {"anchorId": "change-4", "author": "Alice", "ordinal": 4, "snippet": "three", "ts": "1724000200", "type": "inserted"},
+  {"anchorId": "change-5", "author": "Alice", "ordinal": 5, "snippet": "ins", "ts": "1724000300", "type": "inserted"},
+  {"anchorId": "change-6", "author": "Bob", "ordinal": 6, "snippet": "[Foot]", "ts": "1724000400", "type": "deleted"},
+  {"anchorId": "change-7", "author": "Alice", "ordinal": 7, "snippet": "This whole paragraph was deleted.", "ts": "1724000500", "type": "deleted"}
+]

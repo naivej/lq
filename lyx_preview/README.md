@@ -13,6 +13,12 @@ LyX Preview is registered as a VS Code editor and renders a read-only preview of
 - **Status Bar Inspection:** Displays the active `lq` selector, and tracked-change author/timestamp metadata in the VS Code status bar.
 - **Built-in Webview Search:** Full support for standard search (`Ctrl+F` / `Cmd+F`) inside the preview panel.
 
+### Review changes by author
+
+Expand **LyX Outline → Changes** and choose an entry under an author's name to jump to it. Entries keep their document order within each group. The Outline lists every author's changes.
+
+In Preview, open **Changes → Tracked** and tick the authors whose edits you want to see marked. Unchecked authors' insertions read as plain text and their deletions are hidden. **All authors** selects or clears everyone. Each split Preview remembers its own choices across saves and view changes. Authors with the same displayed name share a checkbox.
+
 ## Getting Started
 
 1. Install this extension.

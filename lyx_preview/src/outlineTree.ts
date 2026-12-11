@@ -52,6 +52,8 @@ export class NavigateTreeItem extends vscode.TreeItem {
           ? "list-tree"
           : node.key === "changes"
           ? "diff"
+          : node.key.startsWith("changes/author/")
+          ? "person"
           : node.key === "labels"
           ? "tag"
           : node.key === "equations"

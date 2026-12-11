@@ -1,0 +1,153 @@
+import type { ChangeViewMode } from "./changeView";
+
+/** Embedded in the nonce-protected webview script. Keep browser dependencies inside this function. */
+export function bindChangeMenu(post: (message: unknown) => void, updateFocus: () => void) {
+  const controls = document.getElementById("lyx-controls")!;
+  const trigger = document.getElementById("lyx-change-view") as HTMLButtonElement;
+  const menu = document.getElementById("lyx-change-menu")!;
+  const checklist = document.getElementById("lyx-authors") as HTMLFieldSetElement | null;
+  const all = document.getElementById("lyx-all-authors") as HTMLInputElement | null;
+  const notice = document.getElementById("lyx-change-notice")!;
+  const modes = Array.from(menu.querySelectorAll<HTMLButtonElement>("button[data-mode]"));
+  const authors = Array.from(menu.querySelectorAll<HTMLInputElement>("input[name=author]"));
+  const deletedParagraphs = document.querySelectorAll("article.lyx-live div.change-deleted");
+  const chips = Array.from(document.querySelectorAll<HTMLElement>("details.disclose"), chip => ({
+    chip, owner: chip.closest("ins.change-inserted, del.change-deleted"),
+  }));
+
+  const groups = authors.map(box => {
+    const changes: HTMLElement[] = [];
+    for (const id of JSON.parse(box.dataset.anchors!) as string[]) {
+      const el = document.getElementById(id);
+      if (el?.matches("ins.change-inserted, del.change-deleted")) {
+        el.dataset.changeAuthor = box.value;
+        changes.push(el);
+      }
+    }
+    return { box, changes };
+  });
+
+  function updateControls() {
+    const mode = document.body.dataset.mode;
+    const active = modes.find(button => button.dataset.mode === mode)!;
+    trigger.textContent = active.textContent;
+    const count = authors.filter(box => box.checked).length;
+    if (mode === "tracked" && count < authors.length) {
+      trigger.textContent += count ? ` · ${count} of ${authors.length} authors` : " · No authors";
+    }
+    for (const button of modes) button.setAttribute("aria-pressed", String(button === active));
+    if (checklist) checklist.hidden = mode !== "tracked";
+    if (all) {
+      all.checked = count === authors.length;
+      all.indeterminate = count > 0 && count < authors.length;
+    }
+  }
+
+  function applyFilter() {
+    for (const { box, changes } of groups) {
+      for (const el of changes) el.classList.toggle("change-unchecked", !box.checked);
+    }
+    // A disclosure's nearest change owns its label and open-body decoration.
+    for (const { chip, owner } of chips) {
+      if (owner && !owner.classList.contains("change-unchecked")) chip.dataset.changeKind = owner.localName;
+      else delete chip.dataset.changeKind;
+    }
+    for (const paragraph of deletedParagraphs) {
+      const visible = Array.from(paragraph.querySelectorAll("del.change-deleted"))
+        .some(el => !el.closest("del.change-unchecked"));
+      paragraph.classList.toggle("change-hidden-paragraph", !visible);
+    }
+    notice.textContent = "";
+    updateControls();
+    updateFocus();
+  }
+
+  function setMode(mode: ChangeViewMode) {
+    document.body.dataset.mode = mode;
+    notice.textContent = "";
+    updateControls();
+    updateFocus();
+  }
+
+  function close(restoreFocus: boolean) {
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus();
+  }
+  trigger.addEventListener("click", () => {
+    if (!menu.hidden) return close(true);
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    modes.find(button => button.dataset.mode === document.body.dataset.mode)?.focus();
+  });
+  for (const button of modes) {
+    button.addEventListener("click", () => {
+      const mode = button.dataset.mode as ChangeViewMode;
+      setMode(mode);
+      post({ type: "changeView", mode });
+      if (mode === "tracked" && all) all.focus();
+      else close(true);
+    });
+  }
+  checklist?.addEventListener("change", event => {
+    if (event.target === all && all) {
+      for (const box of authors) box.checked = all.checked;
+    }
+    applyFilter();
+    post({ type: "changeAuthors", authors: all?.checked ? null : authors.filter(box => box.checked).map(box => box.value) });
+  });
+  controls.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !menu.hidden) {
+      event.preventDefault();
+      close(true);
+    }
+  });
+  controls.addEventListener("focusout", event => {
+    if (!controls.contains(event.relatedTarget as Node | null)) close(false);
+  });
+  controls.addEventListener("focusin", () => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !document.querySelector("article.lyx-live")?.contains(selection.anchorNode)) return;
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+    if (!anchorNode || !focusNode) return;
+    // Some browsers collapse the selection onto the control after dispatching focusin.
+    queueMicrotask(() => {
+      if (selection.isCollapsed && controls.contains(document.activeElement)) {
+        selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+      }
+    });
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!menu.hidden && !controls.contains(event.target as Node)) close(false);
+  });
+  // Native mouse focus can collapse a document text range before the control's click.
+  controls.addEventListener("mousedown", event => event.preventDefault());
+  checklist?.addEventListener("click", event => {
+    if (event.target instanceof HTMLInputElement) event.target.focus();
+  });
+
+  function revealTarget(el: HTMLElement): HTMLElement | null {
+    notice.textContent = "";
+    if (document.body.dataset.mode !== "tracked") return el;
+    const hiddenBy = new Set<string>();
+    for (let n: HTMLElement | null = el; n; n = n.parentElement) {
+      if (n.matches("del.change-unchecked")) hiddenBy.add(n.dataset.changeAuthor!);
+    }
+    if (!hiddenBy.size) return el;
+    notice.textContent = `Select ${Array.from(hiddenBy).join(", ")} in Changes → Tracked to see this change.`;
+    const blockSelector = "[data-ref]:is(div, details, li, p, blockquote, figure, h1, h2, h3, h4, h5, h6)";
+    const blocks = Array.from(document.querySelectorAll<HTMLElement>(`article.lyx-live ${blockSelector}`));
+    const owner = el.closest<HTMLElement>(blockSelector);
+    let index = owner ? blocks.indexOf(owner) : blocks.findIndex(block =>
+      Boolean(el.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING));
+    if (index < 0) index = blocks.length;
+    for (let distance = 0; distance <= blocks.length; distance++) {
+      for (const block of [blocks[index - distance], blocks[index + distance]]) {
+        if (block && !block.closest("del.change-unchecked, .change-hidden-paragraph")) return block;
+      }
+    }
+    return null;
+  }
+  applyFilter();
+  return { setMode, revealTarget };
+}

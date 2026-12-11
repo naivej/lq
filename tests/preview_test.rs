@@ -1785,6 +1785,34 @@ fn live_navigate_labels_lists_only_leftover_anchors() {
 }
 
 #[test]
+fn review_changes_parity_matches_extension_outline_fixture() {
+    let layouts = WorkDir::new();
+    fs::write(
+        layouts.path().join("article.layout"),
+        "Style Standard\nEnd\n",
+    )
+    .unwrap();
+    let path = synthetic("review_changes_parity.lyx");
+    let text = fs::read_to_string(&path).unwrap();
+    let ast = parse(&text, false).unwrap();
+    let response = build_live_response(&path, &ast, &text, None, Some(layouts.path()), None)
+        .unwrap()
+        .response;
+    let expected: Value = serde_json::from_str(include_str!(
+        "fixtures/Synthetic/review_changes_parity.changes.json"
+    ))
+    .unwrap();
+    assert_eq!(serde_json::to_value(&response.changes).unwrap(), expected);
+    for entry in response.changes {
+        assert!(
+            response
+                .html
+                .contains(&format!(r#"id="{}""#, entry.anchor_id))
+        );
+    }
+}
+
+#[test]
 fn live_renderer_review_changes_covers_index_nesting_foot_chip() {
     let Some((html, response)) = render_file("review_changes.lyx") else {
         return;

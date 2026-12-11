@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.8
+
+Feature
+- Navigate tracked edits by author in LyX Outline. In Preview, open **Changes → Tracked** to choose which authors' insertions and deletions appear marked.
+
+Change
+- Preview centers prose on wide panes and uses theme-aware colors for tracked edits, toolbar controls, and diagnostic banners.
+
 ## 0.9.7
 
 Feature

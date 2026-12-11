@@ -230,6 +230,42 @@ describe("native Preview provider and commands", () => {
     assert.equal(getCachedOutline(A), undefined);
   });
 
+  it("preserves each panel's author choices across mode switches, saves and author turnover", async () => {
+    let names = ["Alice", "Bob"];
+    pending = async file => ({
+      ...render(file),
+      changes: names.map((author, i) => ({
+        author, ordinal: i + 1, anchorId: `change-${i + 1}`, type: "inserted", ts: "0", snippet: author,
+      })),
+    });
+    const doc = document(A), first = panel(true), second = panel();
+    await resolve(doc, first); await resolve(doc, second);
+    const checkedAuthors = (p: typeof first) => Array.from(
+      (p.webview.html as string).matchAll(/name="author" value="([^"]*)" data-anchors="[^"]*" checked/g), match => match[1],
+    );
+    const before = rendered.length;
+    first.message.fire({ type: "changeAuthors", authors: ["Alice"] });
+    first.message.fire({ type: "changeAuthors", authors: [42] });
+    first.message.fire({ type: "changeView", mode: "original" });
+    first.message.fire({ type: "changeView", mode: "tracked" });
+    assert.deepEqual(checkedAuthors(first), ["Alice"]);
+    assert.equal(rendered.length, before);
+    names = ["Alice", "Carol"];
+    await doc.save();
+    await new Promise<void>(done => setImmediate(done));
+    assert.deepEqual(checkedAuthors(first), ["Alice"]);
+    assert.deepEqual(checkedAuthors(second), names);
+    names = ["Bob", "Carol"];
+    await doc.save();
+    await new Promise<void>(done => setImmediate(done));
+    assert.deepEqual(checkedAuthors(first), []);
+    names = ["Alice"];
+    await doc.save();
+    await new Promise<void>(done => setImmediate(done));
+    assert.deepEqual(checkedAuthors(first), []);
+    assert.deepEqual(checkedAuthors(second), names);
+  });
+
   it("preserves a mode selected during rendering and ignores a disposed render", async () => {
     let finish!: (value: LiveRender) => void;
     pending = () => new Promise<LiveRender>((done) => { finish = done; });
