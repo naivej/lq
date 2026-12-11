@@ -796,6 +796,7 @@ Examples: `text:change(current), text:change(deleted)` includes current and dele
   --source-lines <on|off>   Include one-based saved .lyx lines in applicable
                             command results and Preview selections. Off by default.
   --author-name <name>      Author name recorded on new tracked changes.
+                            Use one line without double quotes.
                             Default: "lq user".
   --max-cache-entries <n>   Cap on cached Preview images (cache/raster/*.png).
                             0 disables the cache. Must be a complete

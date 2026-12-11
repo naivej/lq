@@ -3,10 +3,66 @@
 mod common;
 
 use common::{
-    IsolatedHome, WorkDir, fixtures_root, json_stdout, parse_cli_json, path_arg, run_cli_no_home,
+    IsolatedHome, MutationSession, WorkDir, fixtures_root, json_stdout, path_arg, run_cli_no_home,
     run_cli_with,
 };
 use std::fs;
+
+#[test]
+fn init_rejects_an_unrepresentable_author_name_without_changing_config() {
+    let project = WorkDir::new();
+    let home = IsolatedHome::new();
+    let config = project.path().join(".lq/config.json");
+    let created = run_cli_with(&["init"], &home, project.path());
+    assert_eq!(created.code, 0, "{}", created.stdout);
+    let before = fs::read(&config).unwrap();
+
+    let rejected = run_cli_with(
+        &["init", "--author-name", r#"Jane "J." Doe"#],
+        &home,
+        project.path(),
+    );
+
+    assert_eq!(rejected.code, 1, "{}", rejected.stdout);
+    assert_eq!(json_stdout(&rejected)["code"], "INVALID_FLAG");
+    assert_eq!(fs::read(&config).unwrap(), before);
+}
+
+#[test]
+fn legacy_invalid_author_config_only_blocks_operations_that_use_the_author() {
+    let name = r#"Jane "J." Doe"#;
+    let env = MutationSession::tracked(name);
+    let file = env.write_lyx(
+        "author.lyx",
+        "\\begin_layout Standard\nOriginal sentence.\n\\end_layout\n",
+        "\\textclass article\n",
+    );
+    let file_arg = path_arg(&file);
+    let before = fs::read(&file).unwrap();
+
+    assert_eq!(env.run(&["read", file_arg, "layout"])["count"], 1);
+    let rejected = env.run(&["set", file_arg, "layout", "Rewritten"]);
+    assert_eq!(rejected["code"], "INVALID_CONFIG");
+    assert!(
+        rejected["message"]
+            .as_str()
+            .unwrap()
+            .contains("--author-name")
+    );
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    let untracked = MutationSession::with_config(serde_json::json!({ "authorName": name }));
+    let written = untracked.run(&["set", file_arg, "layout", "Rewritten"]);
+    assert!(written.get("code").is_none(), "{written}");
+    let rewritten = fs::read(&file).unwrap();
+    let rejected_replay = untracked.run(&["undo", file_arg, "layout"]);
+    assert_eq!(rejected_replay["code"], "INVALID_CONFIG");
+    assert_eq!(fs::read(&file).unwrap(), rewritten);
+
+    let undone = untracked.run(&["undo", file_arg]);
+    assert_eq!(undone["method"], "snapshot", "{undone}");
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
 
 #[test]
 fn cli_local_init_creates_local_config_without_copying_global_values() {
@@ -190,7 +246,7 @@ fn cli_local_undo_stays_isolated_from_global_state() {
     assert_eq!(set.code, 0, "{}", set.stdout);
     assert!(project.path().join(".lq/undo").is_dir());
     assert!(!home.path().join(".lq/undo").exists());
-    let after = parse_cli_json(&run_cli_with(
+    let after = json_stdout(&run_cli_with(
         &["read", path_arg(&file), "layout[Title]", "--text-only"],
         &home,
         project.path(),
@@ -199,7 +255,7 @@ fn cli_local_undo_stays_isolated_from_global_state() {
     assert!(text.contains("layout[Title] Local edit"), "{text}");
     assert!(!text.contains("\\change_deleted"), "{text}");
 
-    let undone = parse_cli_json(&run_cli_with(
+    let undone = json_stdout(&run_cli_with(
         &["undo", path_arg(&file)],
         &home,
         project.path(),

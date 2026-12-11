@@ -25,8 +25,9 @@ use crate::query::{build_traversal_state_index, query_with_prose_scope};
 use crate::tracked_changes::{has_layout_ancestor, is_content_node};
 use common::{
     BIB_SPEC, CliError, DUMP_SPEC, EMPTY_SPEC, FIND_SPEC, INIT_SPEC, INSERT_SPEC, OUTLINE_SPEC,
-    READ_SPEC, SET_SPEC, TABLE_SPEC, assert_no_selector_mistakes, load_lyx_full, load_user_config,
-    parse_typed, print_error, push_warning, reject_unexpected_args, scan_help_flags,
+    READ_SPEC, SET_SPEC, TABLE_SPEC, assert_no_selector_mistakes, author_name_problem,
+    load_lyx_full, load_user_config, parse_typed, print_error, push_warning,
+    reject_unexpected_args, scan_help_flags,
 };
 use mutate::{
     MutationEnv, blast_radius_warning, handle_refresh_pre, is_core_node, node_label,
@@ -259,6 +260,24 @@ or create a local .lq directory and run the command from that project.",
             && !name.is_empty()
         {
             author_name = name.clone();
+        }
+        let needs_author = if command == "undo" {
+            selector.is_some()
+        } else {
+            track_changes
+        };
+        if needs_author && let Some(problem) = author_name_problem(&author_name) {
+            let init = if state_paths.scope == StateScope::Global {
+                "lq init --global"
+            } else {
+                "lq init"
+            };
+            return Err(CliError::new(
+                "INVALID_CONFIG",
+                format!(
+                    "The configured author name {problem}. Run '{init} --author-name \"Jane Doe\"' with your author name."
+                ),
+            ));
         }
         if state_paths.scope == StateScope::Local {
             if !loaded.exists {

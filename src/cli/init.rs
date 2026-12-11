@@ -1,6 +1,9 @@
 //! `lq init` (Deno `cli.ts` init branch).
 
-use super::common::{CliError, ParsedArgs, UserConfig, load_user_config, print_json, push_warning};
+use super::common::{
+    CliError, ParsedArgs, UserConfig, author_name_problem, load_user_config, print_json,
+    push_warning,
+};
 use crate::lyxserver::check_lyx_server_available;
 use crate::paths::{StatePaths, StateScope, resolve_init_state_paths};
 use crate::schema::{LayoutSearchOptions, resolve_layout_search_paths};
@@ -80,12 +83,10 @@ pub fn run_init(flags: &ParsedArgs) -> Result<(), CliError> {
         }
     }
 
-    if let Some(ref name) = author_name_flag
-        && name.trim().is_empty()
-    {
+    if let Some(problem) = author_name_flag.as_deref().and_then(author_name_problem) {
         return Err(CliError::new(
             "INVALID_FLAG",
-            "--author-name must be a non-empty string.",
+            format!("--author-name {problem}."),
         ));
     }
 

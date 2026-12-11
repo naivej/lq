@@ -152,42 +152,16 @@ pub fn get_header(doc: &Document) -> Option<NodeId> {
     })
 }
 
-fn parse_author_line(value: &str) -> Option<(i32, String)> {
-    let bytes = value.as_bytes();
-    let mut i = 0;
-    if bytes.first() == Some(&b'-') {
-        i = 1;
-    }
-    let start = i;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == start {
-        return None;
-    }
-    let id: i32 = value[..i].parse().ok()?;
-    if i >= bytes.len() || !bytes[i].is_ascii_whitespace() {
-        return None;
-    }
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    if i >= bytes.len() || bytes[i] != b'"' {
-        return None;
-    }
-    i += 1;
-    let name_start = i;
-    while i < bytes.len() && bytes[i] != b'"' {
-        i += 1;
-    }
-    if i >= bytes.len() {
-        return None;
-    }
-    let name = value[name_start..i].to_string();
-    i += 1;
-    if i < value.len() && !value.as_bytes()[i].is_ascii_whitespace() {
-        return None;
-    }
+fn parse_author_line(value: &str) -> Option<(i32, Option<&str>)> {
+    let is_space = |c: char| c.is_ascii_whitespace();
+    let mut parts = value.splitn(2, is_space);
+    let id = parts.next()?.parse().ok()?;
+    let name = parts
+        .next()
+        .and_then(|rest| rest.trim_start_matches(is_space).strip_prefix('"'))
+        .and_then(|rest| rest.split_once('"'))
+        .filter(|(_, tail)| tail.is_empty() || tail.starts_with(is_space))
+        .map(|(name, _)| name);
     Some((id, name))
 }
 
@@ -226,9 +200,10 @@ fn author_assignment(doc: &Document, header: NodeId, author_name: &str) -> (i32,
         let Some((id_num, name)) = parse_author_line(value) else {
             continue;
         };
-        if name == author_name {
+        if name == Some(author_name) {
             return (id_num, false);
         }
+        // A saved change can reference this ID even if its name could not be read.
         if id_num > 0 {
             positive_ids.insert(id_num);
         }

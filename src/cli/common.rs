@@ -71,6 +71,16 @@ pub struct UserConfig {
     pub author_name: Option<String>,
 }
 
+pub(crate) fn author_name_problem(name: &str) -> Option<&'static str> {
+    if name.trim().is_empty() {
+        Some("must be a non-empty string")
+    } else if name.contains(['"', '\r', '\n']) {
+        Some("must be on one line and contain no double quotes")
+    } else {
+        None
+    }
+}
+
 impl ParsedArgs {
     pub fn bool(&self, name: &str) -> bool {
         matches!(self.flags.get(name), Some(Flag::Bool(true)))

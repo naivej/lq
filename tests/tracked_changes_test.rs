@@ -321,6 +321,17 @@ fn dl124_a2_negative_hash_author_line_is_recognized_and_reused() {
 }
 
 #[test]
+fn an_unreadable_legacy_author_name_keeps_its_id_reserved() {
+    let mut doc = header_doc(&[r#"\author 1 "Jane "J." Doe""#]);
+
+    assert_eq!(resolve_author_id(&mut doc, "Reviewer"), 2);
+    assert_eq!(
+        author_values(&doc),
+        [r#"1 "Jane "J." Doe""#, r#"2 "Reviewer""#],
+    );
+}
+
+#[test]
 fn core_maintenance_author_minimum_hash_id_is_reused_without_header_changes() {
     let mut doc = header_doc(&[r#"\author -2147483648 "AeFLZsV""#]);
     let original = serialize(&doc);
