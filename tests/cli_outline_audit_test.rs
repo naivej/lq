@@ -60,6 +60,33 @@ fn native_bindings_match_the_lyx_counter_fixture() {
     }
 }
 
+#[test]
+fn ordered_list_counters_allow_a_following_directive_on_the_same_line() {
+    let session = MutationSession::new();
+    let source =
+        fs::read_to_string(common::fixtures_root().join("Synthetic/outline_audit/counters.lyx"))
+            .unwrap();
+    for (name, declaration) in [
+        ("unquoted.lyx", "LabelCounter enum LabelType Enumerate"),
+        ("quoted.lyx", "LabelCounter \"enum\" LabelType Enumerate"),
+    ] {
+        let file = session.write_file(
+            name,
+            &source.replace("LabelType Enumerate\n  LabelCounter \"enum\"", declaration),
+        );
+        let report = outline(&session, &file, &["label"]);
+        let labels = report["labels"].as_array().unwrap();
+        for (key, number) in [
+            ("item:first", "1."),
+            ("item:nested", "(a)"),
+            ("item:second", "2."),
+        ] {
+            let label = labels.iter().find(|label| label["key"] == key).unwrap();
+            assert_eq!(label["number"], number, "{name}: {key}");
+        }
+    }
+}
+
 fn reference(keys: &str) -> String {
     inset(
         "CommandInset ref",

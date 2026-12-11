@@ -430,3 +430,160 @@ Supplement
     assert_eq!(value["items"][0]["text"], "Short heading");
     assert_eq!(value["items"][1]["number"], "A");
 }
+
+#[test]
+fn local_layout_can_redefine_removed_styles_with_native_names() {
+    let work = WorkDir::new();
+    let home = IsolatedHome::new();
+    fs::write(
+        home.path().join(".lq/config.json"),
+        json!({"layoutsDir": work.path(), "refresh": "none", "trackChanges": false}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("custom.layout"),
+        "Format 111\nStyle Standard\nEnd\nInput seed.inc\n",
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("seed.inc"),
+        r#"Format 111
+Style Outline_Seed
+  TocLevel 1
+  HTMLTag h2
+End
+Style Removed_In_Include
+  TocLevel 2
+  HTMLTag h3
+End
+Style Removed_In_Module
+  TocLevel 3
+  HTMLTag h4
+End
+Style Permanently_Removed
+End
+"#,
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("remove.module"),
+        "Format 111\nNoStyle Removed_In_Module\nNoStyle Permanently_Removed\n",
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("redefine.inc"),
+        "Format 111\nNoStyle Removed_In_Include\nStyle Removed_In_Include\n  HTMLTag p\nEnd\n",
+    )
+    .unwrap();
+    let file = work.path().join("redefined.lyx");
+    fs::write(
+        &file,
+        r#"#LyX 2.5 created this file.
+\lyxformat 643
+\begin_document
+\begin_header
+\textclass custom
+\begin_modules
+remove
+\end_modules
+\begin_local_layout
+Format 111
+Input redefine.inc
+Style Removed_In_Include
+  TocLevel 5
+End
+Input redefine.inc
+NoStyle Standard
+Style Snapshot_of_Seed
+  CopyStyle "Outline_Seed"
+End
+Style Removed_In_Module
+  HTMLTag p
+End
+NoStyle Outline_Seed
+Style Outline_Seed
+  HTMLTag h3
+  TocLevel 2
+End
+Style Native_Underscore_Probe
+  CopyStyle Outline_Seed
+  HTMLTag h5
+End
+\end_local_layout
+\end_header
+\begin_body
+\begin_layout Standard
+Existing paragraph.
+\end_layout
+\begin_layout Removed In Include
+Redefined by an included file.
+\end_layout
+\begin_layout Removed In Module
+Redefined after a module.
+\end_layout
+\end_body
+\end_document
+"#,
+    )
+    .unwrap();
+
+    let schema = run("schema", &file, &[], &home, &work);
+    assert_eq!(schema.code, 0, "{}", schema.stdout);
+    let schema = json_stdout(&schema)["data"].clone();
+    for name in [
+        "Standard",
+        "Outline Seed",
+        "Native Underscore Probe",
+        "Removed In Include",
+        "Removed In Module",
+        "Snapshot of Seed",
+    ] {
+        assert!(
+            schema["documentLayouts"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name)),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        schema["headingHierarchy"],
+        json!([
+            {"layout": "Snapshot of Seed", "tocLevel": 1},
+            {"layout": "Outline Seed", "tocLevel": 2},
+            {"layout": "Native Underscore Probe", "tocLevel": 2}
+        ])
+    );
+    assert!(
+        !schema["documentLayouts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Permanently Removed"))
+    );
+    let inserted = run(
+        "insert",
+        &file,
+        &[
+            "layout[Standard]:first",
+            "before",
+            "--layout",
+            "Native Underscore Probe",
+            "--text",
+            "Defined again.",
+        ],
+        &home,
+        &work,
+    );
+    assert_eq!(inserted.code, 0, "{}", inserted.stdout);
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(
+        saved
+            .lines()
+            .any(|line| line == "\\begin_layout Native Underscore Probe"),
+        "{saved}"
+    );
+    assert!(
+        saved.lines().any(|line| line == "Defined again."),
+        "{saved}"
+    );
+}

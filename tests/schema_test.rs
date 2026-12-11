@@ -195,10 +195,10 @@ fn layout_html_lookup_is_renderer_private_and_resolves_copy_style() {
         "quoted key must not remain"
     );
     assert_eq!(
-        koma.get("Right_Address")
+        koma.get("Right Address")
             .and_then(|h| h.category.as_deref()),
         Some("FrontMatter"),
-        "layout file uses Right_Address with underscore"
+        "LyX saves the layout name Right Address with a space"
     );
 
     let theorems =
