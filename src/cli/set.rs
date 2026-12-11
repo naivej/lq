@@ -1,6 +1,6 @@
 //! `lq set` (Deno `cli.ts` set branch).
 
-use super::common::{CliError, print_json, push_warning};
+use super::common::{CliError, print_json, push_warning, with_line};
 use super::mutate::{
     MutationEnv, alloc_text, assert_tracking_header, brief_text, collect_text_parents,
     commit_and_refresh, count_occurrences, hidden_prose_hint, no_mutation_match, node_label,
@@ -353,7 +353,7 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
     if env.track_changes {
         ensure_tracking_changes_in_header(doc);
     }
-    commit_and_refresh(doc, env.file_path, &pre_snapshots, env.state, env.refresh)?;
+    let lines = commit_and_refresh(doc, &pre_snapshots, env)?;
     let reported = if find_str.is_some() {
         find_nodes_with_hits
     } else {
@@ -362,10 +362,13 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
     let changes: Vec<_> = nodes
         .iter()
         .map(|&n| {
-            json!({
-                "label": node_label(doc, n),
-                "text": brief_text(doc, n, 80),
-            })
+            with_line(
+                json!({
+                    "label": node_label(doc, n),
+                    "text": brief_text(doc, n, 80),
+                }),
+                lines.line(n),
+            )
         })
         .collect();
     print_json(json!({

@@ -2,7 +2,7 @@
 
 use super::common::{
     CliError, UserConfig, print_json, push_warning, read_payload, read_utf8_file,
-    resolve_document_layout_roots,
+    resolve_document_layout_roots, with_line,
 };
 use super::mutate::{
     MutationEnv, OpenRegion, alloc_block, alloc_prop, alloc_text, assert_tracking_header,
@@ -694,15 +694,18 @@ pub fn run_insert(
         inserted_count += 1;
     }
 
-    commit_and_refresh(doc, env.file_path, &pre, env.state, env.refresh)?;
+    let lines = commit_and_refresh(doc, &pre, env)?;
     let changes: Vec<_> = nodes
         .iter()
         .map(|&n| {
-            json!({
-                "position": position,
-                "label": node_label(doc, n),
-                "text": brief_text(doc, n, 80),
-            })
+            with_line(
+                json!({
+                    "position": position,
+                    "label": node_label(doc, n),
+                    "text": brief_text(doc, n, 80),
+                }),
+                lines.line(n),
+            )
         })
         .collect();
     print_json(json!({

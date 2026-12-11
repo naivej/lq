@@ -245,6 +245,7 @@ or create a local .lq directory and run the command from that project.",
     };
     let loaded = load_user_config(&state_paths);
     let user_config = loaded.config;
+    let source_lines = user_config.source_lines.unwrap_or_default();
 
     let is_mutation = MUTATION_COMMANDS.contains(&command)
         || (command == "table" && table_has_op(&parsed.positional));
@@ -284,7 +285,7 @@ or create a local .lq directory and run the command from that project.",
 
     match command {
         "dump" => {
-            dump::run_dump(&ast, file_path, selector, &parsed)?;
+            dump::run_dump(&ast, file_path, selector, &parsed, source_lines)?;
             return Ok(());
         }
         "bib" => {
@@ -301,11 +302,12 @@ or create a local .lq directory and run the command from that project.",
                 selector,
                 parsed.bool("count"),
                 parsed.bool("text-only"),
+                source_lines,
             )?;
             return Ok(());
         }
         "find" => {
-            find::run_find(&ast, &parsed)?;
+            find::run_find(&ast, &parsed, source_lines)?;
             return Ok(());
         }
         "outline" => {
@@ -338,6 +340,7 @@ or create a local .lq directory and run the command from that project.",
                 flags: &parsed,
                 state: &state_paths,
                 track_changes,
+                source_lines,
                 author_name: &author_name,
                 refresh: refresh_mode,
                 traversal: &traversal,
@@ -393,6 +396,7 @@ or create a local .lq directory and run the command from that project.",
         flags: &parsed,
         state: &state_paths,
         track_changes,
+        source_lines,
         author_name: &author_name,
         refresh: refresh_mode,
         traversal: &traversal,

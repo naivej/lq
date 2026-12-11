@@ -45,15 +45,6 @@ export type { ChangeViewMode } from "./changeView";
 
 const roster = new PreviewRoster();
 
-function selectionBelongsToPreview(
-  record: LiveSelectionRecord | undefined,
-  previewFile: string,
-): boolean {
-  if (!record) return false;
-  if (sameFsPath(record.file, previewFile)) return true;
-  return Boolean(record.via && sameFsPath(record.via.file, previewFile));
-}
-
 interface LiveSelectionHost {
   selection: LiveSelectionStore;
   persistSelection: (record: LiveSelectionRecord | undefined, previewFile: string) => void;
@@ -145,8 +136,14 @@ class LivePreviewPanel {
     }, null, this.disposables);
 
     this.disposables.push(vscode.workspace.onDidSaveTextDocument((saved) => {
-      if (!sameFsPath(saved.uri.fsPath, this.filePath)) return;
-      this.document = saved;
+      const file = saved.uri.fsPath;
+      if (sameFsPath(file, this.filePath)) {
+        this.document = saved;
+      } else {
+        const selection = this.host.selection;
+        const owner = selection.get();
+        if (!owner || !selection.belongsToPreview(this.filePath) || !sameFsPath(file, owner.file)) return;
+      }
       void this.refresh();
     }));
 
@@ -155,10 +152,6 @@ class LivePreviewPanel {
       this.document = change.document;
       if (change.contentChanges.length === 0) return;
       this.session.markStale();
-      const staleRecord = this.host.selection.markStale(this.filePath);
-      if (staleRecord && selectionBelongsToPreview(staleRecord, this.filePath)) {
-        this.publishSelection(staleRecord);
-      }
       // DL132 P2: update the stale banner without rebuilding the whole webview.
       if (this.webviewReady) {
         void this.panel.webview.postMessage({ type: "stale" });
@@ -261,8 +254,8 @@ class LivePreviewPanel {
     void this.panel.webview.postMessage({ type: "scrollToId", id });
   }
 
-  private isOpenDocDirty(): boolean {
-    const open = vscode.workspace.textDocuments.find((d) => sameFsPath(d.uri.fsPath, this.filePath));
+  private isOpenDocDirty(filePath = this.filePath): boolean {
+    const open = vscode.workspace.textDocuments.find((d) => sameFsPath(d.uri.fsPath, filePath));
     return open?.isDirty ?? false;
   }
 
@@ -315,7 +308,7 @@ class LivePreviewPanel {
       this.session.stale = this.document.isDirty;
       this.publishOutline(render.outline, render.navigate, render.changes);
       const rec = this.host.selection.get();
-      if (!rec || selectionBelongsToPreview(rec, this.filePath)) {
+      if (!rec || this.host.selection.belongsToPreview(this.filePath)) {
         this.publishSelection(
           rec
             ? this.host.selection.rematch(
@@ -343,6 +336,9 @@ class LivePreviewPanel {
   }
 
   private publishSelection(record: LiveSelectionRecord | undefined): void {
+    if (record && this.isOpenDocDirty(record.file)) {
+      record = this.host.selection.markStale(record.file);
+    }
     this.host.onSelectionChange(record);
     this.host.persistSelection(record, this.filePath);
   }
@@ -398,7 +394,7 @@ class LivePreviewPanel {
     const next = lastPanel ? roster.close(this.filePath, activeLyx) : undefined;
     if (lastPanel) forgetOutline(this.filePath);
     const rec = this.host.selection.get();
-    if (lastPanel && (!rec || selectionBelongsToPreview(rec, this.filePath))) {
+    if (lastPanel && (!rec || this.host.selection.belongsToPreview(this.filePath))) {
       this.host.selection.clear();
       this.host.persistSelection(undefined, this.filePath);
       this.host.onSelectionChange(undefined);
@@ -515,6 +511,16 @@ export function activate(context: vscode.ExtensionContext): void {
     selectStatus.show();
   };
   const host: LiveSelectionHost = { selection, persistSelection, onSelectionChange };
+  context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((change) => {
+    const previewFile = selection.previewFile;
+    if (!previewFile || change.contentChanges.length === 0) return;
+    const previous = selection.get();
+    const record = selection.markStale(change.document.uri.fsPath);
+    if (record && record !== previous) {
+      onSelectionChange(record);
+      persistSelection(record, previewFile);
+    }
+  }));
   const lyxOpener = new LyxOpener({
     readSetting: () => vscode.workspace.getConfiguration("lyx-preview").get<string>("lyxPath") ?? "",
     pickExecutable: async () => {

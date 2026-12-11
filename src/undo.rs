@@ -3,7 +3,7 @@
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::cache::{hash_text, node_from_json, node_to_json};
 use crate::paths::{StatePaths, read_text_file};
-use crate::serializer::serialize;
+use crate::serializer::{SavedLines, serialize_for_save};
 use crate::tracked_changes::get_header;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -336,9 +336,20 @@ pub fn commit_mutation(
     pre_snapshots: &[SnapshotEntry],
     state: &StatePaths,
 ) -> std::io::Result<CommitResult> {
-    let new_file_text = serialize(doc);
+    commit_mutation_with_lines(doc, file_path, pre_snapshots, state, false)
+        .map(|(result, _)| result)
+}
+
+pub(crate) fn commit_mutation_with_lines(
+    doc: &Document,
+    file_path: &Path,
+    pre_snapshots: &[SnapshotEntry],
+    state: &StatePaths,
+    source_lines: bool,
+) -> std::io::Result<(CommitResult, SavedLines)> {
+    let (new_file_text, lines) = serialize_for_save(doc, source_lines);
     let post_hash = hash_text(&new_file_text);
     let snapshot_ok = save_snapshot(doc, file_path, pre_snapshots, &post_hash, state).is_ok();
     fs::write(file_path, new_file_text)?;
-    Ok(CommitResult { snapshot_ok })
+    Ok((CommitResult { snapshot_ok }, lines))
 }

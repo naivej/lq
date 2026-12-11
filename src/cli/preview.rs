@@ -4,10 +4,10 @@ use super::common::{CliError, UserConfig, print_json, push_warning};
 use crate::ast::Document;
 use crate::paths::StatePaths;
 use crate::preview::{
-    DIAG_PREVIEW_RECOVERED, LiveDiagnostic, PREVIEW_INCOMPLETE_WARNING,
-    build_live_response_with_raster_dir,
+    DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions, PREVIEW_INCOMPLETE_WARNING,
+    build_live_response_with_options,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn run_preview(
     file_path: &str,
@@ -18,16 +18,17 @@ pub fn run_preview(
     state: &StatePaths,
     structure_recovered: bool,
 ) -> Result<(), CliError> {
-    let overlay = config.layouts_dir.as_deref().map(Path::new);
-    let raster_dir = state.cache.join("raster");
-    match build_live_response_with_raster_dir(
+    match build_live_response_with_options(
         Path::new(file_path),
         ast,
         text,
-        overlay,
-        None,
         Some(text_hash),
-        Some(&raster_dir),
+        LiveRenderOptions {
+            overlay_layouts_dir: config.layouts_dir.as_ref().map(PathBuf::from),
+            raster_dir: Some(state.cache.join("raster")),
+            ..Default::default()
+        },
+        config.source_lines.unwrap_or_default(),
     ) {
         Ok(mut result) => {
             if structure_recovered {

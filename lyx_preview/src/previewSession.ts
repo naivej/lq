@@ -15,11 +15,15 @@ export const LIVE_CAPABILITIES = {
 export interface LiveTokenVia {
   file: string;
   selector: string;
+  /** One-based line of the Include in the saved parent file. */
+  line?: number;
 }
 
 /** Read-first lq bundle: selector path. Not a mutation selector. */
 export interface LiveTokenBundle {
   selector: string;
+  /** One-based line in the saved target file. */
+  line?: number;
   /** Edit-target file when different from the previewed master (included child). */
   file?: string;
   /** SHA-256 of `file` when `file` is set. */
@@ -111,6 +115,10 @@ export function emptyNavigate(): LiveNavigate {
     listings: [],
     algorithms: [],
   };
+}
+
+export function isSavedSourceLine(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 0xffff_ffff;
 }
 
 export type AdapterFailureCode =
@@ -249,6 +257,9 @@ export function parseLiveStdout(stdout: string): LiveRender {
     if (typeof b.selector !== "string" || b.selector.length === 0) {
       contract("token.bundle.selector must be a non-empty string.");
     }
+    if (b.line !== undefined && !isSavedSourceLine(b.line)) {
+      contract("token.bundle.line must be an integer from 1 to 4,294,967,295.");
+    }
     if ("file" in b && b.file !== undefined && b.file !== null) {
       if (typeof b.file !== "string" || b.file.length === 0) {
         contract("token.bundle.file must be a non-empty string when present.");
@@ -267,6 +278,9 @@ export function parseLiveStdout(stdout: string): LiveRender {
       }
       if (typeof v.selector !== "string" || v.selector.length === 0) {
         contract("token.bundle.via.selector must be a non-empty string.");
+      }
+      if (v.line !== undefined && !isSavedSourceLine(v.line)) {
+        contract("token.bundle.via.line must be an integer from 1 to 4,294,967,295.");
       }
     }
     // DL138 J3 override: leftover coords are ignored, not part of the contract.

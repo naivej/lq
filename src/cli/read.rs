@@ -1,6 +1,6 @@
 //! `lq read` (Deno `cli.ts` read branch).
 
-use super::common::{CliError, assert_no_selector_mistakes, print_json, push_warning};
+use super::common::{CliError, assert_no_selector_mistakes, print_json, push_warning, with_line};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::{build_traversal_state_index, query};
 use crate::text_utils::{
@@ -157,6 +157,7 @@ pub fn run_read(
     selector: Option<&str>,
     count_only: bool,
     text_only: bool,
+    source_lines: bool,
 ) -> Result<(), CliError> {
     let Some(selector) = selector.filter(|s| !s.is_empty()) else {
         return Err(CliError::new(
@@ -206,12 +207,24 @@ pub fn run_read(
             ));
         }
         result.insert("text".into(), json!(output));
+        if source_lines
+            && let [node] = nodes.as_slice()
+            && let Some(line) = ast.line(*node)
+        {
+            result.insert("line".into(), json!(line));
+        }
     }
 
     if !count_only && !text_only {
         let data: Vec<Value> = nodes
             .iter()
-            .map(|&n| annotate_changes_with_state(ast, n, traversal.get(&n)))
+            .map(|&node| {
+                let entry = annotate_changes_with_state(ast, node, traversal.get(&node));
+                with_line(
+                    entry,
+                    source_lines.then_some(ast).and_then(|doc| doc.line(node)),
+                )
+            })
             .collect();
         result.insert("data".into(), Value::Array(data));
         result.insert("count".into(), json!(nodes.len()));

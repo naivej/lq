@@ -1,6 +1,6 @@
 //! `lq delete` (Deno `cli.ts` delete branch).
 
-use super::common::{CliError, print_json};
+use super::common::{CliError, print_json, with_line};
 use super::mutate::{
     MutationEnv, assert_tracking_header, brief_text, commit_and_refresh, node_label, now_ts,
 };
@@ -40,14 +40,17 @@ pub fn run_delete(
         let root_kids = doc.node(doc.root()).children.clone();
         let new_root = mark_as_deleted(doc, &root_kids, true, &mark, author_id, &delete_ts, env)?;
         doc.set_children(doc.root(), new_root);
-        commit_and_refresh(doc, env.file_path, &pre, env.state, env.refresh)?;
+        let lines = commit_and_refresh(doc, &pre, env)?;
         let changes: Vec<_> = nodes
             .iter()
             .map(|&n| {
-                json!({
-                    "label": node_label(doc, n),
-                    "text": brief_text(doc, n, 80),
-                })
+                with_line(
+                    json!({
+                        "label": node_label(doc, n),
+                        "text": brief_text(doc, n, 80),
+                    }),
+                    lines.line(n),
+                )
             })
             .collect();
         print_json(json!({
@@ -61,7 +64,7 @@ pub fn run_delete(
     let root_kids = doc.node(doc.root()).children.clone();
     let new_root = filter_deleted(doc, &root_kids, &to_delete);
     doc.set_children(doc.root(), new_root);
-    commit_and_refresh(doc, env.file_path, &pre, env.state, env.refresh)?;
+    commit_and_refresh(doc, &pre, env)?;
     let changes: Vec<_> = nodes
         .iter()
         .map(|&n| {

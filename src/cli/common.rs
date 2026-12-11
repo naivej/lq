@@ -67,6 +67,8 @@ pub struct UserConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_changes: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lines: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cache_entries: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_name: Option<String>,
@@ -112,6 +114,10 @@ pub const INIT_SPEC: &[FlagDef] = &[
     },
     FlagDef {
         name: "track-changes",
+        kind: FlagKind::Value,
+    },
+    FlagDef {
+        name: "source-lines",
         kind: FlagKind::Value,
     },
     FlagDef {
@@ -471,6 +477,13 @@ fn clear_warnings() {
     warnings_lock().clear();
 }
 
+pub(super) fn with_line(mut object: Value, line: Option<u32>) -> Value {
+    if let Some(line) = line {
+        object["line"] = json!(line);
+    }
+    object
+}
+
 #[allow(clippy::print_stdout)]
 pub fn print_json(mut data: Value) {
     let warnings = take_warnings();
@@ -500,6 +513,7 @@ pub(crate) const INIT_ONLY_FLAGS: &[&str] = &[
     "layouts-dir",
     "refresh",
     "track-changes",
+    "source-lines",
     "max-cache-entries",
     "author-name",
 ];

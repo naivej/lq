@@ -63,11 +63,17 @@ pub fn preview_missing_class_warning(name: &str) -> String {
 pub struct LiveTokenVia {
     pub file: String,
     pub selector: String,
+    /// One-based line of the Include in the saved parent file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveTokenBundle {
     pub selector: String,
+    /// One-based line of the owner in the saved target file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     #[serde(rename = "diskHash", skip_serializing_if = "Option::is_none")]
@@ -549,6 +555,10 @@ pub fn validate_live_response(value: &Value) -> Result<LivePreviewResponse, Live
         for t in tokens {
             if let Some(b) = t.get_mut("bundle").and_then(Value::as_object_mut) {
                 b.remove("coords");
+                normalize_source_line(b.get_mut("line"), "token.bundle.line")?;
+                if let Some(via) = b.get_mut("via").and_then(Value::as_object_mut) {
+                    normalize_source_line(via.get_mut("line"), "token.bundle.via.line")?;
+                }
             }
         }
     }
@@ -580,6 +590,14 @@ pub struct LiveHtml {
 pub fn render_live_html(
     ast: &Document,
     options: LiveRenderOptions,
+) -> Result<LiveHtml, PreviewError> {
+    render_html(ast, options, false)
+}
+
+fn render_html(
+    ast: &Document,
+    options: LiveRenderOptions,
+    source_lines: bool,
 ) -> Result<LiveHtml, PreviewError> {
     let (search_paths, system_layouts_dir) = if options.overlay_layouts_dir.is_none()
         && options.system_layouts_dir.is_none()
@@ -671,11 +689,11 @@ pub fn render_live_html(
         change_seq: 0,
         author_slots: HashMap::new(),
         tokens: Vec::new(),
+        source_lines,
         query_index: crate::address::build_query_index(ast, ast.root()),
         tok_seq: 0,
-        current_layout_selector: None,
-        current_inset_selector: None,
-        current_inset_node: None,
+        current_layout: None,
+        current_inset: None,
         foreign: None,
         used_token_ids: HashSet::new(),
         bibitem: 0,
@@ -721,37 +739,31 @@ pub fn build_live_response(
     system_layouts_dir: Option<&Path>,
     disk_hash: Option<&str>,
 ) -> Result<LiveRenderResult, PreviewError> {
-    build_live_response_with_raster_dir(
+    build_live_response_with_options(
         file_path,
         ast,
         text,
-        overlay_layouts_dir,
-        system_layouts_dir,
         disk_hash,
-        None,
+        LiveRenderOptions {
+            overlay_layouts_dir: overlay_layouts_dir.map(Path::to_path_buf),
+            system_layouts_dir: system_layouts_dir.map(Path::to_path_buf),
+            ..Default::default()
+        },
+        false,
     )
 }
 
-pub(crate) fn build_live_response_with_raster_dir(
+pub(crate) fn build_live_response_with_options(
     file_path: &Path,
     ast: &Document,
     text: &str,
-    overlay_layouts_dir: Option<&Path>,
-    system_layouts_dir: Option<&Path>,
     disk_hash: Option<&str>,
-    raster_dir: Option<&Path>,
+    mut options: LiveRenderOptions,
+    source_lines: bool,
 ) -> Result<LiveRenderResult, PreviewError> {
     let resolved = resolve_path(file_path);
-    let rendered = render_live_html(
-        ast,
-        LiveRenderOptions {
-            file_path: Some(resolved.clone()),
-            layouts_dir: None,
-            overlay_layouts_dir: overlay_layouts_dir.map(Path::to_path_buf),
-            system_layouts_dir: system_layouts_dir.map(Path::to_path_buf),
-            raster_dir: raster_dir.map(Path::to_path_buf),
-        },
-    )?;
+    options.file_path = Some(resolved.clone());
+    let rendered = render_html(ast, options, source_lines)?;
     let hash = match disk_hash {
         Some(h) => h.to_string(),
         None => hash_file(&resolved).unwrap_or_else(|_| crate::cache::hash_text(text)),
@@ -876,11 +888,11 @@ pub(crate) struct RenderCtx<'a> {
     pub change_seq: u32,
     pub author_slots: HashMap<i32, u32>,
     pub tokens: Vec<LiveToken>,
+    source_lines: bool,
     pub query_index: crate::address::QueryIndex,
     pub tok_seq: u32,
-    pub current_layout_selector: Option<String>,
-    pub current_inset_selector: Option<String>,
-    pub current_inset_node: Option<NodeId>,
+    pub current_layout: Option<mapping::TokenOwner>,
+    pub current_inset: Option<mapping::TokenOwner>,
     pub foreign: Option<ForeignInclude>,
     pub used_token_ids: HashSet<String>,
     pub bibitem: u32,
@@ -893,6 +905,10 @@ pub(crate) struct RenderCtx<'a> {
 }
 
 impl RenderCtx<'_> {
+    fn source_line(&self, node: NodeId) -> Option<u32> {
+        self.source_lines.then(|| self.doc().line(node)).flatten()
+    }
+
     pub(crate) fn number_at(&self, node: NodeId) -> Option<&crate::counters::NodeNumber> {
         self.document_numbers().get(&node)
     }
@@ -1011,6 +1027,20 @@ fn contract_err(message: impl Into<String>) -> LiveContractError {
     LiveContractError {
         message: message.into(),
     }
+}
+
+fn normalize_source_line(value: Option<&mut Value>, field: &str) -> Result<(), LiveContractError> {
+    let Some(value) = value else { return Ok(()) };
+    let Some(line) = json_as_i64(Some(value))
+        .and_then(|line| u32::try_from(line).ok())
+        .filter(|&line| line > 0)
+    else {
+        return Err(contract_err(format!(
+            "{field} must be an integer from 1 to 4,294,967,295."
+        )));
+    };
+    *value = Value::from(line);
+    Ok(())
 }
 
 fn is_sha256_hex(s: &str) -> bool {

@@ -26,6 +26,8 @@ Run the same sequence for every task:
 6. **Mutate minimally.** Every match is edited — `insert` duplicates its payload per match, broad `set`/`delete` can rewrite the document. Prefer a unique anchor and the smallest scale that expresses the workflow. Table edits: [`Domain_recipes.md`](references/Domain_recipes.md). Done when `--count` is the intended set and the command is the smallest that does the job.
 7. **Verify immediately.** Read the same selector back (`--text-only` or `--count`), inspect the JSON `warnings` (preview may warn on include/listing/layout/bind/bib UTF-8 without failing), review `git diff`; export with LyX for high-risk changes. Done when the read-back matches the intent and the diff shows only it.
 
+For editor links, use the result's one-based `line` with its `file` or the command's input file. Enable the field with `lq init --source-lines on`. Use the result's selector to address edits, and refresh the link if later edits shift the file.
+
 Work inside Git when possible: stage before mutating, review the staged diff. There is no `--dry-run`; counts, schema, Git, and snapshots are the safety workflow. Rollback by intent:
 
 - `git restore` — broad rollback to a committed or staged state.

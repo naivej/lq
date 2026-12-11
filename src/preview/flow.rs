@@ -313,9 +313,9 @@ pub(crate) fn render_flow_items(
                 continue;
             }
             LayoutRole::Title => {
-                html.push_str(&mapping::with_layout(ctx, item, |ctx, selector| {
+                html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
                     let id = mapping::take_owner_id(ctx, None);
-                    mapping::emit_token(ctx, &id, selector);
+                    mapping::emit_token(ctx, &id, owner);
                     format!(
                         "<h1 class=\"title\"{}>{}</h1>",
                         mapping::mapping_attrs(&id),
@@ -326,9 +326,9 @@ pub(crate) fn render_flow_items(
                 continue;
             }
             LayoutRole::Front => {
-                html.push_str(&mapping::with_layout(ctx, item, |ctx, selector| {
+                html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
                     let id = mapping::take_owner_id(ctx, None);
-                    mapping::emit_token(ctx, &id, selector);
+                    mapping::emit_token(ctx, &id, owner);
                     format!(
                         "<div class=\"{}\"{}>{}</div>",
                         mapping::layout_slug(&item.layout),
@@ -347,7 +347,7 @@ pub(crate) fn render_flow_items(
             }
             LayoutRole::Heading { tag, level } => {
                 close_sections(&mut html, &mut open_levels, level);
-                let chunk = mapping::with_layout(ctx, item, |ctx, selector| {
+                let chunk = mapping::with_layout(ctx, item, |ctx, owner| {
                     let number = ctx
                         .number_at(item.node)
                         .and_then(|entry| entry.counter.as_deref())
@@ -355,7 +355,7 @@ pub(crate) fn render_flow_items(
                     note_chapter_heading(ctx, level, &number);
                     let text = heading_plain_text(ctx.doc(), item.node);
                     let id = mapping::take_owner_id(ctx, Some(&section_id(&number, &text)));
-                    mapping::emit_token(ctx, &id, selector);
+                    mapping::emit_token(ctx, &id, owner);
                     let num_html = if number.is_empty() {
                         String::new()
                     } else {
@@ -397,9 +397,9 @@ pub(crate) fn render_flow_items(
             continue;
         }
         if item.layout == "Initial" {
-            html.push_str(&mapping::with_layout(ctx, item, |ctx, selector| {
+            html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
                 let id = mapping::take_owner_id(ctx, None);
-                mapping::emit_token(ctx, &id, selector);
+                mapping::emit_token(ctx, &id, owner);
                 let inner = insets::render_initial(item.node, ctx);
                 if inner.is_empty() {
                     return inner;
@@ -409,7 +409,7 @@ pub(crate) fn render_flow_items(
             i += 1;
             continue;
         }
-        html.push_str(&mapping::with_layout(ctx, item, |ctx, selector| {
+        html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
             let inner = insets::render_layout_inline(item.node, ctx, false, outer_state);
             if inner.trim().is_empty() {
                 return String::new();
@@ -430,7 +430,7 @@ pub(crate) fn render_flow_items(
                 && !layout_content_kinds(ctx.doc(), item.node, ctx.branches()).non_deleted;
             let deleted_class = if deleted_only { " change-deleted" } else { "" };
             let id = mapping::take_owner_id(ctx, None);
-            mapping::emit_token(ctx, &id, selector);
+            mapping::emit_token(ctx, &id, owner);
             format!(
                 "<div class=\"{}{}\"{}{}>{label}{inner}</div>",
                 mapping::layout_slug(&item.layout),
@@ -486,9 +486,8 @@ struct CounterSnap {
     float_number_stack: Vec<String>,
     tokens: Vec<super::LiveToken>,
     tok_seq: u32,
-    current_layout_selector: Option<String>,
-    current_inset_selector: Option<String>,
-    current_inset_node: Option<NodeId>,
+    current_layout: Option<mapping::TokenOwner>,
+    current_inset: Option<mapping::TokenOwner>,
     used_token_ids: std::collections::HashSet<String>,
 }
 
@@ -506,9 +505,8 @@ fn snapshot_counters(ctx: &RenderCtx<'_>) -> CounterSnap {
         float_number_stack: ctx.float_number_stack.clone(),
         tokens: ctx.tokens.clone(),
         tok_seq: ctx.tok_seq,
-        current_layout_selector: ctx.current_layout_selector.clone(),
-        current_inset_selector: ctx.current_inset_selector.clone(),
-        current_inset_node: ctx.current_inset_node,
+        current_layout: ctx.current_layout.clone(),
+        current_inset: ctx.current_inset.clone(),
         used_token_ids: ctx.used_token_ids.clone(),
     }
 }
@@ -526,9 +524,8 @@ fn restore_counters(ctx: &mut RenderCtx<'_>, snap: CounterSnap) {
     ctx.float_number_stack = snap.float_number_stack;
     ctx.tokens = snap.tokens;
     ctx.tok_seq = snap.tok_seq;
-    ctx.current_layout_selector = snap.current_layout_selector;
-    ctx.current_inset_selector = snap.current_inset_selector;
-    ctx.current_inset_node = snap.current_inset_node;
+    ctx.current_layout = snap.current_layout;
+    ctx.current_inset = snap.current_inset;
     ctx.used_token_ids = snap.used_token_ids;
 }
 
@@ -703,12 +700,12 @@ fn render_list(
                 break;
             }
             if first.layout == "Description" || tag == "dl" {
-                html.push_str(&mapping::with_layout(ctx, item, |ctx, selector| {
+                html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
                     let (label, rest) = split_description(item.node, ctx);
                     let dt_id = mapping::take_owner_id(ctx, None);
-                    mapping::emit_token(ctx, &dt_id, selector);
+                    mapping::emit_token(ctx, &dt_id, owner);
                     let dd_id = mapping::take_owner_id(ctx, None);
-                    mapping::emit_token(ctx, &dd_id, selector);
+                    mapping::emit_token(ctx, &dd_id, owner);
                     format!(
                         "<dt{}>{label}</dt><dd{}{}>{rest}",
                         mapping::mapping_attrs(&dt_id),
@@ -731,9 +728,9 @@ fn render_list(
                 }
                 html.push_str("</dd>");
             } else {
-                html.push_str(&mapping::with_layout(ctx, item, |ctx, selector| {
+                html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
                     let id = mapping::take_owner_id(ctx, None);
-                    mapping::emit_token(ctx, &id, selector);
+                    mapping::emit_token(ctx, &id, owner);
                     format!(
                         "<{item_tag}{}{}>{}",
                         mapping::mapping_attrs(&id),
@@ -782,9 +779,9 @@ fn render_env(items: &[FlowItem], start: usize, ctx: &mut RenderCtx<'_>) -> (Str
         let mut lines = Vec::new();
         while i < items.len() && items[i].layout == first.layout && items[i].depth == first.depth {
             let item_flow = &items[i];
-            lines.push(mapping::with_layout(ctx, item_flow, |ctx, selector| {
+            lines.push(mapping::with_layout(ctx, item_flow, |ctx, owner| {
                 let id = mapping::take_owner_id(ctx, None);
-                mapping::emit_token(ctx, &id, selector);
+                mapping::emit_token(ctx, &id, owner);
                 let body = insets::render_layout_inline(item_flow.node, ctx, false, None);
                 format!("<span{}>{body}</span>", mapping::mapping_attrs(&id))
             }));
@@ -794,9 +791,9 @@ fn render_env(items: &[FlowItem], start: usize, ctx: &mut RenderCtx<'_>) -> (Str
     }
     let mut html = format!("<{tag}{cls}>");
     while i < items.len() && items[i].layout == first.layout && items[i].depth == first.depth {
-        html.push_str(&mapping::with_layout(ctx, &items[i], |ctx, selector| {
+        html.push_str(&mapping::with_layout(ctx, &items[i], |ctx, owner| {
             let id = mapping::take_owner_id(ctx, None);
-            mapping::emit_token(ctx, &id, selector);
+            mapping::emit_token(ctx, &id, owner);
             format!(
                 "<{item}{}{}>{}</{item}>",
                 mapping::mapping_attrs(&id),
@@ -919,9 +916,9 @@ fn render_abstract(items: &[FlowItem], start: usize, ctx: &mut RenderCtx<'_>) ->
     let mut html =
         r#"<div class="abstract"><span class="abstract_label">Abstract</span>"#.to_string();
     while i < items.len() && items[i].layout == "Abstract" && items[i].depth == items[start].depth {
-        html.push_str(&mapping::with_layout(ctx, &items[i], |ctx, selector| {
+        html.push_str(&mapping::with_layout(ctx, &items[i], |ctx, owner| {
             let id = mapping::take_owner_id(ctx, None);
-            mapping::emit_token(ctx, &id, selector);
+            mapping::emit_token(ctx, &id, owner);
             format!(
                 "<div class=\"abstract_item\"{}>{}</div>",
                 mapping::mapping_attrs(&id),
@@ -950,9 +947,9 @@ fn render_bib_env(items: &[FlowItem], start: usize, ctx: &mut RenderCtx<'_>) -> 
         && items[i].layout == "Bibliography"
         && items[i].depth == items[start].depth
     {
-        html.push_str(&mapping::with_layout(ctx, &items[i], |ctx, selector| {
+        html.push_str(&mapping::with_layout(ctx, &items[i], |ctx, owner| {
             let id = mapping::take_owner_id(ctx, None);
-            mapping::emit_token(ctx, &id, selector);
+            mapping::emit_token(ctx, &id, owner);
             format!(
                 "<div class=\"bibitem\"{}>{}</div>",
                 mapping::mapping_attrs(&id),

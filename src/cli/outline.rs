@@ -28,6 +28,7 @@ const BROKEN_REFS: &str = "brokenrefs";
 
 pub(super) struct Entry {
     pub(super) node: NodeId,
+    line_node: Option<NodeId>,
     pub(super) parent: Option<usize>,
     pub(super) nth: usize,
     level: Option<i32>,
@@ -44,6 +45,7 @@ struct Source<'a> {
     layout: Arc<OutlineLayout>,
     numbers: Arc<DocumentNumbers>,
     needs_master: bool,
+    source_lines: bool,
 }
 
 pub(super) fn table_entries(
@@ -350,6 +352,7 @@ impl<'a> Source<'a> {
             Arc::new(numbers),
             crate::counters::requires_master(doc),
             None,
+            config.source_lines.unwrap_or_default(),
         )
     }
 
@@ -359,6 +362,7 @@ impl<'a> Source<'a> {
         numbers: Arc<DocumentNumbers>,
         needs_master: bool,
         branches: Option<&HashMap<String, bool>>,
+        source_lines: bool,
     ) -> Self {
         Self {
             doc,
@@ -370,7 +374,14 @@ impl<'a> Source<'a> {
             layout,
             numbers,
             needs_master,
+            source_lines,
         }
+    }
+
+    fn line(&self, node: NodeId) -> Option<u32> {
+        self.source_lines
+            .then_some(self.doc)
+            .and_then(|doc| doc.line(node))
     }
 
     fn float_entry(&self, node: NodeId, kind: &str, parent: Option<usize>) -> Entry {
@@ -387,6 +398,7 @@ impl<'a> Source<'a> {
         }
         Entry {
             node,
+            line_node: Some(node),
             parent,
             nth: 0,
             level: None,

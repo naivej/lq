@@ -2,6 +2,7 @@ use super::lists::split_keys;
 use super::{BROKEN_REFS, LABEL, Selection, Source};
 use crate::ast::{NodeId, NodeKind};
 use crate::bib::parse_bibtex_with_coverage;
+use crate::cli::common::with_line;
 use crate::counters::{
     IncludedDocument, NumberedInclude, declared_master, float_kind, include_is_listings,
     is_longtable, starts_appendix,
@@ -10,8 +11,8 @@ use crate::latex_math::{literal_commands, plan_formula_lines};
 use crate::paths::{read_text_file, resolve_document_asset};
 use crate::prose::{Prose, ProseProjection, extract_sentence_excerpt, project_ert};
 use crate::text_utils::{
-    document_branches, find_body, formula_source_parts, inset_args, inset_param,
-    is_non_output_inset, listing_param,
+    document_branches, find_body, formula_source_node_at, formula_source_parts, inset_args,
+    inset_param, is_non_output_inset, listing_param,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -62,6 +63,7 @@ struct Definition {
     key: String,
     file: String,
     at: String,
+    line: Option<u32>,
     origin: Origin,
     active: bool,
     row: Option<usize>,
@@ -70,7 +72,7 @@ struct Definition {
 
 impl Definition {
     fn location(&self) -> Value {
-        let mut value = json!({"file": self.file, "at": self.at});
+        let mut value = with_line(json!({"file": self.file, "at": self.at}), self.line);
         if let Some(row) = self.row {
             value["row"] = json!(row);
         }
@@ -356,6 +358,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                             key: label,
                             file: self.path(file.path),
                             at: source.at(node),
+                            line: source.line(node),
                             origin: Origin::Native,
                             active,
                             row: None,
@@ -457,6 +460,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                     Arc::clone(numbers),
                     file.source.needs_master,
                     Some(branches),
+                    file.source.source_lines,
                 );
                 let child = ScannedFile {
                     source: &source,
@@ -530,10 +534,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                     .filter(|command| matches!(command.name, "label" | "ref" | "eqref"))
                 {
                     let offset = line.offset + command.offset;
-                    let source_node = spans
-                        .iter()
-                        .find(|(span, _)| span.contains(&offset))
-                        .map_or(node, |(_, source)| *source);
+                    let source_node = formula_source_node_at(&spans, offset).unwrap_or(node);
                     for key in command.keys() {
                         hits.push(TexHit {
                             site: Site {
@@ -563,6 +564,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                         key: hit.key,
                         file: self.path(file.path),
                         at: at.clone(),
+                        line: file.source.line(hit.site.source_node),
                         origin,
                         active,
                         row: hit.row,
@@ -989,14 +991,17 @@ impl<'a, 'doc> Excerpts<'a, 'doc> {
 
     fn reference(&mut self, reference: &Reference, nth: usize) -> Value {
         let node = reference.site.inset;
-        let mut value = json!({
-            "nth": nth,
-            "key": reference.key,
-            "cmd": reference.command,
-            "source": reference.origin.name(),
-            "active": reference.active,
-            "at": self.source.at(node),
-        });
+        let mut value = with_line(
+            json!({
+                "nth": nth,
+                "key": reference.key,
+                "cmd": reference.command,
+                "source": reference.origin.name(),
+                "active": reference.active,
+                "at": self.source.at(node),
+            }),
+            self.source.line(reference.site.source_node),
+        );
         let Some(host) = self.source.addresses.ancestors(node).find(|&id| {
             matches!(&self.source.doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "layout")
         }) else { return value };

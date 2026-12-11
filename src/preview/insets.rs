@@ -4,9 +4,9 @@ use super::cite::{self, CiteChip};
 use super::flow::{self, flatten_flow};
 use super::graphics;
 use super::mapping::{
-    self, AUTHOR_COLOR_COUNT, SKIP_LAYOUT_PROPS, TITLE_MARKS, argument_text, collect_blocks,
-    emit_token, find_property, flex_native_class, inset_kind, layout_slug, mapping_attrs,
-    owner_selector, take_owner_id, with_layout, xml_id,
+    self, AUTHOR_COLOR_COUNT, SKIP_LAYOUT_PROPS, TITLE_MARKS, TokenOwner, argument_text,
+    collect_blocks, emit_token, find_property, flex_native_class, inset_kind, layout_slug,
+    mapping_attrs, take_owner_id, token_owner, with_layout, xml_id,
 };
 use super::{
     FloatListEntry, LabelKind, LiveChangeEntry, LiveChangeType, LiveNavEntry, LiveTokenVia,
@@ -502,12 +502,12 @@ fn sync_change(
         if region == "inserted" { "ins" } else { "del" },
         mapping_attrs(&format!("change-{ordinal}"))
     ));
-    let owner_sel = ctx
-        .current_layout_selector
+    let owner = ctx
+        .current_layout
         .clone()
-        .or_else(|| ctx.current_inset_selector.clone())
-        .unwrap_or_else(|| "layout:nth-match(1)".into());
-    emit_token(ctx, &format!("change-{ordinal}"), &owner_sel);
+        .or_else(|| ctx.current_inset.clone())
+        .unwrap_or_else(|| TokenOwner::fallback("layout:nth-match(1)"));
+    emit_token(ctx, &format!("change-{ordinal}"), &owner);
     sync_font(state, html, open, inline_open, inline_close);
 }
 
@@ -526,13 +526,11 @@ pub(crate) fn render_inset(
         return render_children(&children, &mut state, ctx);
     }
     let kind = args.as_deref().unwrap_or("").trim().to_string();
-    let prev_inset = ctx.current_inset_selector.take();
-    let prev_node = ctx.current_inset_node;
-    ctx.current_inset_node = Some(block);
-    ctx.current_inset_selector = Some(owner_selector(ctx, block));
-    let html = render_inset_body(block, &kind, parent_state, ctx, prev_node);
-    ctx.current_inset_selector = prev_inset;
-    ctx.current_inset_node = prev_node;
+    let owner = token_owner(ctx, block);
+    let previous = ctx.current_inset.replace(owner);
+    let previous_node = previous.as_ref().and_then(|owner| owner.node);
+    let html = render_inset_body(block, &kind, parent_state, ctx, previous_node);
+    ctx.current_inset = previous;
     html
 }
 
@@ -697,9 +695,9 @@ fn render_inset_body(
             nested
                 .iter()
                 .map(|item| {
-                    with_layout(ctx, item, |ctx, selector| {
+                    with_layout(ctx, item, |ctx, owner| {
                         let id = take_owner_id(ctx, None);
-                        emit_token(ctx, &id, selector);
+                        emit_token(ctx, &id, owner);
                         let body = render_layout_inline(item.node, ctx, false, Some(parent_state));
                         format!(
                             r#"<span class="{}"{}>{body}</span>"#,
@@ -1002,9 +1000,9 @@ fn render_foot_inner(
     nested
         .iter()
         .map(|item| {
-            with_layout(ctx, item, |ctx, selector| {
+            with_layout(ctx, item, |ctx, owner| {
                 let id = take_owner_id(ctx, None);
-                emit_token(ctx, &id, selector);
+                emit_token(ctx, &id, owner);
                 let inner = render_layout_inline(item.node, ctx, in_title, Some(parent_state));
                 format!(
                     r#"<div class="{}"{}>{inner}</div>"#,
@@ -1144,17 +1142,13 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
             });
         }
     }
-    let map_id = if ctx.current_inset_selector.is_some() {
-        let sel = ctx
-            .current_inset_selector
-            .clone()
-            .expect("invariant: selector");
+    let map_id = if let Some(owner) = ctx.current_inset.clone() {
         let id = if let Some(first) = ids.first() {
             take_owner_id(ctx, Some(first))
         } else {
             take_owner_id(ctx, None)
         };
-        emit_token(ctx, &id, &sel);
+        emit_token(ctx, &id, &owner);
         Some(id)
     } else {
         None
@@ -1227,13 +1221,9 @@ fn wrap_disclosure_attrs(
 ) -> String {
     let (sum_cls, body_cls) = opts.unwrap_or(("disclose-summary", "disclose-body"));
     let mut id_attr = String::new();
-    if ctx.current_inset_selector.is_some() {
-        let sel = ctx
-            .current_inset_selector
-            .clone()
-            .expect("invariant: inset selector");
+    if let Some(owner) = ctx.current_inset.clone() {
         let id = take_owner_id(ctx, None);
-        emit_token(ctx, &id, &sel);
+        emit_token(ctx, &id, &owner);
         id_attr = mapping_attrs(&id);
     }
     format!(
@@ -1293,9 +1283,9 @@ fn render_nomencl_argument(
         nested
             .iter()
             .map(|item| {
-                with_layout(ctx, item, |ctx, selector| {
+                with_layout(ctx, item, |ctx, owner| {
                     let id = take_owner_id(ctx, None);
-                    emit_token(ctx, &id, selector);
+                    emit_token(ctx, &id, owner);
                     let body = render_layout_inline(item.node, ctx, false, Some(parent_state));
                     format!(
                         r#"<div class="{}"{}>{body}</div>"#,
@@ -2133,17 +2123,17 @@ fn render_tabular(block: NodeId, parent_state: &TraversalState, ctx: &mut Render
             .map(|id| flatten_flow(ctx.doc(), &ctx.doc().node(id).children, 0))
             .unwrap_or_default();
         let first = nested.first();
-        let td_selector = if let Some(first) = first {
-            owner_selector(ctx, first.node)
+        let owner = if let Some(first) = first {
+            token_owner(ctx, first.node)
         } else if let Some(cell) = cell {
-            owner_selector(ctx, cell)
+            token_owner(ctx, cell)
         } else {
-            ctx.current_inset_selector
+            ctx.current_inset
                 .clone()
-                .unwrap_or_else(|| "inset[Tabular]".into())
+                .unwrap_or_else(|| TokenOwner::fallback("inset[Tabular]"))
         };
         let id = take_owner_id(ctx, None);
-        emit_token(ctx, &id, &td_selector);
+        emit_token(ctx, &id, &owner);
         let mut inner = cell
             .map(|cell| render_cell(cell, parent_state, ctx))
             .unwrap_or_default();
@@ -2314,9 +2304,9 @@ fn render_cell(block: NodeId, parent_state: &TraversalState, ctx: &mut RenderCtx
     nested
         .iter()
         .map(|item| {
-            with_layout(ctx, item, |ctx, selector| {
+            with_layout(ctx, item, |ctx, owner| {
                 let id = take_owner_id(ctx, None);
-                emit_token(ctx, &id, selector);
+                emit_token(ctx, &id, owner);
                 let inner = render_layout_inline(item.node, ctx, false, Some(parent_state));
                 let extra = if stack {
                     r#" style="display:block""#
@@ -2337,9 +2327,9 @@ fn render_flex_inline(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     nested
         .iter()
         .map(|item| {
-            with_layout(ctx, item, |ctx, selector| {
+            with_layout(ctx, item, |ctx, owner| {
                 let id = take_owner_id(ctx, None);
-                emit_token(ctx, &id, selector);
+                emit_token(ctx, &id, owner);
                 format!(
                     "<span{}>{}</span>",
                     mapping_attrs(&id),
@@ -2631,7 +2621,6 @@ fn render_caption_inline(
     ctx: &mut RenderCtx<'_>,
     parent_state: Option<&TraversalState>,
 ) -> String {
-    let owner = ctx.current_inset_node;
     let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
     if nested.is_empty() {
         let children = ctx.doc().node(block).children.clone();
@@ -2640,7 +2629,7 @@ fn render_caption_inline(
             .unwrap_or_else(create_traversal_state);
         return render_children(&children, &mut state, ctx);
     }
-    if owner.is_none() {
+    if ctx.current_inset.is_none() {
         return nested
             .iter()
             .map(|item| render_layout_inline(item.node, ctx, false, parent_state))
@@ -2649,9 +2638,9 @@ fn render_caption_inline(
     nested
         .iter()
         .map(|item| {
-            with_layout(ctx, item, |ctx, selector| {
+            with_layout(ctx, item, |ctx, owner| {
                 let id = take_owner_id(ctx, None);
-                emit_token(ctx, &id, selector);
+                emit_token(ctx, &id, owner);
                 let inner = render_layout_inline(item.node, ctx, false, parent_state);
                 format!("<span{}>{inner}</span>", mapping_attrs(&id))
             })
@@ -2744,9 +2733,9 @@ fn render_captioned_float(
             ));
             continue;
         }
-        html.push_str(&with_layout(ctx, item, |ctx, selector| {
+        html.push_str(&with_layout(ctx, item, |ctx, owner| {
             let body_id = take_owner_id(ctx, None);
-            emit_token(ctx, &body_id, selector);
+            emit_token(ctx, &body_id, owner);
             let inner = render_layout_inline(item.node, ctx, false, parent_state);
             format!(
                 r#"<div class="float-body"{}>{inner}</div>"#,
@@ -2925,9 +2914,9 @@ fn render_listings(
         if only_caption {
             continue;
         }
-        lines.push(with_layout(ctx, item, |ctx, selector| {
+        lines.push(with_layout(ctx, item, |ctx, owner| {
             let id = take_owner_id(ctx, None);
-            emit_token(ctx, &id, selector);
+            emit_token(ctx, &id, owner);
             format!(
                 "<span{}>{}</span>",
                 mapping_attrs(&id),
@@ -3085,10 +3074,10 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         mapping::warn_once(ctx, &format!("Could not parse included file '{filename}'."));
         return String::new();
     };
-    let include_selector = ctx
-        .current_inset_selector
+    let include = ctx
+        .current_inset
         .clone()
-        .unwrap_or_else(|| owner_selector(ctx, block));
+        .unwrap_or_else(|| token_owner(ctx, block));
     let parent_file = ctx.foreign.as_ref().map(|f| f.file.clone()).or_else(|| {
         ctx.file_path
             .as_ref()
@@ -3099,7 +3088,8 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     };
     let via = LiveTokenVia {
         file: parent_file,
-        selector: include_selector,
+        selector: include.selector,
+        line: include.node.and_then(|node| ctx.source_line(node)),
     };
     let child_file = std::path::absolute(&resolved).unwrap_or(resolved.clone());
     let child_hash = hash_text(&child_text);
@@ -3120,10 +3110,8 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     });
     ctx.include_stack.push(resolved_s);
     let prev_foreign = ctx.foreign.take();
-    let prev_inset = ctx.current_inset_selector.take();
-    let prev_inset_node = ctx.current_inset_node;
-    let prev_layout = ctx.current_layout_selector.take();
-    ctx.current_inset_node = None;
+    let prev_inset = ctx.current_inset.take();
+    let prev_layout = ctx.current_layout.take();
     ctx.foreign = Some(super::ForeignInclude {
         file: child_file.to_string_lossy().into_owned(),
         disk_hash: child_hash,
@@ -3136,9 +3124,8 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     let items = flatten_flow(ctx.doc(), &body, 0);
     let html = flow::render_flow_items(&items, ctx, None);
     ctx.foreign = prev_foreign;
-    ctx.current_inset_selector = prev_inset;
-    ctx.current_inset_node = prev_inset_node;
-    ctx.current_layout_selector = prev_layout;
+    ctx.current_inset = prev_inset;
+    ctx.current_layout = prev_layout;
     ctx.include_stack.pop();
     html
 }
@@ -3298,9 +3285,9 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     } else {
         String::new()
     };
-    let sel = owner_selector(ctx, block);
+    let owner = token_owner(ctx, block);
     let id = take_owner_id(ctx, None);
-    emit_token(ctx, &id, &sel);
+    emit_token(ctx, &id, &owner);
     format!(
         r#"<img{src_attr}{fp_attr}{}{} data-filename="{}" alt="{}">"#,
         graphic_box_style(block, ctx, displayed.as_deref(), rasterized),
@@ -3401,11 +3388,11 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
     let command =
         find_property(ctx.doc(), block, "LatexCommand").unwrap_or_else(|| subtype.to_string());
     let map_cmd = |ctx: &mut RenderCtx<'_>| -> String {
-        let Some(sel) = ctx.current_inset_selector.clone() else {
+        let Some(owner) = ctx.current_inset.clone() else {
             return String::new();
         };
         let id = take_owner_id(ctx, None);
-        emit_token(ctx, &id, &sel);
+        emit_token(ctx, &id, &owner);
         mapping_attrs(&id)
     };
     if subtype == "citation" {
@@ -3482,13 +3469,9 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
             return String::new();
         }
         let preferred = xml_id(&name);
-        if ctx.current_inset_selector.is_some() {
-            let sel = ctx
-                .current_inset_selector
-                .clone()
-                .expect("invariant: selector");
+        if let Some(owner) = ctx.current_inset.clone() {
             let id = take_owner_id(ctx, Some(&preferred));
-            emit_token(ctx, &id, &sel);
+            emit_token(ctx, &id, &owner);
             return format!("<a{}></a>", mapping_attrs(&id));
         }
         return format!(r#"<a id="{}"></a>"#, escape_live_html(&preferred));

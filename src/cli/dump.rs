@@ -1,6 +1,8 @@
 //! `lq dump` (Deno `cli.ts` dump branch).
 
-use super::common::{CliError, ParsedArgs, assert_no_selector_mistakes, print_json, push_warning};
+use super::common::{
+    CliError, ParsedArgs, assert_no_selector_mistakes, print_json, push_warning, with_line,
+};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::{build_traversal_state_index, query};
 use crate::tracked_changes::{annotate_changes, annotate_changes_with_state};
@@ -100,6 +102,7 @@ pub fn run_dump(
     file_path: &str,
     selector: Option<&str>,
     flags: &ParsedArgs,
+    source_lines: bool,
 ) -> Result<(), CliError> {
     let depth_str = flags.str("depth");
     let (roots, use_full_ast) = if let Some(dump_selector) = selector {
@@ -131,6 +134,12 @@ pub fn run_dump(
             ast,
             root,
             traversal.as_ref().and_then(|index| index.get(&root)),
+        )
+    };
+    let with_root_line = |value, root| {
+        with_line(
+            value,
+            source_lines.then_some(ast).and_then(|doc| doc.line(root)),
         )
     };
 
@@ -168,14 +177,15 @@ pub fn run_dump(
                 .map(|&root| {
                     let wrapped = wrap_as_doc(annotate_selected(root));
                     let max_depth = compute_max_depth(ast, &[root], 0);
-                    if depth > max_depth {
+                    let value = if depth > max_depth {
                         push_warning(format!(
                             "Depth {depth} exceeds subtree depth ({max_depth}). Showing full subtree."
                         ));
                         wrapped
                     } else {
                         truncate_json(wrapped, depth, 0)
-                    }
+                    };
+                    with_root_line(value, root)
                 })
                 .collect();
             let data = if roots.len() == 1 {
@@ -193,7 +203,7 @@ pub fn run_dump(
     } else {
         let docs: Vec<Value> = roots
             .iter()
-            .map(|&root| wrap_as_doc(annotate_selected(root)))
+            .map(|&root| with_root_line(wrap_as_doc(annotate_selected(root)), root))
             .collect();
         let data = if roots.len() == 1 {
             docs.into_iter().next().unwrap_or(Value::Null)

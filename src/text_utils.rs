@@ -321,6 +321,7 @@ pub(crate) fn formula_source_parts(
             span.start = prefix + span.start.min(body_end).saturating_sub(leading);
             span.end = prefix + span.end.min(body_end).saturating_sub(leading);
         }
+        spans.retain(|(span, _)| !span.is_empty());
         if !from_args.is_empty() {
             spans.insert(0, (0..from_args.len(), node));
         }
@@ -330,6 +331,15 @@ pub(crate) fn formula_source_parts(
         (args, content) => format!("{args}\n{content}"),
     };
     (text, spans)
+}
+
+pub(crate) fn formula_source_node_at(
+    spans: &[(Range<usize>, NodeId)],
+    offset: usize,
+) -> Option<NodeId> {
+    let index = spans.partition_point(|(span, _)| span.end <= offset);
+    let (span, node) = spans.get(index)?;
+    span.contains(&offset).then_some(*node)
 }
 
 pub(crate) fn is_paragraph_block(doc: &Document, node: NodeId) -> bool {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.7
+
+Feature
+- Enable `lq init --source-lines on` to report one-based saved LyX locations in CLI results and Preview selections. Edit and undo results use the revision just written.
+
 ## 0.9.6
 
 Feature

@@ -110,6 +110,8 @@ struct StatusInset {
     c: usize,
     kind: String,
     at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -301,6 +303,7 @@ pub(crate) fn read_grid(
     doc: &Document,
     tabular: NodeId,
     addresses: &QueryIndex,
+    source_lines: bool,
 ) -> Result<GridRead, TableError> {
     let grid = parse_grid(doc, tabular)?;
     let (rows, columns) = grid.dimensions();
@@ -364,6 +367,9 @@ pub(crate) fn read_grid(
                         c,
                         kind: inset.kind.clone(),
                         at: inset.at.clone(),
+                        line: source_lines
+                            .then_some(doc)
+                            .and_then(|doc| doc.line(inset.node)),
                     }),
             );
         }

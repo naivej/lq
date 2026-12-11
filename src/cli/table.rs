@@ -2,7 +2,7 @@
 
 use super::common::{
     CliError, ParsedArgs, UserConfig, assert_no_selector_mistakes, load_lyx_full, print_json,
-    push_warning, read_payload, scoped_nodes,
+    push_warning, read_payload, scoped_nodes, with_line,
 };
 use super::mutate::{
     MutationEnv, assert_tracking_header, commit_and_refresh, handle_refresh_pre, now_ts,
@@ -40,6 +40,7 @@ struct Request<'a> {
 
 struct ResultEnvelope {
     output: Value,
+    grid: NodeId,
     snapshots: Option<Vec<SnapshotEntry>>,
     warnings: Vec<String>,
 }
@@ -115,10 +116,14 @@ pub fn run_table(
     for warning in result.warnings {
         push_warning(warning);
     }
-    if let Some(pre) = result.snapshots {
-        commit_and_refresh(doc, env.file_path, &pre, env.state, env.refresh)?;
-    }
-    print_json(result.output);
+    let line = match result.snapshots {
+        Some(pre) => commit_and_refresh(doc, &pre, env)?.line(result.grid),
+        None => env
+            .source_lines
+            .then_some(&*doc)
+            .and_then(|doc| doc.line(result.grid)),
+    };
+    print_json(with_line(result.output, line));
     Ok(())
 }
 
@@ -142,7 +147,8 @@ fn execute(
         "grid_at": entry.value["grid_at"],
     });
     let Some(op) = request.operation else {
-        let contents = table::read_grid(doc, grid, &addresses).map_err(map_error)?;
+        let contents =
+            table::read_grid(doc, grid, &addresses, env.source_lines).map_err(map_error)?;
         let payload = output.as_object_mut().unwrap();
         let Value::Object(fields) = serde_json::to_value(contents).expect("grid data is JSON")
         else {
@@ -163,6 +169,7 @@ fn execute(
         }
         return Ok(ResultEnvelope {
             output,
+            grid,
             snapshots: None,
             warnings: Vec::new(),
         });
@@ -191,6 +198,7 @@ fn execute(
         if edit.is_empty() {
             return Ok(ResultEnvelope {
                 output,
+                grid,
                 snapshots: None,
                 warnings,
             });
@@ -255,6 +263,7 @@ fn execute(
             ));
             return Ok(ResultEnvelope {
                 output,
+                grid,
                 snapshots: None,
                 warnings,
             });
@@ -272,6 +281,7 @@ fn execute(
     }
     Ok(ResultEnvelope {
         output,
+        grid,
         snapshots: Some(snapshots),
         warnings,
     })
@@ -503,9 +513,9 @@ fn choice_error(
         .map(|index| {
             let entry = &entries[index];
             let mut value = json!({ "nth": entry.nth });
-            for key in ["grid_at", "float_at"] {
-                if let Some(at) = entry.value.get(key) {
-                    value[key] = at.clone();
+            for key in ["grid_at", "float_at", "line"] {
+                if let Some(field) = entry.value.get(key) {
+                    value[key] = field.clone();
                 }
             }
             value

@@ -6,12 +6,13 @@ use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::StatePaths;
 use crate::query::{group_non_output_scope, parse_selector, query};
 use crate::registry::validate_inset_type;
+use crate::serializer::SavedLines;
 use crate::text_utils::{
     ConcatOpts, NonOutputIndex, NonOutputScope, TraversalState, args_match_selector,
     concatenate_text_nodes, direct_text_matches, inset_args,
 };
 use crate::tracked_changes::{extract_all_text, extract_children_text, get_header};
-use crate::undo::{SnapshotEntry, commit_mutation};
+use crate::undo::{SnapshotEntry, commit_mutation_with_lines};
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,6 +24,7 @@ pub struct MutationEnv<'a> {
     pub flags: &'a ParsedArgs,
     pub state: &'a StatePaths,
     pub track_changes: bool,
+    pub source_lines: bool,
     pub author_name: &'a str,
     pub refresh: RefreshMode,
     pub traversal: &'a HashMap<NodeId, TraversalState>,
@@ -274,30 +276,27 @@ pub fn blast_radius_warning(file_path: &str, selector: &str, n: usize) {
     }
 }
 
-pub fn commit_and_refresh(
+pub(super) fn commit_and_refresh(
     doc: &Document,
-    file_path: &str,
     snaps: &[SnapshotEntry],
-    state: &StatePaths,
-    refresh: RefreshMode,
-) -> Result<(), CliError> {
-    match commit_mutation(doc, Path::new(file_path), snaps, state) {
-        Err(e) => {
-            return Err(CliError::new(
-                "WRITE_ERROR",
-                format!("Failed to write file: {e}"),
-            ));
-        }
-        Ok(result) => {
-            if !result.snapshot_ok {
-                push_warning(format!(
-                    "Undo snapshot could not be saved. The file was written. Later 'lq undo {file_path}' will report UNDO_SNAPSHOT_UNAVAILABLE until a later mutation saves a snapshot."
-                ));
-            }
-        }
+    env: &MutationEnv<'_>,
+) -> Result<SavedLines, CliError> {
+    let file_path = env.file_path;
+    let (result, lines) = commit_mutation_with_lines(
+        doc,
+        Path::new(file_path),
+        snaps,
+        env.state,
+        env.source_lines,
+    )
+    .map_err(|error| CliError::new("WRITE_ERROR", format!("Failed to write file: {error}")))?;
+    if !result.snapshot_ok {
+        push_warning(format!(
+            "Undo snapshot could not be saved. The file was written. Later 'lq undo {file_path}' will report UNDO_SNAPSHOT_UNAVAILABLE until a later mutation saves a snapshot."
+        ));
     }
-    warn_refresh_post(file_path, refresh);
-    Ok(())
+    warn_refresh_post(file_path, env.refresh);
+    Ok(lines)
 }
 
 pub fn warn_refresh_post(file_path: &str, mode: RefreshMode) {

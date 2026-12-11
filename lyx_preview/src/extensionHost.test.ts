@@ -33,6 +33,7 @@ class CustomInput { constructor(public uri: Uri, public viewType: string) {} }
 const A = join(tmpdir(), "lq-host-a.lyx"), B = join(tmpdir(), "lq-host-b.lyx");
 const commands = new Map<string, (...args: any[]) => any>();
 const executed: any[][] = [], opened: string[] = [], rendered: string[] = [], launched: string[] = [], persisted: string[] = [], errors: string[] = [];
+const selectionWrites: { file: string; record: liveSelection.LiveSelectionRecord | undefined }[] = [];
 const savedEvent = event(), changedEvent = event(), configEvent = event(), editorEvent = event();
 const docs: any[] = [], panels: any[] = [];
 let provider: vscode.CustomTextEditorProvider;
@@ -90,7 +91,12 @@ try {
     if (request === "./outlineTree") return { LyxOutlineTreeProvider: class { refresh() {} clear() {} } };
     if (request === "./lqClient") return { ensureCompanionLq: async () => {}, discoverLqBinary: () => "fake-lq" };
     if (request === "./lqRunner") return { runLivePreview: async (_exe: string, file: string) => { rendered.push(file); return pending ? pending(file) : render(file); } };
-    if (request === "./liveSelection") return { ...liveSelection, LiveSelectionPersister: class { persist(_record: unknown, file: string) { persisted.push(file); } } };
+    if (request === "./liveSelection") return { ...liveSelection, LiveSelectionPersister: class {
+      persist(file: string, record: liveSelection.LiveSelectionRecord | undefined) {
+        persisted.push(file);
+        selectionWrites.push({ file, record });
+      }
+    } };
     if (request === "./lyxOpen") return { LyxOpener: class extends LyxOpener {
       constructor(deps: LyxOpenDeps) { super({ ...deps, discover: () => join(tmpdir(), "LyX.exe"), isExecutable: () => true, launch: async (_exe, file) => { launched.push(file); } }); }
     } };
@@ -131,7 +137,7 @@ async function resolve(doc: any, p: any, canceled = false) {
 afterEach(() => {
   for (const p of panels) p.dispose();
   panels.length = 0; docs.length = 0;
-  for (const calls of [executed, opened, rendered, launched, persisted, errors]) calls.length = 0;
+  for (const calls of [executed, opened, rendered, launched, persisted, errors, selectionWrites]) calls.length = 0;
   pending = undefined; env.remoteName = undefined; env.uiKind = 1;
   windowHost.tabGroups.activeTabGroup.activeTab = undefined; windowHost.activeTextEditor = undefined;
   configEvent.fire({ affectsConfiguration: () => true });
@@ -154,6 +160,47 @@ describe("native Preview provider and commands", () => {
     await resolve(document(A), p, true);
     assert.equal(p.webview.html, "");
     assert.deepEqual(rendered, []);
+  });
+
+  it("refreshes nested Include locations in the capturing preview's selection file", async () => {
+    const root = join(tmpdir(), "lq-host-root", "root.lyx");
+    const leaf = join(tmpdir(), "lq-host-child", "leaf.lyx");
+    const via = { file: join(tmpdir(), "lq-host-parent", "parent.lyx"), selector: "inset[CommandInset include]" };
+    const bundle = { file: leaf, diskHash: "child-hash", selector: "layout[Standard]" };
+    const withLines = (line: number, includeLine: number): LiveRender => ({
+      ...render(root),
+      tokens: [{ id: "tok-1", bundle: { ...bundle, line, via: { ...via, line: includeLine } } }],
+    });
+
+    pending = async () => withLines(7, 12);
+    const doc = document(root), p = panel(true);
+    await resolve(doc, p);
+    p.message.fire({ type: "select", id: "tok-1", selectedText: "Hello", multi: false });
+    const captured = selectionWrites.at(-1);
+    assert.equal(captured?.file, liveSelection.resolveLiveSelectionPath(normalizeFsPath(root)));
+    assert.equal(captured.record?.line, 7);
+    assert.equal(captured.record?.via?.line, 12);
+
+    const childDoc = document(leaf, true);
+    changedEvent.fire({ document: childDoc, contentChanges: [{ text: "Draft" }] });
+    const dirty = selectionWrites.at(-1);
+    assert.equal(dirty?.file, captured.file);
+    assert.equal(dirty.record?.stale, true);
+
+    pending = async () => withLines(8, 13);
+    savedEvent.fire(doc);
+    await new Promise<void>((done) => setImmediate(done));
+    assert.equal(selectionWrites.at(-1)?.record?.line, 8);
+    assert.equal(selectionWrites.at(-1)?.record?.via?.line, 13);
+    assert.equal(selectionWrites.at(-1)?.record?.stale, true);
+
+    pending = async () => ({ ...render(root), tokens: [{ id: "tok-1", bundle: { ...bundle, via } }] });
+    await childDoc.save();
+    await new Promise<void>((done) => setImmediate(done));
+    const off = selectionWrites.at(-1)?.record;
+    assert.ok(off && !Object.hasOwn(off, "line"));
+    assert.deepEqual(off.via, via);
+    assert.equal(off.stale, false);
   });
 
   it("keeps split modes independent, refreshes both on save, and retains the surviving panel/cache", async () => {

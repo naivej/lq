@@ -33,16 +33,27 @@ pub struct NodeData {
     pub children: Vec<NodeId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Document {
     nodes: Vec<NodeData>,
+    lines: Vec<u32>,
     root: NodeId,
 }
+
+impl PartialEq for Document {
+    fn eq(&self, other: &Self) -> bool {
+        // Compare the CST structure independently of the source locations.
+        self.root == other.root && self.nodes == other.nodes
+    }
+}
+
+impl Eq for Document {}
 
 impl Document {
     pub fn new() -> Self {
         let mut doc = Self {
             nodes: Vec::new(),
+            lines: Vec::new(),
             root: NodeId(0),
         };
         doc.root = doc.alloc(NodeKind::Document);
@@ -62,12 +73,26 @@ impl Document {
     }
 
     pub fn alloc(&mut self, kind: NodeKind) -> NodeId {
+        self.alloc_at(kind, 0)
+    }
+
+    pub(crate) fn alloc_at(&mut self, kind: NodeKind, line: u32) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(NodeData {
             kind,
             children: Vec::new(),
         });
+        self.lines.push(line);
         id
+    }
+
+    /// One-based line in the parsed input. Synthetic nodes have no source line.
+    pub fn line(&self, id: NodeId) -> Option<u32> {
+        self.lines.get(id.index()).copied().filter(|&line| line > 0)
+    }
+
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
     }
 
     pub fn push_child(&mut self, parent: NodeId, child: NodeId) {
@@ -117,5 +142,23 @@ pub(crate) fn alloc_block(doc: &mut Document, tag: &str, args: Option<&str>) -> 
 impl Default for Document {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{parser::parse, serializer::serialize};
+
+    #[test]
+    fn parsed_source_lines_preserve_structural_equality() {
+        let mut original = Document::new();
+        let node = alloc_text(&mut original, "Example");
+        original.push_child(original.root(), node);
+
+        let parsed = parse(&serialize(&original), true).unwrap();
+        assert_eq!(original, parsed);
+        assert_eq!(original.line(node), None);
+        assert_eq!(parsed.line(node), Some(1));
     }
 }

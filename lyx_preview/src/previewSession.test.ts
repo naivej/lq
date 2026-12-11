@@ -49,6 +49,34 @@ describe("parseLiveStdout", () => {
     assert.equal(render.projection, "live");
   });
 
+  it("validates one-based saved token lines independently of navigation lines", () => {
+    const via = { file: "/tmp/parent.lyx", selector: "inset[CommandInset include]", line: 12 };
+    const bundle = {
+      selector: "layout[Standard]",
+      file: "/tmp/child.lyx",
+      diskHash: "child-hash",
+      line: 7,
+      via,
+    };
+    const parse = (value: unknown) => parseLiveStdout(validRender({
+      tokens: [{ id: "tok-1", bundle: value }],
+      navigate: {
+        ...emptyNavigate(),
+        figures: [{ kind: "figure", number: "1", text: "Figure", id: "fig", line: 0 }],
+      },
+    }));
+    const render = parse(bundle);
+    assert.deepEqual(render.tokens[0]?.bundle, bundle);
+    assert.equal(render.navigate.figures[0]?.line, 0);
+    const legacy = parse({ ...bundle, line: undefined, via: { ...via, line: undefined } });
+    assert.ok(!Object.hasOwn(legacy.tokens[0]!.bundle, "line"));
+    assert.ok(!Object.hasOwn(legacy.tokens[0]!.bundle.via!, "line"));
+    for (const line of [0, -1, 1.5, "12", null, 2 ** 32]) {
+      assert.throws(() => parse({ ...bundle, line }), /token\.bundle\.line/);
+      assert.throws(() => parse({ ...bundle, via: { ...via, line } }), /token\.bundle\.via\.line/);
+    }
+  });
+
   it("rejects malformed JSON", () => {
     assert.throws(
       () => parseLiveStdout("not-json"),

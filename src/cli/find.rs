@@ -1,6 +1,6 @@
 //! `lq find` searches accepted prose in document order.
 
-use super::common::{CliError, ParsedArgs, print_json, scoped_nodes};
+use super::common::{CliError, ParsedArgs, print_json, scoped_nodes, with_line};
 use crate::address::{build_query_index, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::prose::{Prose, ProseProjection};
@@ -122,7 +122,12 @@ fn visit_owners(
     }
 }
 
-fn match_values(projection: &ProseProjection, pattern: &Pattern<'_>, word: bool) -> Vec<Value> {
+fn match_values(
+    projection: &ProseProjection,
+    pattern: &Pattern<'_>,
+    word: bool,
+    source: Option<&Document>,
+) -> Vec<Value> {
     let mut matches = Vec::new();
     for run in &projection.runs {
         let text = &projection.text[run.bytes.clone()];
@@ -132,7 +137,16 @@ fn match_values(projection: &ProseProjection, pattern: &Pattern<'_>, word: bool)
             let found = &text[span.clone()];
             let start = cursor_char + text[cursor_byte..span.start].chars().count();
             let end = start + found.chars().count();
-            matches.push(json!({ "match": found, "start": start, "end": end }));
+            let line = source.and_then(|doc| {
+                let slice = run
+                    .sources
+                    .partition_point(|slice| slice.chars.end <= start);
+                doc.line(run.sources.get(slice)?.node)
+            });
+            matches.push(with_line(
+                json!({ "match": found, "start": start, "end": end }),
+                line,
+            ));
             cursor_byte = span.end;
             cursor_char = end;
         }
@@ -140,7 +154,11 @@ fn match_values(projection: &ProseProjection, pattern: &Pattern<'_>, word: bool)
     matches
 }
 
-pub(super) fn run_find(doc: &Document, flags: &ParsedArgs) -> Result<(), CliError> {
+pub(super) fn run_find(
+    doc: &Document,
+    flags: &ParsedArgs,
+    source_lines: bool,
+) -> Result<(), CliError> {
     let pattern = Pattern::new(
         &flags.positional[1],
         flags.bool("regex"),
@@ -148,6 +166,7 @@ pub(super) fn run_find(doc: &Document, flags: &ParsedArgs) -> Result<(), CliErro
     )?;
     let word = flags.bool("word");
     let count_only = flags.bool("count");
+    let source = source_lines.then_some(doc);
     let index = build_query_index(doc, doc.root());
     let selected = flags
         .str("scope")
@@ -179,13 +198,16 @@ pub(super) fn run_find(doc: &Document, flags: &ParsedArgs) -> Result<(), CliErro
                     count += 1;
                 }
             } else {
-                let matches = match_values(&projection, &pattern, word);
+                let matches = match_values(&projection, &pattern, word, source);
                 if !matches.is_empty() {
-                    paragraphs.push(json!({
-                        "at": node_selector(doc, node, &index),
-                        "text": projection.text,
-                        "matches": matches,
-                    }));
+                    paragraphs.push(with_line(
+                        json!({
+                            "at": node_selector(doc, node, &index),
+                            "text": projection.text,
+                            "matches": matches,
+                        }),
+                        source.and_then(|doc| doc.line(node)),
+                    ));
                 }
             }
         },

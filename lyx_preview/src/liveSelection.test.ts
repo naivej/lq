@@ -80,6 +80,62 @@ describe("resolveSelection / store", () => {
     });
   });
 
+  it("publishes saved owner and Include lines while the selection has a matching token", () => {
+    const via = { file: baseCtx.file, selector: "inset[CommandInset include]" };
+    const bundle = { selector: "layout[Standard]", file: "/tmp/child.lyx", diskHash: "child-hash" };
+    const token = { id: "tok-1", bundle: { ...bundle, line: 9, via: { ...via, line: 14 } } };
+    const captured = resolveSelection([token], token.id, "text", false, baseCtx)!;
+    const expected = {
+      file: bundle.file,
+      diskHash: bundle.diskHash,
+      stale: false,
+      mode: baseCtx.mode,
+      selector: bundle.selector,
+      selectedText: "text",
+      changeId: null,
+      multi: false,
+      capturedAt: baseCtx.capturedAt,
+      line: 9,
+      via: { ...via, line: 14 },
+    };
+    assert.deepEqual(captured, expected);
+    assert.deepEqual(parseLiveSelectionJson(formatLiveSelectionJson(captured)), expected);
+
+    const updated = { ...token, bundle: { ...bundle, line: 10, via: { ...via, line: 15 } } };
+    const next = rematchSelection(captured, [updated], baseCtx.file, baseCtx.diskHash, false);
+    assert.deepEqual(next, { ...expected, line: 10, via: { ...via, line: 15 } });
+
+    const off = rematchSelection(next, [{ ...token, bundle: { ...bundle, via } }], baseCtx.file, baseCtx.diskHash, false);
+    assert.ok(!Object.hasOwn(off, "line"));
+    assert.deepEqual(off.via, via);
+    assert.deepEqual(parseLiveSelectionJson(formatLiveSelectionJson(off)), off);
+
+    const missing = rematchSelection(next, [], baseCtx.file, baseCtx.diskHash, false);
+    assert.equal(missing.stale, true);
+    assert.ok(!Object.hasOwn(missing, "line"));
+    assert.deepEqual(missing.via, via);
+    assert.deepEqual(next, { ...expected, line: 10, via: { ...via, line: 15 } });
+
+    for (const line of [0, -1, 1.5, "12", null, 2 ** 32]) {
+      assert.equal(parseLiveSelectionJson(JSON.stringify({ ...expected, line })), undefined);
+      assert.equal(parseLiveSelectionJson(JSON.stringify({ ...expected, via: { ...via, line } })), undefined);
+    }
+  });
+
+  it("rematches the selected Include when the same child is included twice", () => {
+    const child = { selector: "layout[Standard]", file: "/tmp/child.lyx", diskHash: "child-hash", line: 9 };
+    const first = { id: "tok-1", bundle: { ...child, via: { file: baseCtx.file, selector: "inset[CommandInset include]:nth-match(1)", line: 14 } } };
+    const second = { id: "tok-2", bundle: { ...child, via: { file: baseCtx.file, selector: "inset[CommandInset include]:nth-match(2)", line: 19 } } };
+    const captured = resolveSelection([first, second], second.id, "text", false, baseCtx)!;
+    const refreshed = { ...second, bundle: { ...second.bundle, via: { ...second.bundle.via, line: 20 } } };
+    const next = rematchSelection(captured, [first, refreshed], baseCtx.file, baseCtx.diskHash, false);
+    assert.deepEqual(next.via, refreshed.bundle.via);
+    const missing = rematchSelection(next, [first], baseCtx.file, baseCtx.diskHash, false);
+    assert.equal(missing.stale, true);
+    assert.ok(!Object.hasOwn(missing, "line"));
+    assert.ok(!Object.hasOwn(missing.via!, "line"));
+  });
+
   it("forces empty selectedText for cite/href CommandInset tokens (DL145 J2)", () => {
     assert.equal(isObjectOnlyCommandInsetSelector("inset[CommandInset citation]:nth-match(1)"), true);
     assert.equal(isObjectOnlyCommandInsetSelector("layout[Standard]:nth-match(12)"), false);

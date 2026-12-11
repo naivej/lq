@@ -1,12 +1,12 @@
 //! `lq undo` (Deno `cli.ts` undo branch).
 
-use super::common::{CliError, print_json, push_warning};
+use super::common::{CliError, print_json, push_warning, with_line};
 use super::mutate::{
     MutationEnv, alloc_prop, brief_children_text, commit_and_refresh, warn_refresh_post,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::cache::{hash_file, node_to_json};
-use crate::serializer::serialize;
+use crate::serializer::serialize_for_save;
 use crate::table::{is_tabular, replay_table_lines};
 use crate::tracked_changes::{
     get_header, has_direct_tracked_changes, has_tracked_changes, is_change_opener,
@@ -49,7 +49,7 @@ pub fn run_undo(
     let undo_author_id = resolve_author_id(doc, env.author_name);
     let mut undone_count = 0usize;
     let mut any_contains_other = false;
-    let mut undone_labels: Vec<String> = Vec::new();
+    let mut reverted = Vec::new();
     let mut nodes_with_reverts = 0usize;
     let mut mixed_axis = false;
     let mut last_line_skipped = false;
@@ -70,7 +70,7 @@ pub fn run_undo(
             any_contains_other |= line.other_author_substring;
             node_undone += line.labels.len();
             undone_count += line.labels.len();
-            undone_labels.extend(line.labels);
+            reverted.extend(line.labels.into_iter().map(|label| (node, label)));
         }
         let mut new_children: Vec<NodeId> = Vec::new();
         let children = doc.node(node).children.clone();
@@ -144,7 +144,7 @@ pub fn run_undo(
                     } else {
                         text_parts
                     };
-                    undone_labels.push(format!("{marker_type}{{{label_text}}}"));
+                    reverted.push((node, format!("{marker_type}{{{label_text}}}")));
                 } else {
                     new_children.extend_from_slice(&children[i..next_start]);
                     i = next_start;
@@ -169,10 +169,6 @@ pub fn run_undo(
         }
     }
 
-    let changes: Vec<_> = undone_labels
-        .iter()
-        .map(|l| json!({ "label": l }))
-        .collect();
     if mixed_axis {
         let sub = substring.as_deref().unwrap_or("");
         push_warning(format!(
@@ -245,9 +241,18 @@ pub fn run_undo(
             env.file_path
         ));
     }
-    if undone_count > 0 {
-        commit_and_refresh(doc, env.file_path, &pre, env.state, env.refresh)?;
-    }
+    let lines = (undone_count > 0)
+        .then(|| commit_and_refresh(doc, &pre, env))
+        .transpose()?;
+    let changes: Vec<_> = reverted
+        .into_iter()
+        .map(|(owner, label)| {
+            with_line(
+                json!({ "label": label }),
+                lines.as_ref().and_then(|lines| lines.line(owner)),
+            )
+        })
+        .collect();
     print_json(json!({
         "undone_changes": undone_count,
         "changes": changes,
@@ -273,7 +278,7 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
     {
         let mut restored_count = 0usize;
         let mut missing_count = 0usize;
-        let mut restored_labels: Vec<String> = Vec::new();
+        let mut restored = Vec::new();
         let header_path = get_header(doc).and_then(|h| find_node_path(doc, h));
         let mut sorted = snapshot.entries;
         let entries_len = sorted.len();
@@ -298,7 +303,7 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
             if before != after {
                 restored_count += 1;
                 let is_header = header_path.as_ref().is_some_and(|hp| hp == &entry.path);
-                restored_labels.push(if is_header {
+                let label = if is_header {
                     "header".into()
                 } else {
                     format!(
@@ -311,7 +316,8 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
                             .join("."),
                         brief_children_text(doc, &entry.children, 60)
                     )
-                });
+                };
+                restored.push((target, label));
             }
         }
         if restored_count > 0 {
@@ -321,7 +327,7 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
                     env.file_path
                 ));
             }
-            let new_text = serialize(doc);
+            let (new_text, lines) = serialize_for_save(doc, env.source_lines);
             if let Err(e) = std::fs::write(env.file_path, &new_text) {
                 return Err(CliError::new(
                     "WRITE_ERROR",
@@ -330,9 +336,9 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
             }
             clear_snapshot_for_file(Path::new(env.file_path), &current_hash, env.state);
             warn_refresh_post(env.file_path, env.refresh);
-            let changes: Vec<_> = restored_labels
-                .iter()
-                .map(|l| json!({ "label": l }))
+            let changes: Vec<_> = restored
+                .into_iter()
+                .map(|(owner, label)| with_line(json!({ "label": label }), lines.line(owner)))
                 .collect();
             print_json(json!({
                 "undone_changes": restored_count,

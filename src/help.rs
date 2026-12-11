@@ -319,6 +319,10 @@ State selection starts at the current working directory: the nearest ancestor co
 Local and global state are strictly separated: each scope owns its own `config.json`, `cache/raster/`, and `undo/`, with no merging, sharing, or fallback between them."#,
             },
             HelpSection {
+                heading: "Saved source lines",
+                body: r#"Run `lq init --source-lines on` to include one-based `line` values in applicable JSON results. Each value locates its node or occurrence in the saved `.lyx` file. Use the result's `file` when present and the input file otherwise. Mutation results refer to the revision just written."#,
+            },
+            HelpSection {
                 heading: "Supporting-state behavior",
                 body: r#"The image cache and undo snapshots are conveniences, not the document. Neither can change a command's results:
 
@@ -789,6 +793,8 @@ Examples: `text:change(current), text:change(deleted)` includes current and dele
                                             genuinely unreachable.
   --track-changes <on|off>  Enable or disable tracked changes for mutation commands.
                             Default: on.
+  --source-lines <on|off>   Include one-based saved .lyx lines in applicable
+                            command results and Preview selections. Off by default.
   --author-name <name>      Author name recorded on new tracked changes.
                             Default: "lq user".
   --max-cache-entries <n>   Cap on cached Preview images (cache/raster/*.png).
@@ -897,6 +903,10 @@ version auto-detected at runtime."#,
 Run 'lq outline FILE' for the table of contents."#,
             },
             HelpSection {
+                heading: "Saved source lines",
+                body: r#"With `sourceLines` enabled, each selector-scoped wrapper carries the matched node's `line` in `data.line` or `data[].line`. This includes `--depth 0`. A full-document dump omits source lines."#,
+            },
+            HelpSection {
                 heading: "Large output",
                 body: r#"Output is several times larger than the .lyx file, and large output is
 truncated by the terminal. Check the file size first and zoom in with a
@@ -953,6 +963,10 @@ Pass at, float_at, or graphics_at to 'lq read FILE SELECTOR'. Pass
 grid_at to 'lq table FILE SELECTOR' to read a grid. Matching a float
 includes its children in scope. Unnumbered entries have an empty number.
 An unresolved number is null and includes a number_reason."#,
+            },
+            HelpSection {
+                heading: "Saved source lines",
+                body: r#"With `sourceLines` enabled, `line` locates each result in its saved file. A Formula entry uses its opening line, and each child equation row uses its first TeX line. References and definitions written in Formula or ERT use the line where the command starts. `--lists` reports list names and counts."#,
             },
             HelpSection {
                 heading: "Checking references",
@@ -1026,6 +1040,10 @@ file. Check coverage and the source field for unverified results."#,
                  and bib files; incomplete-file recovery (Preview shows what it can);
                  and a missing or unknown document class (preview uses article).
                  The document still renders and the command still succeeds.
+
+With `sourceLines` enabled, `bundle.line` locates the owner in its saved file,
+and `bundle.via.line` locates the Include in the immediate parent file.
+LyX Preview copies these fields to `line` and `via.line` in `lqsel.json`.
 
 A parse or file error is the usual {code, message} JSON object and a
 non-zero exit. A file LyX would refuse (no \end_document, or not a readable
@@ -1105,6 +1123,10 @@ and include nodes inside hidden insets."#,
               '\change_deleted{...}' and '\change_inserted{...}' markers."#,
             },
             HelpSection {
+                heading: "Saved source lines",
+                body: r#"With `sourceLines` enabled, each matched root in `data` carries its saved `line`. `--text-only` includes a top-level `line` for a single match, including when combined with `--count`. A count-only result omits `line`."#,
+            },
+            HelpSection {
                 heading: "Large output",
                 body: r#"Output is several times larger than the .lyx file, and large output is
 truncated by the terminal. Check the file size first and zoom in with a
@@ -1163,6 +1185,9 @@ Empty patterns are errors. Empty regular expression matches are skipped."#,
 in document order. Each match has zero-based character offsets into `text`,
 with `end` exclusive. A search with no hits succeeds with an empty
 `paragraphs` array, or `count: 0` with `--count`.
+
+With `sourceLines` enabled, `paragraphs[].line` locates the layout or ERT opening,
+and `matches[].line` locates the start of each match in the saved file.
 
 Pass `at` to `lq read` to reopen that paragraph or ERT inset in the same saved
 revision. To edit prose, use that selector and choose a unique literal phrase in
@@ -1264,6 +1289,10 @@ empty. The result includes pending row, column, and cell changes when present.
 With save-reload enabled, set checks the saved grid before refreshing.
 Save grid creation or dimension changes in LyX before running set."#,
             },
+            HelpSection {
+                heading: "Saved source lines",
+                body: r#"With `sourceLines` enabled, the top-level `line` locates the grid in the saved file. A read adds a `line` to each inset in `insets_with_status`. A write reports the grid's location after saving. For an ambiguous selection, `candidates[].line` locates each candidate grid or float."#,
+            },
         ],
         further_reading: &[
             FurtherReading {
@@ -1322,6 +1351,10 @@ A default `set` on an inset is rejected because it would destroy the inset's
 structure (e.g. wiping `LatexCommand` and `name` lines).
 With tracking on, editing inset metadata is rejected."#,
             },
+            HelpSection {
+                heading: "Saved source lines",
+                body: r#"With `sourceLines` enabled, `changes[].line` locates the selected node after the save. If a tracked rewrite replaces that node, its entry omits `line`. Use `lq outline FILE change` to locate the saved change markers."#,
+            },
         ],
         further_reading: &[
             FurtherReading {
@@ -1354,6 +1387,10 @@ With tracking on, editing inset metadata is rejected."#,
                 heading: "Arguments",
                 body: r#"  <file>      The path to the .lyx file.
   <selector>  A CSS-like selector."#,
+            },
+            HelpSection {
+                heading: "Saved source lines",
+                body: r#"With `sourceLines` enabled, `changes[].line` locates a tracked-deleted node that remains in the saved file. Entries for physically removed nodes omit `line`."#,
             },
         ],
         further_reading: &[
@@ -1429,6 +1466,10 @@ With tracking on, editing inset metadata is rejected."#,
                                     it. Add :change(deleted) to target rejected
                                     text."#,
             },
+            HelpSection {
+                heading: "Saved source lines",
+                body: r#"With `sourceLines` enabled, `changes[].line` locates the insertion anchor in the file just saved, when that anchor survives the edit."#,
+            },
         ],
         further_reading: &[
             FurtherReading {
@@ -1483,6 +1524,10 @@ With tracking on, editing inset metadata is rejected."#,
                 body: r#"Replay undo targets block nodes: a selector that matches only text or property
 nodes, or a block whose changes sit inside a nested inset, produces a
 warning and reverts nothing."#,
+            },
+            HelpSection {
+                heading: "Saved source lines",
+                body: r#"With `sourceLines` enabled, `changes[].line` locates each restored block after snapshot undo, or the block that owns each reverted change after replay undo."#,
             },
         ],
         further_reading: &[

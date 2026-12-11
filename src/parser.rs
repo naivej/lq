@@ -83,6 +83,7 @@ pub fn parse(text: &str, is_snippet: bool) -> Result<Document, ParseError> {
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .enumerate()
     {
+        let source_line = u32::try_from(i + 1).unwrap_or_default();
         if in_opaque {
             let closer = format!("\\end_{opaque_tag}");
             if line == closer {
@@ -93,9 +94,12 @@ pub fn parse(text: &str, is_snippet: bool) -> Result<Document, ParseError> {
                 let parent = *stack
                     .last()
                     .expect("invariant: opaque block is on the stack");
-                let child = doc.alloc(NodeKind::Text {
-                    text: line.to_string(),
-                });
+                let child = doc.alloc_at(
+                    NodeKind::Text {
+                        text: line.to_string(),
+                    },
+                    source_line,
+                );
                 doc.push_child(parent, child);
             }
             continue;
@@ -106,11 +110,14 @@ pub fn parse(text: &str, is_snippet: bool) -> Result<Document, ParseError> {
             let opaque_args = args.as_deref().unwrap_or("").trim();
             let enter_opaque = tag == "preamble"
                 || (tag == "inset" && (opaque_args == "Formula" || opaque_args == "ERT"));
-            let id = doc.alloc(NodeKind::Block {
-                tag: tag.to_string(),
-                args,
-                is_begin_variant: true,
-            });
+            let id = doc.alloc_at(
+                NodeKind::Block {
+                    tag: tag.to_string(),
+                    args,
+                    is_begin_variant: true,
+                },
+                source_line,
+            );
             let parent = stack.last().copied().unwrap_or(root);
             doc.push_child(parent, id);
             stack.push(id);
@@ -139,29 +146,38 @@ pub fn parse(text: &str, is_snippet: bool) -> Result<Document, ParseError> {
 
         if let Some((key, value)) = parse_prop(line) {
             if key == "index" || key == "branch" || key == "modules" {
-                let id = doc.alloc(NodeKind::Block {
-                    tag: key.to_string(),
-                    args: value.map(str::to_string),
-                    is_begin_variant: false,
-                });
+                let id = doc.alloc_at(
+                    NodeKind::Block {
+                        tag: key.to_string(),
+                        args: value.map(str::to_string),
+                        is_begin_variant: false,
+                    },
+                    source_line,
+                );
                 let parent = stack.last().copied().unwrap_or(root);
                 doc.push_child(parent, id);
                 stack.push(id);
                 stack_line.push(i);
                 continue;
             }
-            let id = doc.alloc(NodeKind::Property {
-                key: key.to_string(),
-                value: value.map(str::to_string),
-            });
+            let id = doc.alloc_at(
+                NodeKind::Property {
+                    key: key.to_string(),
+                    value: value.map(str::to_string),
+                },
+                source_line,
+            );
             let parent = stack.last().copied().unwrap_or(root);
             doc.push_child(parent, id);
             continue;
         }
 
-        let id = doc.alloc(NodeKind::Text {
-            text: line.to_string(),
-        });
+        let id = doc.alloc_at(
+            NodeKind::Text {
+                text: line.to_string(),
+            },
+            source_line,
+        );
         let parent = stack.last().copied().unwrap_or(root);
         doc.push_child(parent, id);
     }
@@ -242,6 +258,7 @@ pub fn parse_recovering(text: &str) -> Result<RecoveredParse, ParseError> {
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .enumerate()
     {
+        let source_line = u32::try_from(i + 1).unwrap_or_default();
         if in_opaque {
             let closer = format!("\\end_{opaque_tag}");
             if line == closer {
@@ -252,9 +269,12 @@ pub fn parse_recovering(text: &str) -> Result<RecoveredParse, ParseError> {
                 let parent = *stack
                     .last()
                     .expect("invariant: opaque block is on the stack");
-                let child = doc.alloc(NodeKind::Text {
-                    text: line.to_string(),
-                });
+                let child = doc.alloc_at(
+                    NodeKind::Text {
+                        text: line.to_string(),
+                    },
+                    source_line,
+                );
                 doc.push_child(parent, child);
             }
             continue;
@@ -265,11 +285,14 @@ pub fn parse_recovering(text: &str) -> Result<RecoveredParse, ParseError> {
             let opaque_args = args.as_deref().unwrap_or("").trim();
             let enter_opaque = tag == "preamble"
                 || (tag == "inset" && (opaque_args == "Formula" || opaque_args == "ERT"));
-            let id = doc.alloc(NodeKind::Block {
-                tag: tag.to_string(),
-                args,
-                is_begin_variant: true,
-            });
+            let id = doc.alloc_at(
+                NodeKind::Block {
+                    tag: tag.to_string(),
+                    args,
+                    is_begin_variant: true,
+                },
+                source_line,
+            );
             let parent = stack.last().copied().unwrap_or(root);
             doc.push_child(parent, id);
             stack.push(id);
@@ -336,29 +359,38 @@ pub fn parse_recovering(text: &str) -> Result<RecoveredParse, ParseError> {
 
         if let Some((key, value)) = parse_prop(line) {
             if key == "index" || key == "branch" || key == "modules" {
-                let id = doc.alloc(NodeKind::Block {
-                    tag: key.to_string(),
-                    args: value.map(str::to_string),
-                    is_begin_variant: false,
-                });
+                let id = doc.alloc_at(
+                    NodeKind::Block {
+                        tag: key.to_string(),
+                        args: value.map(str::to_string),
+                        is_begin_variant: false,
+                    },
+                    source_line,
+                );
                 let parent = stack.last().copied().unwrap_or(root);
                 doc.push_child(parent, id);
                 stack.push(id);
                 stack_line.push(i);
                 continue;
             }
-            let id = doc.alloc(NodeKind::Property {
-                key: key.to_string(),
-                value: value.map(str::to_string),
-            });
+            let id = doc.alloc_at(
+                NodeKind::Property {
+                    key: key.to_string(),
+                    value: value.map(str::to_string),
+                },
+                source_line,
+            );
             let parent = stack.last().copied().unwrap_or(root);
             doc.push_child(parent, id);
             continue;
         }
 
-        let id = doc.alloc(NodeKind::Text {
-            text: line.to_string(),
-        });
+        let id = doc.alloc_at(
+            NodeKind::Text {
+                text: line.to_string(),
+            },
+            source_line,
+        );
         let parent = stack.last().copied().unwrap_or(root);
         doc.push_child(parent, id);
     }

@@ -20,6 +20,7 @@ pub fn run_init(flags: &ParsedArgs) -> Result<(), CliError> {
     let has_flags = flags.str("layouts-dir").is_some()
         || flags.str("refresh").is_some()
         || flags.str("track-changes").is_some()
+        || flags.str("source-lines").is_some()
         || flags.str("max-cache-entries").is_some()
         || flags.str("author-name").is_some();
     let use_global = flags.bool("global");
@@ -48,6 +49,17 @@ pub fn run_init(flags: &ParsedArgs) -> Result<(), CliError> {
             format!("--track-changes must be 'on' or 'off', got: '{track}'"),
         ));
     }
+    let source_lines = match flags.str("source-lines") {
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        None => None,
+        Some(value) => {
+            return Err(CliError::new(
+                "INVALID_FLAG",
+                format!("--source-lines must be 'on' or 'off', got: '{value}'"),
+            ));
+        }
+    };
 
     let mut max_cache_entries: Option<u64> = None;
     if let Some(ref s) = max_cache_entries_str {
@@ -85,9 +97,10 @@ pub fn run_init(flags: &ParsedArgs) -> Result<(), CliError> {
         ));
     };
     let config_exists = config_file_exists(&state_paths);
-    let existing = load_user_config(&state_paths).config;
+    let mut existing = load_user_config(&state_paths).config;
 
     if !has_flags && config_exists {
+        existing.source_lines.get_or_insert(false);
         print_json(json!({
             "scope": scope_str(state_paths.scope),
             "configPath": path_json(&state_paths.config),
@@ -131,6 +144,7 @@ pub fn run_init(flags: &ParsedArgs) -> Result<(), CliError> {
             Some("off") => false,
             _ => existing.track_changes.unwrap_or(true),
         }),
+        source_lines: Some(source_lines.or(existing.source_lines).unwrap_or_default()),
         max_cache_entries: Some(
             max_cache_entries
                 .or(existing.max_cache_entries)

@@ -21,14 +21,33 @@ fn active_query_index<'a>(ctx: &'a RenderCtx<'_>) -> &'a QueryIndex {
     }
 }
 
-pub(crate) fn owner_selector(ctx: &RenderCtx<'_>, node: NodeId) -> String {
-    node_selector(ctx.doc(), node, active_query_index(ctx))
+#[derive(Clone)]
+pub(crate) struct TokenOwner {
+    pub selector: String,
+    pub node: Option<NodeId>,
 }
 
-pub(crate) fn emit_token(ctx: &mut RenderCtx<'_>, id: &str, selector: &str) {
+impl TokenOwner {
+    pub(crate) fn fallback(selector: &str) -> Self {
+        Self {
+            selector: selector.into(),
+            node: None,
+        }
+    }
+}
+
+pub(crate) fn token_owner(ctx: &RenderCtx<'_>, node: NodeId) -> TokenOwner {
+    TokenOwner {
+        selector: node_selector(ctx.doc(), node, active_query_index(ctx)),
+        node: Some(node),
+    }
+}
+
+pub(crate) fn emit_token(ctx: &mut RenderCtx<'_>, id: &str, owner: &TokenOwner) {
     ctx.used_token_ids.insert(id.to_string());
     let mut bundle = LiveTokenBundle {
-        selector: selector.to_string(),
+        selector: owner.selector.clone(),
+        line: owner.node.and_then(|node| ctx.source_line(node)),
         file: None,
         disk_hash: None,
         via: None,
@@ -72,13 +91,12 @@ pub(crate) fn mapping_attrs(id: &str) -> String {
 pub(crate) fn with_layout(
     ctx: &mut RenderCtx<'_>,
     item: &FlowItem,
-    f: impl FnOnce(&mut RenderCtx<'_>, &str) -> String,
+    f: impl FnOnce(&mut RenderCtx<'_>, &TokenOwner) -> String,
 ) -> String {
-    let selector = owner_selector(ctx, item.node);
-    let prev_sel = ctx.current_layout_selector.take();
-    ctx.current_layout_selector = Some(selector.clone());
-    let out = f(ctx, &selector);
-    ctx.current_layout_selector = prev_sel;
+    let owner = token_owner(ctx, item.node);
+    let previous = ctx.current_layout.replace(owner.clone());
+    let out = f(ctx, &owner);
+    ctx.current_layout = previous;
     out
 }
 

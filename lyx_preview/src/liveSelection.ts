@@ -3,7 +3,7 @@
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { sameFsPath } from "./fsPath";
-import type { LiveToken, LiveTokenVia } from "./previewSession";
+import { isSavedSourceLine, type LiveToken, type LiveTokenBundle, type LiveTokenVia } from "./previewSession";
 
 export const LQSEL_FILENAME = "lqsel.json";
 
@@ -20,6 +20,8 @@ export interface LiveSelectionRecord {
   changeId: string | null;
   multi: boolean;
   capturedAt: string;
+  /** One-based line in the saved revision identified by `diskHash`. */
+  line?: number;
   /** Present when `file` is an included child shown via a parent Include (DL136). */
   via?: LiveTokenVia;
 }
@@ -86,10 +88,22 @@ export function resolveSelection(
     multi,
     capturedAt: ctx.capturedAt ?? new Date().toISOString(),
   };
-  if (token.bundle.via) {
-    record.via = { file: token.bundle.via.file, selector: token.bundle.via.selector };
-  }
+  applyTokenLocation(record, token.bundle);
   return record;
+}
+
+function applyTokenLocation(record: LiveSelectionRecord, { line, via }: LiveTokenBundle): void {
+  if (line === undefined) {
+    delete record.line;
+  } else {
+    record.line = line;
+  }
+  if (via) {
+    record.via = { file: via.file, selector: via.selector };
+    if (via.line !== undefined) record.via.line = via.line;
+  } else {
+    delete record.via;
+  }
 }
 
 function tokenEditFile(token: LiveToken, previewFile: string): string {
@@ -103,14 +117,24 @@ export function rematchSelection(
   previewDiskHash: string,
   stale: boolean,
 ): LiveSelectionRecord {
-  const match = previous.changeId
-    ? tokens.find((t) => t.id === previous.changeId)
-    : tokens.find((t) =>
-      tokenEditFile(t, previewFile) === previous.file &&
-      t.bundle.selector === previous.selector
-    );
+  const origin = previous.via;
+  const match = tokens.find((token) => {
+    const via = token.bundle.via;
+    if (origin && (!via || !sameFsPath(via.file, origin.file) || via.selector !== origin.selector)) {
+      return false;
+    }
+    return previous.changeId
+      ? token.id === previous.changeId
+      : tokenEditFile(token, previewFile) === previous.file && token.bundle.selector === previous.selector;
+  });
   if (!match) {
-    return { ...previous, stale: true };
+    const next = { ...previous, stale: true };
+    delete next.line;
+    if (previous.via) {
+      const { file, selector } = previous.via;
+      next.via = { file, selector };
+    }
+    return next;
   }
   const foreign = typeof match.bundle.file === "string" && match.bundle.file.length > 0;
   const file = foreign ? match.bundle.file! : previewFile;
@@ -123,23 +147,27 @@ export function rematchSelection(
     selector: match.bundle.selector,
     changeId: match.id.startsWith("change-") ? match.id : null,
   };
-  if (match.bundle.via) {
-    next.via = { file: match.bundle.via.file, selector: match.bundle.via.selector };
-  } else {
-    delete next.via;
-  }
+  applyTokenLocation(next, match.bundle);
   return next;
 }
 
 export class LiveSelectionStore {
-  private record: LiveSelectionRecord | undefined;
+  private current: { record: LiveSelectionRecord; previewFile: string } | undefined;
 
   get(): LiveSelectionRecord | undefined {
-    return this.record;
+    return this.current?.record;
   }
 
-  set(record: LiveSelectionRecord | undefined): void {
-    this.record = record;
+  set(record: LiveSelectionRecord | undefined, previewFile?: string): void {
+    this.current = record ? { record, previewFile: previewFile ?? record.via?.file ?? record.file } : undefined;
+  }
+
+  belongsToPreview(file: string): boolean {
+    return this.current !== undefined && sameFsPath(this.current.previewFile, file);
+  }
+
+  get previewFile(): string | undefined {
+    return this.current?.previewFile;
   }
 
   applySelect(
@@ -156,8 +184,8 @@ export class LiveSelectionStore {
     },
   ): LiveSelectionRecord | undefined {
     const next = resolveSelection(tokens, id, selectedText, multi, ctx);
-    if (next) this.record = next;
-    return this.record;
+    if (next) this.set(next, ctx.file);
+    return this.get();
   }
 
   /**
@@ -165,12 +193,12 @@ export class LiveSelectionStore {
    * Foreign (included-child) pointers are left alone (DL136 J3).
    */
   markStale(previewFile?: string): LiveSelectionRecord | undefined {
-    if (!this.record) return undefined;
-    if (previewFile && !sameFsPath(this.record.file, previewFile)) {
-      return this.record;
+    const current = this.current;
+    if (!current) return undefined;
+    if (!current.record.stale && (!previewFile || sameFsPath(current.record.file, previewFile))) {
+      current.record = { ...current.record, stale: true };
     }
-    this.record = { ...this.record, stale: true };
-    return this.record;
+    return current.record;
   }
 
   rematch(
@@ -179,13 +207,14 @@ export class LiveSelectionStore {
     diskHash: string,
     stale: boolean,
   ): LiveSelectionRecord | undefined {
-    if (!this.record) return undefined;
-    this.record = rematchSelection(this.record, tokens, file, diskHash, stale);
-    return this.record;
+    const current = this.current;
+    if (!current) return undefined;
+    current.record = rematchSelection(current.record, tokens, file, diskHash, stale);
+    return current.record;
   }
 
   clear(): void {
-    this.record = undefined;
+    this.current = undefined;
   }
 }
 
@@ -220,6 +249,8 @@ export function parseLiveSelectionJson(raw: string): LiveSelectionRecord | undef
   if (typeof o.selector !== "string" || o.selector.length === 0) return undefined;
   if (typeof o.selectedText !== "string") return undefined;
   if (typeof o.multi !== "boolean" || typeof o.capturedAt !== "string") return undefined;
+  const line = o.line;
+  if (line !== undefined && !isSavedSourceLine(line)) return undefined;
   const changeId = o.changeId === null ? null : typeof o.changeId === "string" ? o.changeId : null;
   let via: LiveTokenVia | undefined;
   if (o.via !== null && o.via !== undefined) {
@@ -228,6 +259,10 @@ export function parseLiveSelectionJson(raw: string): LiveSelectionRecord | undef
     if (typeof v.file !== "string" || v.file.length === 0) return undefined;
     if (typeof v.selector !== "string" || v.selector.length === 0) return undefined;
     via = { file: v.file, selector: v.selector };
+    if (v.line !== undefined) {
+      if (!isSavedSourceLine(v.line)) return undefined;
+      via.line = v.line;
+    }
   }
   const record: LiveSelectionRecord = {
     file: o.file,
@@ -241,6 +276,7 @@ export function parseLiveSelectionJson(raw: string): LiveSelectionRecord | undef
     capturedAt: o.capturedAt,
   };
   if (via) record.via = via;
+  if (line !== undefined) record.line = line;
   return record;
 }
 

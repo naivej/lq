@@ -3,8 +3,8 @@ use crate::ast::{NodeId, NodeKind};
 use crate::counters::{float_kind, include_is_listings, is_longtable};
 use crate::latex_math::plan_formula_lines;
 use crate::text_utils::{
-    document_branches, formula_source, inset_args, inset_param, is_non_output_inset, listing_param,
-    lyx_bool,
+    document_branches, formula_source, formula_source_node_at, formula_source_parts, inset_args,
+    inset_param, is_non_output_inset, listing_param, lyx_bool,
 };
 use crate::tracked_changes::{
     extract_children_text, get_header, is_change_opener, parse_change_marker, scan_region_end,
@@ -68,6 +68,7 @@ impl Entry {
     pub(super) fn leaf(node: NodeId, value: Value) -> Self {
         Self {
             node,
+            line_node: Some(node),
             parent: None,
             nth: 0,
             level: None,
@@ -89,6 +90,13 @@ impl<'a> Source<'a> {
             branches: document_branches(self.doc),
         };
         self.walk(body, FloatOwners::default(), None, &mut catalog);
+        if self.source_lines {
+            for entry in catalog.lists.values_mut().flatten() {
+                if let Some(line) = entry.line_node.and_then(|node| self.doc.line(node)) {
+                    entry.value["line"] = json!(line);
+                }
+            }
+        }
         catalog.lists
     }
 
@@ -333,7 +341,7 @@ impl<'a> Source<'a> {
     }
 
     fn collect_equation(&self, node: NodeId, catalog: &mut Catalog<'_>) {
-        let source = formula_source(self.doc, node);
+        let (source, spans) = formula_source_parts(self.doc, node, self.source_lines);
         let plan = plan_formula_lines(&source);
         if !plan.display {
             return;
@@ -373,10 +381,17 @@ impl<'a> Source<'a> {
         );
         for (index, mut value) in rows.into_iter().enumerate() {
             value["row"] = json!(index + 1);
+            let row = &plan.lines[index];
+            let line_node = if row.tex.is_empty() {
+                None
+            } else {
+                formula_source_node_at(&spans, row.offset)
+            };
             catalog.push(
                 "equation",
                 Entry {
                     parent: Some(parent),
+                    line_node,
                     ..Entry::leaf(node, value)
                 },
             );
