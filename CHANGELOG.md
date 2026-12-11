@@ -11,6 +11,27 @@ Change
 - Open the table of contents and standard float lists in LyX Outline from Preview. The List of Listings leads to code captions. The index, nomenclature, and custom float lists expand in place.
 - Included chapters show a scrolling filename label. Program listings and foldable module source honor their saved state, and graphics with **Show in LyX** disabled show their filename.
 
+Performance
+- Selectors spanning many sections scan overlapping sibling ranges once when repeated matches cannot affect the result. On the LyX User Guide, selecting Standard paragraphs following any layout fell from 8.50 seconds to 119 milliseconds.
+
+Fix
+- Section ranges stop at their requested boundary even when earlier parts of the selector reach the same anchor twice. Malformed `:nth-match()` expressions are rejected before an edit.
+- Author-scoped undo handles a final tracked run ending at the paragraph boundary. Editing prose preserves an existing tracked paragraph break and its author.
+- Tracked `set --find` on a selected text node only replaces matches within the selected text. An occurrence in another run of the same paragraph stays untouched.
+- Tracked edits reject configured author names that LyX cannot store, and reserve existing author IDs when reading older malformed author lines.
+- Bibliography search matches accented letters case-insensitively and searches only populated metadata.
+- A document bibliography such as `refs/review.v2` now opens its existing `refs/review.v2.bib` companion consistently in `bib`, Outline and Preview.
+- Outline resolves numbered-list references when an installed LyX layout quotes the counter name.
+- Windows refresh reads complete LyXServer replies even when the server keeps its response pipe open.
+- Insert rejects text or citation/reference options that the chosen payload would have discarded.
+- Repeating a tracked deletion preserves the previous undo snapshot. The result counts new deletions and warns about targets already marked deleted.
+- Structural unions in `read` return nodes in saved-file order whichever selector arm comes first. Outline help explains how to reopen a reported file from another directory.
+- Preview regenerates raster cache entries with missing or incomplete PNG data.
+- Insert checks that label, cross-reference and citation keys are nonempty and fit on one line before saving.
+- When an edit succeeds and its undo snapshot cannot be saved, the warning identifies the undo directory. Bare undo identifies a blocked snapshot path.
+- Parse errors report one-based file lines. Preview handles a saved empty display formula, graphics filenames containing escaped punctuation, and undoing unsaved changes back to the saved document. Both companion executable path settings accept `~`.
+- The Windows LyX patch shortcuts preserve the original executable and report installation failures without terminating LyX.
+
 ## 0.9.7
 
 Feature
