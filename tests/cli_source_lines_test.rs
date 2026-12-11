@@ -81,6 +81,33 @@ fn read_selector_unions_report_unique_matches_in_saved_order() {
 }
 
 #[test]
+fn structural_sibling_reads_keep_nested_matches_in_saved_order() {
+    let env = MutationSession::with_config(json!({ "sourceLines": true }));
+    let file = env.write_lyx(
+        "nested.lyx",
+        "\\begin_layout Standard\nOuter A\n\\begin_inset Foot\nstatus open\n\n\
+         \\begin_layout Plain Layout\nInner A\n\\end_layout\n\
+         \\begin_layout Plain Layout\nInner B\n\\end_layout\n\\end_inset\n\\end_layout\n\
+         \\begin_layout Standard\nOuter B\n\\end_layout\n",
+        "\\textclass article\n",
+    );
+    let read = env.run(&["read", path_arg(&file), "layout ~ layout"]);
+    let lines: Vec<_> = read["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["line"].as_u64().unwrap() as usize)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            saved_line(&file, "Inner B") - 1,
+            saved_line(&file, "Outer B") - 1
+        ]
+    );
+}
+
+#[test]
 fn init_toggles_source_lines_for_the_active_state_directory() {
     let env = MutationSession::new();
     let file = env.write_lyx("lines.lyx", PARAGRAPHS, "\\textclass article\n");

@@ -429,6 +429,19 @@ fn mutation_engine_reject_invalid_raw_strings() {
     ]);
     assert_eq!(code(&result), "INVALID_RAW");
     assert!(message(&result).contains("did not parse into any valid LyX blocks or properties"));
+    let original = fs::read(&file).unwrap();
+    let mixed = env.write_file("mixed.raw", "\\emph on\nKeep this prose\n\\emph default\n");
+    let result = env.run(&[
+        "insert",
+        path_arg(&file),
+        "layout[Title]",
+        "append",
+        "--raw-file",
+        path_arg(&mixed),
+    ]);
+    assert_eq!(code(&result), "INVALID_RAW");
+    assert!(message(&result).contains("text outside a LyX block"));
+    assert_eq!(fs::read(&file).unwrap(), original);
 }
 
 #[test]

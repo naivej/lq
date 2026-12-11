@@ -1424,16 +1424,15 @@ pub(crate) fn query_in_document_order(
     let matches = select_groups(doc, &groups, false)?;
     // Read gives structural selections saved-file order. Text selector arms
     // still control the order of individual runs, including tracked changes.
-    if groups.len() <= 1
-        || groups
-            .iter()
-            .any(|arm| arm.last().and_then(|part| part.tag.as_deref()) == Some("text"))
+    if groups
+        .iter()
+        .any(|arm| arm.last().and_then(|part| part.tag.as_deref()) == Some("text"))
     {
         return Ok(unique_in_arm_order(matches));
     }
 
     // Resolve every arm's positional filters before merging. Node IDs follow
-    // allocation order, so use the tree when a union combines several arms.
+    // allocation order, so walk the tree to order matches from nested ranges too.
     fn append_matches(
         doc: &Document,
         children: &[NodeId],

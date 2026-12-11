@@ -147,6 +147,14 @@ pub fn run_insert(
                 "The --raw-file content did not parse into any valid LyX blocks or properties. Expected content like: \\begin_layout Standard\nYour text\n\\end_layout",
             ));
         }
+        if temp.node(temp.root()).children.iter().any(
+            |&id| matches!(&temp.node(id).kind, NodeKind::Text { text } if !text.trim().is_empty()),
+        ) {
+            return Err(CliError::new(
+                "INVALID_RAW",
+                "The --raw-file contains text outside a LyX block. Wrap the text and its inline formatting in a layout, or use split-after with --text to insert prose into a paragraph.",
+            ));
+        }
         for w in validate_raw_insets(&temp) {
             push_warning(w);
         }
