@@ -12,7 +12,7 @@ use super::mutate::{
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::inline_inset::{
     CITE_CMDS, DEFAULT_CITE_CMD, DEFAULT_REF_CMD, REF_CMDS, build_citation, build_formula,
-    build_label, build_ref, validate_formula,
+    build_label, build_ref, valid_inset_key, validate_formula,
 };
 use crate::parser::parse;
 use crate::query::{ScopePredicate, mutation_scopes};
@@ -88,6 +88,30 @@ pub fn run_insert(
             "Choose one of --raw-file, --layout, --cite, --ref, --label, --footnote, --table, --table-file, or --formula.",
         ));
     }
+    for (option, payload) in [("cite-cmd", "cite"), ("ref-cmd", "ref")] {
+        if flags.str(option).is_some() && flags.str(payload).is_none() {
+            return Err(CliError::new(
+                "INVALID_FLAG",
+                format!(
+                    "--{option} requires --{payload}. Remove --{option} or select the --{payload} payload."
+                ),
+            ));
+        }
+    }
+    if flag_count > 0 && flags.str("text").is_some() && flags.str("layout").is_none() {
+        return Err(CliError::new(
+            "FLAG_CONFLICT",
+            "Use --text with --layout, or by itself with split-after. Remove the other payload to insert this text.",
+        ));
+    }
+    for option in ["label", "ref", "cite"] {
+        if flags.str(option).is_some_and(|key| !valid_inset_key(key)) {
+            return Err(CliError::new(
+                "INVALID_DATA",
+                format!("Supply a non-empty, single-line key for --{option}."),
+            ));
+        }
+    }
 
     if flags.str("layout").is_some() && position == "split-after" {
         return Err(CliError::new(
@@ -115,9 +139,6 @@ pub fn run_insert(
                 ));
             }
         };
-        // Merge snippet nodes into the live document via clone after copying tree...
-        // Simpler: parse into `doc`? Can't. clone_subtree from another Document is impossible.
-        // Alloc equivalent nodes into `doc` from the snippet.
         let valid = snippet_blocks(&temp);
         if valid.is_empty() {
             return Err(CliError::new(

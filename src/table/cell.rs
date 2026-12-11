@@ -5,7 +5,7 @@ use crate::address::{QueryIndex, node_selector};
 use crate::ast::{Document, NodeId, NodeKind, alloc_block, alloc_text};
 use crate::inline_inset::{
     CITE_CMDS, DEFAULT_CITE_CMD, DEFAULT_REF_CMD, REF_CMDS, build_citation, build_formula,
-    build_label, build_ref, prose_nodes, unescape_param, validate_formula,
+    build_label, build_ref, prose_nodes, unescape_param, valid_inset_key, validate_formula,
 };
 use crate::query::{group_non_output_scope, parse_selector};
 use crate::text_utils::{
@@ -71,7 +71,7 @@ impl Inline {
                 .map(|_| ())
                 .map_err(|message| TableError::new("INVALID_DATA", message));
         }
-        if value.trim().is_empty()
+        if !valid_inset_key(value)
             || self
                 .fields
                 .values()

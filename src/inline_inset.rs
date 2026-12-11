@@ -32,6 +32,10 @@ pub(crate) const REF_CMDS: &[&str] = &[
     "labelonly",
 ];
 
+pub(crate) fn valid_inset_key(value: &str) -> bool {
+    !value.trim().is_empty() && !value.contains(['\0', '\n', '\r'])
+}
+
 pub(crate) fn quoted_param(key: &str, value: &str) -> String {
     format!(
         r#"{key} "{}""#,

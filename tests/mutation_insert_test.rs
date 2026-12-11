@@ -3,6 +3,40 @@
 mod common;
 
 #[test]
+fn insert_rejects_invalid_payload_options_before_saving() {
+    let env = common::MutationSession::new();
+    let file = env.template("payload.lyx");
+    let original = std::fs::read(&file).unwrap();
+    for (payload, expected) in [
+        (
+            &["--ref", "sec:probe", "--cite-cmd", "citep"][..],
+            "INVALID_FLAG",
+        ),
+        (&["--cite", "probe", "--ref-cmd", "eqref"], "INVALID_FLAG"),
+        (
+            &["--footnote", "Note", "--text", "Extra prose"],
+            "FLAG_CONFLICT",
+        ),
+        (&["--label", ""], "INVALID_DATA"),
+        (&["--ref", "  "], "INVALID_DATA"),
+        (&["--cite", ""], "INVALID_DATA"),
+        (&["--label", "sec:first\nsec:second"], "INVALID_DATA"),
+    ] {
+        let mut args = vec![
+            "insert",
+            common::path_arg(&file),
+            "layout[Standard]:first",
+            "append",
+        ];
+        args.extend_from_slice(payload);
+        let out = common::run_cli_with(&args, &env.home, env.work.path());
+        assert_ne!(out.code, 0);
+        assert_eq!(common::json_stdout(&out)["code"], expected);
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+    }
+}
+
+#[test]
 fn insert_formula_at_each_inline_position() {
     let env = common::MutationSession::tracked("Alice");
     let paragraph = "\\begin_layout Standard\nDefine x here.\n\\end_layout\n";
