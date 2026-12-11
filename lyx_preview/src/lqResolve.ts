@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 export type LqResolveResult =
   | { kind: "unmanaged"; path: string }
@@ -31,6 +31,12 @@ export function expandUserPath(input: string, home: string = homedir()): string 
   return trimmed;
 }
 
+function executablePath(setting: string, home?: string): string {
+  const path = expandUserPath(setting, home);
+  // The extension host checks/downloads the file, but lq runs in the document's directory.
+  return isAbsolute(path) ? path : resolve(path);
+}
+
 /**
  * Unmanaged spawn candidate (DL035): empty/missing → undefined.
  * Windows: if `path` is missing, try `path.exe` (unless already `.exe`).
@@ -44,7 +50,7 @@ export function resolveUnmanagedFile(
   const home = deps.home ?? homedir();
   const platform = deps.platform ?? process.platform;
   const isFile = deps.isFile ?? defaultIsFile;
-  const expanded = expandUserPath(raw, home);
+  const expanded = executablePath(raw, home);
   if (isFile(expanded)) return expanded;
   if (platform === "win32" && !/\.exe$/i.test(expanded)) {
     const withExe = `${expanded}.exe`;
@@ -69,15 +75,15 @@ export function resolveLqBinary(
 ): LqResolveResult {
   const unmanaged = resolveUnmanagedFile(unmanagedSetting, deps);
   if (unmanaged) return { kind: "unmanaged", path: unmanaged };
-  const configured = lqPathSetting?.trim();
+  const configured = managedEnsureTarget(lqPathSetting, deps.home);
   if (configured) return { kind: "managed", path: configured };
   return { kind: "unset" };
 }
 
 /** Non-empty `lqPath` is the managed download target (even when spawn is unmanaged). */
-export function managedEnsureTarget(lqPathSetting: string | undefined): string | undefined {
+export function managedEnsureTarget(lqPathSetting: string | undefined, home?: string): string | undefined {
   const configured = lqPathSetting?.trim();
-  return configured || undefined;
+  return configured ? executablePath(configured, home) : undefined;
 }
 
 /**

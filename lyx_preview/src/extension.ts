@@ -29,7 +29,7 @@ import {
   scanLyxHeadingLines,
 } from "./outlineNest";
 import { LyxOutlineTreeProvider } from "./outlineTree";
-import { renderWebviewHtml } from "./webview";
+import { escapeHostText, renderWebviewHtml } from "./webview";
 import {
   LiveSelectionPersister,
   LiveSelectionStore,
@@ -41,9 +41,8 @@ import {
 
 const VIEW_TYPE = "lyxPreview.live";
 
-export type { ChangeViewMode } from "./changeView";
-
 const roster = new PreviewRoster();
+const DISK_FILE_REQUIRED = "Save this document as a .lyx file on disk to open LyX Preview.";
 
 interface LiveSelectionHost {
   showOutlineGroup: (key: string) => Thenable<void> | undefined;
@@ -171,6 +170,10 @@ class LivePreviewPanel {
       if (!sameFsPath(change.document.uri.fsPath, this.filePath)) return;
       this.document = change.document;
       if (change.contentChanges.length === 0) return;
+      if (!change.document.isDirty) {
+        if (this.session.stale) void this.refresh();
+        return;
+      }
       this.session.markStale();
       // DL132 P2: update the stale banner without rebuilding the whole webview.
       if (this.webviewReady) {
@@ -209,6 +212,13 @@ class LivePreviewPanel {
     token?: vscode.CancellationToken,
   ): void {
     if (token?.isCancellationRequested) return;
+    if (document.uri.scheme !== "file") {
+      panel.title = titleFor(document);
+      panel.webview.html = renderWebviewHtml({
+        title: panel.title, stale: false, pending: false, error: DISK_FILE_REQUIRED,
+      });
+      return;
+    }
     const roots = new Map<string, vscode.Uri>();
     for (const folder of vscode.workspace.workspaceFolders ?? []) {
       roots.set(folder.uri.toString(), folder.uri);
@@ -443,14 +453,19 @@ function addLqCacheRoot(roots: Map<string, vscode.Uri>, dir: string): void {
   roots.set(lq, vscode.Uri.file(lq));
 }
 
+const ESCAPED_IMAGE_PATH_CHARACTERS: Record<string, string> = {
+  "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'",
+};
+
 function rewriteLocalImages(html: string, webview: vscode.Webview): string {
   return html.replace(/<img\b[^>]*>/gi, (tag) => {
     const fp = /data-filepath="([^"]*)"/.exec(tag)?.[1];
     if (!fp) return tag;
-    const decoded = fp.replaceAll("&amp;", "&");
+    const decoded = fp.replace(/&(?:amp|lt|gt|quot|#39);/g, entity => ESCAPED_IMAGE_PATH_CHARACTERS[entity]);
     const uri = webview.asWebviewUri(vscode.Uri.file(decoded)).toString();
-    if (/\ssrc="/.test(tag)) return tag.replace(/\ssrc="[^"]*"/, ` src="${uri}"`);
-    return tag.replace("<img", `<img src="${uri}"`);
+    const src = ` src="${escapeHostText(uri)}"`;
+    if (/\ssrc="/.test(tag)) return tag.replace(/\ssrc="[^"]*"/, () => src);
+    return tag.replace(/^<img/i, opening => opening + src);
   });
 }
 
@@ -597,6 +612,10 @@ export function activate(context: vscode.ExtensionContext): void {
       const target = commandDocumentUri(uri);
       if (!target || !target.fsPath.toLowerCase().endsWith(".lyx")) {
         void vscode.window.showWarningMessage("Open a .lyx document before opening LyX Preview.");
+        return;
+      }
+      if (target.scheme !== "file") {
+        void vscode.window.showWarningMessage(DISK_FILE_REQUIRED);
         return;
       }
       await vscode.commands.executeCommand("vscode.openWith", target, VIEW_TYPE, { viewColumn: vscode.ViewColumn.Active });

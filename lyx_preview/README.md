@@ -30,6 +30,6 @@ Block program listings, LilyPond source, and structure trees start in their save
 ## Getting Started
 
 1. Install this extension.
-2. Set `lq`'s installation path in `lyx-preview.unmanagedLqPath` (used first) or `lyx-preview.lqPath` (used second). LyX Preview downloads or updates the latter path from the latest GitHub Release. Both settings accept `~`.
+2. Set `lyx-preview.unmanagedLqPath` to the path of an existing `lq` executable, or set `lyx-preview.lqPath` to where LyX Preview should download and update `lq` from GitHub Releases. If you set both, Preview uses the existing executable when it finds it. Both settings accept `~`.
 3. Add `lqsel.json` to `.gitignore`.
 4. Run `npx skills add naivej/lq` to install the `use-lq` skill for AI agent workflows.

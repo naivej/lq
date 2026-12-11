@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import ts from "typescript";
 
 const EXT_ROOT = path.resolve(__dirname, "..");
+const readJson = (file: string) => JSON.parse(fs.readFileSync(path.join(EXT_ROOT, file), "utf8"));
 const { listFiles } = require("@vscode/vsce") as {
   listFiles(options: { cwd: string; dependencies: boolean }): Promise<string[]>;
 };
@@ -22,9 +23,7 @@ describe("packaging and repo invariants", () => {
   });
 
   it("package.json has unique commandPalette entries and valid menu command references", () => {
-    const pkg = JSON.parse(
-      fs.readFileSync(path.join(EXT_ROOT, "package.json"), "utf8")
-    ) as {
+    const pkg = readJson("package.json") as {
       contributes: {
         commands: Array<{ command: string }>;
         menus: Record<string, Array<{ command: string }>>;
@@ -51,6 +50,13 @@ describe("packaging and repo invariants", () => {
         assert.ok(declared.has(item.command), `undeclared command in menus.${menu}: ${item.command}`);
       }
     }
+  });
+
+  it("keeps version metadata aligned with the lockfile", () => {
+    const pkg = readJson("package.json");
+    const lock = readJson("package-lock.json");
+    assert.equal(lock.version, pkg.version);
+    assert.equal(lock.packages[""].version, pkg.version);
   });
 
   it("sameFsPath and normalizeFsPath are defined only in src/fsPath.ts", () => {

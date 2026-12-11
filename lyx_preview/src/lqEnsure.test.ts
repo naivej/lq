@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import {
   UNSET_LQ_MESSAGE,
@@ -34,8 +34,8 @@ describe("lqPlatform", () => {
 });
 
 describe("lqResolve", () => {
-  const sampleUnmanaged = "~/Github/lq_dev/lq/target/release/lq";
-  const sampleRel = "Github/lq_dev/lq/target/release/lq";
+  const sampleUnmanaged = "~/tools/local/lq";
+  const sampleRel = "tools/local/lq";
 
   function withFakeHome(fn: (home: string) => void): void {
     const home = join(tmpdir(), `lq-home-${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -49,10 +49,8 @@ describe("lqResolve", () => {
 
   it("package.json default for unmanagedLqPath is empty", () => {
     const pkg = JSON.parse(readFileSync(join(__dirname, "..", "package.json"), "utf8")) as {
-      version: string;
       contributes: { configuration: { properties: Record<string, { default?: string }> } };
     };
-    assert.equal(pkg.version, "0.1.9");
     assert.equal(
       pkg.contributes.configuration.properties["lyx-preview.unmanagedLqPath"]?.default,
       "",
@@ -141,6 +139,22 @@ describe("lqResolve", () => {
     assert.equal(managedEnsureTarget("  /tmp/my-lq  "), "/tmp/my-lq");
     assert.equal(managedEnsureTarget(""), undefined);
     assert.equal(managedEnsureTarget(undefined), undefined);
+  });
+
+  it("uses the same absolute path to install and run a managed lq", () => {
+    withFakeHome(home => {
+      assert.equal(managedEnsureTarget("~/tools/lq", home), join(home, "tools", "lq"));
+      assert.deepEqual(resolveLqBinary("~/tools/lq", "", { home }), {
+        kind: "managed",
+        path: join(home, "tools", "lq"),
+      });
+      const relative = join("tools", "lq");
+      assert.equal(managedEnsureTarget(relative), resolve(relative));
+      assert.deepEqual(resolveLqBinary(relative, "", { home }), {
+        kind: "managed",
+        path: resolve(relative),
+      });
+    });
   });
 
   it("formats unmanaged-loaded toast with ~/ and without .exe", () => {

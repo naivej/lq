@@ -187,6 +187,49 @@ describe("native Preview provider and commands", () => {
     assert.deepEqual(rendered, []);
   });
 
+  it("does not run lq for a virtual document", async () => {
+    const doc = document(A), p = panel(true);
+    doc.uri = new Uri("git", A);
+    await resolve(doc, p);
+    assert.match(p.webview.html, /Save this document as a .lyx file on disk/);
+    assert.deepEqual(rendered, []);
+
+    await commands.get("lyx-preview.open")!(doc.uri);
+    assert.deepEqual(executed, []);
+    assert.match(errors[0], /file on disk/);
+  });
+
+  it("uses the original graphics filename when requesting a webview URI", async () => {
+    const file = join(tmpdir(), "author's &quot; note.png");
+    const encoded = file.replace("'", "&#39;").replace("&quot;", "&amp;quot;");
+    pending = async path => ({
+      ...render(path),
+      html: `<article class="lyx-live"><img data-filepath="${encoded}" src="wrong"></article>`,
+    });
+    const p = panel(true);
+    const requested: string[] = [];
+    p.webview.asWebviewUri = (uri: Uri) => {
+      requested.push(uri.fsPath);
+      return Uri.file("mapped");
+    };
+    await resolve(document(A), p);
+    assert.deepEqual(requested, [file]);
+    assert.match(p.webview.html, /src="file:\/\/mapped"/);
+  });
+
+  it("clears the unsaved-edits banner when undo returns to the saved document", async () => {
+    const doc = document(A), p = panel(true);
+    await resolve(doc, p);
+    const change = { document: doc, contentChanges: [{ text: "changed" }] };
+    doc.isDirty = true;
+    changedEvent.fire(change);
+    assert.match(p.webview.html, /id="lyx-banner" class="banner stale"/);
+    doc.isDirty = false;
+    changedEvent.fire(change);
+    await new Promise<void>(done => setImmediate(done));
+    assert.doesNotMatch(p.webview.html, /id="lyx-banner" class="banner stale"/);
+  });
+
   it("refreshes nested Include locations in the capturing preview's selection file", async () => {
     const root = join(tmpdir(), "lq-host-root", "root.lyx");
     const leaf = join(tmpdir(), "lq-host-child", "leaf.lyx");

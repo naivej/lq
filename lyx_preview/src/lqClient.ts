@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { sameFsPath } from "./fsPath";
 import { AdapterError } from "./previewSession";
 import { ensureManagedLq, LqEnsureError } from "./lqEnsure";
 import {
@@ -8,20 +9,14 @@ import {
   resolveLqBinary,
 } from "./lqResolve";
 
-export { formatUnmanagedLqLoadedMessage, managedEnsureTarget, UNSET_LQ_MESSAGE } from "./lqResolve";
-export type { LqResolveResult } from "./lqResolve";
-export { resolveLqBinary };
-
-/** Read `lyx-preview.lqPath` (workspace/folder-aware when uri given). */
-export function readLqPathSetting(documentUri?: vscode.Uri): string {
+function readLqPathSetting(documentUri?: vscode.Uri): string {
   return vscode.workspace
     .getConfiguration("lyx-preview", documentUri)
     .get<string>("lqPath")
     ?.trim() ?? "";
 }
 
-/** Read `lyx-preview.unmanagedLqPath` (workspace/folder-aware when uri given). */
-export function readUnmanagedLqPathSetting(documentUri?: vscode.Uri): string {
+function readUnmanagedLqPathSetting(documentUri?: vscode.Uri): string {
   return vscode.workspace
     .getConfiguration("lyx-preview", documentUri)
     .get<string>("unmanagedLqPath")
@@ -67,6 +62,7 @@ export async function ensureCompanionLq(documentUri?: vscode.Uri): Promise<void>
 
     const target = managedEnsureTarget(lqPath);
     if (!target) return;
+    if (resolved.kind === "unmanaged" && sameFsPath(target, resolved.path)) return;
     if (ensuredPath === target) return;
 
     try {

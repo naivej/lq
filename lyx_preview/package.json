@@ -152,12 +152,12 @@
         "lyx-preview.lqPath": {
           "type": "string",
           "default": "",
-          "description": "Path of the lq binary to use second, when lyx-preview.unmanagedLqPath is empty. Downloaded and updated from GitHub."
+          "markdownDescription": "Where LyX Preview downloads and updates lq from GitHub. Preview uses this file when it cannot find a file at #lyx-preview.unmanagedLqPath#. Leave empty to skip the download. Accepts ~."
         },
         "lyx-preview.unmanagedLqPath": {
           "type": "string",
           "default": "",
-          "description": "Path of the lq binary to use first. Never downloaded or overwritten."
+          "markdownDescription": "Path to an existing lq executable to use first. LyX Preview leaves this file alone. Leave empty to use only #lyx-preview.lqPath#. Accepts ~."
         },
         "lyx-preview.timeoutMs": {
           "type": "number",
