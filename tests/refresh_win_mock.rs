@@ -1,15 +1,20 @@
 #![cfg(windows)]
 //! Windows refresh tests with an isolated pair of named pipes.
 
+mod common;
+
+use common::{MutationSession, path_arg};
 use lq::{RefreshMode, RefreshPreStep, refresh_pre_step};
+use std::fs;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, ERROR_PIPE_NOT_CONNECTED,
-    INVALID_HANDLE_VALUE,
+    ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING,
+    ERROR_PIPE_NOT_CONNECTED, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND, ReadFile, WriteFile,
@@ -104,31 +109,35 @@ fn connect(pipe: &OwnedHandle) -> io::Result<()> {
 fn read_command(pipe: &OwnedHandle) -> io::Result<String> {
     let mut command = Vec::new();
     wait_for("mock client did not send a complete command", || {
-        let mut buffer = [0u8; 512];
-        let mut read = 0;
-        // SAFETY: the nonblocking handle and both output buffers are valid for the call.
-        let ok = unsafe {
-            ReadFile(
-                pipe.as_raw_handle(),
-                buffer.as_mut_ptr(),
-                buffer.len() as u32,
-                &mut read,
-                null_mut(),
-            )
-        };
-        if ok == 0 {
-            let error = io::Error::last_os_error();
-            return if error.raw_os_error() == Some(ERROR_NO_DATA as i32) {
-                Ok(None)
-            } else {
-                Err(error)
-            };
-        }
-        command.extend_from_slice(&buffer[..read as usize]);
-        Ok(command
-            .ends_with(b"\n")
-            .then(|| String::from_utf8_lossy(&command).into_owned()))
+        poll_command(pipe, &mut command)
     })
+}
+
+fn poll_command(pipe: &OwnedHandle, command: &mut Vec<u8>) -> io::Result<Option<String>> {
+    let mut buffer = [0u8; 512];
+    let mut read = 0;
+    // SAFETY: the nonblocking handle and both output buffers are valid for the call.
+    let ok = unsafe {
+        ReadFile(
+            pipe.as_raw_handle(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            &mut read,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(ERROR_NO_DATA as i32) {
+            Ok(None)
+        } else {
+            Err(error)
+        };
+    }
+    command.extend_from_slice(&buffer[..read as usize]);
+    Ok(command
+        .ends_with(b"\n")
+        .then(|| String::from_utf8(std::mem::take(command)).expect("mock command must be UTF-8")))
 }
 
 fn write_reply(pipe: &OwnedHandle, reply: &str) -> io::Result<()> {
@@ -200,13 +209,172 @@ fn serve(input: OwnedHandle, output: OwnedHandle) -> io::Result<Vec<String>> {
     Ok(commands)
 }
 
+// Keep receiving through disconnects so the test sees later retries or reloads.
+fn serve_mutation(
+    input: OwnedHandle,
+    out_name: &str,
+    done: &AtomicBool,
+    mut reply: impl FnMut(&str, &str) -> String,
+) -> io::Result<Vec<String>> {
+    let deadline = Instant::now() + Duration::from_secs(18);
+    let mut commands = Vec::new();
+    let mut pending = Vec::new();
+    while !done.load(Ordering::Relaxed) && Instant::now() < deadline {
+        match connection_status(&input)? {
+            ERROR_PIPE_CONNECTED => {
+                let line = match poll_command(&input, &mut pending) {
+                    Ok(Some(line)) => line,
+                    Ok(None) => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(err) if err.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => continue,
+                    Err(err) => return Err(err),
+                };
+                let (client, command) = line
+                    .trim_end()
+                    .strip_prefix("LYXCMD:")
+                    .unwrap()
+                    .split_once(':')
+                    .unwrap();
+                let function = command.split(':').next().unwrap();
+                commands.push(function.to_owned());
+                let output = create_pipe(out_name, PIPE_ACCESS_OUTBOUND)?;
+                connect(&output).map_err(|error| {
+                    io::Error::new(error.kind(), format!("{error} after {commands:?}"))
+                })?;
+                let reply = reply(client, function);
+                write_reply(&output, &reply)?;
+                if reply.starts_with("INFO:other:") {
+                    // Give the client time to read the unmatched reply before
+                    // closing the instance and letting its remaining polls run.
+                    thread::sleep(Duration::from_millis(100));
+                } else {
+                    wait_for_client_to_close(&output)?;
+                }
+            }
+            ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED => {
+                // SAFETY: the client has disconnected and the test owns this handle.
+                if unsafe { DisconnectNamedPipe(input.as_raw_handle()) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                pending.clear();
+            }
+            0 | ERROR_PIPE_LISTENING => thread::sleep(Duration::from_millis(5)),
+            code => return Err(io::Error::from_raw_os_error(code as i32)),
+        }
+    }
+    Ok(commands)
+}
+
+fn refresh_mutation(
+    env: &MutationSession,
+    doc: &std::path::Path,
+    reply: impl FnMut(&str, &str) -> String + Send,
+) -> (serde_json::Value, Vec<String>) {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = format!(r"LOCAL\lq_refresh_{}_{nonce}", std::process::id());
+    let input = create_pipe(&format!(r"\\.\pipe\{base}.in"), PIPE_ACCESS_INBOUND).unwrap();
+    let out_name = format!(r"\\.\pipe\{base}.out");
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let server = scope.spawn(|| serve_mutation(input, &out_name, &done, reply));
+        let result = env.run_env(
+            &["set", path_arg(doc), "layout[Standard]", "Changed"],
+            &[("LYXSOCKET", &base)],
+        );
+        done.store(true, Ordering::Relaxed);
+        let commands = server
+            .join()
+            .unwrap()
+            .unwrap_or_else(|error| panic!("mock exchange failed: {error}; CLI result: {result}"));
+        (result, commands)
+    })
+}
+
+#[test]
+fn refresh_cli_aborts_before_write_when_the_windows_switch_reply_is_missing_or_failed() {
+    for explicit_error in [false, true] {
+        let env = MutationSession::with_config(serde_json::json!({"refresh": "save-reload"}));
+        let doc = env.write_lyx(
+            "mock.lyx",
+            "\\begin_layout Standard\nOriginal\n\\end_layout\n",
+            "",
+        );
+        let before = fs::read(&doc).unwrap();
+        let mut switches = 0;
+        let (result, commands) = refresh_mutation(&env, &doc, |client, function| match function {
+            "buffer-switch" if explicit_error => {
+                format!("ERROR:{client}:{function}:Command disabled\n")
+            }
+            "buffer-switch" if switches < 3 => {
+                switches += 1;
+                format!("INFO:other:{function}:\n")
+            }
+            _ => format!("INFO:{client}:{function}:\n"),
+        });
+        assert_eq!(
+            result["code"], "REFRESH_PRE_ERROR",
+            "{result}; {commands:?}"
+        );
+        assert_eq!(fs::read(&doc).unwrap(), before);
+        assert!(
+            !commands.is_empty(),
+            "the private pipe must receive the switch"
+        );
+        assert!(
+            commands.iter().all(|command| command == "buffer-switch"),
+            "{commands:?}"
+        );
+    }
+}
+
+#[test]
+fn refresh_cli_warns_when_the_windows_save_was_sent_and_its_reply_is_missing() {
+    let env = MutationSession::with_config(serde_json::json!({"refresh": "save-reload"}));
+    let doc = env.write_lyx(
+        "mock.lyx",
+        "\\begin_layout Standard\nOriginal\n\\end_layout\n",
+        "",
+    );
+    let (result, commands) = refresh_mutation(&env, &doc, |client, function| {
+        let client = if function == "buffer-write" {
+            "other"
+        } else {
+            client
+        };
+        format!("INFO:{client}:{function}:\n")
+    });
+    assert_eq!(result["modified_nodes"], 1, "{result}; {commands:?}");
+    assert!(fs::read_to_string(&doc).unwrap().contains("Changed"));
+    let warnings = common::json_warnings(&result);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("the save command was sent")),
+        "{warnings:?}"
+    );
+    assert_eq!(
+        commands,
+        [
+            "buffer-switch",
+            "buffer-write",
+            "buffer-switch",
+            "buffer-reload"
+        ]
+    );
+}
+
 #[test]
 fn refresh_mock_server_keeps_the_reply_pipe_open() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let base = format!("lq_refresh_{}_{nonce}", std::process::id());
+    let base = format!(r"LOCAL\lq_refresh_{}_{nonce}", std::process::id());
     let input = create_pipe(&format!(r"\\.\pipe\{base}.in"), PIPE_ACCESS_INBOUND)
         .expect("create mock input pipe");
     let output = create_pipe(&format!(r"\\.\pipe\{base}.out"), PIPE_ACCESS_OUTBOUND)

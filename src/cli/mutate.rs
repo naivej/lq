@@ -322,21 +322,18 @@ pub fn handle_refresh_pre(file_path: &str, mode: RefreshMode) -> Result<(), CliE
         RefreshPreStep::Ok => Ok(()),
         RefreshPreStep::Disconnect => Err(CliError::new(
             "REFRESH_PRE_ERROR",
-            "save-reload: Cannot connect to LyX to save unsaved edits.\n\
-Writing the file now would permanently destroy unsaved changes.\n\
-Start LyX with LyXServer enabled (see 'lq init --refresh' help) and retry.",
+            "save-reload: Cannot connect to LyX or complete the document switch and send the save command.\n\
+Open this document in LyX with LyXServer enabled (see 'lq init --refresh' help), then retry.",
         )),
         RefreshPreStep::Error => Err(CliError::new(
             "REFRESH_PRE_ERROR",
-            "save-reload: LyX reported an error saving the buffer, so unsaved edits may not be on disk.\n\
-Writing the file now would permanently destroy unsaved changes.\n\
-Resolve the save error in LyX, then retry this command.",
+            "save-reload: LyX reported an error switching to or saving the document.\n\
+Open the document in LyX and resolve any save errors, then retry this command.",
         )),
         RefreshPreStep::Unconfirmed => {
             push_warning(
-                "save-reload: the save command was sent to LyX but the confirmation was \
-lost (a known Windows LyXServer race). Proceeding — the save was almost \
-certainly applied. If this repeats, restart LyX.",
+                "save-reload: the save command was sent to LyX after it confirmed the document switch, \
+but LyXServer returned no save confirmation. The edit will proceed. If this repeats, restart LyX.",
             );
             Ok(())
         }

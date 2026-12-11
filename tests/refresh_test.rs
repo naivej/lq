@@ -111,11 +111,86 @@ fn cli_init_refresh_warns_when_lyxsocket_unreachable() {
 #[cfg(unix)]
 mod unix_mock {
     use super::*;
-    use std::io::{Read, Write};
+    use common::{MutationSession, path_arg};
+    use std::fs;
+    use std::io::{self, BufRead, BufReader, Read, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::Mutex;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn refresh_cli_aborts_before_write_when_the_unix_switch_reply_is_missing_or_failed() {
+        for explicit_error in [false, true] {
+            let env = MutationSession::with_config(serde_json::json!({"refresh": "save-reload"}));
+            let doc = env.write_lyx(
+                "mock.lyx",
+                "\\begin_layout Standard\nOriginal\n\\end_layout\n",
+                "",
+            );
+            let before = fs::read(&doc).unwrap();
+            let socket_path = env.work.path().join("lyxsocket");
+            let listener = UnixListener::bind(&socket_path).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let server = thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(4);
+                let stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error)
+                            if error.kind() == io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("mock socket did not receive a connection: {error}"),
+                    }
+                };
+                drop(listener);
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut client = BufReader::new(stream);
+                let mut line = String::new();
+                assert!(client.read_line(&mut line).unwrap() > 0);
+                assert_eq!(line, "HELLO:\n");
+                client.get_mut().write_all(b"HELLO:\n").unwrap();
+                let mut commands = Vec::new();
+                loop {
+                    line.clear();
+                    if client.read_line(&mut line).unwrap() == 0 || line == "BYE:\n" {
+                        break;
+                    }
+                    let function = line.strip_prefix("LYXCMD:").unwrap().trim_end();
+                    commands.push(function.split_whitespace().next().unwrap().to_owned());
+                    let reply = if function.starts_with("buffer-switch ") {
+                        if explicit_error {
+                            format!("ERROR:{function}:Command disabled\n")
+                        } else {
+                            "INFO:buffer-reload:\n".to_owned()
+                        }
+                    } else {
+                        format!("INFO:{function}:\n")
+                    };
+                    client.get_mut().write_all(reply.as_bytes()).unwrap();
+                }
+                commands
+            });
+            let result = env.run_env(
+                &["set", path_arg(&doc), "layout[Standard]", "Changed"],
+                &[("LYXSOCKET", path_arg(&socket_path))],
+            );
+            let commands = server.join().unwrap();
+            assert_eq!(
+                result["code"], "REFRESH_PRE_ERROR",
+                "{result}; {commands:?}"
+            );
+            assert_eq!(fs::read(&doc).unwrap(), before);
+            assert_eq!(commands, ["buffer-switch"]);
+        }
+    }
 
     #[test]
     fn refresh_mock_server_save_reload_returns_ok_unix_socket() {

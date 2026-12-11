@@ -14,7 +14,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-/// DL87 Option A: dispatch (`sent`) is reliable; a missing reply is unconfirmed, not failure.
+/// A sequence is sent once its final command is written to the transport.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SendResult {
     pub sent: bool,
@@ -48,12 +48,15 @@ pub fn build_pipe_command(client_name: &str, lfun: &str) -> String {
 
 /// Last `INFO|ERROR:<client>:` line. Exact client name (DL82); not a prefix.
 pub fn filter_responses(data: &str, client_name: &str) -> Option<String> {
-    let info = format!("INFO:{client_name}:");
-    let error = format!("ERROR:{client_name}:");
-    data.split('\n')
-        .filter(|line| !line.is_empty())
-        .rfind(|line| line.starts_with(&info) || line.starts_with(&error))
-        .map(str::to_string)
+    matching_response(data, &format!("{client_name}:")).map(str::to_owned)
+}
+
+fn matching_response<'a>(data: &'a str, prefix: &str) -> Option<&'a str> {
+    data.split('\n').rfind(|line| {
+        line.strip_prefix("INFO:")
+            .or_else(|| line.strip_prefix("ERROR:"))
+            .is_some_and(|body| body.starts_with(prefix))
+    })
 }
 
 pub(crate) fn send_lyx_commands(lfuns: &[&str]) -> SendResult {
@@ -105,12 +108,12 @@ pub fn refresh_pre_step(file_path: &str, mode: RefreshMode) -> RefreshPreStep {
     }
     let switch = format!("buffer-switch {}", absolute_file(file_path));
     let result = send_lyx_commands(&[switch.as_str(), "buffer-write"]);
-    if !result.sent {
+    if result.errored {
+        RefreshPreStep::Error
+    } else if !result.sent {
         RefreshPreStep::Disconnect
     } else if !result.confirmed {
         RefreshPreStep::Unconfirmed
-    } else if result.errored {
-        RefreshPreStep::Error
     } else {
         RefreshPreStep::Ok
     }
@@ -145,8 +148,15 @@ fn env_nonempty(name: &str) -> Option<String> {
     }
 }
 
-fn is_error_response(resp: &str) -> bool {
-    resp.starts_with("ERROR:") && !resp.contains("Command disabled")
+fn is_error_response(resp: &str, prefix: &str, lfun: &str) -> bool {
+    let Some(message) = resp
+        .strip_prefix("ERROR:")
+        .and_then(|body| body.strip_prefix(prefix))
+    else {
+        return false;
+    };
+    // LyX disables an ordinary save when the selected buffer is already clean.
+    lfun != "buffer-write" || message.trim_end_matches('\r') != "Command disabled"
 }
 
 // ---------------------------------------------------------------------------
@@ -213,53 +223,57 @@ fn open_named_pipe(path: &str, write: bool, timeout_ms: u32) -> io::Result<fs::F
 
 #[cfg(windows)]
 fn send_via_named_pipe(pipe_base: &str, lfuns: &[&str]) -> SendResult {
-    let mut result = SendResult::default();
     for _ in 0..3 {
-        if result.confirmed {
-            break;
+        let result = send_named_pipe_once(pipe_base, lfuns);
+        if result.sent || result.errored {
+            return result;
         }
-        send_named_pipe_once(pipe_base, lfuns, &mut result);
     }
-    result
+    SendResult::default()
 }
 
 #[cfg(windows)]
-fn send_named_pipe_once(pipe_base: &str, lfuns: &[&str], result: &mut SendResult) {
+fn send_named_pipe_once(pipe_base: &str, lfuns: &[&str]) -> SendResult {
     let in_pipe = win_pipe_path(pipe_base, ".in");
     let out_pipe = win_pipe_path(pipe_base, ".out");
-    let client_name = format!("lq{}", now_millis());
+    let client_name = format!("lq{}-{}", std::process::id(), now_millis());
+    let mut result = SendResult::default();
     let mut in_file = match open_named_pipe(&in_pipe, true, 5000) {
         Ok(file) => file,
-        Err(_) => return,
+        Err(_) => return result,
     };
 
-    for lfun in lfuns {
+    for (index, &lfun) in lfuns.iter().enumerate() {
         let line = build_pipe_command(&client_name, lfun);
         if in_file.write_all(line.as_bytes()).is_err() {
-            return;
+            return result;
         }
-        result.sent = true;
+        result.sent = index + 1 == lfuns.len();
 
+        let func = lfun.split_once(' ').map_or(lfun, |(func, _)| func);
+        let prefix = format!("{client_name}:{func}:");
         let mut response = None;
         for delay in [50, 100, 200, 500, 1000] {
             thread::sleep(Duration::from_millis(delay));
-            response = try_read_response(&out_pipe, &client_name);
+            response = try_read_response(&out_pipe, &prefix);
             if response.is_some() {
                 break;
             }
         }
         let Some(resp) = response else {
-            return;
+            return result;
         };
-        if is_error_response(&resp) {
+        result.confirmed = result.sent;
+        if is_error_response(&resp, &prefix, lfun) {
             result.errored = true;
+            return result;
         }
     }
-    result.confirmed = true;
+    result
 }
 
 #[cfg(windows)]
-fn try_read_response(out_pipe: &str, client_name: &str) -> Option<String> {
+fn try_read_response(out_pipe: &str, prefix: &str) -> Option<String> {
     use std::ptr::null_mut;
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
@@ -301,9 +315,9 @@ fn try_read_response(out_pipe: &str, client_name: &str) -> Option<String> {
         pending.extend_from_slice(&buf[..read]);
         if let Some(end) = pending.iter().rposition(|&byte| byte == b'\n') {
             if let Some(response) =
-                filter_responses(&String::from_utf8_lossy(&pending[..=end]), client_name)
+                matching_response(&String::from_utf8_lossy(&pending[..=end]), prefix)
             {
-                return Some(response);
+                return Some(response.to_owned());
             }
             pending.drain(..=end);
         }
@@ -374,7 +388,7 @@ fn send_via_unix_socket(socket_path: &str, lfuns: &[&str]) -> SendResult {
 
     let mut reader = LineReader {
         stream,
-        leftover: String::new(),
+        leftover: Vec::new(),
     };
     if reader.send_line("HELLO:").is_err() {
         return SendResult::default();
@@ -385,21 +399,24 @@ fn send_via_unix_socket(socket_path: &str, lfuns: &[&str]) -> SendResult {
     }
 
     let mut result = SendResult::default();
-    for lfun in lfuns {
+    for (index, &lfun) in lfuns.iter().enumerate() {
         if reader.send_line(&format!("LYXCMD:{lfun}")).is_err() {
             return result;
         }
-        result.sent = true;
-        match reader.read_line() {
-            Ok(Some(resp)) => {
-                if is_error_response(&resp) {
-                    result.errored = true;
-                }
-            }
-            _ => return result,
+        result.sent = index + 1 == lfuns.len();
+        let prefix = format!("{lfun}:");
+        let Ok(Some(resp)) = reader.read_line() else {
+            return result;
+        };
+        if matching_response(&resp, &prefix).is_none() {
+            return result;
+        }
+        result.confirmed = result.sent;
+        if is_error_response(&resp, &prefix, lfun) {
+            result.errored = true;
+            return result;
         }
     }
-    result.confirmed = true;
     let _ = reader.send_line("BYE:");
     result
 }
@@ -407,7 +424,7 @@ fn send_via_unix_socket(socket_path: &str, lfuns: &[&str]) -> SendResult {
 #[cfg(unix)]
 struct LineReader {
     stream: std::os::unix::net::UnixStream,
-    leftover: String,
+    leftover: Vec<u8>,
 }
 
 #[cfg(unix)]
@@ -420,20 +437,14 @@ impl LineReader {
     fn read_line(&mut self) -> io::Result<Option<String>> {
         let mut buf = [0u8; 4096];
         loop {
-            if let Some(nl) = self.leftover.find('\n') {
-                let line = self.leftover[..nl].to_string();
-                self.leftover = self.leftover[nl + 1..].to_string();
+            if let Some(nl) = self.leftover.iter().position(|&byte| byte == b'\n') {
+                let line = String::from_utf8_lossy(&self.leftover[..nl]).into_owned();
+                self.leftover.drain(..=nl);
                 return Ok(Some(line));
             }
             match self.stream.read(&mut buf) {
-                Ok(0) => {
-                    if self.leftover.is_empty() {
-                        return Ok(None);
-                    }
-                    let line = std::mem::take(&mut self.leftover);
-                    return Ok(Some(line));
-                }
-                Ok(n) => self.leftover.push_str(&String::from_utf8_lossy(&buf[..n])),
+                Ok(0) => return Ok(None),
+                Ok(n) => self.leftover.extend_from_slice(&buf[..n]),
                 Err(err) if err.kind() == io::ErrorKind::TimedOut => return Ok(None),
                 Err(err) => return Err(err),
             }
