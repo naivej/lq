@@ -13,18 +13,4 @@ Omit `-batch` (batch runs headless and exits). Wait for LyX to finish starting b
 
 ### Close LyX (for a fresh session)
 
-Close LyX when the session is done, or to restart a degraded LyXServer — a fresh server clears stale state (see [`LyXServer.md`](LyXServer.md)), and a fresh session also re-reads externally changed files. Force-kill is fine once the buffer is on disk; if LyX may hold unsaved in-GUI edits, run a `--refresh save-reload` mutation first so they are written before closing:
-
-```bash
-# Windows — terminate all LyX instances:
-taskkill //IM LyX.exe //F
-
-# ...or terminate one instance by PID:
-tasklist | grep -i "LyX.exe"     # find the PID
-taskkill //PID <pid> //F
-
-# Unix:
-pkill lyx                          # or: kill <pid>
-```
-
-(The `//` flag form is for Git Bash; in cmd/PowerShell use a single `/`, e.g. `taskkill /IM LyX.exe /F`.) To start a fresh session, open the file again as above.
+Close a LyX session you started through **File → Exit**. Resolve any save or reload dialogs for each open document. A successful lq edit can leave other documents with unsaved text. If a disposable test instance is unresponsive, use its recorded process ID to close that instance. To start a fresh session, open the file again. [LyXServer refresh warnings](LyXServer.md)

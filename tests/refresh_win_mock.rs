@@ -238,7 +238,7 @@ fn serve_mutation(
                     .split_once(':')
                     .unwrap();
                 let function = command.split(':').next().unwrap();
-                commands.push(function.to_owned());
+                commands.push(command.to_owned());
                 let output = create_pipe(out_name, PIPE_ACCESS_OUTBOUND)?;
                 connect(&output).map_err(|error| {
                     io::Error::new(error.kind(), format!("{error} after {commands:?}"))
@@ -325,8 +325,9 @@ fn refresh_cli_aborts_before_write_when_the_windows_switch_reply_is_missing_or_f
             !commands.is_empty(),
             "the private pipe must receive the switch"
         );
+        let switch = format!("buffer-switch:{}", doc.display());
         assert!(
-            commands.iter().all(|command| command == "buffer-switch"),
+            commands.iter().all(|command| command == &switch),
             "{commands:?}"
         );
     }
@@ -357,15 +358,75 @@ fn refresh_cli_warns_when_the_windows_save_was_sent_and_its_reply_is_missing() {
             .any(|warning| warning.contains("the save command was sent")),
         "{warnings:?}"
     );
+    let switch = format!("buffer-switch:{}", doc.display());
     assert_eq!(
         commands,
-        [
-            "buffer-switch",
-            "buffer-write",
-            "buffer-switch",
-            "buffer-reload"
-        ]
+        [switch.as_str(), "buffer-write", &switch, "buffer-reload"]
     );
+}
+
+#[test]
+fn refresh_cli_distinguishes_windows_reload_outcomes_after_writing() {
+    for (at_command, reply, expected_warning) in [
+        (
+            "buffer-reload",
+            "missing",
+            Some("LyX did not confirm the reload request"),
+        ),
+        ("buffer-reload", "error", Some("LyX reported an error")),
+        ("buffer-switch", "missing", Some("was not sent to LyX")),
+        ("buffer-reload", "ok", None),
+    ] {
+        let env = MutationSession::with_config(serde_json::json!({"refresh": "reload"}));
+        let doc = env.write_lyx(
+            "mock.lyx",
+            "\\begin_layout Standard\nOriginal\n\\end_layout\n",
+            "",
+        );
+        let (result, commands) = refresh_mutation(&env, &doc, |client, function| {
+            match (function == at_command, reply) {
+                (true, "missing") => format!("INFO:other:{function}:\n"),
+                (true, "error") => format!("ERROR:{client}:{function}:Command disabled\n"),
+                _ => format!("INFO:{client}:{function}:\n"),
+            }
+        });
+        assert_eq!(result["modified_nodes"], 1, "{result}; {commands:?}");
+        assert!(fs::read_to_string(&doc).unwrap().contains("Changed"));
+
+        let switch = format!("buffer-switch:{}", doc.display());
+        if at_command == "buffer-switch" {
+            assert!(
+                !commands.is_empty() && commands.iter().all(|cmd| cmd == &switch),
+                "{commands:?}"
+            );
+        } else {
+            assert_eq!(commands, [switch.as_str(), "buffer-reload"]);
+        }
+
+        let warnings = common::json_warnings(&result);
+        if let Some(expected) = expected_warning {
+            assert_eq!(warnings.len(), 1, "{result}");
+            let warning = &warnings[0];
+            assert!(
+                warning.contains("The file was written successfully."),
+                "{warning}"
+            );
+            assert!(warning.contains(path_arg(&doc)), "{warning}");
+            assert!(warning.contains(expected), "{warning}");
+            if at_command == "buffer-reload" && reply == "missing" {
+                assert!(
+                    warning.contains("verify that it names this document"),
+                    "{warning}"
+                );
+                assert!(
+                    warning.contains("Choose Cancel to keep unsaved edits"),
+                    "{warning}"
+                );
+            }
+        } else {
+            assert!(warnings.is_empty(), "{result}");
+        }
+    }
 }
 
 #[test]

@@ -304,13 +304,27 @@ pub fn warn_refresh_post(file_path: &str, mode: RefreshMode) {
     let Some(result) = refresh_post_step(file_path, mode) else {
         return;
     };
-    if !result.confirmed || result.errored {
-        push_warning(
-            "LyX buffer was not reloaded — LyX may be closed, busy, or the server \
-connection timed out. The file was written successfully. \
-Run 'buffer-reload' in LyX or reopen the file to see the changes.",
-        );
-    }
+    let warning = if result.errored {
+        format!(
+            "LyX reported an error while switching to or reloading '{file_path}'. \
+Select that document in LyX and run 'buffer-reload' to load the saved file."
+        )
+    } else if !result.sent {
+        format!(
+            "The reload command for '{file_path}' was not sent to LyX. \
+Select that document in LyX and run 'buffer-reload' to load the saved file."
+        )
+    } else if !result.confirmed {
+        format!(
+            "LyX did not confirm the reload request for '{file_path}'. \
+If LyX shows a reload or revert dialog, verify that it names this document before proceeding. \
+Choose Cancel to keep unsaved edits, or Reload or Revert to discard them and load the saved file. \
+If there is no dialog and the editor still shows the old text, select this document in LyX and run 'buffer-reload'."
+        )
+    } else {
+        return;
+    };
+    push_warning(format!("The file was written successfully. {warning}"));
 }
 
 pub fn handle_refresh_pre(file_path: &str, mode: RefreshMode) -> Result<(), CliError> {

@@ -19,6 +19,7 @@ Performance
 Fix
 - Author-scoped undo joins paragraphs when rejecting an inserted paragraph break, preserves other authors’ edits, and leaves changes with ambiguous saved author records untouched.
 - In save-reload mode, a failed buffer switch stops the disk edit before LyX can reload it.
+- When LyX has unsaved edits, it can ask before reloading. An unconfirmed reload request now reports that the file was written and explains how to respond to the dialog.
 - Bibliography paths with spaces work in Preview, and a missing local database with a dotted name is reported by `bib`.
 - Schema and Outline follow the order of LyX layout declarations, including same-line counter settings, redefined styles, and underscores in layout names.
 - Structural sibling reads return nested matches in saved-file order. Preview protects the unmanaged executable when the managed path is an alias of the same file.

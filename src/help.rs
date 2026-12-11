@@ -784,13 +784,14 @@ Examples: `text:change(current), text:change(deleted)` includes current and dele
                             Default: omitted.
   --refresh <mode>          Configure automatic refresh after mutations.
                             none (default): no refresh; LyX detects changes via polling.
-                            reload:         reload and discard unsaved in-LyX edits.
-                                            Best-effort: if LyXServer is unreachable,
-                                            the file is still written and the skipped
-                                            reload is reported as a warning.
-                            save-reload:    save unsaved edits first, then reload.
-                                            aborts before writing if LyXServer is
-                                            genuinely unreachable.
+                            reload:         write the file, then ask LyX to reload it.
+                                            Warn if the request cannot be sent or LyXServer
+                                            returns an error or no reply.
+                            save-reload:    ask LyX to save first, then write and reload.
+                                            Stop if the switch cannot be confirmed, the
+                                            save cannot be sent, or LyX reports an error.
+                                            Warn and proceed if only the save reply is missing.
+                            In both reload modes, LyX can ask before discarding unsaved edits.
   --track-changes <on|off>  Enable or disable tracked changes for mutation commands.
                             Default: on.
   --source-lines <on|off>   Include one-based saved .lyx lines in applicable
