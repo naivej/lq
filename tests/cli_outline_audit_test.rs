@@ -37,12 +37,7 @@ fn native_bindings_match_the_lyx_counter_fixture() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|label| {
-            (
-                label["key"].as_str().unwrap(),
-                label["number"].as_str().unwrap(),
-            )
-        })
+        .map(|label| (label["key"].as_str().unwrap(), &label["number"]))
         .collect();
     for (key, number) in [
         ("item:first", "1."),
@@ -57,7 +52,11 @@ fn native_bindings_match_the_lyx_counter_fixture() {
         ("tab:longtable", "2.1"),
         ("tab:after-longtable", "2.1"),
     ] {
-        assert_eq!(labels.get(key), Some(&number), "{key}");
+        assert_eq!(
+            labels.get(key).and_then(|v| v.as_str()),
+            Some(number),
+            "{key}"
+        );
     }
 }
 

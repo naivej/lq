@@ -975,8 +975,9 @@ captions, and the sentences that refer to them. Use 'brokenrefs' to
 find missing or unverified references and citation keys. Open each
 occurrence with its at selector.
 
-Lookups include readable child documents. Use a target's file with
-its at selector when opening a definition in a child. --scope limits
+Lookups include readable child documents. Resolve each reported file path
+relative to the directory of the audited document, then pass that path
+and its at selector to lq read. --scope limits
 the occurrences shown. use_count and unused describe the whole named
 file. Check coverage and the source field for unverified results."#,
             },

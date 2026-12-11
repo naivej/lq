@@ -763,7 +763,7 @@ fn parse_style_body(lines: &[&str], start: usize) -> (RawStyle, Vec<AlignmentOpe
             continue;
         }
         if let Some(rest) = strip_keyword_ci(&body_line, "LabelCounter") {
-            style.html.label_counter = Some(first_token(rest).to_string());
+            style.html.label_counter = Some(strip_wrapping_quotes(rest));
             continue;
         }
         if let Some(rest) = strip_keyword_ci(&body_line, "AddToToc") {
@@ -781,7 +781,7 @@ fn parse_style_body(lines: &[&str], start: usize) -> (RawStyle, Vec<AlignmentOpe
         } else if let Some(rest) = strip_keyword_ci(&body_line, "InTitle") {
             style.outline.in_title = Some(layout_true(rest));
         } else if let Some(rest) = strip_keyword_ci(&body_line, "Counter") {
-            style.outline.inset_counter = Some(first_token(rest).to_owned());
+            style.outline.inset_counter = Some(strip_wrapping_quotes(rest));
         }
     }
     (style, alignment_operations, i)
