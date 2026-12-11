@@ -1,6 +1,15 @@
 //! BibTeX parse and authoryear-ish HTML (Deno `bib.ts`).
 
 use serde::Serialize;
+use std::borrow::Cow;
+
+pub(crate) fn bibliography_filename(name: &str) -> Cow<'_, str> {
+    if name.to_ascii_lowercase().ends_with(".bib") {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(format!("{name}.bib"))
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Citation {

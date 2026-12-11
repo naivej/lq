@@ -80,6 +80,46 @@ fn cli_bib_search_no_match() {
 }
 
 #[test]
+fn cli_bib_search_matches_unicode_case_across_fields() {
+    let work = WorkDir::new();
+    let fixture = write_temp_file(
+        &work,
+        "unicode.bib",
+        concat!(
+            "@article{accented, author = {François Hébert}, title = {Étude}, year = {2025}}\n",
+            "@article{greek, title = {Σ [study]}}\n",
+        ),
+    );
+
+    let data = bib_data(&fixture, &["--search", "FRANÇOIS étude 2025"]);
+
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0]["key"], "accented");
+
+    let data = bib_data(&fixture, &["--search", "ς [STUDY]"]);
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0]["key"], "greek");
+}
+
+#[test]
+fn cli_bib_search_ignores_absent_fields() {
+    let work = WorkDir::new();
+    let fixture = write_temp_file(
+        &work,
+        "optional-fields.bib",
+        concat!(
+            "@article{bare, title = {No metadata}}\n",
+            "@article{literal, title = {Undefined behavior}}\n",
+        ),
+    );
+
+    let data = bib_data(&fixture, &["--search", "undefined"]);
+
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0]["key"], "literal");
+}
+
+#[test]
 fn cli_bib_on_bib_file_returns_all_citations() {
     let fixture = fixtures_root().join("biblioExample.bib");
     let data = bib_data(&fixture, &[]);
@@ -245,6 +285,52 @@ fn cli_bib_resolves_a_reference_through_a_dotted_directory() {
     let data = bib_data(&document, &[]);
     assert_eq!(data.len(), 1);
     assert_eq!(data[0]["key"], "pathdot2024");
+}
+
+#[test]
+fn cli_bib_resolves_a_dotted_stem_and_an_explicit_bib_path() {
+    let work = WorkDir::new();
+    fs::create_dir(work.path().join("refs")).unwrap();
+    let entry = "@article{versioned, title = {Review bibliography}}\n";
+    let bibliography = write_temp_file(&work, "refs/review.v2.bib", entry);
+    write_temp_file(&work, "refs/approved.v2.BIB", entry);
+    write_temp_file(
+        &work,
+        "refs/review.bib",
+        "@article{other, title = {Another bibliography}}\n",
+    );
+    let expected = bib_data(&bibliography, &[]);
+    assert_eq!(expected[0]["key"], "versioned");
+
+    for reference in ["refs/review.v2", "refs/approved.v2.BIB"] {
+        let document = write_temp_file(&work, "paper.lyx", &lyx_with_bibfiles(reference));
+        assert_eq!(bib_data(&document, &[]), expected);
+    }
+}
+
+#[test]
+fn cli_bib_reports_missing_undotted_stems_and_explicit_bib_paths() {
+    let work = WorkDir::new();
+    fs::create_dir(work.path().join("refs")).unwrap();
+    for (reference, filename) in [
+        ("refs/missing", "missing.bib"),
+        ("refs/missing.v2.bib", "missing.v2.bib"),
+    ] {
+        let document = write_temp_file(&work, "paper.lyx", &lyx_with_bibfiles(reference));
+
+        let out = run_bib(&document, &[]);
+
+        assert_eq!(out.code, 1, "{}", out.stdout);
+        let result = json_stdout(&out);
+        assert_eq!(result["code"], "BIB_READ_ERROR");
+        let companion = work.path().join("refs").join(filename);
+        assert!(
+            result["message"]
+                .as_str()
+                .unwrap()
+                .contains(companion.to_str().unwrap())
+        );
+    }
 }
 
 #[test]

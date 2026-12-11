@@ -5,7 +5,7 @@ use super::insets;
 use super::mapping::{self, find_property, inset_kind, xml_id};
 use super::{FloatListEntry, LabelKind, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::bib::parse_bibtex;
+use crate::bib::{bibliography_filename, parse_bibtex};
 use crate::latex_math::{MathMacroMap, parse_newcommands};
 use crate::paths::{TextReadError, read_text_file};
 use crate::text_utils::{
@@ -413,13 +413,7 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
         .bibfiles
         .split_whitespace()
         .filter(|s| !s.is_empty())
-        .map(|raw| {
-            if raw.to_ascii_lowercase().ends_with(".bib") {
-                raw.to_string()
-            } else {
-                format!("{raw}.bib")
-            }
-        })
+        .map(|raw| bibliography_filename(raw).into_owned())
         .collect();
     for name in names {
         let mut tries = vec![dir.join(&name)];

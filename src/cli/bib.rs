@@ -3,8 +3,10 @@
 use super::common::{CliError, ParsedArgs, print_json};
 use crate::Document;
 use crate::ast::NodeKind;
-use crate::bib::{Citation, parse_bibtex};
+use crate::bib::{Citation, bibliography_filename, parse_bibtex};
+use crate::paths::resolve_document_asset;
 use crate::query::query;
+use regex::RegexSetBuilder;
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
@@ -15,10 +17,6 @@ fn parse_bib_flags(flags: &ParsedArgs) -> Option<String> {
         .str("search")
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-}
-
-fn js_field(value: &Option<String>) -> &str {
-    value.as_deref().unwrap_or("undefined")
 }
 
 fn dedup_citations(citations: Vec<Citation>) -> Vec<Citation> {
@@ -35,31 +33,33 @@ fn dedup_citations(citations: Vec<Citation>) -> Vec<Citation> {
     order
 }
 
-fn filter_search(mut citations: Vec<Citation>, search: Option<&str>) -> Vec<Citation> {
-    let Some(search) = search else {
-        return citations;
+fn filter_search(
+    mut citations: Vec<Citation>,
+    search: Option<&str>,
+) -> Result<Vec<Citation>, CliError> {
+    let Some(search) = search.filter(|search| !search.trim().is_empty()) else {
+        return Ok(citations);
     };
-    let terms: Vec<String> = search
-        .to_ascii_lowercase()
-        .split_whitespace()
-        .filter(|t| !t.is_empty())
-        .map(str::to_string)
-        .collect();
-    if terms.is_empty() {
-        return citations;
-    }
+    let terms = RegexSetBuilder::new(search.split_whitespace().map(regex::escape))
+        .case_insensitive(true)
+        .build()
+        .map_err(|error| {
+            CliError::new(
+                "INVALID_FLAG",
+                format!("Could not prepare the bibliography search ({error}). Try a shorter --search value."),
+            )
+        })?;
     citations.retain(|c| {
         let haystack = format!(
             "{} {} {} {}",
             c.key,
-            js_field(&c.author),
-            js_field(&c.title),
-            js_field(&c.year)
-        )
-        .to_ascii_lowercase();
-        terms.iter().all(|t| haystack.contains(t))
+            c.author.as_deref().unwrap_or_default(),
+            c.title.as_deref().unwrap_or_default(),
+            c.year.as_deref().unwrap_or_default(),
+        );
+        terms.matches(&haystack).iter().count() == terms.len()
     });
-    citations
+    Ok(citations)
 }
 
 fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), CliError> {
@@ -93,7 +93,7 @@ fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), Cl
             "No .bib files are referenced by the bibliography inset. Add a .bib file in LyX, then rerun 'lq bib'.",
         ));
     }
-    let unique = filter_search(dedup_citations(citations), search);
+    let unique = filter_search(dedup_citations(citations), search)?;
     print_json(json!({ "data": unique }));
     Ok(())
 }
@@ -151,21 +151,16 @@ fn collect_bib_paths(ast: &Document, file_path: &str) -> Result<Vec<PathBuf>, Cl
                 .map(str::trim_start)
                 .unwrap_or(text);
             for file in value.split(',') {
-                let mut bib_file = strip_wrapping_quotes(file.trim());
-                let segment = final_segment(&bib_file);
-                let has_ext = segment.contains('.');
-                if has_ext && !bib_file.to_ascii_lowercase().ends_with(".bib") {
+                let bib_file = strip_wrapping_quotes(file.trim());
+                let filename = bibliography_filename(&bib_file);
+                let resolved = resolve_document_asset(&filename, [lyx_dir.as_path()]);
+                // A dotted name can be a stem or an unrelated file such as a .bst style.
+                if filename.as_ref() != bib_file
+                    && final_segment(&bib_file).contains('.')
+                    && !resolved.is_file()
+                {
                     continue;
                 }
-                if !has_ext {
-                    bib_file.push_str(".bib");
-                }
-                let path = Path::new(&bib_file);
-                let resolved = if path.is_absolute() {
-                    path.to_path_buf()
-                } else {
-                    lyx_dir.join(path)
-                };
                 bib_paths.push(resolved);
             }
         }
