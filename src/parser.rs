@@ -71,128 +71,7 @@ pub fn parse(text: &str, is_snippet: bool) -> Result<Document, ParseError> {
         });
     }
 
-    let mut doc = Document::new();
-    let root = doc.root();
-    let mut stack: Vec<NodeId> = Vec::new();
-    let mut stack_line: Vec<usize> = Vec::new();
-    let mut in_opaque = false;
-    let mut opaque_tag = String::new();
-
-    for (i, line) in text
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .enumerate()
-    {
-        let source_line = u32::try_from(i + 1).unwrap_or_default();
-        if in_opaque {
-            let closer = format!("\\end_{opaque_tag}");
-            if line == closer {
-                in_opaque = false;
-                stack.pop();
-                stack_line.pop();
-            } else {
-                let parent = *stack
-                    .last()
-                    .expect("invariant: opaque block is on the stack");
-                let child = doc.alloc_at(
-                    NodeKind::Text {
-                        text: line.to_string(),
-                    },
-                    source_line,
-                );
-                doc.push_child(parent, child);
-            }
-            continue;
-        }
-
-        if let Some((tag, args)) = parse_begin(line) {
-            let args = args.map(str::to_string);
-            let opaque_args = args.as_deref().unwrap_or("").trim();
-            let enter_opaque = tag == "preamble"
-                || (tag == "inset" && (opaque_args == "Formula" || opaque_args == "ERT"));
-            let id = doc.alloc_at(
-                NodeKind::Block {
-                    tag: tag.to_string(),
-                    args,
-                    is_begin_variant: true,
-                },
-                source_line,
-            );
-            let parent = stack.last().copied().unwrap_or(root);
-            doc.push_child(parent, id);
-            stack.push(id);
-            stack_line.push(i);
-            if enter_opaque {
-                in_opaque = true;
-                opaque_tag = tag.to_string();
-            }
-            continue;
-        }
-
-        if let Some(tag) = parse_end(line) {
-            let expected = stack.last().copied().and_then(|id| block_tag(&doc, id));
-            if expected != Some(tag) {
-                return Err(ParseError {
-                    message: format!(
-                        "Mismatched end tag: expected {}, got {tag} at line {i}",
-                        expected.unwrap_or("undefined")
-                    ),
-                });
-            }
-            stack.pop();
-            stack_line.pop();
-            continue;
-        }
-
-        if let Some((key, value)) = parse_prop(line) {
-            if key == "index" || key == "branch" || key == "modules" {
-                let id = doc.alloc_at(
-                    NodeKind::Block {
-                        tag: key.to_string(),
-                        args: value.map(str::to_string),
-                        is_begin_variant: false,
-                    },
-                    source_line,
-                );
-                let parent = stack.last().copied().unwrap_or(root);
-                doc.push_child(parent, id);
-                stack.push(id);
-                stack_line.push(i);
-                continue;
-            }
-            let id = doc.alloc_at(
-                NodeKind::Property {
-                    key: key.to_string(),
-                    value: value.map(str::to_string),
-                },
-                source_line,
-            );
-            let parent = stack.last().copied().unwrap_or(root);
-            doc.push_child(parent, id);
-            continue;
-        }
-
-        let id = doc.alloc_at(
-            NodeKind::Text {
-                text: line.to_string(),
-            },
-            source_line,
-        );
-        let parent = stack.last().copied().unwrap_or(root);
-        doc.push_child(parent, id);
-    }
-
-    if let Some(&open) = stack.last() {
-        let tag = block_tag(&doc, open).unwrap_or("undefined");
-        let opened = *stack_line
-            .last()
-            .expect("invariant: stack_line tracks stack");
-        return Err(ParseError {
-            message: format!("Unclosed tag: {tag} (opened at line {opened})"),
-        });
-    }
-
-    Ok(doc)
+    parse_tree(text, false).map(|parsed| parsed.document)
 }
 
 /// Notes recorded while recovering a tree LyX would still open.
@@ -219,20 +98,6 @@ fn first_real_token_is_lyxformat(text: &str) -> bool {
         .is_some_and(|line| parse_prop(line).is_some_and(|(key, _)| key == "lyxformat"))
 }
 
-fn close_open(
-    doc: &Document,
-    stack: &mut Vec<NodeId>,
-    stack_line: &mut Vec<usize>,
-    notes: &mut Vec<String>,
-) {
-    let Some(open) = stack.pop() else {
-        return;
-    };
-    let opened = stack_line.pop().unwrap_or(0);
-    let tag = block_tag(doc, open).unwrap_or("undefined");
-    notes.push(format!("unclosed {tag} (opened at line {opened})"));
-}
-
 /// Preview-only parse: follow the LyX window. Auto-close missing ends when
 /// `\end_document` is reached; skip solitary `\end_layout` / `\end_body` /
 /// `\end_deeper`. Refuse files LyX would refuse (no `\end_document`, stray
@@ -244,116 +109,82 @@ pub fn parse_recovering(text: &str) -> Result<RecoveredParse, ParseError> {
         });
     }
 
+    parse_tree(text, true)
+}
+
+fn parse_tree(text: &str, recover: bool) -> Result<RecoveredParse, ParseError> {
     let mut doc = Document::new();
     let root = doc.root();
-    let mut stack: Vec<NodeId> = Vec::new();
-    let mut stack_line: Vec<usize> = Vec::new();
-    let mut in_opaque = false;
-    let mut opaque_tag = String::new();
-    let mut notes: Vec<String> = Vec::new();
-    let mut saw_end_document = false;
+    let mut stack = Vec::new();
+    let mut opaque_end = None;
+    let mut notes = Vec::new();
 
-    for (i, line) in text
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .enumerate()
-    {
-        let source_line = u32::try_from(i + 1).unwrap_or_default();
-        if in_opaque {
-            let closer = format!("\\end_{opaque_tag}");
+    for (i, line) in text.split('\n').enumerate() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let line_number = i + 1;
+        let source_line = u32::try_from(line_number).unwrap_or_default();
+        let parent = stack.last().copied().unwrap_or(root);
+        if let Some(closer) = opaque_end {
             if line == closer {
-                in_opaque = false;
+                opaque_end = None;
                 stack.pop();
-                stack_line.pop();
             } else {
-                let parent = *stack
-                    .last()
-                    .expect("invariant: opaque block is on the stack");
-                let child = doc.alloc_at(
-                    NodeKind::Text {
-                        text: line.to_string(),
-                    },
-                    source_line,
-                );
+                let child = doc.alloc_at(NodeKind::Text { text: line.into() }, source_line);
                 doc.push_child(parent, child);
             }
             continue;
         }
 
         if let Some((tag, args)) = parse_begin(line) {
-            let args = args.map(str::to_string);
-            let opaque_args = args.as_deref().unwrap_or("").trim();
-            let enter_opaque = tag == "preamble"
-                || (tag == "inset" && (opaque_args == "Formula" || opaque_args == "ERT"));
+            opaque_end = match (tag, args.map(str::trim)) {
+                ("preamble", _) => Some(r"\end_preamble"),
+                ("inset", Some("Formula" | "ERT")) => Some(r"\end_inset"),
+                _ => None,
+            };
             let id = doc.alloc_at(
                 NodeKind::Block {
                     tag: tag.to_string(),
-                    args,
+                    args: args.map(str::to_string),
                     is_begin_variant: true,
                 },
                 source_line,
             );
-            let parent = stack.last().copied().unwrap_or(root);
             doc.push_child(parent, id);
             stack.push(id);
-            stack_line.push(i);
-            if enter_opaque {
-                in_opaque = true;
-                opaque_tag = tag.to_string();
-            }
             continue;
         }
 
         if let Some(tag) = parse_end(line) {
-            if tag == "document" {
-                while stack.last().copied().and_then(|id| block_tag(&doc, id)) != Some("document")
-                    && !stack.is_empty()
-                {
-                    close_open(&doc, &mut stack, &mut stack_line, &mut notes);
-                }
-                if stack.last().copied().and_then(|id| block_tag(&doc, id)) == Some("document") {
-                    stack.pop();
-                    stack_line.pop();
-                }
-                saw_end_document = true;
-                break;
-            }
-
-            let expected = stack.last().copied().and_then(|id| block_tag(&doc, id));
+            let expected = stack.last().and_then(|&id| block_tag(&doc, id));
             if expected == Some(tag) {
                 stack.pop();
-                stack_line.pop();
-                continue;
-            }
-
-            let ancestor = stack
-                .iter()
-                .rev()
-                .position(|&id| block_tag(&doc, id) == Some(tag));
-            if let Some(depth) = ancestor {
-                for _ in 0..depth {
-                    close_open(&doc, &mut stack, &mut stack_line, &mut notes);
+            } else if recover {
+                // A document terminator also ends a Preview with no open document.
+                let ancestor = stack
+                    .iter()
+                    .rposition(|&id| block_tag(&doc, id) == Some(tag));
+                if ancestor.is_some() || tag == "document" {
+                    let keep = ancestor.map_or(0, |index| index + 1);
+                    for open in stack.drain(keep..).rev() {
+                        let name = block_tag(&doc, open).expect("open block");
+                        let opened = doc.line(open).unwrap_or_default();
+                        notes.push(format!("unclosed {name} (opened at line {opened})"));
+                    }
+                    stack.pop();
+                } else if tag != "inset" {
+                    notes.push(format!("skipped extra \\end_{tag} at line {line_number}"));
+                } else {
+                    return Err(mismatched_end(expected, tag, line_number));
                 }
-                stack.pop();
-                stack_line.pop();
-                continue;
+            } else {
+                return Err(mismatched_end(expected, tag, line_number));
             }
-
-            if tag == "inset" {
-                return Err(ParseError {
-                    message: format!(
-                        "Mismatched end tag: expected {}, got inset at line {i}",
-                        expected.unwrap_or("undefined")
-                    ),
+            if recover && tag == "document" {
+                return Ok(RecoveredParse {
+                    document: doc,
+                    notes,
                 });
             }
-
-            if tag == "layout" || tag == "body" || tag == "deeper" {
-                notes.push(format!("skipped extra \\end_{tag} at line {i}"));
-                continue;
-            }
-
-            notes.push(format!("skipped extra \\end_{tag} at line {i}"));
             continue;
         }
 
@@ -367,10 +198,9 @@ pub fn parse_recovering(text: &str) -> Result<RecoveredParse, ParseError> {
                     },
                     source_line,
                 );
-                let parent = stack.last().copied().unwrap_or(root);
+
                 doc.push_child(parent, id);
                 stack.push(id);
-                stack_line.push(i);
                 continue;
             }
             let id = doc.alloc_at(
@@ -380,7 +210,7 @@ pub fn parse_recovering(text: &str) -> Result<RecoveredParse, ParseError> {
                 },
                 source_line,
             );
-            let parent = stack.last().copied().unwrap_or(root);
+
             doc.push_child(parent, id);
             continue;
         }
@@ -391,21 +221,36 @@ pub fn parse_recovering(text: &str) -> Result<RecoveredParse, ParseError> {
             },
             source_line,
         );
-        let parent = stack.last().copied().unwrap_or(root);
+
         doc.push_child(parent, id);
     }
 
-    if !saw_end_document {
+    if recover {
         return Err(ParseError {
             message: "Document ended unexpectedly, which means it is probably corrupted."
                 .to_string(),
         });
     }
 
+    if let Some(&open) = stack.last() {
+        let tag = block_tag(&doc, open).expect("open block");
+        let opened = doc.line(open).unwrap_or_default();
+        return Err(ParseError {
+            message: format!("Unclosed tag: {tag} (opened at line {opened})"),
+        });
+    }
     Ok(RecoveredParse {
         document: doc,
         notes,
     })
+}
+
+fn mismatched_end(expected: Option<&str>, tag: &str, line: usize) -> ParseError {
+    let message = match expected {
+        Some(open) => format!("Mismatched end tag: expected {open}, got {tag} at line {line}"),
+        None => format!("Unexpected \\end_{tag} at line {line}: no block is open."),
+    };
+    ParseError { message }
 }
 
 #[cfg(test)]
@@ -432,7 +277,7 @@ mod tests {
         let err = parse(src, false).unwrap_err();
         assert_eq!(
             err.message,
-            "Mismatched end tag: expected layout, got document at line 2"
+            "Mismatched end tag: expected layout, got document at line 3"
         );
     }
 
@@ -442,7 +287,7 @@ mod tests {
         let err = parse(src, false).unwrap_err();
         assert_eq!(
             err.message,
-            "Mismatched end tag: expected undefined, got layout at line 1"
+            "Unexpected \\end_layout at line 2: no block is open."
         );
     }
 
@@ -450,7 +295,7 @@ mod tests {
     fn unclosed_tag() {
         let src = "#x\n\\begin_layout Standard";
         let err = parse(src, false).unwrap_err();
-        assert_eq!(err.message, "Unclosed tag: layout (opened at line 1)");
+        assert_eq!(err.message, "Unclosed tag: layout (opened at line 2)");
     }
 
     fn mini(body: &str) -> String {
@@ -469,7 +314,7 @@ mod tests {
             recovered
                 .notes
                 .iter()
-                .any(|n| n.starts_with("unclosed layout")),
+                .any(|n| n == "unclosed layout (opened at line 8)"),
             "notes: {:?}",
             recovered.notes
         );
@@ -492,7 +337,7 @@ mod tests {
             recovered
                 .notes
                 .iter()
-                .any(|n| n.contains("skipped extra \\end_layout")),
+                .any(|n| n == "skipped extra \\end_layout at line 11"),
             "notes: {:?}",
             recovered.notes
         );
