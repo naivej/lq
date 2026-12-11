@@ -1300,9 +1300,11 @@ fn find_siblings_into(
     state_index: &HashMap<NodeId, TraversalState>,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
-) -> Result<(), QueryError> {
+) -> Result<Option<(usize, NodeId)>, QueryError> {
     let default_state = create_traversal_state();
-    for &sibling in siblings {
+    let mut last_match = None;
+    for (index, &sibling) in siblings.iter().enumerate() {
+        let previous_count = results.len();
         let state = state_index.get(&sibling).unwrap_or(&default_state);
         if match_node(
             doc,
@@ -1327,8 +1329,16 @@ fn find_siblings_into(
                 scope,
             )?;
         }
+        if results.len() > previous_count {
+            last_match = Some((index, results[results.len() - 1]));
+        }
     }
-    Ok(())
+    Ok(last_match)
+}
+
+struct SiblingTail {
+    start: usize,
+    last_match: Option<(usize, NodeId)>,
 }
 
 #[derive(Clone, Copy)]
@@ -1533,12 +1543,26 @@ pub(crate) fn query_groups(
             let mut next_nodes: Vec<NodeId> = Vec::new();
 
             if part.combinator == Some(Combinator::Sibling) {
-                // Results keep first occurrences. :last and :nth-match() can observe repeats.
-                let skip_overlaps = !group[i..]
-                    .iter()
-                    .flat_map(|step| &step.pseudos)
-                    .any(|p| matches!(p.name, PseudoName::Last | PseudoName::NthMatch));
-                let mut scanned_from = HashMap::new();
+                let first_result_filter = part.pseudos.iter().find(|p| {
+                    matches!(
+                        p.name,
+                        PseudoName::First
+                            | PseudoName::Last
+                            | PseudoName::NthMatch
+                            | PseudoName::Adjacent
+                            | PseudoName::Until
+                    )
+                });
+                let last_only = first_result_filter.is_some_and(|p| p.name == PseudoName::Last);
+                // Later positional filters may observe repeats. An immediate :last only
+                // needs the final match from each anchor, in anchor order.
+                let skip_overlaps = last_only
+                    || !group[i..]
+                        .iter()
+                        .flat_map(|step| &step.pseudos)
+                        .any(|p| matches!(p.name, PseudoName::Last | PseudoName::NthMatch));
+                let mut scanned_tails = HashMap::new();
+                let mut last_result = None;
                 for &anchor in &current_nodes {
                     let Some(ctx) =
                         get_sibling_context_fast(doc, anchor, root, parent_index.as_ref())
@@ -1547,27 +1571,43 @@ pub(crate) fn query_groups(
                     };
                     let siblings = &doc.node(ctx.parent).children;
                     let start = ctx.index + 1;
-                    let end = if skip_overlaps {
-                        let scanned = scanned_from.entry(ctx.parent).or_insert(siblings.len());
-                        let end = *scanned;
-                        *scanned = end.min(start);
-                        end
-                    } else {
-                        siblings.len()
-                    };
-                    if start >= end {
-                        continue;
+                    let tail = skip_overlaps.then(|| {
+                        scanned_tails.entry(ctx.parent).or_insert(SiblingTail {
+                            start: siblings.len(),
+                            last_match: None,
+                        })
+                    });
+                    let end = tail.as_ref().map_or(siblings.len(), |tail| tail.start);
+                    let mut new_last = None;
+                    if start < end {
+                        new_last = find_siblings_into(
+                            doc,
+                            &siblings[start..end],
+                            part,
+                            &mut next_nodes,
+                            &state_index,
+                            visibility,
+                            scope,
+                        )?;
                     }
-                    find_siblings_into(
-                        doc,
-                        &siblings[start..end],
-                        part,
-                        &mut next_nodes,
-                        &state_index,
-                        visibility,
-                        scope,
-                    )?;
+                    if let Some(tail) = tail {
+                        tail.start = end.min(start);
+                        if last_only {
+                            // Newly scanned siblings precede the cached tail. Keep visiting
+                            // them in order so candidate matching reports the same errors.
+                            tail.last_match = tail
+                                .last_match
+                                .or(new_last.map(|(index, node)| (start + index, node)));
+                            if let Some((index, node)) = tail.last_match
+                                && start <= index
+                            {
+                                last_result = Some(node);
+                            }
+                            next_nodes.clear();
+                        }
+                    }
                 }
+                next_nodes.extend(last_result);
                 sibling_anchors.clone_from(&current_nodes);
             } else if i == 0 {
                 next_nodes =

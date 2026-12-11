@@ -13,6 +13,7 @@ Change
 
 Performance
 - Selectors spanning many sections scan overlapping sibling ranges once when repeated matches cannot affect the result. On the LyX User Guide, selecting Standard paragraphs following any layout fell from 8.50 seconds to 119 milliseconds.
+- A sibling selector such as `layout[Section] ~ layout[Standard]:last` now reuses the last match from overlapping ranges.
 
 Fix
 - Section ranges stop at their requested boundary even when earlier parts of the selector reach the same anchor twice. Malformed `:nth-match()` expressions are rejected before an edit.

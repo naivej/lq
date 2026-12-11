@@ -987,6 +987,30 @@ fn overlapping_sibling_ranges_preserve_first_occurrence_order_and_positions() {
     assert_eq!(q(&ast, "layout ~ layout:first"), layouts[1..2]);
     assert_eq!(q(&ast, "layout ~ layout:nth-match(6)"), layouts[2..3]);
     assert_eq!(q(&ast, "layout ~ layout:last"), layouts[4..5]);
+    assert_eq!(q(&ast, "layout ~ layout:nth-match(6):last"), layouts[2..3]);
+    assert!(q(&ast, "layout ~ layout:last:nth-match(2)").is_empty());
+    assert_eq!(
+        q(&ast, "layout ~ layout:nth-match(3n+1) ~ layout:last"),
+        layouts[4..5]
+    );
+    assert_eq!(
+        q(&ast, "layout ~ layout:contains('Tail'):last"),
+        layouts[5..]
+    );
+    assert_eq!(
+        q(&ast, "layout ~ layout:adjacent(layout[Section]):last"),
+        layouts[2..3]
+    );
+    assert!(q(&ast, "layout ~ layout:last:adjacent(layout[Section])").is_empty());
+
+    // The earlier candidates can still report an error even when the final match is valid.
+    assert!(
+        q_err(
+            &ast,
+            "layout ~ layout:not(inset[Float table]:contains('')):last"
+        )
+        .contains("Empty string not allowed in :contains()")
+    );
 }
 
 #[test]
