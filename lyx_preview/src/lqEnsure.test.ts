@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -10,6 +10,7 @@ import {
   formatUnmanagedLqLoadedMessage,
   managedEnsureTarget,
   resolveLqBinary,
+  sameExecutable,
 } from "./lqResolve";
 import { parseSha256Sums, ensureManagedLq, LqEnsureError, sha256File } from "./lqEnsure";
 import { releaseAssetForPlatform, latestDownloadUrl } from "./lqPlatform";
@@ -154,6 +155,21 @@ describe("lqResolve", () => {
         kind: "managed",
         path: resolve(relative),
       });
+    });
+  });
+
+  it("protects unmanaged executables under alternate paths and file links", () => {
+    withFakeHome(home => {
+      const local = join(home, "local-lq");
+      const other = join(home, "other-lq");
+      mkdirSync(join(home, "bin"));
+      writeFileSync(local, "local build");
+      writeFileSync(other, "separate build");
+      linkSync(local, join(home, "linked-lq"));
+      assert.equal(sameExecutable(home + "/bin/../local-lq", local), true);
+      assert.equal(sameExecutable(join(home, "linked-lq"), local), true);
+      assert.equal(sameExecutable(other, local), false);
+      assert.equal(sameExecutable(join(home, "new-lq"), local), false);
     });
   });
 

@@ -1,5 +1,4 @@
 import * as vscode from "vscode";
-import { sameFsPath } from "./fsPath";
 import { AdapterError } from "./previewSession";
 import { ensureManagedLq, LqEnsureError } from "./lqEnsure";
 import {
@@ -7,6 +6,7 @@ import {
   formatUnmanagedLqLoadedMessage,
   managedEnsureTarget,
   resolveLqBinary,
+  sameExecutable,
 } from "./lqResolve";
 
 function readLqPathSetting(documentUri?: vscode.Uri): string {
@@ -62,10 +62,10 @@ export async function ensureCompanionLq(documentUri?: vscode.Uri): Promise<void>
 
     const target = managedEnsureTarget(lqPath);
     if (!target) return;
-    if (resolved.kind === "unmanaged" && sameFsPath(target, resolved.path)) return;
     if (ensuredPath === target) return;
 
     try {
+      if (resolved.kind === "unmanaged" && sameExecutable(target, resolved.path)) return;
       await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,

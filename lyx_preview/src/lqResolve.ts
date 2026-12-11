@@ -1,6 +1,7 @@
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { sameFsPath } from "./fsPath";
 
 export type LqResolveResult =
   | { kind: "unmanaged"; path: string }
@@ -35,6 +36,16 @@ function executablePath(setting: string, home?: string): string {
   const path = expandUserPath(setting, home);
   // The extension host checks/downloads the file, but lq runs in the document's directory.
   return isAbsolute(path) ? path : resolve(path);
+}
+
+/** Protect an unmanaged executable even when the managed setting names a filesystem alias. */
+export function sameExecutable(managed: string, unmanaged: string): boolean {
+  if (sameFsPath(managed, unmanaged)) return true;
+  const target = statSync(managed, { bigint: true, throwIfNoEntry: false });
+  if (!target) return false;
+  const local = statSync(unmanaged, { bigint: true });
+  if (target.ino && local.ino) return target.dev === local.dev && target.ino === local.ino;
+  return sameFsPath(realpathSync.native(managed), realpathSync.native(unmanaged));
 }
 
 /**
