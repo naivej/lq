@@ -352,6 +352,27 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
                 .into();
     }
 
+    match std::fs::metadata(&env.state.undo) {
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(CliError::new(
+                "UNDO_SNAPSHOT_UNAVAILABLE",
+                format!(
+                    "The undo path '{}' is not a directory. Restore a writable undo directory before the next edit.",
+                    env.state.undo.display()
+                ),
+            ));
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(CliError::new(
+                "UNDO_SNAPSHOT_UNAVAILABLE",
+                format!(
+                    "Could not access the undo directory '{}': {error}. Check its permissions.",
+                    env.state.undo.display()
+                ),
+            ));
+        }
+        _ => {}
+    }
     if !has_tracked_changes(doc, &doc.node(doc.root()).children) {
         return Err(CliError::new(
             "UNDO_STALE",

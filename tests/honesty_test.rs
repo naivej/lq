@@ -43,8 +43,12 @@ fn preview_parent(work: &Path, body: &str) -> lq::LiveRenderResult {
 #[test]
 fn mutation_warns_when_undo_snapshot_cannot_be_saved() {
     let env = MutationSession::new();
-    fs::write(env.home.path().join(".lq/undo"), b"not-a-directory").unwrap();
-    let file = env.template("honest_undo.lyx");
+    let undo_dir = env.home.path().join(".lq").join("undo");
+    fs::write(&undo_dir, b"not-a-directory").unwrap();
+    let file = env.write_file(
+        "honest_undo.lyx",
+        &article_lyx("\\begin_layout Title\nOriginal\n\\end_layout\n"),
+    );
     let before = fs::read_to_string(&file).unwrap();
     let p = path_arg(&file);
     let result = env.run(&["set", p, "layout[Title]", "Changed Title"]);
@@ -52,11 +56,10 @@ fn mutation_warns_when_undo_snapshot_cannot_be_saved() {
         result.get("code").is_none(),
         "mutation must succeed: {result}"
     );
-    let expected = format!(
-        "Undo snapshot could not be saved. The file was written. Later 'lq undo {p}' will report UNDO_SNAPSHOT_UNAVAILABLE until a later mutation saves a snapshot."
-    );
     assert!(
-        json_warnings(&result).iter().any(|w| w == &expected),
+        json_warnings(&result)
+            .iter()
+            .any(|w| w.contains("snapshot could not be saved") && w.contains(path_arg(&undo_dir))),
         "warnings: {:?}",
         json_warnings(&result)
     );
@@ -64,6 +67,13 @@ fn mutation_warns_when_undo_snapshot_cannot_be_saved() {
     assert_ne!(after, before);
     let undone = env.run(&["undo", p]);
     assert_eq!(undone["code"], "UNDO_SNAPSHOT_UNAVAILABLE");
+    assert!(
+        undone["message"]
+            .as_str()
+            .unwrap()
+            .contains(path_arg(&undo_dir))
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), after);
 }
 
 #[test]

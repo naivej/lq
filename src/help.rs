@@ -327,7 +327,7 @@ Local and global state are strictly separated: each scope owns its own `config.j
                 body: r#"The image cache and undo snapshots are conveniences, not the document. Neither can change a command's results:
 
 - Preview image cache — Preview caches rasterized figures as PNGs so repeated renders skip conversion. A miss or cache failure simply re-converts the figure, and a local miss never falls back to global state. Use `lq init --max-cache-entries` to cap or disable it.
-- Undo snapshots — `lq undo <file>` restores the last mutation from a snapshot. Saving is best-effort: a mutation is committed even when the snapshot cannot be saved, and the later `undo` reports `UNDO_SNAPSHOT_UNAVAILABLE`. When the snapshot cannot be saved, that mutation's JSON includes a warning. It never falls back to replay on its own; replay requires an explicit selector (`lq undo <file> <selector>`). If the file was changed externally since the snapshot, pass a selector to replay tracked changes instead."#,
+- Undo snapshots — `lq undo <file>` restores the last mutation from a snapshot. If the edit succeeds but its snapshot cannot be saved, the result includes a warning with the undo directory to check. Author-scoped replay requires an explicit selector (`lq undo <file> <selector>`). If the file was changed externally since the snapshot, pass a selector to replay tracked changes."#,
             },
         ],
         further_reading: &[

@@ -292,7 +292,8 @@ pub(super) fn commit_and_refresh(
     .map_err(|error| CliError::new("WRITE_ERROR", format!("Failed to write file: {error}")))?;
     if !result.snapshot_ok {
         push_warning(format!(
-            "Undo snapshot could not be saved. The file was written. Later 'lq undo {file_path}' will report UNDO_SNAPSHOT_UNAVAILABLE until a later mutation saves a snapshot."
+            "The file was written, but its undo snapshot could not be saved. Check that '{}' is a writable directory before the next edit.",
+            env.state.undo.display()
         ));
     }
     warn_refresh_post(file_path, env.refresh);
