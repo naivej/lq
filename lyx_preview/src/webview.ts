@@ -336,7 +336,7 @@ article.lyx-live [id] { scroll-margin-top: 3.5rem; }
 .banner, .diagnostics { --banner-accent: var(--vscode-editorWarning-foreground); padding: 0.4rem 0.6rem; margin-bottom: 0.75rem; border: 1px solid var(--vscode-panel-border); border-left: 3px solid var(--banner-accent); border-radius: 4px; background: color-mix(in srgb, var(--banner-accent) 8%, var(--vscode-editor-background)); }
 .banner.error { --banner-accent: var(--vscode-errorForeground); }
 .banner.pending { --banner-accent: var(--vscode-editorInfo-foreground); }
-article.lyx-live { max-width: 52rem; margin: 0 auto; line-height: 1.45; overflow-x: auto; }
+article.lyx-live { line-height: 1.45; overflow-x: auto; }
 /* A scrolling article would trap sticky child labels above the visible page. */
 article.lyx-live:has(.included-document) { overflow: visible; }
 article.lyx-live:has(.included-document) :is(.standard, figure):has(table, img):not(:has(.included-document)) { overflow-x: auto; }

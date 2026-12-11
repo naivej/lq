@@ -232,6 +232,12 @@ describe("renderWebviewHtml change views", () => {
     assert.doesNotMatch(html, /document\.hasFocus\(\)/);
   });
 
+  it("lets the document use the available pane width", () => {
+    const { window } = new JSDOM(render());
+    const article = window.document.querySelector("article.lyx-live")!;
+    assert.match(window.getComputedStyle(article).maxWidth, /^(none)?$/);
+  });
+
   it("ships the three-view CSS", () => {
     const html = render("tracked");
     assert.match(html, /body\[data-mode="original"\] ins\.change-inserted/);
