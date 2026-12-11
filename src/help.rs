@@ -610,12 +610,12 @@ Property nodes are not trackable as standalone targets: LyX tracks changes on ch
                 heading: "Tags",
                 body: r#"Selectors are CSS-like expressions used to locate nodes in the Concrete Syntax Tree (CST) and may select multiple nodes at once. They may deviate from CSS convention to better serve LyX.
 
-Structural tags match block and property nodes, taking an optional bracket argument. Valid argument values can be discovered with `lq schema`.
+Use block names from the saved LyX file as tags. For example, `header`, `body`, `preamble`, `modules`, `branch`, `deeper`, and `index` select their corresponding blocks. Use `lq schema` to look up layouts, inset types, and inline properties.
 
 - `layout[...]` takes a document layout from `documentLayouts` or an inset layout from `insetLayouts`
 - `inset[...]` takes an inset type from `insets`
 - `inset[CommandInset ...]` takes a CommandInset subtype from that entry's `subtypes`
-- `property[...]` takes an inline property key from `inlineProperties`
+- `property[...]` takes a saved property key. For example, `header property[textclass]` and `header textclass` both select the document class, and `property[emph]` selects emphasis changes.
 
 Content tag for text nodes:
 

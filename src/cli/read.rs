@@ -2,7 +2,7 @@
 
 use super::common::{CliError, assert_no_selector_mistakes, print_json, push_warning, with_line};
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::query::{build_traversal_state_index, query};
+use crate::query::{build_traversal_state_index, query_in_document_order};
 use crate::text_utils::{
     TextRegion, TraversalState, advance_traversal_state, enter_traversal_state, is_paragraph_block,
     separate_paragraph, traversal_region,
@@ -166,7 +166,7 @@ pub fn run_read(
         ));
     };
 
-    let nodes = match query(ast, selector) {
+    let nodes = match query_in_document_order(ast, selector) {
         Ok(nodes) => nodes,
         Err(error) => return Err(CliError::new("INVALID_SELECTOR", error.message)),
     };

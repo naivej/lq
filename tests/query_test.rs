@@ -977,6 +977,38 @@ fn dl119_bare_multi_depth_anchor_boundary_reopens_the_range() {
 }
 
 #[test]
+fn overlapping_sibling_ranges_preserve_first_occurrence_order_and_positions() {
+    let ast = parse_lyx(&format!(
+        "#LyX 2.5 created this file.\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n{DL119_BODY}\\begin_layout Standard\nTail\n\\end_layout\n\\end_body\n\\end_document\n"
+    ));
+    let layouts = q(&ast, "layout");
+
+    assert_eq!(q(&ast, "layout ~ layout"), layouts[1..]);
+    assert_eq!(q(&ast, "layout ~ layout:first"), layouts[1..2]);
+    assert_eq!(q(&ast, "layout ~ layout:nth-match(6)"), layouts[2..3]);
+    assert_eq!(q(&ast, "layout ~ layout:last"), layouts[4..5]);
+}
+
+#[test]
+fn repeated_sibling_anchors_keep_the_same_boundary() {
+    let ast = parse_lyx(
+        "#LyX 2.5 created this file.\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\
+         \\begin_layout Section\nFirst\n\\end_layout\n\
+         \\begin_layout Section\nSecond\n\\end_layout\n\
+         \\begin_layout Subsection\nRepeated anchor\n\\end_layout\n\
+         \\begin_layout Standard\nBefore the boundary\n\\end_layout\n\
+         \\begin_layout Section\nBoundary\n\\end_layout\n\
+         \\begin_layout Standard\nAfter the boundary\n\\end_layout\n\
+         \\end_body\n\\end_document\n",
+    );
+    let paragraphs = q(&ast, "layout[Standard]");
+    let range = "layout[Section] ~ layout[Subsection] ~ layout[Standard]:until(layout[Section])";
+
+    assert_eq!(q(&ast, range), paragraphs[..1]);
+    assert_eq!(q(&ast, &format!("{range}:nth-match(2)")), paragraphs[..1]);
+}
+
+#[test]
 fn dl119_single_level_anchor_nested_candidates_are_cut() {
     let ast = dl119_ast();
     let res = q(

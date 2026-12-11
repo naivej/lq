@@ -29,6 +29,58 @@ fn read_reports_the_saved_line_of_each_match_when_enabled() {
 }
 
 #[test]
+fn read_selector_unions_report_unique_matches_in_saved_order() {
+    let env = MutationSession::with_config(json!({ "sourceLines": true }));
+    let file = env.write_lyx(
+        "union.lyx",
+        "\\begin_layout Section\nFirst heading\n\\end_layout\n\
+         \\begin_layout Standard\nBody text\n\\end_layout\n\
+         \\begin_layout Section\nMiddle heading\n\\end_layout\n\
+         \\begin_layout Section\nLast heading\n\\end_layout\n\
+         \\begin_layout Standard\nTail only\n\\end_layout\n",
+        "\\textclass article\n",
+    );
+    let [first, middle, last, tail] = [
+        "First heading",
+        "Middle heading",
+        "Last heading",
+        "Tail only",
+    ]
+    .map(|text| json!(saved_line(&file, text) - 1));
+    for selector in [
+        "layout[Section], layout[Standard]:contains(Tail only)",
+        "layout[Standard]:contains(Tail only), layout[Section], layout[Section]:last",
+    ] {
+        let result = env.run(&["read", path_arg(&file), selector]);
+        assert_eq!(result["count"], 4);
+        let actual: Vec<_> = result["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| &node["line"])
+            .collect();
+        assert_eq!(actual, [&first, &middle, &last, &tail], "{selector}");
+        let text = env.run(&["read", path_arg(&file), selector, "--text-only"]);
+        assert_eq!(
+            text["text"],
+            "layout[Section] First heading\n\nlayout[Section] Middle heading\n\nlayout[Section] Last heading\n\nlayout[Standard] Tail only\n"
+        );
+    }
+    let positional = env.run(&[
+        "read",
+        path_arg(&file),
+        "layout[Standard]:contains(Tail only), layout[Section]:last, layout[Section]:first",
+    ]);
+    let actual: Vec<_> = positional["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| &node["line"])
+        .collect();
+    assert_eq!(actual, [&first, &last, &tail]);
+}
+
+#[test]
 fn init_toggles_source_lines_for_the_active_state_directory() {
     let env = MutationSession::new();
     let file = env.write_lyx("lines.lyx", PARAGRAPHS, "\\textclass article\n");
@@ -220,6 +272,32 @@ fn set_and_snapshot_undo_report_lines_from_the_bytes_each_command_saved() {
     assert_eq!(undo["changes"][0]["line"], 7);
     assert_eq!(undo["changes"][1]["line"], 10);
     assert!(fs::read_to_string(&file).unwrap().contains(PARAGRAPHS));
+}
+
+#[test]
+fn selector_union_edits_each_target_once_and_snapshot_restores_the_saved_file() {
+    let env = MutationSession::with_config(json!({ "sourceLines": true }));
+    let file = env.write_lyx("union.lyx", PARAGRAPHS, "\\textclass article\n");
+    let before = fs::read(&file).unwrap();
+    let selector = "layout[Standard]:last, layout[Standard]:first, layout[Standard]:last";
+    let edit = env.run(&[
+        "set",
+        path_arg(&file),
+        selector,
+        "--find",
+        "paragraph",
+        "sentence",
+    ]);
+    assert_eq!(edit["modified_nodes"], 2);
+    let read = env.run(&["read", path_arg(&file), selector, "--text-only"]);
+    assert_eq!(
+        read["text"],
+        "layout[Standard] First sentence\n\nlayout[Standard] Second sentence\n"
+    );
+    let undo = env.run(&["undo", path_arg(&file)]);
+    assert_eq!(undo["method"], "snapshot");
+    assert_eq!(undo["undone_changes"], 2);
+    assert_eq!(fs::read(&file).unwrap(), before);
 }
 
 #[test]

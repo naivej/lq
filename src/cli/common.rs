@@ -3,10 +3,7 @@
 use crate::ast::{Document, NodeId};
 use crate::parser::{parse, parse_recovering};
 use crate::paths::{StatePaths, TextReadError, read_text_file};
-use crate::query::{
-    Combinator, PseudoName, group_non_output_scope, is_valid_nth_match_formula, parse_selector,
-    query_groups,
-};
+use crate::query::{Combinator, PseudoName, group_non_output_scope, parse_selector, query_groups};
 use crate::schema::{LayoutSearchOptions, LayoutSearchResolved, resolve_layout_search_paths};
 use crate::text_utils::{NonOutputIndex, NonOutputScope};
 use serde::{Deserialize, Serialize};
@@ -587,20 +584,6 @@ Move it after a ~ (e.g. 'layout[A] ~ layout[B]:until(layout[C])') or drop ':unti
 Select the block instead (e.g. 'layout[Standard]:contains(foo)') or do content work \
 with 'set --find' / 'insert split-after'.",
                 ));
-            }
-            for pseudo in part.pseudos {
-                if pseudo.name == PseudoName::NthMatch
-                    && let Some(raw) = pseudo.arg_raw
-                    && !is_valid_nth_match_formula(&raw)
-                {
-                    return Err(CliError::new(
-                        "INVALID_SELECTOR",
-                        format!(
-                            ":nth-match({raw}) has an invalid formula — it would match nothing. \
-Use an integer, 'odd', 'even', or a formula like '2n+1'."
-                        ),
-                    ));
-                }
             }
         }
     }

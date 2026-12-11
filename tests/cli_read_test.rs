@@ -321,7 +321,10 @@ fn dl118_a_union_with_one_dead_arm_errors_strict() {
 fn dl118_invalid_nth_match_formulas_error() {
     let env = ReadEnv::new();
     let file = fixture("my_template.lyx");
-    for formula in ["abc", "2n+"] {
+    for formula in [
+        "abc", "2n+", "1.2", "1e2", "1x", "1-2n+1", "2 3n+1", "n+-1", "n+1 2", "ODD", "EVEN",
+        "2N+1",
+    ] {
         let selector = format!("layout[Standard]:nth-match({formula})");
         let out = env.run(&["read", path_arg(&file), &selector, "--count"]);
         assert_error(
@@ -331,6 +334,23 @@ fn dl118_invalid_nth_match_formulas_error() {
                 ":nth-match({formula}) has an invalid formula — it would match nothing. Use an integer, 'odd', 'even', or a formula like '2n+1'."
             ),
         );
+    }
+}
+
+#[test]
+fn malformed_nth_match_fails_closed_even_inside_not() {
+    let env = ReadEnv::new();
+    let file = env.write_lyx(
+        "ordinal.lyx",
+        "\\begin_layout Standard\nFirst\n\\end_layout\n\\begin_layout Standard\nSecond\n\\end_layout\n",
+        "\\textclass article\n",
+    );
+    let before = fs::read(&file).unwrap();
+    for selector in ["layout:nth-match(1.2)", "layout:not(:nth-match(1.2))"] {
+        let out = env.run(&["set", path_arg(&file), selector, "Unexpected rewrite"]);
+        assert_eq!(out.code, 1, "{}", out.stdout);
+        assert_eq!(json_stdout(&out)["code"], "INVALID_SELECTOR");
+        assert_eq!(fs::read(&file).unwrap(), before);
     }
 }
 

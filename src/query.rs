@@ -135,10 +135,18 @@ fn parse_pseudo_classes(suffix: &str) -> Result<Vec<PseudoClass>, QueryError> {
                 ":property() requires an argument, e.g. :property(emph) or :property(family=roman)",
             ));
         }
-        if name == PseudoName::NthMatch && p_arg.is_none() {
-            return Err(err(
-                ":nth-match() requires an argument, e.g. :nth-match(2n+1)",
-            ));
+        if name == PseudoName::NthMatch {
+            let Some(arg) = &p_arg else {
+                return Err(err(
+                    ":nth-match() requires an argument, e.g. :nth-match(2n+1)",
+                ));
+            };
+            if !is_valid_nth_match_formula(arg) {
+                return Err(err(format!(
+                    ":nth-match({arg}) has an invalid formula — it would match nothing. \
+Use an integer, 'odd', 'even', or a formula like '2n+1'."
+                )));
+            }
         }
         if name == PseudoName::Note
             && let Some(ref arg) = p_arg
@@ -642,87 +650,38 @@ pub fn parse_change_arg(raw: &str) -> Result<ScopeState, QueryError> {
     }
 }
 
-fn js_parse_int(s: &str) -> Option<i32> {
-    let s = s.trim_start();
-    if s.is_empty() {
-        return None;
-    }
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut neg = false;
-    if bytes[0] == b'+' {
-        i = 1;
-    } else if bytes[0] == b'-' {
-        neg = true;
-        i = 1;
-    }
-    if i >= bytes.len() || !bytes[i].is_ascii_digit() {
-        return None;
-    }
-    let start = i;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    let n: i32 = s[start..i].parse().ok()?;
-    Some(if neg { -n } else { n })
-}
-
 fn parse_nth_match_formula(raw: &str) -> Option<(i32, i32)> {
-    let mut formula = raw.to_string();
+    let formula = raw.trim();
     if formula == "odd" {
-        formula = "2n+1".into();
+        return Some((2, 1));
     }
     if formula == "even" {
-        formula = "2n".into();
+        return Some((2, 0));
     }
-    let compact: String = formula.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact.is_empty() {
+    let Some((coefficient, offset)) = formula.split_once('n') else {
+        return Some((0, formula.parse().ok()?));
+    };
+    let a = match coefficient {
+        "" | "+" => 1,
+        "-" => -1,
+        _ => coefficient.parse().ok()?,
+    };
+    let offset = offset.trim_start();
+    if offset.is_empty() {
+        return Some((a, 0));
+    }
+    let (sign, digits) = offset.split_at_checked(1)?;
+    let digits = digits.trim_start();
+    if !digits.bytes().all(|digit| digit.is_ascii_digit()) {
         return None;
     }
-    if !formula.contains('n')
-        && let Some(num) = js_parse_int(&formula)
-    {
-        return Some((0, num));
-    }
-    parse_an_plus_b(&compact)
-}
-
-fn parse_an_plus_b(s: &str) -> Option<(i32, i32)> {
-    // /^(?:([-+]?\d*)n)?([-+]\d+)?$/
-    let n_pos = s.find('n')?;
-    let a_raw = &s[..n_pos];
-    let a = if a_raw == "-" || a_raw == "+" {
-        if a_raw == "-" { -1 } else { 1 }
-    } else if a_raw.is_empty() {
-        1
-    } else {
-        if a_raw
-            .as_bytes()
-            .iter()
-            .any(|c| !c.is_ascii_digit() && *c != b'+' && *c != b'-')
-        {
-            return None;
-        }
-        js_parse_int(a_raw)?
+    let magnitude: i64 = digits.parse().ok()?;
+    let b = match sign {
+        "+" => magnitude,
+        "-" => -magnitude,
+        _ => return None,
     };
-    let rest = &s[n_pos + 1..];
-    let b = if rest.is_empty() {
-        0
-    } else {
-        if rest.len() < 2 {
-            return None;
-        }
-        let sign = rest.as_bytes()[0];
-        if sign != b'+' && sign != b'-' {
-            return None;
-        }
-        let digits = &rest[1..];
-        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        js_parse_int(rest)?
-    };
-    Some((a, b))
+    Some((a, b.try_into().ok()?))
 }
 
 pub fn is_valid_nth_match_formula(raw: &str) -> bool {
@@ -1333,24 +1292,17 @@ fn adjacent_matches(
     Ok(false)
 }
 
-#[allow(clippy::too_many_arguments)] // Deno findFollowingSiblings extras
-fn find_following_siblings(
+fn find_siblings_into(
     doc: &Document,
-    anchor: NodeId,
-    root: NodeId,
+    siblings: &[NodeId],
     part: &SelectorPart,
-    parent_index: Option<&HashMap<NodeId, SiblingCtx>>,
+    results: &mut Vec<NodeId>,
     state_index: &HashMap<NodeId, TraversalState>,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
-) -> Result<Vec<NodeId>, QueryError> {
-    let Some(ctx) = get_sibling_context_fast(doc, anchor, root, parent_index) else {
-        return Ok(Vec::new());
-    };
-    let mut results = Vec::new();
-    let siblings = doc.node(ctx.parent).children.clone();
+) -> Result<(), QueryError> {
     let default_state = create_traversal_state();
-    for &sibling in siblings.iter().skip(ctx.index + 1) {
+    for &sibling in siblings {
         let state = state_index.get(&sibling).unwrap_or(&default_state);
         if match_node(
             doc,
@@ -1365,19 +1317,18 @@ fn find_following_siblings(
             results.push(sibling);
         }
         if is_block(doc, sibling) {
-            let children = doc.node(sibling).children.clone();
             find_descendants_into(
                 doc,
-                &children,
+                &doc.node(sibling).children,
                 part,
-                &mut results,
+                results,
                 state_index,
                 visibility,
                 scope,
             )?;
         }
     }
-    Ok(results)
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -1455,23 +1406,88 @@ pub fn query(doc: &Document, selector_str: &str) -> Result<Vec<NodeId>, QueryErr
     query_with_prose_scope(doc, selector_str, false)
 }
 
+pub(crate) fn query_in_document_order(
+    doc: &Document,
+    selector_str: &str,
+) -> Result<Vec<NodeId>, QueryError> {
+    let groups = parse_selector(selector_str)?;
+    let matches = select_groups(doc, &groups, false)?;
+    // Read gives structural selections saved-file order. Text selector arms
+    // still control the order of individual runs, including tracked changes.
+    if groups.len() <= 1
+        || groups
+            .iter()
+            .any(|arm| arm.last().and_then(|part| part.tag.as_deref()) == Some("text"))
+    {
+        return Ok(unique_in_arm_order(matches));
+    }
+
+    // Resolve every arm's positional filters before merging. Node IDs follow
+    // allocation order, so use the tree when a union combines several arms.
+    fn append_matches(
+        doc: &Document,
+        children: &[NodeId],
+        pending: &mut HashSet<NodeId>,
+        result: &mut Vec<NodeId>,
+    ) {
+        for &child in children {
+            if pending.remove(&child) {
+                result.push(child);
+            }
+            if pending.is_empty() {
+                break;
+            }
+            append_matches(doc, &doc.node(child).children, pending, result);
+        }
+    }
+
+    let mut pending: HashSet<_> = matches.into_iter().flatten().collect();
+    if pending.len() <= 1 {
+        return Ok(pending.into_iter().collect());
+    }
+    let mut result = Vec::with_capacity(pending.len());
+    append_matches(
+        doc,
+        &doc.node(doc.root()).children,
+        &mut pending,
+        &mut result,
+    );
+    Ok(result)
+}
+
 pub(crate) fn query_with_prose_scope(
     doc: &Document,
     selector_str: &str,
     prose_targets: bool,
 ) -> Result<Vec<NodeId>, QueryError> {
     let groups = parse_selector(selector_str)?;
-    let mut seen = HashSet::new();
-    Ok(query_groups(
+    Ok(unique_in_arm_order(select_groups(
         doc,
         &groups,
+        prose_targets,
+    )?))
+}
+
+fn select_groups(
+    doc: &Document,
+    groups: &Selector,
+    prose_targets: bool,
+) -> Result<Vec<Vec<NodeId>>, QueryError> {
+    query_groups(
+        doc,
+        groups,
         &NonOutputIndex::new(doc, doc.root()),
         prose_targets,
-    )?
-    .into_iter()
-    .flatten()
-    .filter(|id| seen.insert(*id))
-    .collect())
+    )
+}
+
+fn unique_in_arm_order(matches: Vec<Vec<NodeId>>) -> Vec<NodeId> {
+    let mut seen = HashSet::new();
+    matches
+        .into_iter()
+        .flatten()
+        .filter(|id| seen.insert(*id))
+        .collect()
 }
 
 pub(crate) fn query_groups(
@@ -1517,17 +1533,40 @@ pub(crate) fn query_groups(
             let mut next_nodes: Vec<NodeId> = Vec::new();
 
             if part.combinator == Some(Combinator::Sibling) {
-                for &cn in &current_nodes {
-                    next_nodes.extend(find_following_siblings(
+                // Results keep first occurrences. :last and :nth-match() can observe repeats.
+                let skip_overlaps = !group[i..]
+                    .iter()
+                    .flat_map(|step| &step.pseudos)
+                    .any(|p| matches!(p.name, PseudoName::Last | PseudoName::NthMatch));
+                let mut scanned_from = HashMap::new();
+                for &anchor in &current_nodes {
+                    let Some(ctx) =
+                        get_sibling_context_fast(doc, anchor, root, parent_index.as_ref())
+                    else {
+                        continue;
+                    };
+                    let siblings = &doc.node(ctx.parent).children;
+                    let start = ctx.index + 1;
+                    let end = if skip_overlaps {
+                        let scanned = scanned_from.entry(ctx.parent).or_insert(siblings.len());
+                        let end = *scanned;
+                        *scanned = end.min(start);
+                        end
+                    } else {
+                        siblings.len()
+                    };
+                    if start >= end {
+                        continue;
+                    }
+                    find_siblings_into(
                         doc,
-                        cn,
-                        root,
+                        &siblings[start..end],
                         part,
-                        parent_index.as_ref(),
+                        &mut next_nodes,
                         &state_index,
                         visibility,
                         scope,
-                    )?);
+                    )?;
                 }
                 sibling_anchors.clone_from(&current_nodes);
             } else if i == 0 {
@@ -1627,7 +1666,7 @@ pub(crate) fn query_groups(
                         }
                         let default_state = create_traversal_state();
                         for (parent, list) in anchor_groups.iter_mut() {
-                            let pc = doc.node(*parent).children.clone();
+                            let pc = &doc.node(*parent).children;
                             let mut is_b = vec![false; pc.len()];
                             for (ii, &sib) in pc.iter().enumerate() {
                                 let st = state_index.get(&sib).unwrap_or(&default_state);
@@ -1647,7 +1686,7 @@ pub(crate) fn query_groups(
                                 if is_block(doc, sib)
                                     && !find_descendants(
                                         doc,
-                                        &doc.node(sib).children.clone(),
+                                        &doc.node(sib).children,
                                         &inner,
                                         &state_index,
                                         visibility,
@@ -1659,8 +1698,9 @@ pub(crate) fn query_groups(
                                 }
                             }
                             let mut next_b = usize::MAX;
+                            let mut anchors = list.iter_mut().rev().peekable();
                             for i in (0..pc.len()).rev() {
-                                if let Some(entry) = list.iter_mut().find(|e| e.index == i) {
+                                while let Some(entry) = anchors.next_if(|entry| entry.index == i) {
                                     entry.first_boundary = next_b;
                                 }
                                 if is_b[i] {
@@ -1781,4 +1821,30 @@ fn until_keep(
         cur = parent;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod document_order_tests {
+    use super::*;
+    use crate::ast::alloc_block;
+
+    #[test]
+    fn union_follows_nested_tree_order_after_inserting_nodes() {
+        let mut doc = Document::new();
+        let first = alloc_block(&mut doc, "layout", Some("Standard"));
+        let section = alloc_block(&mut doc, "layout", Some("Section"));
+        doc.set_children(doc.root(), vec![first, section]);
+        let foot = alloc_block(&mut doc, "inset", Some("Foot"));
+        let nested = alloc_block(&mut doc, "layout", Some("Plain Layout"));
+        doc.push_child(foot, nested);
+        doc.push_child(first, foot);
+
+        assert!(nested.index() > section.index());
+        let selector = "layout[Section], layout[Plain Layout]:first, layout[Standard]:first, layout[Section]:last";
+        assert_eq!(query(&doc, selector).unwrap(), [section, nested, first]);
+        assert_eq!(
+            query_in_document_order(&doc, selector).unwrap(),
+            [first, nested, section]
+        );
+    }
 }
