@@ -301,12 +301,9 @@ fn cli_preview_uses_cwd_state_for_raster_cache() {
     fs::create_dir_all(&doc_raster).unwrap();
     let cwd_png = cwd_raster.join(&cache_name);
     let doc_png = doc_raster.join(&cache_name);
-    let fake_png = [
-        0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0,
-        0, 0, 10, 0, 0, 0, 10,
-    ];
-    fs::write(&cwd_png, fake_png).unwrap();
-    fs::write(&doc_png, fake_png).unwrap();
+    let png = include_bytes!("fixtures/Synthetic/live-figure.png");
+    fs::write(&cwd_png, png).unwrap();
+    fs::write(&doc_png, png).unwrap();
 
     let doc = doc_dir.path().join("paper.lyx");
     fs::write(

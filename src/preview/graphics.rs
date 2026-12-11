@@ -5,8 +5,9 @@ use crate::paths::{TextReadError, read_text_file};
 use flate2::read::GzDecoder;
 use std::env;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Resolve ImageMagick (`magick`). Exported for discovery tests (DL148).
 pub fn find_magick(layouts_dir: Option<&Path>) -> Option<PathBuf> {
@@ -120,6 +121,7 @@ fn prepend_path_dir(dir: &Path) -> Option<std::ffi::OsString> {
 const RASTER_RECIPE: &str = "d120-p0c";
 const RASTER_DENSITY: f64 = 120.0;
 const GUI_DISPLAY_DPI: f64 = 72.0;
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// Screen CSS pixels for a graphic, matching the LyX window (lyxscale, not print width).
 /// Magick rasters at 120 dpi; LyX's loader shows the same PDF around 72 dpi.
@@ -137,18 +139,88 @@ pub(crate) fn graphic_display_width_px(
 }
 
 pub(crate) fn png_pixel_width(path: &Path) -> Option<u32> {
-    png_pixel_width_bytes(&fs::read(path).ok()?)
+    let mut header = [0; 24];
+    fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
+    png_pixel_width_bytes(&header)
 }
 
 fn png_pixel_width_bytes(bytes: &[u8]) -> Option<u32> {
-    const SIG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10];
-    if bytes.len() < 24 || !bytes.starts_with(SIG) {
+    if bytes.len() < 24 || !bytes.starts_with(PNG_SIGNATURE) {
         return None;
     }
     if &bytes[12..16] != b"IHDR" {
         return None;
     }
     Some(u32::from_be_bytes(bytes[16..20].try_into().ok()?))
+}
+
+fn png_has_complete_chunks(mut png: impl Read + Seek, size: u64) -> io::Result<bool> {
+    let mut header = [0; 33];
+    png.read_exact(&mut header)?;
+    if !png_pixel_width_bytes(&header).is_some_and(|width| (1..=i32::MAX as u32).contains(&width))
+        || header[8..12] != 13u32.to_be_bytes()
+        || !(1..=i32::MAX as u32).contains(&u32::from_be_bytes(header[20..24].try_into().unwrap()))
+    {
+        return Ok(false);
+    }
+
+    let mut remaining = size.saturating_sub(header.len() as u64);
+    let mut has_image_data = false;
+    let mut chunk = [0; 8];
+    // Check chunk boundaries while skipping payloads to keep warm-cache reads small.
+    while remaining >= 12 {
+        png.read_exact(&mut chunk)?;
+        let data_len = u32::from_be_bytes(chunk[..4].try_into().unwrap());
+        let chunk_len = u64::from(data_len) + 12; // length, type, payload, and CRC
+        if data_len > i32::MAX as u32 || chunk_len > remaining {
+            return Ok(false);
+        }
+        match &chunk[4..] {
+            b"IHDR" => return Ok(false),
+            b"IDAT" if data_len > 0 => has_image_data = true,
+            b"IEND" => {
+                if !has_image_data || data_len != 0 || remaining != chunk_len {
+                    return Ok(false);
+                }
+                let mut crc = [0; 4];
+                png.read_exact(&mut crc)?;
+                return Ok(crc == [0xae, 0x42, 0x60, 0x82]);
+            }
+            _ => {}
+        }
+        png.seek(SeekFrom::Current(i64::from(data_len) + 4))?;
+        remaining -= chunk_len;
+    }
+    Ok(false)
+}
+
+fn cached_raster_is_complete(path: &Path) -> bool {
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    file.metadata().is_ok_and(|meta| {
+        meta.is_file() && png_has_complete_chunks(file, meta.len()).unwrap_or(false)
+    })
+}
+
+fn publish_raster(dest: &Path, png: &[u8]) -> io::Result<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let (temp, mut file) = loop {
+        let index = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temp = dest.with_extension(format!("png.{}.{index}.tmp", std::process::id()));
+        match fs::File::create_new(&temp) {
+            Ok(file) => break (temp, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let written = file.write_all(png);
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temp, dest));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Magick PNG on disk for a non-web figure (031). `None` if Magick skipped or failed.
@@ -161,23 +233,25 @@ pub(crate) fn ensure_raster_png(
         return None;
     }
     let dest = raster_dest(source, raster_dir)?;
-    if dest.is_file() {
+    if cached_raster_is_complete(&dest) {
         return Some(dest);
     }
-    let png = magick_png_bytes(source, magick)?;
+    let png = magick_png_bytes(source, magick).filter(|bytes| {
+        png_has_complete_chunks(Cursor::new(bytes), bytes.len() as u64).unwrap_or(false)
+    });
     if max_cache_entries() == 0 {
         return None;
     }
-    fs::create_dir_all(dest.parent()?).ok()?;
-    let tmp = dest.with_extension("png.tmp");
-    fs::write(&tmp, &png).ok()?;
-    if dest.exists() {
-        let _ = fs::remove_file(&dest);
+    if cached_raster_is_complete(&dest) {
+        return Some(dest);
     }
-    fs::rename(&tmp, &dest).ok()?;
-    if let Some(dir) = dest.parent() {
-        prune_raster_dir(dir);
+    let png = png?;
+    let dir = dest.parent()?;
+    fs::create_dir_all(dir).ok()?;
+    if publish_raster(&dest, &png).is_err() {
+        return cached_raster_is_complete(&dest).then_some(dest);
     }
+    prune_raster_dir(dir);
     Some(dest)
 }
 
@@ -456,6 +530,8 @@ mod tests {
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    const PNG_FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/Synthetic/live-figure.png");
+
     fn temp_dir(prefix: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!(
             "lq_g_{prefix}_{}_{}",
@@ -507,7 +583,7 @@ mod tests {
         let raster = dir.join("raster");
         fs::create_dir_all(&raster).unwrap();
         let dest = raster_dest(&src, Some(&raster)).unwrap();
-        fs::write(&dest, b"png-bytes").unwrap();
+        fs::write(&dest, PNG_FIXTURE).unwrap();
         let log = dir.join("calls.txt");
         let fake_magick = dir.join("magick.exe");
         fs::write(&fake_magick, b"x").unwrap();
@@ -517,6 +593,52 @@ mod tests {
         assert_eq!(got, dest);
         assert!(!log.exists() || fs::read_to_string(&log).unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncated_cached_raster_attempts_a_conversion() {
+        let dir = temp_dir("truncated");
+        let source = dir.join("fig.pdf");
+        fs::write(&source, b"%PDF-1.4 fake").unwrap();
+        let raster = dir.join("raster");
+        fs::create_dir_all(&raster).unwrap();
+        let dest = raster_dest(&source, Some(&raster)).unwrap();
+        let truncated = &PNG_FIXTURE[..PNG_FIXTURE.len() - 5];
+        fs::write(&dest, truncated).unwrap();
+        let log = dir.join("calls.txt");
+        let fake_magick = dir.join("magick.exe");
+        fs::write(&fake_magick, b"invalid executable").unwrap();
+
+        let got = with_magick_call_log(&log, || {
+            ensure_raster_png(&source, Some(&fake_magick), Some(&raster))
+        });
+        let calls = fs::read_to_string(&log);
+        let remaining = fs::read(&dest).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(got, None);
+        assert_eq!(calls.unwrap(), "1\n");
+        assert_eq!(remaining, truncated);
+    }
+
+    #[test]
+    fn concurrent_raster_writers_replace_a_truncated_file() {
+        let dir = temp_dir("raster-replace");
+        let dest = dir.join("cached.png");
+        fs::write(&dest, &PNG_FIXTURE[..33]).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let write = || {
+            barrier.wait();
+            assert!(publish_raster(&dest, PNG_FIXTURE).is_ok() || cached_raster_is_complete(&dest));
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(write);
+            write();
+        });
+        let output = fs::read(&dest).unwrap();
+        let file_count = fs::read_dir(&dir).unwrap().count();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(output, PNG_FIXTURE);
+        assert_eq!(file_count, 1);
     }
 
     #[test]
@@ -596,11 +718,15 @@ mod tests {
         };
         let dir = temp_dir("croppdf");
         let raster = dir.join("raster");
+        fs::create_dir_all(&raster).unwrap();
+        let cached = raster_dest(&src, Some(&raster)).unwrap();
+        fs::write(&cached, &PNG_FIXTURE[..33]).unwrap();
         let Some(png) = ensure_raster_png(&src, Some(&magick), Some(&raster)) else {
             eprintln!("skip: Magick/Ghostscript failed to raster crop-box fixture");
             let _ = fs::remove_dir_all(&dir);
             return;
         };
+        assert_eq!(png, cached);
         let Some((w, h)) = png_ihdr_size(&png) else {
             panic!("raster is not a PNG: {}", png.display());
         };
