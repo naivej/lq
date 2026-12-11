@@ -4,29 +4,6 @@ mod common;
 
 use common::{IsolatedHome, WorkDir, json_stdout, run_cli_with_env};
 use lq::{RefreshMode, RefreshPreStep, build_pipe_command, filter_responses, refresh_pre_step};
-use std::sync::Mutex;
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn lock_lyxsocket() -> std::sync::MutexGuard<'static, ()> {
-    ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-#[test]
-fn refresh_save_reload_pre_step_returns_a_status() {
-    let _guard = lock_lyxsocket();
-    let status = refresh_pre_step("/tmp/test.lyx", RefreshMode::SaveReload);
-    assert!(
-        matches!(
-            status,
-            RefreshPreStep::Ok
-                | RefreshPreStep::Disconnect
-                | RefreshPreStep::Unconfirmed
-                | RefreshPreStep::Error
-        ),
-        "refresh_pre_step must return a status, got: {status:?}"
-    );
-}
 
 #[test]
 fn refresh_reload_mode_has_no_pre_step() {
@@ -136,10 +113,13 @@ mod unix_mock {
     use super::*;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn refresh_mock_server_save_reload_returns_ok_unix_socket() {
-        let _guard = super::lock_lyxsocket();
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!(
             "lq_lyxsocket_{}_{}",
             std::process::id(),

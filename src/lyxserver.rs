@@ -2,6 +2,8 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 #[cfg(unix)]
 use std::path::Path;
 #[cfg(windows)]
@@ -10,7 +12,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 #[cfg(windows)]
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// DL87 Option A: dispatch (`sent`) is reliable; a missing reply is unconfirmed, not failure.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -258,27 +260,55 @@ fn send_named_pipe_once(pipe_base: &str, lfuns: &[&str], result: &mut SendResult
 
 #[cfg(windows)]
 fn try_read_response(out_pipe: &str, client_name: &str) -> Option<String> {
-    let mut out_file = match open_named_pipe(out_pipe, false, 2000) {
-        Ok(file) => file,
-        Err(_) => return None,
-    };
+    use std::ptr::null_mut;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
-    let mut data = String::new();
+    let mut out_file = open_named_pipe(out_pipe, false, 2000).ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut remaining_bytes = 40 * 512;
+    let mut pending = Vec::new();
     let mut buf = [0u8; 512];
-    for _ in 0..40 {
-        match out_file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => data.push_str(&String::from_utf8_lossy(&buf[..n])),
-            Err(err) => {
-                if err.kind() == io::ErrorKind::BrokenPipe || err.raw_os_error() == Some(233) {
-                    break;
-                }
-                break;
-            }
+    while remaining_bytes > 0 && Instant::now() < deadline {
+        let mut available = 0;
+        // SAFETY: This function owns the handle and has no other I/O pending on it.
+        // The only output is a valid pointer to the number of readable bytes.
+        let ready = unsafe {
+            PeekNamedPipe(
+                out_file.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
+        };
+        if ready == 0 {
+            return None;
         }
-        thread::sleep(Duration::from_millis(30));
+        if available == 0 {
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+
+        // The private byte-mode reader only requests bytes already in the pipe.
+        // LyX can keep the pipe open after writing its newline-terminated reply.
+        let size = (available as usize).min(buf.len()).min(remaining_bytes);
+        let read = out_file.read(&mut buf[..size]).ok()?;
+        if read == 0 {
+            return None;
+        }
+        remaining_bytes -= read;
+        pending.extend_from_slice(&buf[..read]);
+        if let Some(end) = pending.iter().rposition(|&byte| byte == b'\n') {
+            if let Some(response) =
+                filter_responses(&String::from_utf8_lossy(&pending[..=end]), client_name)
+            {
+                return Some(response);
+            }
+            pending.drain(..=end);
+        }
     }
-    filter_responses(&data, client_name)
+    None
 }
 
 #[cfg(windows)]

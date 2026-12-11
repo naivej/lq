@@ -1,262 +1,224 @@
 #![cfg(windows)]
-//! Windows named-pipe mock for `refresh_pre_step` (JC1 B).
-//! Own test binary so `LYXSOCKET` does not race other refresh tests.
+//! Windows refresh tests with an isolated pair of named pipes.
 
 use lq::{RefreshMode, RefreshPreStep, refresh_pre_step};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr::null_mut;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, TRUE,
+    ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, ERROR_PIPE_NOT_CONNECTED,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FlushFileBuffers, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND, ReadFile, WriteFile,
+    PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_WAIT, PeekNamedPipe,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT,
 };
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+struct TestSocket(Option<std::ffi::OsString>);
 
-struct Seen {
-    buffer_switch: bool,
-    buffer_write: bool,
+impl TestSocket {
+    fn set(name: &str) -> Self {
+        let previous = std::env::var_os("LYXSOCKET");
+        // SAFETY: Rust supports process environment changes on Windows.
+        unsafe { std::env::set_var("LYXSOCKET", name) };
+        Self(previous)
+    }
 }
 
-#[derive(Clone, Copy)]
-struct SendHandle(HANDLE);
-// SAFETY: each handle is used by one server thread; the test thread only
-// CloseHandle's after join.
-unsafe impl Send for SendHandle {}
-
-fn wide(name: &str) -> Vec<u16> {
-    name.encode_utf16().chain(std::iter::once(0)).collect()
+impl Drop for TestSocket {
+    fn drop(&mut self) {
+        // SAFETY: Rust supports process environment changes on Windows.
+        unsafe {
+            match &self.0 {
+                Some(value) => std::env::set_var("LYXSOCKET", value),
+                None => std::env::remove_var("LYXSOCKET"),
+            }
+        }
+    }
 }
 
-fn create_pipe(path: &str, access: u32) -> HANDLE {
-    let wide = wide(path);
-    // SAFETY: `wide` is a NUL-terminated UTF-16 pipe name; null security
-    // attributes use the default DACL. The caller checks the handle.
-    // LyX uses INBOUND .in / OUTBOUND .out, byte mode, PIPE_WAIT (Server.cpp).
-    unsafe {
+fn create_pipe(name: &str, access: u32) -> io::Result<OwnedHandle> {
+    let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: name is NUL-terminated and null uses the default security attributes.
+    let handle = unsafe {
         CreateNamedPipeW(
-            wide.as_ptr(),
+            name.as_ptr(),
             access,
-            PIPE_WAIT,
+            PIPE_NOWAIT,
             1,
             4096,
             4096,
             50,
-            std::ptr::null(),
+            null_mut(),
         )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateNamedPipeW returned a new, uniquely owned handle.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+fn wait_for<T>(
+    description: &str,
+    mut poll: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<T> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(result) = poll()? {
+            return Ok(result);
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                description.to_owned(),
+            ));
+        }
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
-fn connect_pipe(handle: SendHandle) -> bool {
-    // SAFETY: `handle` is a live pipe from CreateNamedPipeW; null overlapped
-    // means synchronous wait.
-    let ok = unsafe { ConnectNamedPipe(handle.0, std::ptr::null_mut()) };
-    if ok == TRUE {
-        return true;
+fn connection_status(pipe: &OwnedHandle) -> io::Result<u32> {
+    // SAFETY: the owned handle is a nonblocking pipe, with no overlapped operations.
+    if unsafe { ConnectNamedPipe(pipe.as_raw_handle(), null_mut()) } != 0 {
+        return Ok(0);
     }
-    unsafe { GetLastError() == ERROR_PIPE_CONNECTED }
+    let error = io::Error::last_os_error();
+    error.raw_os_error().map(|code| code as u32).ok_or(error)
 }
 
-fn peek_available(handle: SendHandle) -> Result<u32, u32> {
-    let mut avail = 0u32;
-    // SAFETY: `handle` is a live pipe; null buffer means "size only".
+fn connect(pipe: &OwnedHandle) -> io::Result<()> {
+    wait_for("mock client did not connect", || {
+        match connection_status(pipe)? {
+            ERROR_PIPE_CONNECTED => Ok(Some(())),
+            0 | ERROR_PIPE_LISTENING => Ok(None),
+            code => Err(io::Error::from_raw_os_error(code as i32)),
+        }
+    })
+}
+
+fn read_command(pipe: &OwnedHandle) -> io::Result<String> {
+    let mut command = Vec::new();
+    wait_for("mock client did not send a complete command", || {
+        let mut buffer = [0u8; 512];
+        let mut read = 0;
+        // SAFETY: the nonblocking handle and both output buffers are valid for the call.
+        let ok = unsafe {
+            ReadFile(
+                pipe.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                &mut read,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_NO_DATA as i32) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        command.extend_from_slice(&buffer[..read as usize]);
+        Ok(command
+            .ends_with(b"\n")
+            .then(|| String::from_utf8_lossy(&command).into_owned()))
+    })
+}
+
+fn write_reply(pipe: &OwnedHandle, reply: &str) -> io::Result<()> {
+    let mut written = 0;
+    // SAFETY: the nonblocking handle and buffers are valid for the call.
     let ok = unsafe {
-        PeekNamedPipe(
-            handle.0,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-            &mut avail,
-            std::ptr::null_mut(),
+        WriteFile(
+            pipe.as_raw_handle(),
+            reply.as_ptr(),
+            reply.len() as u32,
+            &mut written,
+            null_mut(),
         )
     };
     if ok == 0 {
-        Err(unsafe { GetLastError() })
-    } else {
-        Ok(avail)
+        return Err(io::Error::last_os_error());
     }
+    if written as usize != reply.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "incomplete mock reply",
+        ));
+    }
+    Ok(())
 }
 
-fn read_available(handle: SendHandle, buf: &mut [u8]) -> Option<usize> {
-    let mut n = 0u32;
-    // SAFETY: `handle` is connected; `buf`/`n` are valid out params.
-    let ok = unsafe {
-        ReadFile(
-            handle.0,
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-            &mut n,
-            std::ptr::null_mut(),
-        )
-    };
-    if ok == 0 || n == 0 {
-        None
-    } else {
-        Some(n as usize)
+fn wait_for_client_to_close(pipe: &OwnedHandle) -> io::Result<()> {
+    wait_for(
+        "mock client waited for the server to close the reply pipe",
+        || match connection_status(pipe)? {
+            ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED => Ok(Some(())),
+            ERROR_PIPE_CONNECTED => Ok(None),
+            code => Err(io::Error::from_raw_os_error(code as i32)),
+        },
+    )?;
+    // SAFETY: the owned handle remains valid after the client drops its end.
+    if unsafe { DisconnectNamedPipe(pipe.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(())
 }
 
-fn write_pipe(handle: SendHandle, msg: &str) {
-    let mut written = 0u32;
-    // SAFETY: `handle` is connected; `msg` lives for the call.
-    unsafe {
-        let _ = WriteFile(
-            handle.0,
-            msg.as_ptr(),
-            msg.len() as u32,
-            &mut written,
-            std::ptr::null_mut(),
-        );
-        // DisconnectNamedPipe discards unread data. The client open lives on a
-        // worker thread, so FlushFileBuffers waits until that thread actually
-        // ReadFile's (same as LyX keeping the instance until the client drains).
-        let _ = FlushFileBuffers(handle.0);
+fn serve(input: OwnedHandle, output: OwnedHandle) -> io::Result<Vec<String>> {
+    connect(&input)?;
+    let mut commands = Vec::new();
+    for _ in 0..2 {
+        let line = read_command(&input)?;
+        let Some((client, command)) = line
+            .trim_end()
+            .strip_prefix("LYXCMD:")
+            .and_then(|line| line.split_once(':'))
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected mock command {line:?}"),
+            ));
+        };
+        let function = command.split(':').next().unwrap_or_default();
+        commands.push(function.to_owned());
+        connect(&output)?;
+        write_reply(
+            &output,
+            &format!("INFO:other:{function}:\nINFO:{client}:{function}:"),
+        )?;
+        thread::sleep(Duration::from_millis(50));
+        write_reply(&output, "\n")?;
+        wait_for_client_to_close(&output)?;
     }
-}
-
-fn disconnect_pipe(handle: SendHandle) {
-    unsafe {
-        let _ = DisconnectNamedPipe(handle.0);
-    }
+    Ok(commands)
 }
 
 #[test]
-fn refresh_mock_server_save_reload_returns_ok_named_pipe() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let base = format!(
-        "lq_s9_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let in_name = format!(r"\\.\pipe\{base}.in");
-    let out_name = format!(r"\\.\pipe\{base}.out");
-
-    let in_handle = SendHandle(create_pipe(&in_name, PIPE_ACCESS_INBOUND));
-    assert_ne!(in_handle.0, INVALID_HANDLE_VALUE, "create .in pipe");
-    let out_handle = SendHandle(create_pipe(&out_name, PIPE_ACCESS_OUTBOUND));
-    assert_ne!(out_handle.0, INVALID_HANDLE_VALUE, "create .out pipe");
-
-    let (tx, rx) = mpsc::channel::<String>();
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Seen {
-        buffer_switch: false,
-        buffer_write: false,
-    }));
-    let stop = std::sync::Arc::new(AtomicBool::new(false));
-
-    let out_stop = std::sync::Arc::clone(&stop);
-    let out_thread = std::thread::spawn(move || {
-        loop {
-            if out_stop.load(Ordering::SeqCst) {
-                break;
-            }
-            let msg = match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(msg) => msg,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => break,
-            };
-            if !connect_pipe(out_handle) {
-                break;
-            }
-            write_pipe(out_handle, &msg);
-            disconnect_pipe(out_handle);
-        }
-    });
-
-    let in_seen = std::sync::Arc::clone(&seen);
-    let in_stop = std::sync::Arc::clone(&stop);
-    let in_thread = std::thread::spawn(move || {
-        if !connect_pipe(in_handle) {
-            return;
-        }
-        let mut data = Vec::new();
-        loop {
-            if in_stop.load(Ordering::SeqCst) {
-                break;
-            }
-            match peek_available(in_handle) {
-                Err(_) => break,
-                Ok(0) => {
-                    std::thread::sleep(Duration::from_millis(5));
-                    continue;
-                }
-                Ok(avail) => {
-                    let n = (avail as usize).min(512);
-                    let mut buf = [0u8; 512];
-                    let Some(got) = read_available(in_handle, &mut buf[..n]) else {
-                        break;
-                    };
-                    data.extend_from_slice(&buf[..got]);
-                }
-            }
-            while let Some(nl) = data.iter().position(|&c| c == b'\n') {
-                let line = String::from_utf8_lossy(&data[..nl]).trim().to_string();
-                data.drain(..=nl);
-                let Some(rest) = line.strip_prefix("LYXCMD:") else {
-                    continue;
-                };
-                let mut parts = rest.splitn(3, ':');
-                let Some(client) = parts.next() else {
-                    continue;
-                };
-                let Some(func) = parts.next() else {
-                    continue;
-                };
-                {
-                    let mut seen = in_seen.lock().unwrap_or_else(|e| e.into_inner());
-                    if func.contains("buffer-switch") {
-                        seen.buffer_switch = true;
-                    }
-                    if func.contains("buffer-write") {
-                        seen.buffer_write = true;
-                    }
-                }
-                let _ = tx.send(format!("INFO:{client}:{func}:\n"));
-            }
-        }
-        disconnect_pipe(in_handle);
-    });
-
-    std::thread::sleep(Duration::from_millis(50));
-    let previous = std::env::var("LYXSOCKET").ok();
-    // SAFETY: ENV_LOCK is held for this test.
-    unsafe {
-        std::env::set_var("LYXSOCKET", &base);
-    }
-    let tmp = std::env::temp_dir().join(format!("{base}.lyx"));
-    std::fs::write(&tmp, "#LyX 2.5 created this file.\n").expect("write mock lyx");
-    let status = refresh_pre_step(
-        tmp.to_str().expect("file path is utf-8"),
-        RefreshMode::SaveReload,
-    );
-    match previous {
-        Some(value) => unsafe { std::env::set_var("LYXSOCKET", value) },
-        None => unsafe { std::env::remove_var("LYXSOCKET") },
-    }
-    let _ = std::fs::remove_file(&tmp);
-    stop.store(true, Ordering::SeqCst);
-    let _ = std::fs::OpenOptions::new().read(true).open(&out_name);
-    let _ = std::fs::OpenOptions::new().write(true).open(&in_name);
-    let _ = in_thread.join();
-    let _ = out_thread.join();
-    unsafe {
-        let _ = CloseHandle(in_handle.0);
-        let _ = CloseHandle(out_handle.0);
-    }
-
-    let seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+fn refresh_mock_server_keeps_the_reply_pipe_open() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = format!("lq_refresh_{}_{nonce}", std::process::id());
+    let input = create_pipe(&format!(r"\\.\pipe\{base}.in"), PIPE_ACCESS_INBOUND)
+        .expect("create mock input pipe");
+    let output = create_pipe(&format!(r"\\.\pipe\{base}.out"), PIPE_ACCESS_OUTBOUND)
+        .expect("create mock output pipe");
+    let server = thread::spawn(move || serve(input, output));
+    let socket = TestSocket::set(&base);
+    let status = refresh_pre_step("mock.lyx", RefreshMode::SaveReload);
+    drop(socket);
+    let commands = server
+        .join()
+        .expect("mock server thread")
+        .expect("mock exchange");
     assert_eq!(status, RefreshPreStep::Ok);
-    assert!(
-        seen.buffer_switch,
-        "server must receive buffer-switch before the save"
-    );
-    assert!(seen.buffer_write, "server must receive buffer-write");
+    assert_eq!(commands, ["buffer-switch", "buffer-write"]);
 }
