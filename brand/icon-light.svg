@@ -1,11 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="lq">
   <title>lq — a CLI companion for LyX</title>
-  <rect width="128" height="128" rx="23" fill="#f7f4ec"/>
-  <rect x="0.5" y="0.5" width="127" height="127" rx="22.5" fill="none" stroke="#d0d7de" stroke-width="1"/>
-  <path d="M 24 48 L 44 64" fill="none" stroke="#c2410c" stroke-width="6" stroke-linecap="round"/>
-  <path d="M 44 64 L 24 80" fill="none" stroke="#e5a418" stroke-width="6" stroke-linecap="round"/>
-  <text x="54" y="74" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', 'Menlo', monospace" font-weight="700" font-size="34" fill="#0d1117">lq</text>
-  <rect x="96" y="50" width="16" height="26" fill="#1f6feb">
-    <animate attributeName="opacity" values="1;1;0;0" dur="1s" repeatCount="indefinite"/>
-  </rect>
+  <defs>
+    <linearGradient id="prompt" x2="0" y2="100%">
+      <stop offset="50%" stop-color="#c2410c"/>
+      <stop offset="50%" stop-color="#e5a418"/>
+    </linearGradient>
+    <style>
+      @media (prefers-reduced-motion: no-preference) {
+        #cursor { animation: blink 1s ease-in-out infinite; }
+      }
+      @keyframes blink {
+        0%, 40%, 100% { opacity: 1; }
+        55%, 85% { opacity: 0; }
+      }
+    </style>
+  </defs>
+  <rect x="0.5" y="0.5" width="127" height="127" rx="22.5" fill="#f7f4ec" stroke="#d0d7de"/>
+  <path d="M20.8 48 L40 64 L20.8 80" fill="none" stroke="url(#prompt)" stroke-width="6.4"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Outlined lq keeps the spacing independent of installed fonts. -->
+  <g fill="#0d1117">
+    <path d="M49.6 48 H60.8 V65.6 Q60.8 69.6 64.8 69.6 Q66.4 69.6 67.8 69.2
+             L68.4 73.2 Q66.4 74 64 74 C58.6 74 56 71.2 56 66 V52.4 H49.6 Z"/>
+    <path fill-rule="evenodd"
+          d="M89.6 54.4 V80 H84.8 V71.3 C83.6 73.1 81.6 74 79.2 74
+             C74.4 74 71.2 70.3 71.2 64 S74.4 54 79.2 54 Q83.2 54 85 57 L85.4 54.4 Z
+             M84.8 63.2 C84.8 60 83.2 58 80.5 58 S76 60 76 64
+             S77.8 70 80.5 70 S84.8 68 84.8 64.8 Z"/>
+  </g>
+  <rect id="cursor" x="96" y="48" width="14.4" height="25.6" rx="1.6" fill="#1f6feb"/>
 </svg>

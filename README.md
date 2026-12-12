@@ -22,9 +22,7 @@
 - `lq` mutates `.lyx` files in the same way as LyX (verified against the LyX source code).
 - CLI and skill designed for AI agents.
   - The skill also covers how to use headless LyX to create, import, and export LyX documents, allowing users to work with LaTeX (and other supported formats) using LyX as a translator.
-- View the agent's tracked changes in
-  - LyX auto refreshed through [LyXServer](https://wiki.lyx.org/LyX/LyXServer),
-  - VS Code through the [LyX Preview extension](lyx_preview/README.md).
+- Review tracked changes in LyX with automatic refresh through [LyXServer](https://wiki.lyx.org/LyX/LyXServer), or in VS Code with [LyX Preview](lyx_preview/README.md).
 
 ## Compatibility
 
