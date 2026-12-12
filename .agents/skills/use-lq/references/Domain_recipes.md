@@ -2,8 +2,10 @@
 
 ## Manuscript reference audit
 
-1. Run `lq outline file.lyx label`. Compare each sentence excerpt with its target number and caption — a reference to the wrong table can still resolve.
-2. Run `lq outline file.lyx brokenrefs` for missing or unverified references and citations. Inspect `coverage`, `source`, and included-child `file`/`at` rules via `lq help outline`.
+1. Run `lq outline file.lyx label` (indexes both `CommandInset label` and equation `\label{...}` inside `Formula`). Compare each sentence excerpt with its target number and caption — a reference to the wrong table can still resolve.
+2. Run `lq outline file.lyx brokenrefs` for missing or unverified references and citations. For targets in included child documents, pair the reported `file` (relative to the audited document) with its `at` (`lq help outline`).
+3. Hunt hardcoded prose references with `lq find file.lyx --regex 'columns?\s*\([0-9]+\)|Section [0-9]'` (adapt to the manuscript's conventions).
+4. Cross-check prose numbers against tables and figures via `lq outline file.lyx table` → `lq table` JSON (preserves inline `Formula` headers and labels) and `lq outline file.lyx figure` → `graphics_at`.
 
 ## Inserting new content
 
@@ -24,6 +26,13 @@ Insert a standard reference:
 ```bash
 lq insert file.lyx "layout[Standard]:last" append --ref "sec:methods"
 lq insert file.lyx "layout[Standard]:last" append --ref "fig:results" --ref-cmd pageref
+```
+
+Replace a wrong cross-reference under change tracking (insets are tracked atomically — insert the new ref adjacent, then delete the old one; with tracking off, `set --find` on the `CommandInset ref` edits `reference` in place):
+
+```bash
+lq insert file.lyx "<old ref at>" after --ref "tab:reg_market"
+lq delete file.lyx "<old ref at>"
 ```
 
 Convert a hardcoded number into a live cross-reference in two commands (minimal tracked diff — only the ref is inserted and `6` deleted):

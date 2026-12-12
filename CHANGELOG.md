@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.9
+
+Better skill, runtime message, and built-in help.
+
 ## 0.9.8
 
 Feature

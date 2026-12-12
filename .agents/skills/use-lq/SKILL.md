@@ -61,7 +61,7 @@ For editor links, enable `lq init --source-lines on` and pair each result's one-
 | Restore the last mutation | `lq undo file.lyx` |
 | Replay direct changes by current author | `lq undo file.lyx "<block selector>" ["bad text"]` |
 
-To read inside a collapsible inset (footnote, note, float, branch, box, ERT), target the inset or its inner layout (`inset[Foot] layout[Plain Layout]`), or use plain `read` on `inset[...]` for saved parameters (`lq help read`, `lq help insets`).
+In a parent `read --text-only`, inline keys and math appear beside markers (`ref`, `citation`, `Formula`) while collapsible insets stay compact. To read inside a collapsible inset (footnote, note, float, branch, box, ERT), target the inset or its inner layout (`inset[Foot] layout[Plain Layout]`), or use plain `read` on `inset[...]` for saved parameters (`lq help read`, `lq help insets`).
 
 # Workflows by task
 
@@ -88,7 +88,7 @@ Pinning the location:
    ```
 
    With tracking on the diff is exactly `\change_inserted{43}\change_deleted{34}` — two digits, not a whole rewritten number.
-3. **When the word is common even inside the paragraph**, lengthen the match with context and replace the whole phrase (`--find "the quick brown" "the lazy brown"`); the changed unit is the phrase, not the word. Case-sensitivity is a free disambiguator (`the` ≠ `The`); scope with `:change(...)` / `:property(...)` when the ambiguity is between regions or style spans.
+3. **When the word is common even inside the paragraph**, lengthen the match with surrounding context (`"the lazy brown" --find "the quick brown"`): with tracking on, lq trims the unchanged prefix and suffix so only `quick` → `lazy` is marked. Chained edits in the same paragraph can keep anchoring with `:contains(...)` on the new accepted text. Case-sensitivity is a free disambiguator (`the` ≠ `The`); scope with `:change(...)` / `:property(...)` when the ambiguity is between regions or style spans.
 4. **Read the occurrence count.** `--find` reports how many occurrences it matched in its result warning; a count larger than expected means the scope is too broad, and `lq undo file.lyx` reverts the over-match as one unit.
 5. **Respect the limits.** `--find` swaps one contiguous substring; a non-contiguous change needs two passes or a full `set` — which rewrites the whole matched node, never for a one-token fix. If the match stays ambiguous even with context, split the operation or edit the whole node.
 
@@ -97,6 +97,10 @@ When every occurrence should change — a terminology or style pass over a secti
 ## Draft review and paragraph-level revision
 
 Read a section range with `layout[Section]:contains(Intro):first ~ layout[Standard]:until(layout[Section]) --text-only` to see prose and change marks together. Use tracked `set` on the layout to review the changed text and keep the insets. Replay the reviewer's changes with `lq undo file.lyx "<section selector>"` while configured with the reviewer's author name. See [Tracked changes](references/Tracked_changes.md) for rejected text, inset placement, and undo.
+
+## Manuscript audit (references, numbers, and tables)
+
+Combine `lq outline`, `lq find --regex`, and `lq table` to verify cross-references, hardcoded section/column numbers, and table-vs-prose consistency without dropping down to raw scripts — follow the [manuscript audit recipe](references/Domain_recipes.md#manuscript-reference-audit). For multi-file documents, pass each reported child `file` (resolved relative to the audited document) with its `at` selector.
 
 # Reference
 
