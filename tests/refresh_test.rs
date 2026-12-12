@@ -149,6 +149,8 @@ mod unix_mock {
                     }
                 };
                 drop(listener);
+                // On macOS the accepted stream inherits nonblocking mode from the listener.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();

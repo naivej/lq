@@ -1,6 +1,6 @@
 [package]
 name = "lq"
-version = "0.9.8"
+version = "0.9.9"
 edition = "2024"
 description = "LyX CLI"
 license = "MIT"

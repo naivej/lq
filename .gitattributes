@@ -1,0 +1,2 @@
+# Keep saved LyX fixtures identical across platforms for byte comparisons.
+tests/fixtures/**/*.lyx text eol=lf

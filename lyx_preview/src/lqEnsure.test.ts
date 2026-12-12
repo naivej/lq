@@ -135,9 +135,9 @@ describe("lqResolve", () => {
     });
   });
 
-  it("managedEnsureTarget ignores spawn preference", () => {
-    assert.equal(managedEnsureTarget("C:/managed/lq.exe"), "C:/managed/lq.exe");
-    assert.equal(managedEnsureTarget("  /tmp/my-lq  "), "/tmp/my-lq");
+  it("managedEnsureTarget trims an absolute install path and ignores empty settings", () => {
+    const target = join(tmpdir(), "managed tools", "lq");
+    assert.equal(managedEnsureTarget(`  ${target}  `), target);
     assert.equal(managedEnsureTarget(""), undefined);
     assert.equal(managedEnsureTarget(undefined), undefined);
   });
