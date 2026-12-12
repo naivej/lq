@@ -163,6 +163,27 @@ afterEach(() => {
 });
 
 describe("native Preview provider and commands", () => {
+  it("names changed paragraph breaks in Changes and keeps the existing anchors", async () => {
+    pending = async file => ({
+      ...render(file),
+      changes: [
+        { ordinal: 1, type: "inserted", author: "Alice", ts: "0", anchorId: "change-1", snippet: "", paragraph_break: true },
+        { ordinal: 2, type: "deleted", author: "Alice", ts: "0", anchorId: "change-2", snippet: "Gone", paragraph_break: true },
+        { ordinal: 3, type: "inserted", author: "Alice", ts: "0", anchorId: "change-3", snippet: "Added" },
+      ],
+    });
+    await resolve(document(A), panel(true));
+    const changes = (await outlineProvider.getChildren())!.find(item => item.label === "Changes");
+    assert.ok(changes);
+    const [author] = (await outlineProvider.getChildren(changes))!;
+    assert.equal(author!.label, "Alice (3)");
+    const rows = (await outlineProvider.getChildren(author))!;
+    assert.deepEqual(rows.map(row => row.label), ["1 Inserted — ¶", "2 Deleted — Gone ¶", "3 Inserted — Added"]);
+    assert.match(rows[0]!.accessibilityInformation!.label, /Inserted paragraph break/);
+    assert.match(rows[1]!.accessibilityInformation!.label, /Deleted paragraph break/);
+    assert.deepEqual(rows[0]!.command?.arguments, ["change-1"]);
+  });
+
   it("reveals and expands the clicked document's Listings group and preserves its caption target", async () => {
     pending = async file => {
       const result = render(file);

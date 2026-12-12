@@ -1,15 +1,12 @@
 //! `lq delete` (Deno `cli.ts` delete branch).
 
 use super::common::{CliError, print_json, push_warning, with_line};
-use super::mutate::{
-    MutationEnv, assert_tracking_header, brief_text, commit_and_refresh, node_label, now_ts,
-};
+use super::mutate::{MutationEnv, brief_text, commit_and_refresh, node_label, now_ts};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::tracked_changes::{
     ChangeKind, apply_tracked_delete_to_children, ensure_tracking_changes_in_header,
-    is_content_node, paragraph_break_change, resolve_author_id, restore_paragraph_break,
-    wrap_with_tracking,
+    is_content_node, paragraph_break_change, restore_paragraph_break, wrap_with_tracking,
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
@@ -31,8 +28,6 @@ pub fn run_delete(
         ));
     }
 
-    assert_tracking_header(doc, env.track_changes)?;
-
     if env.track_changes {
         let selected_count = nodes.len();
         let nodes: Vec<_> = nodes
@@ -51,7 +46,7 @@ pub fn run_delete(
             return Ok(());
         }
         let pre = collect_snapshots(doc, &nodes, SnapshotMode::OnParent);
-        let author_id = resolve_author_id(doc, env.author_name);
+        let author_id = env.resolve_author_id(doc)?;
         let delete_ts = now_ts();
         ensure_tracking_changes_in_header(doc);
         let mark: HashSet<NodeId> = nodes.iter().copied().collect();

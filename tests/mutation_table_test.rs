@@ -21,6 +21,52 @@ fn code(v: &Value) -> &str {
 }
 
 #[test]
+fn ambiguous_author_blocks_table_edits_but_allows_reads() {
+    let env = MutationSession::tracked("Alex");
+    let file = env.write_lyx(
+        "ids.lyx",
+        &single_cell("Body"),
+        "\\textclass article\n\\author 11 \"Alex\"\n\\author 22 \"Alex\"\n",
+    );
+    let p = path_arg(&file);
+    let before = fs::read(&file).unwrap();
+    assert_eq!(env.run(&["table", p])["data"][0][0], "Body");
+    for op in [&["add-row"][..], &["set", "--data", r#"{"1,1":"Edited"}"#]] {
+        let mut args = vec!["table", p];
+        args.extend(op);
+        assert_eq!(code(&env.run(&args)), "AMBIGUOUS_AUTHOR");
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+}
+
+#[test]
+fn orphaned_row_and_column_changes_reserve_the_generated_author_id() {
+    let env = MutationSession::tracked("Reviewer");
+    for (tag, marked) in [
+        ("<row>", "<row change=\"deleted -1570135218 1\">"),
+        ("<column ", "<column change=\"inserted -1570135218 2\" "),
+    ] {
+        let file = env.write_lyx(
+            "orphan.lyx",
+            &single_cell("Body").replace(tag, marked),
+            HEADER,
+        );
+        let p = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        assert_eq!(env.run(&["undo", p, "inset[Tabular]"])["undone_changes"], 0);
+        for args in [
+            &["table", p, "add-row"][..],
+            &["set", p, "layout[Plain Layout]", "Edited"],
+        ] {
+            let error = env.run(args);
+            assert_eq!(code(&error), "AUTHOR_ID_COLLISION", "{error}");
+            assert!(error["message"].as_str().unwrap().contains("-1570135218"));
+            assert_eq!(fs::read(&file).unwrap(), before);
+        }
+    }
+}
+
+#[test]
 fn tracked_table_ops_snapshot_undo_restores_original_header_and_bytes() {
     for (op, flags) in [
         ("set", vec!["--data", r#"[["W","X"],["Y","Z"]]"#]),
@@ -41,6 +87,16 @@ fn tracked_table_ops_snapshot_undo_restores_original_header_and_bytes() {
         let result = env.run(&args);
         assert!(result.get("code").is_none(), "{op}: {result}");
         assert_ne!(fs::read(&file).unwrap(), original, "{op} must mutate");
+        assert!(
+            read_file(&file).contains("\\author 215236003 \"Alice\""),
+            "{op}"
+        );
+        let changes = env.run(&["outline", path_arg(&file), "change"]);
+        let items = changes["items"].as_array().unwrap();
+        assert!(
+            !items.is_empty() && items.iter().all(|item| item["author"] == 215236003),
+            "{op}: {changes}"
+        );
         let undone = env.run(&["undo", path_arg(&file)]);
         assert_eq!(undone["method"], "snapshot", "{op}: {undone}");
         assert_eq!(

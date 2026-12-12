@@ -1,4 +1,3 @@
-use super::lists::split_keys;
 use super::{BROKEN_REFS, LABEL, Selection, Source};
 use crate::ast::{NodeId, NodeKind};
 use crate::bib::{bibliography_filenames, parse_bibtex_with_coverage};
@@ -10,6 +9,7 @@ use crate::counters::{
 use crate::latex_math::{literal_commands, plan_formula_lines};
 use crate::paths::{read_text_file, resolve_document_asset};
 use crate::prose::{Prose, ProseProjection, extract_sentence_excerpt, project_ert};
+use crate::text_utils::split_keys;
 use crate::text_utils::{
     document_branches, find_body, formula_source_node_at, formula_source_parts, inset_args,
     inset_param, is_non_output_inset, listing_param,

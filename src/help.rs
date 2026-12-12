@@ -23,6 +23,13 @@ pub struct HelpSection {
     pub body: &'static str,
 }
 
+const TRACKED_AUTHOR: HelpSection = HelpSection {
+    heading: "Tracked author",
+    body: r#"Tracked edits use the name set with `lq init --author-name`. If several
+saved IDs match or a new ID is already in use, lq stops before writing.
+See `lq help tracked-changes` for how to resolve this."#,
+};
+
 #[derive(Clone, Copy, Debug)]
 pub struct FurtherReading {
     pub page: &'static str,
@@ -522,9 +529,17 @@ These markers are LyX properties. They delimit tracked regions — runs of text 
 
 A region closes at the next marker because LyX keeps one active change per position: a region opened by `change_deleted` is closed when the next region, opened by `change_inserted`, begins, with no `change_unchanged` between them. `change_unchanged` ends the open region and returns to current text.
 
-A tracked mutation also adds or updates the document header's tracking state and author table. A header-less document cannot safely receive tracked markers and is rejected before mutation.
+A tracked mutation also adds or updates the document header's tracking state and author table. A document needs a header to receive tracked changes."#,
+            },
+            HelpSection {
+                heading: "Which changes belong to you",
+                body: r#"Set your name with `lq init --author-name Alex`. Check saved names and IDs with `lq read FILE "header property[author]"` and see their changes with `lq outline FILE change`.
 
-Authors are matched by name: an existing `\author <id> "<name>"` line with an optional trailing email, or a negative LyX hash ID, is still recognized and reused, so a mutation never adds a duplicate `\author` entry or misattributes markers to a fresh ID. A new name gets the next sequential ID above the largest positive ID already present. At the signed ID limit, lq uses the lowest unused positive ID."#,
+- One saved ID matches your name. Tracked edits and selective undo use that ID, including older or negative IDs. A saved email can stay in the file.
+- Several IDs match. lq cannot tell which changes belong to you. It lists the IDs and stops both operations, regardless of their order in the header.
+- No ID matches. Selective undo leaves the document alone. A tracked edit calculates the same ID for your name across documents using LyX’s calculation with an empty email. If an author record or an existing change already uses that ID, lq stops. It never tries another ID.
+
+If lq stops, choose a distinct name for future edits, for example `lq init --author-name Alex1`. A new name gives you no access to earlier changes. You can also review and accept or reject the relevant changes in LyX, then save. LyX omits author records once the document has no changes by that author. Check the saved IDs again before retrying."#,
             },
             HelpSection {
                 heading: "Locating tracked changes",
@@ -541,6 +556,8 @@ Authors are matched by name: an existing `\author <id> "<name>"` line with an op
             HelpSection {
                 heading: "Editing tracked text",
                 body: r#"`set --find` and `insert split-after` search accepted text by default. Accepted text includes unchanged text and pending insertions. Add `:change(deleted)` to the selector to target rejected text.
+
+When replacing unchanged prose, tracked `set --find` shows the insertion before the deletion, as in LyX Replace All. This applies whether you select the paragraph, the table cell or the text itself. Plain `set`, `set --replace-all` and `table set` keep the deletion first.
 
 Tracked changes are flat: LyX cannot represent one change region nested inside another. When a replacement targets text inside `change_deleted`, `lq` therefore preserves the rejected text and inserts the replacement as an adjacent new tracked change instead of nesting it inside the deleted region. The rejected region keeps its original author, so another author's replay undo removes only their own adjacent insertion and cannot silently resurrect the rejection. When a replacement instead targets text inside another author's `change_inserted` region, the consumed insert becomes the editor's deletion — matching LyX, which overwrites the insert's attribution at edit time. Replaying that deletion restores the consumed text as plain current text, so the original author's later replay in the same span can re-add text.
 
@@ -796,8 +813,9 @@ Examples: `text:change(current), text:change(deleted)` includes current and dele
                             Default: on.
   --source-lines <on|off>   Include one-based saved .lyx lines in applicable
                             command results and Preview selections. Off by default.
-  --author-name <name>      Author name recorded on new tracked changes.
-                            Use one line without double quotes.
+  --author-name <name>      Name for tracked edits and selective undo.
+                            Use one line without double quotes. Choose a
+                            distinct name. See `lq help tracked-changes`.
                             Default: "lq user".
   --max-cache-entries <n>   Cap on cached Preview images (cache/raster/*.png).
                             0 disables the cache. Must be a complete
@@ -971,6 +989,18 @@ An unresolved number is null and includes a number_reason."#,
                 body: r#"With `sourceLines` enabled, `line` locates each result in its saved file. A Formula entry uses its opening line, and each child equation row uses its first TeX line. References and definitions written in Formula or ERT use the line where the command starts. `--lists` reports list names and counts."#,
             },
             HelpSection {
+                heading: "Changes",
+                body: r#"Use 'lq outline FILE change' to review text, row and column changes in
+saved order. Each entry has the numeric author ID in `author`. The
+`author_name` is null if the document has no clear name for that ID.
+Different IDs can share a name. Several changes can share one `at`.
+
+`paragraph_break: true` means the change includes the paragraph break (¶).
+The `snippet` omits the mark and can be empty. Rejecting an inserted
+break joins the next paragraph to this one, even after a heading.
+At the end of the body or inset it clears the mark."#,
+            },
+            HelpSection {
                 heading: "Checking references",
                 body: r#"Use 'lq outline FILE label' to read label targets, their numbers and
 captions, and the sentences that refer to them. Use 'brokenrefs' to
@@ -1030,6 +1060,8 @@ file. Check coverage and the source field for unverified results."#,
                  entry carries ordinal, type (inserted|deleted), resolved
                  author, raw timestamp ts, anchorId (change-N on the
                  <ins>/<del> wrapper), and a collapsed text snippet.
+                 paragraph_break is true when the change includes a
+                 paragraph break. The snippet omits the ¶ mark.
   tokens         Read-first mapping tokens: each has id (equals the HTML
                  id/data-ref) and bundle {selector, optional
                  file+diskHash+via when the owner is an included
@@ -1059,6 +1091,13 @@ The command does not mutate the file."#,
   <ins class="change-inserted" id="change-N"> and deletions as
   <del class="change-deleted" id="change-N">, with the changes[] index
   describing each region. The reader decides which view to show.
+- Changes lists saved paragraph breaks with ¶. Tracked view draws ¶
+  between paragraphs in the same body or inset. Clean and Original
+  hide the mark.
+- Page references use LyX work-area labels. Hover for the target key
+  and check the typeset document for the page number. BROKEN means
+  the label is missing. For UNVERIFIED, finish saving the file and
+  run 'lq outline FILE brokenrefs' on the master document.
 - ERT appears as an escaped 'ERT' chip; Note/Comment appear as click-disclosable
   private notes; Greyedout is a collapsed chip. These appear in Preview only (native
   XHTML omits them).
@@ -1259,6 +1298,7 @@ in its edit scope, including an occurrence inside a longer word."#,
 
 Omit OPERATION to read. Omit PICKER when there is exactly one grid in scope."#,
             },
+            TRACKED_AUTHOR,
             HelpSection {
                 heading: "Arguments",
                 body: r#"  PICKER      Choose one grid_at selector, --nth N (Outline position), or
@@ -1339,6 +1379,7 @@ Save grid creation or dimension changes in LyX before running set."#,
   lq set <file> <selector> <new text> --replace-all       Replace ALL children of the target block,
                                                           including its insets."#,
             },
+            TRACKED_AUTHOR,
             HelpSection {
                 heading: "Arguments",
                 body: r#"  <file>      The path to the .lyx file.
@@ -1386,6 +1427,7 @@ With tracking on, editing inset metadata is rejected."#,
                 heading: "Usage",
                 body: "  lq delete <file> <selector>",
             },
+            TRACKED_AUTHOR,
             HelpSection {
                 heading: "Arguments",
                 body: r#"  <file>      The path to the .lyx file.
@@ -1415,6 +1457,7 @@ With tracking on, editing inset metadata is rejected."#,
                 heading: "Purpose",
                 body: "lq insert - Insert new blocks or properties relative to a selector.",
             },
+            TRACKED_AUTHOR,
             HelpSection {
                 heading: "Usage",
                 body: r#"  lq insert <file> <selector> split-after <match> --text <content>
@@ -1520,7 +1563,11 @@ With tracking on, editing inset metadata is rejected."#,
                 body: r#"  <file>       The path to the .lyx file.
   <selector>   A CSS-like selector.
   <substring>  Text inside the change_deleted or change_inserted block to revert,
-               or prose of a tracked table row or column."#,
+               or prose of a tracked table row or column.
+
+Selective undo uses only the saved ID matching your configured author name.
+If several IDs match, it stops. If none match, it reverts nothing and leaves
+the author list alone. Snapshot restore does not use an author name."#,
             },
             HelpSection {
                 heading: "Replay targets block nodes",

@@ -80,6 +80,7 @@ export interface LiveChangeEntry {
   ts: string;
   anchorId: string;
   snippet: string;
+  paragraph_break?: boolean;
 }
 
 export interface LiveNavigate {
@@ -232,6 +233,9 @@ export function parseLiveStdout(stdout: string): LiveRender {
       typeof e.snippet !== "string"
     ) {
       contract("change entry needs ordinal/type/author/ts/anchorId/snippet.");
+    }
+    if (e.paragraph_break !== undefined && typeof e.paragraph_break !== "boolean") {
+      contract("change paragraph_break must be a boolean.");
     }
   }
   if (!Array.isArray(obj.tokens)) {

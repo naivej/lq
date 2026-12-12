@@ -4,10 +4,11 @@ use crate::counters::{float_kind, include_is_listings, is_longtable};
 use crate::latex_math::plan_formula_lines;
 use crate::text_utils::{
     document_branches, formula_source, formula_source_node_at, formula_source_parts, inset_args,
-    inset_param, is_non_output_inset, listing_param, lyx_bool,
+    inset_param, is_non_output_inset, listing_param, lyx_bool, split_keys,
 };
 use crate::tracked_changes::{
-    extract_children_text, get_header, is_change_opener, parse_change_marker, scan_region_end,
+    document_authors, extract_children_text, get_header, is_change_opener, paragraph_break_marker,
+    parse_change_marker, scan_region_end,
 };
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -48,9 +49,21 @@ struct Catalog<'a> {
     requested: Option<&'a str>,
     lists: BTreeMap<String, Vec<Entry>>,
     branches: HashMap<String, bool>,
+    authors: HashMap<i32, String>,
 }
 
 impl Catalog<'_> {
+    fn change_value(&self, kind: &str, marker: Option<&str>, snippet: String) -> Value {
+        let change = parse_change_marker(marker);
+        json!({
+            "kind": kind,
+            "author": change.author_id,
+            "author_name": self.authors.get(&change.author_id),
+            "ts": change.ts,
+            "snippet": snippet.trim()
+        })
+    }
+
     fn wants(&self, key: &str) -> bool {
         self.requested.is_none_or(|list| list == key)
     }
@@ -88,6 +101,11 @@ impl<'a> Source<'a> {
             requested,
             lists: BTreeMap::new(),
             branches: document_branches(self.doc),
+            authors: if matches!(requested, None | Some("change")) {
+                document_authors(self.doc)
+            } else {
+                HashMap::new()
+            },
         };
         self.walk(body, FloatOwners::default(), None, &mut catalog);
         if self.source_lines {
@@ -179,7 +197,12 @@ impl<'a> Source<'a> {
                 let end = scan_region_end(self.doc, nodes, position + 1, key, true);
                 let region = &nodes[position + 1..end.closer.or(end.next_opener).unwrap_or(nodes.len())];
                 let snippet = extract_children_text(self.doc, region.iter().copied(), 200, false);
-                let mut change = change_value(&key["change_".len()..], value.as_deref(), snippet);
+                let mut change = catalog.change_value(&key["change_".len()..], value.as_deref(), snippet);
+                if end.closer.is_none() && end.next_opener.is_none()
+                    && paragraph_break_marker(self.doc, host).is_some_and(|(marker, _)| marker == node)
+                {
+                    change["paragraph_break"] = json!(true);
+                }
                 change["at"] = json!(self.at(host));
                 catalog.push("change", Entry::leaf(node, change));
             }
@@ -191,7 +214,7 @@ impl<'a> Source<'a> {
                 && let Some((kind @ ("inserted" | "deleted"), marker)) =
                     raw.split_once(char::is_whitespace)
             {
-                let mut value = change_value(
+                let mut value = catalog.change_value(
                     kind,
                     Some(marker.trim_start()),
                     format!("Table {axis} {index}"),
@@ -469,15 +492,6 @@ impl<'a> Source<'a> {
         value["at"] = json!(self.at(node));
         Some((key, value))
     }
-}
-
-pub(super) fn split_keys(keys: &str) -> impl Iterator<Item = &str> {
-    keys.split(',').map(str::trim).filter(|key| !key.is_empty())
-}
-
-fn change_value(kind: &str, marker: Option<&str>, snippet: String) -> Value {
-    let change = parse_change_marker(marker);
-    json!({"kind": kind, "author": change.author_id, "ts": change.ts, "snippet": snippet.trim()})
 }
 
 fn table_axis_position(

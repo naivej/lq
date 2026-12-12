@@ -4,9 +4,7 @@ use super::common::{
     CliError, ParsedArgs, UserConfig, assert_no_selector_mistakes, load_lyx_full, print_json,
     push_warning, read_payload, scoped_nodes, with_line,
 };
-use super::mutate::{
-    MutationEnv, assert_tracking_header, commit_and_refresh, handle_refresh_pre, now_ts,
-};
+use super::mutate::{MutationEnv, commit_and_refresh, handle_refresh_pre, now_ts};
 use super::outline::{Entry, table_entries};
 use crate::address::QueryIndex;
 use crate::ast::{Document, NodeId};
@@ -176,7 +174,7 @@ fn execute(
     };
     output["op"] = json!(op);
     let (author, new_author_header) = if env.track_changes {
-        prepare_author_id(doc, env.author_name)
+        prepare_author_id(doc, env.author_name).map_err(|err| env.author_error(err))?
     } else {
         (0, None)
     };
@@ -203,13 +201,11 @@ fn execute(
                 warnings,
             });
         }
-        assert_tracking_header(doc, env.track_changes)?;
         let before = collect_snapshots(doc, &[grid], SnapshotMode::OnNode);
         warnings.extend(edit.warnings.iter().cloned());
         edit.apply(doc);
         before
     } else {
-        assert_tracking_header(doc, env.track_changes)?;
         let before = collect_snapshots(doc, &[grid], SnapshotMode::OnNode);
         let result = match op {
             "add-row" => table::add_row(

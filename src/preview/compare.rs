@@ -678,6 +678,9 @@ fn map_role(node: &SemNode, change_view: Option<ChangeView>) -> SemNode {
         return wrap_role("paragraph", children);
     }
     if tag == "span" {
+        if classes.contains(&"change-paragraph-break") {
+            return wrap_role("wrap", Vec::new());
+        }
         if classes.contains(&"citation") {
             return wrap_role("citation", children);
         }

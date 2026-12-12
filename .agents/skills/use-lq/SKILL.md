@@ -18,7 +18,7 @@ Three ideas carry the whole skill:
 
 Run the same sequence for every task:
 
-1. **Set the task's author name first.** `lq init --author-name "<task>"` before the first mutation, and switch when the task changes. Replay undo is author-scoped, so each task's edits stay separately revertible. Name the task, not the human. Done when `lq init` shows this task as `authorName`.
+1. **Choose a distinct author name for the task.** Check `lq read file.lyx "header property[author]"` before editing a reviewed document. Set `lq init --author-name "<task>"` and verify `authorName` with `lq init`. A new name applies to future edits. It cannot reject changes made under a different name.
 2. **Inspect configuration.** `lq init` shows the selected scope and config — `trackChanges`, `authorName`, optional `layoutsDir` overlay, `refresh` — plus `layoutSearch` (order) and `layoutRoots` (paths) when writing config. Change configuration only with authorization. See the state-scope note below. Done when you can state `trackChanges`, `authorName`, and `refresh` for the selected scope.
 3. **Zoom in.** Use `lq find FILE 'phrase'` for manuscript-wide prose search and `lq outline FILE` to locate a section. Reopen a result using its `at`. For a table grid, use `lq outline FILE table` and pass the grid's `grid_at` to `lq table FILE SELECTOR`. For a Preview selection (`lqsel.json`), follow [Preview pointer](references/Preview_pointer.md). Done when you can see the exact nodes you will touch.
 4. **Check the schema** when the class or insertion context is unfamiliar (`lq schema <file>`) — a Beamer document permits layouts an article does not. Done when the layout or inset you will insert is in that schema, or you skipped because the class is already known.
@@ -32,7 +32,7 @@ Work inside Git when possible: stage before mutating, review the staged diff. Th
 
 - `git restore` — broad rollback to a committed or staged state.
 - `lq undo <file>` — snapshot restore; reverts the last mutation as one unit, restoring deleted nodes.
-- `lq undo <file> <selector> [<substring>]` — replay; reverts the current author's tracked changes in matched blocks, so per-task rollback.
+- `lq undo <file> <selector> [<substring>]` rejects direct changes by the one saved ID matching the configured name. Inspect `lq outline <file> change` first. Overlapping edits can replace an earlier author’s attribution, and several changes can share a selector.
 
 **State scope.** The nearest ancestor containing `.lq` supplies local config, cache, and undo; without one, `lq` uses the global `<host-native-home>/.lq`. Local state is isolated from global — use `lq init --global` only to inspect or change profile-wide defaults. After a local init, add the generated `.lq/` to `.gitignore` (config, cache, and undo snapshots are machine and workflow state, not source); version `.lq/config.json` only when the project wants to share configuration.
 

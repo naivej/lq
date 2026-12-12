@@ -5,7 +5,7 @@ use crate::ast::Document;
 use crate::paths::StatePaths;
 use crate::preview::{
     DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions, PREVIEW_INCOMPLETE_WARNING,
-    PreviewAssetOutput, build_live_response_with_options,
+    PreviewAssetOutput, PreviewSourceOptions, build_live_response_with_options,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,10 @@ pub fn run_preview(
             raster_dir: Some(state.cache.join("raster")),
             ..Default::default()
         },
-        config.source_lines.unwrap_or_default(),
+        PreviewSourceOptions {
+            source_lines: config.source_lines.unwrap_or_default(),
+            structure_recovered,
+        },
         asset_dir.as_deref().map_or(
             PreviewAssetOutput::LegacyCache(&state.cache),
             PreviewAssetOutput::Directory,

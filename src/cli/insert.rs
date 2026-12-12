@@ -5,9 +5,9 @@ use super::common::{
     resolve_document_layout_roots, with_line,
 };
 use super::mutate::{
-    MutationEnv, OpenRegion, alloc_block, alloc_prop, alloc_text, assert_tracking_header,
-    block_args, block_tag, brief_text, commit_and_refresh, find_node_context, hidden_prose_hint,
-    no_mutation_match, node_label, now_ts, open_region_info, set_prop_value, validate_raw_insets,
+    MutationEnv, OpenRegion, alloc_block, alloc_prop, alloc_text, block_args, block_tag,
+    brief_text, commit_and_refresh, find_node_context, hidden_prose_hint, no_mutation_match,
+    node_label, open_region_info, set_prop_value, validate_raw_insets,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::inline_inset::{
@@ -24,8 +24,7 @@ use crate::text_utils::{
 };
 use crate::tracked_changes::{
     ChangeKind, ensure_tracking_changes_in_header, is_change_closer, is_change_opener,
-    paragraph_break_change, resolve_author_id, restore_paragraph_break, wrap_in_change_markers,
-    wrap_with_tracking,
+    paragraph_break_change, restore_paragraph_break, wrap_in_change_markers, wrap_with_tracking,
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
@@ -278,20 +277,11 @@ pub fn run_insert(
         SnapshotMode::OnNode
     };
     let pre = collect_snapshots(doc, nodes, snap_mode);
-    assert_tracking_header(doc, env.track_changes)?;
-    let insert_aid = if env.track_changes {
-        resolve_author_id(doc, env.author_name)
-    } else {
-        0
-    };
-    let insert_ts = if env.track_changes {
-        now_ts()
-    } else {
-        String::new()
-    };
-    if env.track_changes {
+    let tracking = env.content_tracking(doc, &templates)?;
+    if tracking.is_some() {
         ensure_tracking_changes_in_header(doc);
     }
+    let (insert_aid, insert_ts) = tracking.unwrap_or_default();
 
     let split_scopes = if position == "split-after" {
         mutation_scopes(doc, selector, nodes, true)

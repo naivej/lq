@@ -3,7 +3,7 @@
 use super::common::{CliError, ParsedArgs, push_warning};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
-use crate::paths::StatePaths;
+use crate::paths::{StatePaths, StateScope};
 use crate::query::{group_non_output_scope, parse_selector, query};
 use crate::registry::validate_inset_type;
 use crate::serializer::SavedLines;
@@ -11,7 +11,7 @@ use crate::text_utils::{
     ConcatOpts, NonOutputIndex, NonOutputScope, TraversalState, args_match_selector,
     concatenate_text_nodes, direct_text_matches, inset_args,
 };
-use crate::tracked_changes::{extract_all_text, extract_children_text, get_header};
+use crate::tracked_changes::{self, AuthorError, extract_all_text, extract_children_text};
 use crate::undo::{SnapshotEntry, commit_mutation_with_lines};
 use std::collections::HashMap;
 use std::path::Path;
@@ -28,6 +28,67 @@ pub struct MutationEnv<'a> {
     pub author_name: &'a str,
     pub refresh: RefreshMode,
     pub traversal: &'a HashMap<NodeId, TraversalState>,
+}
+
+impl MutationEnv<'_> {
+    // LyX properties are written directly, without a tracked change.
+    pub fn content_tracking(
+        &self,
+        doc: &mut Document,
+        nodes: &[NodeId],
+    ) -> Result<Option<(i32, String)>, CliError> {
+        if !self.track_changes
+            || nodes
+                .iter()
+                .all(|&n| matches!(doc.node(n).kind, NodeKind::Property { .. }))
+        {
+            return Ok(None);
+        }
+        Ok(Some((self.resolve_author_id(doc)?, now_ts())))
+    }
+
+    pub fn resolve_author_id(&self, doc: &mut Document) -> Result<i32, CliError> {
+        tracked_changes::resolve_author_id(doc, self.author_name)
+            .map_err(|err| self.author_error(err))
+    }
+
+    pub fn author_error(&self, error: AuthorError) -> CliError {
+        let name = self.author_name;
+        let (code, problem) = match error {
+            AuthorError::MissingHeader => {
+                return CliError::new(
+                    "TRACKING_HEADER_MISSING",
+                    format!(
+                        "{error} Restore the header or run 'lq init --track-changes off' to edit without tracking."
+                    ),
+                );
+            }
+            AuthorError::Ambiguous { .. } => (
+                "AMBIGUOUS_AUTHOR",
+                format!("{error} lq cannot tell which changes belong to you."),
+            ),
+            AuthorError::IdInUse { .. } | AuthorError::OrphanedChange(_) => (
+                "AUTHOR_ID_COLLISION",
+                format!("Cannot add '{name}' as an author. {error}"),
+            ),
+        };
+        let example = if name == "Alex1" { "Alex2" } else { "Alex1" };
+        let scope = if self.state.scope == StateScope::Global {
+            " --global"
+        } else {
+            ""
+        };
+        CliError::new(
+            code,
+            format!(
+                "{problem} Check the saved authors with lq read \"{}\" 'header property[author]'. \
+For future edits, choose a distinct name, for example 'lq init --author-name {example}{scope}'. \
+A new name does not give you access to earlier changes. \
+You can also review and accept or reject the relevant changes in LyX, then save the document.",
+                self.file_path
+            ),
+        )
+    }
 }
 
 pub fn parse_refresh_mode(value: Option<&str>) -> RefreshMode {
@@ -88,20 +149,6 @@ fn truncate_excerpt(raw: &str, max_len: usize) -> String {
         let end = text.floor_char_boundary(max_len);
         format!("{}...", &text[..end])
     }
-}
-
-pub fn assert_tracking_header(doc: &Document, track_changes: bool) -> Result<(), CliError> {
-    if !track_changes {
-        return Ok(());
-    }
-    if get_header(doc).is_some() {
-        return Ok(());
-    }
-    Err(CliError::new(
-        "TRACKING_HEADER_MISSING",
-        "This document has no '\\begin_header' block, so tracked changes cannot be written — LyX would reject the \\change_* markers (no matching \\author entry).\n\
-Fix the file (restore its header) or disable tracking first ('lq init --track-changes off') to mutate without tracking.",
-    ))
 }
 
 pub fn validate_raw_insets(doc: &Document) -> Vec<String> {

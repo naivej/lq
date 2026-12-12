@@ -387,6 +387,87 @@ The quick
 }
 
 #[test]
+fn tracked_find_saves_the_same_order_for_layout_cell_and_direct_text() {
+    let env = MutationSession::tracked("Alice");
+    let file = env.copy_fixture("Synthetic/review_scope.lyx", "scope.lyx");
+    let path = path_arg(&file);
+    let original = fs::read(&file).unwrap();
+    for selector in [
+        "layout[Standard]:first",
+        "layout[Standard]:first text",
+        "inset[Tabular]",
+        "inset[Tabular] layout[Plain Layout]",
+        "inset[Tabular] layout[Plain Layout] text",
+    ] {
+        env.run(&["set", path, selector, "NEW", "--find", "OLD"]);
+        let saved = fs::read_to_string(&file).unwrap();
+        let changes = env.run(&["outline", path, "change"]);
+        let items = changes["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "{selector}: {saved}");
+        for (item, (kind, snippet)) in items.iter().zip([("inserted", "NEW"), ("deleted", "OLD")]) {
+            assert_eq!(item["kind"], kind, "{selector}: {saved}");
+            assert_eq!(item["snippet"], snippet);
+            assert_eq!(item["author"], 1);
+            assert!(item.get("paragraph_break").is_none());
+        }
+        env.run(&["undo", path]);
+        assert_eq!(fs::read(&file).unwrap(), original);
+    }
+}
+
+#[test]
+fn tracked_find_keeps_surrounding_reviews_and_break_when_trimming_multiple_matches() {
+    let env = MutationSession::tracked("Alice");
+    for selector in ["layout[Standard]", "layout[Standard] text:change(current)"] {
+        let file = env.write_lyx(
+            "runs.lyx",
+            r"\begin_layout Standard
+\change_inserted 2 1700000000
+left
+\change_unchanged
+preOLDpost preOLDpost
+\change_inserted 2 1700000001
+right
+\change_deleted 2 1700000002
+earlier
+\end_layout
+",
+            "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+        );
+        let path = path_arg(&file);
+        env.run(&["set", path, selector, "preNEWpost", "--find", "preOLDpost"]);
+        let saved = fs::read_to_string(&file).unwrap();
+        let doc = parse_lyx(&saved);
+        assert_eq!(
+            text_in_region(&doc, "current"),
+            "prepost prepost",
+            "{saved}"
+        );
+        let changes = env.run(&["outline", path, "change"]);
+        let items = changes["items"].as_array().unwrap();
+        let actual: Vec<_> = items
+            .iter()
+            .map(|item| json!([item["author"], item["kind"], item["snippet"]]))
+            .collect();
+        assert_eq!(
+            json!(actual),
+            json!([
+                [2, "inserted", "left"],
+                [1, "inserted", "NEW"],
+                [1, "deleted", "OLD"],
+                [1, "inserted", "NEW"],
+                [1, "deleted", "OLD"],
+                [2, "inserted", "right"],
+                [2, "deleted", "earlier"]
+            ]),
+            "{selector}: {saved}"
+        );
+        assert_eq!(items[6]["paragraph_break"], true);
+        assert_eq!(items[6]["ts"], "1700000002");
+    }
+}
+
+#[test]
 fn tracked_find_trims_context_on_layout_and_direct_text_targets() {
     let env = MutationSession::tracked("Alice");
     for selector in ["layout[Standard]", "layout[Standard] text"] {
@@ -947,7 +1028,7 @@ fn dl98_f1_find_inside_change_deleted_before_an_inset_keeps_the_inset_in_its_ori
               rest\n\
              \\end_layout\n"
         ),
-        "\\author 1 \"Alice\"\n",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
     );
     let result = env.run(&[
         "set",
@@ -997,7 +1078,7 @@ Hello
  world
 \end_layout
 ",
-        "\\author 1 \"Alice\"\n",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
     );
     let result = env.run(&[
         "set",
@@ -1855,7 +1936,7 @@ fn dl78_flatten_different_author_split_adjacent_flat_blocks() {
     let file = env.write_lyx(
         "temp_dl78_split.lyx",
         TRACKED_BODY,
-        "\\author 1 \"Alice\"\n",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
     );
     let result = env.run(&[
         "set",
@@ -2065,7 +2146,7 @@ Old text
     assert_eq!(text_in_region(&doc, "inserted"), "EDIT_B");
     assert_eq!(text_in_region(&doc, "deleted"), "Old text");
     assert!(
-        text.contains("\\change_deleted 1"),
+        text.contains("\\change_deleted 215236003 "),
         "original text re-deleted by the same author"
     );
     assert_roundtrip(&text);
@@ -2127,11 +2208,15 @@ Original sentence here.
         "clean input emits deleted/inserted/unchanged (shared closer)"
     );
     assert!(
-        prop_value(&doc, markers[0]).unwrap_or("").contains("1 "),
+        prop_value(&doc, markers[0])
+            .unwrap_or("")
+            .starts_with("215236003 "),
         "deleted under Alice"
     );
     assert!(
-        prop_value(&doc, markers[1]).unwrap_or("").contains("1 "),
+        prop_value(&doc, markers[1])
+            .unwrap_or("")
+            .starts_with("215236003 "),
         "inserted under Alice"
     );
     assert_eq!(marker_keys(&doc, &markers)[2], "change_unchanged");
@@ -2982,6 +3067,7 @@ emphasized phrase
     assert!(text.contains("\\change_deleted"));
     assert!(text.contains("\\change_inserted"));
     assert!(text.contains("REPLACED"));
+    assert!(text.find("\\change_deleted").unwrap() < text.find("\\change_inserted").unwrap());
 }
 
 #[test]
@@ -3286,7 +3372,7 @@ Hello
     );
     assert!(
         !text.contains("\\author 1"),
-        "no fresh sequential author may be injected"
+        "no new author may be registered"
     );
 }
 
@@ -3318,75 +3404,34 @@ Hello
 }
 
 #[test]
-fn dl124_a3_mixed_header_new_author_gets_maxid_plus_1_over_parsed_positives() {
+fn a_new_reviewer_gets_the_same_lyx_id_in_independent_documents() {
     let env = MutationSession::tracked("Bob");
-    let file = env.write_lyx(
-        "temp_dl124_a3_mixed.lyx",
-        r"\begin_layout Standard
-Hello
-\end_layout
-",
+    for (i, header) in [
+        "",
         "\\author 236438948 \"me\" me@example.com\n\\author 5 \"Alice\"\n",
-    );
-    let result = env.run(&["set", path_arg(&file), "layout[Standard]", "X"]);
-    assert_eq!(result["modified_nodes"], json!(1));
-    let text = fs::read_to_string(&file).unwrap();
-    let authors = author_lines(&text);
-    assert_eq!(authors.len(), 3);
-    assert!(
-        text.contains("\\author 236438949 \"Bob\""),
-        "new ID = max parsed positive + 1"
-    );
-    assert!(text.contains("\\change_deleted 236438949"));
-    assert!(text.contains("\\change_inserted 236438949"));
-}
-
-#[test]
-fn dl124_a4_email_only_header_new_author_still_sequential_past_email_id() {
-    let env = MutationSession::tracked("Bob");
-    let file = env.write_lyx(
-        "temp_dl124_a4_seq.lyx",
-        r"\begin_layout Standard
-Hello
-\end_layout
-",
         "\\author 236438948 \"me\" me@example.com\n",
-    );
-    let result = env.run(&["set", path_arg(&file), "layout[Standard]", "X"]);
-    assert_eq!(result["modified_nodes"], json!(1));
-    let text = fs::read_to_string(&file).unwrap();
-    let authors = author_lines(&text);
-    assert_eq!(authors.len(), 2);
-    assert!(
-        text.contains("\\author 236438949 \"Bob\""),
-        "new ID = email line's positive ID + 1 (no collision)"
-    );
-    assert!(text.contains("\\change_deleted 236438949"));
-    assert!(text.contains("\\change_inserted 236438949"));
-}
-
-#[test]
-fn dl124_a5_negative_id_email_line_recognized_but_not_counted_for_maxid() {
-    let env = MutationSession::tracked("Bob");
-    let file = env.write_lyx(
-        "temp_dl124_a5_negemail.lyx",
-        r"\begin_layout Standard
-Hello
-\end_layout
-",
         "\\author -443692588 \"me\" me@example.com\n",
-    );
-    let result = env.run(&["set", path_arg(&file), "layout[Standard]", "X"]);
-    assert_eq!(result["modified_nodes"], json!(1));
-    let text = fs::read_to_string(&file).unwrap();
-    let authors = author_lines(&text);
-    assert_eq!(authors.len(), 2);
-    assert!(
-        text.contains("\\author 1 \"Bob\""),
-        "negative IDs never count for maxId; new ID starts at 1"
-    );
-    assert!(text.contains("\\change_deleted 1"));
-    assert!(text.contains("\\change_inserted 1"));
+        "\\author 2147483647 \"AeFLZsU\"\n\\author 1 \"Alice\"\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let file = env.write_lyx(
+            &format!("review-{i}.lyx"),
+            "\\begin_layout Standard\nHello\n\\end_layout\n",
+            header,
+        );
+        let path = path_arg(&file);
+        let result = env.run(&["set", path, "layout[Standard]", "X"]);
+        assert_eq!(result["modified_nodes"], 1, "{result}");
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(author_lines(&text).len(), header.lines().count() + 1);
+        assert!(text.contains(*header));
+        assert!(text.contains("\\author 193452632 \"Bob\""), "{text}");
+        assert!(text.contains("\\change_deleted 193452632 "));
+        assert!(text.contains("\\change_inserted 193452632 "));
+        assert_eq!(env.run(&["undo", path, "layout"])["undone_changes"], 2);
+    }
 }
 
 #[test]

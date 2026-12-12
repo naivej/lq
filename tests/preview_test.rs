@@ -836,7 +836,7 @@ fn live_cli_incomplete_file_previews_with_warning_dump_still_fails() {
         &tmp,
         mini_lyx(
             "\\textclass article\n",
-            "\\begin_layout Standard\nHello world\n",
+            "\\begin_layout Standard\nHello world\n\\begin_inset CommandInset ref\nLatexCommand pageref\nreference \"sec:unfinished\"\n\\end_inset\n",
         ),
     )
     .unwrap();
@@ -853,6 +853,10 @@ fn live_cli_incomplete_file_previews_with_warning_dump_still_fails() {
     }
     let html = parsed["html"].as_str().unwrap_or("");
     assert!(html.contains("Hello world"), "html: {html}");
+    assert!(
+        html.contains(">UNVERIFIED: Page: sec:unfinished</a>"),
+        "{html}"
+    );
     let warnings = parsed["warnings"].as_array().expect("warnings");
     assert!(
         warnings
@@ -1882,6 +1886,129 @@ Bob's change.
 }
 
 #[test]
+fn list_lookahead_and_description_keep_one_destination_per_tracked_break() {
+    let layouts = WorkDir::new();
+    fs::write(
+        layouts.path().join("article.layout"),
+        "Style Standard\nEnd\n",
+    )
+    .unwrap();
+    let path = layouts.path().join("list-breaks.lyx");
+    let text = mini_lyx(
+        "\\textclass article\n\\tracking_changes true\n\\author 1 \"Alice\"\n",
+        r"\begin_layout Itemize
+Item
+\end_layout
+\begin_layout Standard
+Following
+\change_inserted 1 1700000000
+\end_layout
+\begin_layout Description
+Term Description
+\change_inserted 1 1700000001
+\end_layout
+\begin_layout Description
+Another term
+\change_deleted 1 1700000002
+Gone
+\end_layout
+\begin_layout Standard
+End.
+\end_layout
+",
+    );
+    let response = build_live_response(
+        &path,
+        &parse(&text, false).unwrap(),
+        &text,
+        None,
+        Some(layouts.path()),
+        None,
+    )
+    .unwrap()
+    .response;
+    assert_eq!(response.changes.len(), 3, "{}", response.html);
+    for (i, change) in response.changes.iter().enumerate() {
+        assert_eq!(change.ordinal as usize, i + 1);
+        assert_eq!(change.ts, (1700000000 + i).to_string());
+        assert!(change.paragraph_break);
+        assert_eq!(
+            response
+                .html
+                .matches(&format!("id=\"{}\"", change.anchor_id))
+                .count(),
+            1
+        );
+        assert_eq!(
+            response
+                .tokens
+                .iter()
+                .filter(|t| t.id == change.anchor_id)
+                .count(),
+            1
+        );
+    }
+    assert_eq!(response.changes[2].snippet, "Gone");
+    assert_eq!(response.html.matches("change-paragraph-break").count(), 3);
+}
+
+#[test]
+fn paragraph_breaks_belong_to_the_existing_change_and_keep_prose_separate() {
+    let layouts = WorkDir::new();
+    fs::write(
+        layouts.path().join("article.layout"),
+        "Style Standard\nEnd\nStyle Section\nEnd\n",
+    )
+    .unwrap();
+    let path = synthetic("paragraph_breaks.lyx");
+    let text = fs::read_to_string(&path).unwrap();
+    let ast = parse(&text, false).unwrap();
+    let response = build_live_response(&path, &ast, &text, None, Some(layouts.path()), None)
+        .unwrap()
+        .response;
+    let changes = serde_json::to_value(&response.changes).unwrap();
+    let html = &response.html;
+    assert_eq!(response.changes.len(), 6, "{html}");
+    // LyX 2.5.1 lists all three marks in Changes. Its work area draws ¶
+    // only between paragraphs in the same text (TextMetrics.cpp).
+    assert_eq!(html.matches("change-paragraph-break").count(), 1, "{html}");
+    for (i, author, verb, tag, snippet) in [
+        (1, "Alice", "Inserted", "ins", ""),
+        (4, "Bob", "Inserted", "ins", ""),
+        (6, "Alice", "Deleted", "del", "Removed"),
+    ] {
+        let change = &changes[i - 1];
+        assert_eq!(change["paragraph_break"], true);
+        assert_eq!(change["author"], author);
+        assert_eq!(change["snippet"], snippet);
+        assert_eq!(change["anchorId"], format!("change-{i}"));
+        let glyph = if i == 1 {
+            format!(
+                r#"<span class="change-paragraph-break" role="img" aria-label="{verb} paragraph break">¶</span>"#
+            )
+        } else {
+            String::new()
+        };
+        let mark = format!(r#"data-ref="change-{i}">{snippet}{glyph}</{tag}>"#);
+        assert!(html.contains(&mark), "{html}");
+    }
+    for i in [1, 2, 4] {
+        assert!(changes[i].get("paragraph_break").is_none());
+    }
+    let followed = text.replace(
+        "\\end_body",
+        "\\begin_deeper\n\\begin_layout Standard\nNext\n\\end_layout\n\\end_deeper\n\\end_body",
+    );
+    let ast = parse(&followed, false).unwrap();
+    let html = build_live_response(&path, &ast, &followed, None, Some(layouts.path()), None)
+        .unwrap()
+        .response
+        .html;
+    assert!(html.contains(r#"data-ref="change-6">Removed<span class="change-paragraph-break" role="img" aria-label="Deleted paragraph break">¶</span></del>"#), "{html}");
+    assert_eq!(html.matches("change-paragraph-break").count(), 2);
+}
+
+#[test]
 fn review_changes_parity_matches_extension_outline_fixture() {
     let layouts = WorkDir::new();
     fs::write(
@@ -2185,8 +2312,16 @@ fn live_comparison_resolved_icon_file_name_wins_over_the_lfun_arg() {
 
 #[test]
 fn live_comparison_dl130_tolerances() {
+    let inserted_break = normalize_reader_html(
+        r#"<p>Theory<ins class="change-inserted"><span class="change-paragraph-break">¶</span></ins></p>"#,
+        Some("accepted"),
+    );
+    assert!(semantic_equal(
+        &inserted_break,
+        &normalize_reader_html("<p>Theory</p>", None)
+    ));
     let live_page = normalize_reader_html(
-        r##"<a class="ref" href="#fig_Two_images" title="page reference (Preview shows target number/name, not a page)">4.2</a>"##,
+        r##"<a class="ref pageref" href="#fig_Two_images" title="fig:Two-images — Page number available in the typeset document">Page: fig:Two-images</a>"##,
         None,
     );
     let native_page = normalize_reader_html(
@@ -4206,19 +4341,234 @@ fn live_renderer_duplicate_citation_keys_render_once() {
     assert!(html.contains("Author, Beta"));
 }
 
+fn render_page_links(work: &WorkDir, text: &str) -> String {
+    fs::write(work.path().join("article.layout"), "Style Standard\nEnd\nStyle Section\n TocLevel 1\n LabelType Counter\n LabelCounter section\nEnd\n").unwrap();
+    render_live_html(
+        &parse(text, false).unwrap(),
+        LiveRenderOptions {
+            layouts_dir: Some(work.path().to_path_buf()),
+            file_path: Some(work.path().join("references.lyx")),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .html
+}
+
 #[test]
-fn live_renderer_pageref_uses_target_number_not_elsewhere() {
+fn page_references_match_lyx_work_area_labels_and_keep_each_destination() {
+    let work = WorkDir::new();
+    let fixture = fs::read_to_string(synthetic("page_references.lyx")).unwrap();
+    for (flag, formatted) in [("0", "PrefPage: sec:target"), ("1", "elsewhere")] {
+        let html = render_page_links(
+            &work,
+            &fixture.replace("use_formatted_ref 0", &format!("use_formatted_ref {flag}")),
+        );
+        let links: Vec<_> = html
+            .split("<a ")
+            .skip(1)
+            .filter_map(|s| s.split_once("</a>"))
+            .filter_map(|(link, _)| link.split_once('>'))
+            .filter(|(attrs, _)| attrs.contains("href="))
+            .collect();
+        assert_eq!(links.len(), 5, "{html}");
+        for (i, expected) in [
+            "2",
+            "Page: sec:target",
+            "TextPage: sec:target",
+            formatted,
+            "BROKEN: Page: sec:missing",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (attrs, text) = links[i];
+            let key = if i == 4 { "missing" } else { "target" };
+            assert_eq!(text, *expected, "{html}");
+            assert!(
+                attrs.contains(&format!(r##"href="#sec_{key}""##)) && attrs.contains("data-ref="),
+                "{attrs}"
+            );
+            if i > 0 {
+                assert!(
+                    attrs.contains(&format!(
+                        r#"title="sec:{key} — Page number available in the typeset document"#
+                    )),
+                    "{attrs}"
+                );
+            }
+        }
+        assert!(html.contains(r#"id="sec_target""#));
+    }
+}
+
+#[test]
+fn page_references_handle_multiple_keys_external_labels_and_lyx_screen_text() {
+    let work = WorkDir::new();
+    let source = mini_lyx(
+        "\\textclass article\n\\crossref_package cleveref\n\\use_formatted_ref 0\n",
+        r#"\begin_layout Section
+One
+\begin_inset CommandInset label
+LatexCommand label
+name "a"
+\end_inset
+\end_layout
+\begin_layout Section
+Two
+\begin_inset CommandInset label
+LatexCommand label
+name "b"
+\end_inset
+\end_layout
+\begin_layout Standard
+\begin_inset CommandInset ref
+LatexCommand pageref
+reference "a,b"
+\end_inset
+\begin_inset CommandInset ref
+LatexCommand vpageref
+reference "a,b"
+nolink "true"
+\end_inset
+\begin_inset CommandInset ref
+LatexCommand cpageref
+reference "a,b"
+\end_inset
+\begin_inset CommandInset ref
+LatexCommand pageref
+reference "missing,b"
+\end_inset
+\begin_inset CommandInset ref
+LatexCommand pageref
+reference "sec:this-is-a-very-long-label"
+nolink "true"
+\end_inset
+\begin_inset CommandInset ref
+LatexCommand pageref
+reference "external"
+filenames "external@another.lyx"
+\end_inset
+\end_layout
+"#,
+    );
+    for (setting, range) in [("0", "PrefPage: a,b"), ("1", "elsewhere–elsewhere")] {
+        let html = render_page_links(
+            &work,
+            &source.replace(
+                "use_formatted_ref 0",
+                &format!("use_formatted_ref {setting}"),
+            ),
+        );
+        let refs: Vec<_> = html
+            .split("<a ")
+            .filter(|part| part.starts_with("class=\"ref pageref"))
+            .collect();
+        assert_eq!(refs.len(), 6, "{html}");
+        for (link, expected) in refs.iter().zip([
+            "Page: a,b",
+            "TextPage*: a,b",
+            range,
+            "Page: missing,b",
+            "BROKEN: Page*: sec:this-is-a-ve…",
+            "UNVERIFIED: Page: external",
+        ]) {
+            assert!(link.contains(&format!(">{expected}</a>")), "{link}");
+        }
+        assert!(refs[..3].iter().all(|link| link.contains("href=\"#a\"")));
+        assert!(refs[3].contains("href=\"#b\""));
+        assert!(refs[4].contains("title=\"sec:this-is-a-very-long-label — "));
+    }
+    // InsetRef::displayString retains the complete input for an unresolved
+    // part of a formatted range or list (LyX 2.5.1 work area).
+    for (keys, options, text) in [
+        ("missing,b", "", "missing,b–elsewhere"),
+        ("a,missing", "", "elsewhere–a,missing"),
+        ("a,b,missing", "", "elsewhere, elsewhere, and a,b,missing"),
+        ("a,b", "\ntuple \"list\"", "elsewhere and elsewhere"),
+    ] {
+        let html = render_page_links(
+            &work,
+            &source
+                .replace("use_formatted_ref 0", "use_formatted_ref 1")
+                .replace(
+                    "cpageref\nreference \"a,b\"",
+                    &format!("cpageref\nreference \"{keys}\"{options}"),
+                ),
+        );
+        assert!(html.contains(&format!(">{text}</a>")), "{html}");
+    }
+}
+
+#[test]
+fn page_references_land_on_unnumbered_and_additional_formula_labels() {
+    let work = WorkDir::new();
+    let mut body = String::from("\\begin_layout Standard\n");
+    for key in ["eq:x", "eq:y", "eq:z"] {
+        body.push_str(&format!("\\begin_inset CommandInset ref\nLatexCommand pageref\nreference \"{key}\"\n\\end_inset\n"));
+    }
+    body.push_str(
+        r"\begin_inset Formula \[x\label{eq:x}\]
+\end_inset
+\begin_inset Formula \begin{equation}y\label{eq:y}\label{eq:z}\end{equation}
+\end_inset
+\end_layout
+",
+    );
+    let html = render_page_links(&work, &mini_lyx("\\textclass article\n", &body));
+    for key in ["eq_x", "eq_y", "eq_z"] {
+        assert!(html.contains(&format!("href=\"#{key}\"")), "{html}");
+        assert_eq!(html.matches(&format!("id=\"{key}\"")).count(), 1, "{html}");
+    }
+    assert!(!html.contains("BROKEN"), "{html}");
+}
+
+#[test]
+fn page_references_distinguish_included_labels_and_gaps_in_coverage() {
+    let work = WorkDir::new();
+    let fixture = fs::read_to_string(synthetic("page_references.lyx")).unwrap();
+    let include = "\\begin_layout Standard\n\\begin_inset CommandInset include\nLatexCommand input\nfilename \"child.lyx\"\n\\end_inset\n\\end_layout\n";
+    let parent = fixture.replace("\\end_body", &format!("{include}\\end_body"));
+    for text in [
+        &parent,
+        &fixture.replace(
+            "\\textclass article",
+            "\\textclass article\n\\master master.lyx",
+        ),
+    ] {
+        let html = render_page_links(&work, text);
+        assert!(
+            html.contains(">UNVERIFIED: Page: sec:missing</a>"),
+            "{html}"
+        );
+        assert!(html.contains(">Page: sec:target</a>"));
+    }
+    let child = mini_lyx(
+        "\\textclass article\n",
+        "\\begin_layout Standard\nChild text\n\\begin_inset CommandInset label\nLatexCommand label\nname \"sec:missing\"\n\\end_inset\n\\end_layout\n",
+    );
+    fs::write(work.path().join("child.lyx"), child).unwrap();
+    let html = render_page_links(&work, &parent);
+    assert!(html.contains(">Page: sec:missing</a>"), "{html}");
+    assert!(html.contains(r#"id="sec_missing""#) && html.contains("Child text"));
+    let raw_label = "\\begin_layout Standard\n\\begin_inset ERT\nstatus collapsed\n\\begin_layout Plain Layout\n\\backslash\nlabel{sec:missing}\n\\end_layout\n\\end_inset\n\\end_layout\n";
+    let html = render_page_links(
+        &work,
+        &fixture.replace("\\end_body", &format!("{raw_label}\\end_body")),
+    );
+    assert!(
+        html.contains(">UNVERIFIED: Page: sec:missing</a>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn live_renderer_pageref_in_user_guide_links_to_the_figure() {
     let path = help_file("UserGuide.lyx");
     let Some((html, _)) = render_path(&path) else {
         return;
     };
-    assert!(
-        !html.contains(">elsewhere</a>"),
-        "pageref/vpageref must not hardcode elsewhere when a target exists"
-    );
-    assert!(html.contains(r##"href="#fig_Two_images""##));
-    assert!(html.contains(r#"title="page reference"#));
-    assert!(html.contains(">4.2</a>"));
+    assert!(html.contains(r##"href="#fig_Two_images" title="fig:Two-images — Page number available in the typeset document">Page: fig:Two-images</a>"##));
 }
 
 #[test]

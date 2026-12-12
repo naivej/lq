@@ -474,6 +474,9 @@ fn is_list_layout(name: &str, ctx: &RenderCtx<'_>) -> bool {
 const ENUM_CLASS: [&str; 4] = ["enumi", "enumii", "enumiii", "enumiv"];
 
 struct CounterSnap {
+    changes_len: usize,
+    change_seq: u32,
+    equations_len: usize,
     footnote: u32,
     title_foot: u32,
     counters: crate::counters::CounterState,
@@ -491,6 +494,9 @@ struct CounterSnap {
 
 fn snapshot_counters(ctx: &RenderCtx<'_>) -> CounterSnap {
     CounterSnap {
+        changes_len: ctx.changes.len(),
+        change_seq: ctx.change_seq,
+        equations_len: ctx.nav_equations.len(),
         footnote: ctx.footnote,
         title_foot: ctx.title_foot,
         counters: ctx.counters.clone(),
@@ -508,6 +514,9 @@ fn snapshot_counters(ctx: &RenderCtx<'_>) -> CounterSnap {
 }
 
 fn restore_counters(ctx: &mut RenderCtx<'_>, snap: CounterSnap) {
+    ctx.changes.truncate(snap.changes_len);
+    ctx.change_seq = snap.change_seq;
+    ctx.nav_equations.truncate(snap.equations_len);
     ctx.footnote = snap.footnote;
     ctx.title_foot = snap.title_foot;
     ctx.counters = snap.counters;
@@ -802,6 +811,12 @@ fn render_env(items: &[FlowItem], start: usize, ctx: &mut RenderCtx<'_>) -> (Str
 }
 
 fn split_description(layout: NodeId, ctx: &mut RenderCtx<'_>) -> (String, String) {
+    if crate::tracked_changes::has_direct_tracked_changes(
+        ctx.doc(),
+        &ctx.doc().node(layout).children,
+    ) {
+        return insets::render_tracked_description(layout, ctx);
+    }
     let mut label = String::new();
     let mut rest = String::new();
     let mut in_rest = false;

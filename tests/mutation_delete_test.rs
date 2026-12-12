@@ -172,6 +172,9 @@ fn crlf(s: &str) -> String {
 
 const ALICE: &str = r#"\author 1 "Alice"
 "#;
+const ALICE_AND_BOB: &str = r#"\author 1 "Alice"
+\author 2 "Bob"
+"#;
 
 #[test]
 fn dl123_f1a_tracked_delete_of_a_co_authors_pending_insert_drops_the_emptied_region() {
@@ -184,7 +187,7 @@ alpha
 \change_unchanged
 \end_layout
 "#,
-        ALICE,
+        ALICE_AND_BOB,
     );
     let result = env.run(&[
         "delete",
@@ -222,7 +225,7 @@ alpha
 \change_unchanged
 \end_layout
 "#,
-        ALICE,
+        ALICE_AND_BOB,
     );
     let result = env.run(&[
         "delete",
@@ -415,7 +418,7 @@ alpha
 \change_unchanged
 \end_layout
 "#,
-        ALICE,
+        ALICE_AND_BOB,
     );
     let result = env.run(&["delete", path_arg(&file), "layout[Standard]"]);
     assert_eq!(result["tracked_deleted_nodes"], json!(1));
@@ -448,7 +451,7 @@ old
  new
 \end_layout
 "#,
-        ALICE,
+        ALICE_AND_BOB,
     );
     let result = env.run(&[
         "delete",
@@ -520,7 +523,7 @@ Note.
 
 \end_layout
 "#,
-        ALICE,
+        ALICE_AND_BOB,
     );
     let result = env.run(&["delete", path_arg(&file), "layout[Standard]"]);
     assert_eq!(result["tracked_deleted_nodes"], json!(1));
@@ -561,7 +564,7 @@ Note.
 
 \end_layout
 "#,
-        ALICE,
+        ALICE_AND_BOB,
     );
     let result = env.run(&["delete", path_arg(&file), "layout[Standard]"]);
     assert_eq!(result["tracked_deleted_nodes"], json!(1));
@@ -622,7 +625,7 @@ old
  current
 \end_layout
 "#,
-        ALICE,
+        ALICE_AND_BOB,
     );
     let result = env.run(&["delete", path_arg(&file), "layout[Standard]"]);
     assert_eq!(result["tracked_deleted_nodes"], json!(1));
@@ -852,7 +855,7 @@ alpha
 plain
 \end_layout
 "#,
-        ALICE,
+        ALICE_AND_BOB,
     );
     let result = env.run(&["delete", path_arg(&file), "layout[Standard]"]);
     assert_eq!(result["tracked_deleted_nodes"], json!(1));
@@ -879,7 +882,7 @@ old
  current
 \end_layout
 "#,
-        ALICE,
+        ALICE_AND_BOB,
     );
     let result = env.run(&["delete", path_arg(&file), "layout[Standard]"]);
     assert_eq!(result["tracked_deleted_nodes"], json!(1));

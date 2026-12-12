@@ -1,11 +1,12 @@
 //! Tracked-change primitives (Deno unit-shaped cases from `mutation_test.ts`).
 
 use lq::{
-    ChangeKind, Document, NodeId, NodeKind, annotate_changes, annotate_changes_in_place,
-    apply_cross_node_replace, apply_tracked_delete_to_children, ensure_tracking_changes_in_header,
-    extract_all_text, flatten_nested_changes, get_header, has_direct_tracked_changes,
-    has_layout_ancestor, has_tracked_changes, is_change_closer, is_change_opener, is_content_node,
-    parse, parse_change_marker, resolve_author_id, scan_region_end, serialize, wrap_with_tracking,
+    AuthorError, ChangeKind, Document, NodeId, NodeKind, annotate_changes,
+    annotate_changes_in_place, apply_cross_node_replace, apply_tracked_delete_to_children,
+    ensure_tracking_changes_in_header, extract_all_text, flatten_nested_changes, get_header,
+    has_direct_tracked_changes, has_layout_ancestor, has_tracked_changes, is_change_closer,
+    is_change_opener, is_content_node, parse, parse_change_marker, resolve_author_id,
+    scan_region_end, serialize, wrap_with_tracking,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -307,7 +308,7 @@ fn opener_closer_predicates() {
 #[test]
 fn dl124_a1_email_bearing_author_line_is_recognized_and_reused() {
     let mut doc = header_doc(&[r#"\author 236438948 "lq user" lquser@example.com"#]);
-    let id = resolve_author_id(&mut doc, "lq user");
+    let id = resolve_author_id(&mut doc, "lq user").unwrap();
     assert_eq!(id, 236438948);
     assert_eq!(author_values(&doc).len(), 1);
 }
@@ -315,113 +316,116 @@ fn dl124_a1_email_bearing_author_line_is_recognized_and_reused() {
 #[test]
 fn dl124_a2_negative_hash_author_line_is_recognized_and_reused() {
     let mut doc = header_doc(&[r#"\author -443692588 "Hans Wurst""#]);
-    let id = resolve_author_id(&mut doc, "Hans Wurst");
+    let id = resolve_author_id(&mut doc, "Hans Wurst").unwrap();
     assert_eq!(id, -443692588);
     assert_eq!(author_values(&doc).len(), 1);
 }
 
 #[test]
-fn an_unreadable_legacy_author_name_keeps_its_id_reserved() {
-    let mut doc = header_doc(&[r#"\author 1 "Jane "J." Doe""#]);
-
-    assert_eq!(resolve_author_id(&mut doc, "Reviewer"), 2);
-    assert_eq!(
-        author_values(&doc),
-        [r#"1 "Jane "J." Doe""#, r#"2 "Reviewer""#],
-    );
+fn new_author_ids_match_lyx_with_no_email_and_survive_reuse() {
+    // LyX 2.5.1 (Windows) tex2lyx import of \lyxadded{name}{date}{Hello}.
+    // Both signed limits and non-ASCII UTF-8 bytes are intentional.
+    let mut doc = header_doc(&[]);
+    for (name, id) in [
+        ("Bob", 193452632),
+        ("Alice", 215236003),
+        ("Alex", 2088930575),
+        ("Reviewer", -1570135218),
+        ("Hans Wurst", -443692588),
+        ("Élodie", -1637208994),
+        ("Renée", -830146917),
+        ("王小明", -379220843),
+        ("AeFLZsU", i32::MAX),
+        ("AeFLZsV", i32::MIN),
+        ("lq user", -2022875903),
+    ] {
+        assert_eq!(resolve_author_id(&mut doc, name), Ok(id), "{name}");
+        assert_eq!(
+            author_values(&doc).last().unwrap(),
+            &format!("{id} \"{name}\"")
+        );
+        let saved = serialize(&doc);
+        let mut reopened = parse(&saved, false).unwrap();
+        assert_eq!(resolve_author_id(&mut reopened, name), Ok(id));
+        assert_eq!(serialize(&reopened), saved);
+    }
 }
 
 #[test]
-fn new_author_preserves_orphaned_inline_and_table_authors() {
-    let source = serialize(&header_doc(&[r#"\author 1 "Bob""#])).replace(
-        "Hello",
-        "\\change_inserted 2 10\nOther author\n\\change_unchanged\n\\begin_inset Tabular\n<lyxtabular version=\"3\" rows=\"1\" columns=\"1\">\n<column change=\"inserted 3 12\">\n<row change=\"deleted 4 12\">\n</row>\n</lyxtabular>\n\\end_inset",
-    );
-    let mut doc = parse(&source, false).unwrap();
-    assert_eq!(resolve_author_id(&mut doc, "Alice"), 5);
-}
-
-#[test]
-fn ambiguous_legacy_authors_reserve_their_ids_without_reusing_the_apparent_name() {
-    let mut doc = header_doc(&[
+fn unrelated_legacy_and_orphaned_ids_are_preserved_without_affecting_the_new_id() {
+    let source = serialize(&header_doc(&[
+        r#"\author 1 "Jane "J." Doe""#,
         r#"\author 301 "Alice" Reviewer""#,
         r#"\author 302 "Alice""#,
         r#"\author 302 "Carol""#,
-    ]);
-    assert_eq!(resolve_author_id(&mut doc, "Alice"), 303);
-    assert_eq!(resolve_author_id(&mut doc, "Alice"), 303);
-    assert_eq!(author_values(&doc).last().unwrap(), r#"303 "Alice""#);
+        r#"\author 2147483647 "Other""#,
+    ]))
+    .replace(
+        "Hello",
+        r#"\change_inserted 2 10
+Other author
+\change_unchanged
+\begin_inset Tabular
+<lyxtabular version="3" rows="1" columns="1">
+<column change="inserted 3 12">
+<row change="deleted 4 12">
+</row>
+</lyxtabular>
+\end_inset"#,
+    );
+    let mut doc = parse(&source, false).unwrap();
+    assert_eq!(resolve_author_id(&mut doc, "Alice"), Ok(215236003));
+    assert_eq!(resolve_author_id(&mut doc, "Alice"), Ok(215236003));
+    let expected = source.replace("\\end_header", "\\author 215236003 \"Alice\"\n\\end_header");
+    assert_eq!(serialize(&doc), expected);
 }
 
 #[test]
-fn core_maintenance_author_minimum_hash_id_is_reused_without_header_changes() {
-    let mut doc = header_doc(&[r#"\author -2147483648 "AeFLZsV""#]);
+fn author_resolution_reports_every_matching_id_without_mutating() {
+    let mut doc = header_doc(&[r#"\author 22 "Alex""#, r#"\author -11 "Alex""#]);
     let original = serialize(&doc);
-    assert_eq!(resolve_author_id(&mut doc, "AeFLZsV"), i32::MIN);
-    assert_eq!(serialize(&doc), original);
-}
-
-#[test]
-fn core_maintenance_author_maximum_hash_id_reuses_name_and_allocates_first_free() {
-    let mut doc = header_doc(&[r#"\author 2147483647 "AeFLZsU""#]);
-    let original = serialize(&doc);
-    assert_eq!(resolve_author_id(&mut doc, "AeFLZsU"), i32::MAX);
-    assert_eq!(serialize(&doc), original);
-    assert_eq!(resolve_author_id(&mut doc, "Bob"), 1);
     assert_eq!(
-        author_values(&doc),
-        [r#"2147483647 "AeFLZsU""#, r#"1 "Bob""#]
+        resolve_author_id(&mut doc, "Alex"),
+        Err(AuthorError::Ambiguous {
+            name: "Alex".into(),
+            ids: vec![-11, 22],
+        })
     );
-}
-
-#[test]
-fn core_maintenance_author_maximum_hash_id_skips_occupied_positive_ids() {
-    let mut doc = header_doc(&[
-        r#"\author 2147483647 "AeFLZsU""#,
-        r#"\author 1 "Alice""#,
-        r#"\author 2 "Carol""#,
-        r#"\author 4 "Dave""#,
-        r#"\author -2147483648 "AeFLZsV""#,
-    ]);
-    let original = serialize(&doc);
-    assert_eq!(resolve_author_id(&mut doc, "AeFLZsV"), i32::MIN);
     assert_eq!(serialize(&doc), original);
-    assert_eq!(resolve_author_id(&mut doc, "Bob"), 3);
-    let authors = author_values(&doc);
-    assert_eq!(authors.len(), 6);
-    assert_eq!(authors.last().unwrap(), r#"3 "Bob""#);
-    assert_eq!(resolve_author_id(&mut doc, "Bob"), 3);
-    assert_eq!(author_values(&doc), authors);
 }
 
 #[test]
-fn dl124_a3_mixed_header_new_author_gets_max_id_plus_one() {
-    let mut doc = header_doc(&[
-        r#"\author 236438948 "me" me@example.com"#,
-        r#"\author 5 "Alice""#,
-    ]);
-    let id = resolve_author_id(&mut doc, "Bob");
-    assert_eq!(id, 236438949);
-    assert_eq!(author_values(&doc).len(), 3);
-    assert!(
-        author_values(&doc)
-            .iter()
-            .any(|v| v == r#"236438949 "Bob""#)
+fn different_names_with_the_same_lyx_hash_cannot_share_an_id() {
+    let mut doc = header_doc(&[]);
+    assert_eq!(resolve_author_id(&mut doc, "Aa"), Ok(5862151));
+    let original = serialize(&doc);
+    assert_eq!(
+        resolve_author_id(&mut doc, "B@"),
+        Err(AuthorError::IdInUse {
+            id: 5862151,
+            name: Some("Aa".into()),
+        })
     );
+    assert_eq!(serialize(&doc), original);
 }
 
 #[test]
-fn dl124_a4_email_only_header_new_author_still_sequential() {
-    let mut doc = header_doc(&[r#"\author 236438948 "me" me@example.com"#]);
-    let id = resolve_author_id(&mut doc, "Bob");
-    assert_eq!(id, 236438949);
-}
-
-#[test]
-fn dl124_a5_negative_id_email_line_not_counted_for_max_id() {
-    let mut doc = header_doc(&[r#"\author -443692588 "me" me@example.com"#]);
-    let id = resolve_author_id(&mut doc, "Bob");
-    assert_eq!(id, 1);
+fn unreadable_author_records_still_occupy_their_ids() {
+    for record in [
+        r#"\author 215236003 "Jane "J." Doe""#,
+        r#"\author 215236003"#,
+    ] {
+        let mut doc = header_doc(&[record]);
+        let original = serialize(&doc);
+        assert_eq!(
+            resolve_author_id(&mut doc, "Alice"),
+            Err(AuthorError::IdInUse {
+                id: 215236003,
+                name: None
+            })
+        );
+        assert_eq!(serialize(&doc), original);
+    }
 }
 
 #[test]

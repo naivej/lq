@@ -345,7 +345,7 @@ fn dl106_b1_bobs_find_inside_alices_change_deleted_keeps_alices_author_bobs_repl
          Alice's new text\n\
          \\change_unchanged\n\
          \\end_layout\n",
-        "\\author 1 \"Alice\"\n",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
     );
     let p = path_arg(&file);
     let set_result = env.run(&[
@@ -404,7 +404,7 @@ fn dl127_f1_cross_author_replay_of_an_edit_inside_another_authors_insert_matches
     let file = env.write_lyx(
         "temp_dl127_f1_replay_chain.lyx",
         "\\begin_layout Standard\nThe quick brown fox\n\\end_layout\n",
-        "\\author 1 \"Alice\"\n",
+        "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
     );
     let p = path_arg(&file);
 

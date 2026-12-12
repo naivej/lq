@@ -47,7 +47,8 @@ pub fn run_undo(
         ));
     }
 
-    let undo_author_id = saved_author_id(doc, env.author_name);
+    let undo_author_id =
+        saved_author_id(doc, env.author_name).map_err(|err| env.author_error(err))?;
     let mut reject_breaks = HashSet::new();
     for &node in nodes {
         if let Some(RegionState::Inserted { author, .. }) = paragraph_break_change(doc, node)

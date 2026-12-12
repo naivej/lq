@@ -87,7 +87,7 @@ pub use text_utils::{
     concatenate_text_nodes, invisible_inset_type, is_invisible_inset, map_pos_to_segment,
 };
 pub use tracked_changes::{
-    ChangeKind, ChangeMarker, CrossNodeReplace, RegionEnd, annotate_changes,
+    AuthorError, ChangeKind, ChangeMarker, CrossNodeReplace, RegionEnd, annotate_changes,
     annotate_changes_in_place, annotate_changes_many, apply_cross_node_replace,
     apply_tracked_delete_to_children, ensure_tracking_changes_in_header, extract_all_text,
     flatten_nested_changes, get_header, has_direct_tracked_changes, has_layout_ancestor,

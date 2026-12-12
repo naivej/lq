@@ -21,6 +21,28 @@ fn active_query_index<'a>(ctx: &'a RenderCtx<'_>) -> &'a QueryIndex {
     }
 }
 
+/// A deeper block changes indentation within one text. Each inset starts
+/// its own text, so its last paragraph cannot join the enclosing one.
+pub(super) fn has_following_paragraph(ctx: &RenderCtx<'_>, layout: NodeId) -> bool {
+    fn last_layout(doc: &Document, container: NodeId) -> Option<NodeId> {
+        doc.node(container)
+            .children
+            .iter()
+            .rev()
+            .find_map(|&id| match &doc.node(id).kind {
+                NodeKind::Block { tag, .. } if tag == "layout" => Some(id),
+                NodeKind::Block { tag, .. } if tag == "deeper" => last_layout(doc, id),
+                _ => None,
+            })
+    }
+    let doc = ctx.doc();
+    active_query_index(ctx)
+        .ancestors(layout)
+        .find(|&id| !matches!(&doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "deeper"))
+        .and_then(|container| last_layout(doc, container))
+        .is_some_and(|last| last != layout)
+}
+
 #[derive(Clone)]
 pub(crate) struct TokenOwner {
     pub selector: String,

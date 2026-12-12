@@ -4,6 +4,11 @@ use crate::ast::{Document, NodeId, NodeKind};
 use std::collections::HashMap;
 use std::ops::Range;
 
+/// LyX stores reference targets and citation keys as comma-separated lists.
+pub(crate) fn split_keys(keys: &str) -> impl Iterator<Item = &str> {
+    keys.split(',').map(str::trim).filter(|key| !key.is_empty())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextRegion {
     Deleted,

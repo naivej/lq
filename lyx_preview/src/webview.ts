@@ -202,6 +202,7 @@ export function renderWebviewHtml(options: {
       if (
         cls && (
           cls.contains("heading-number") ||
+          cls.contains("change-paragraph-break") ||
           cls.contains("float-caption-prefix") ||
           cls.contains("layout-label") ||
           cls.contains("eqno") ||
@@ -918,6 +919,8 @@ span.appendix-label {
   user-select: none;
 }
 span.ref, span.citation { }
+a.pageref.broken { color: var(--vscode-errorForeground); }
+a.pageref.unverified { color: var(--vscode-editorWarning-foreground); }
 div.appendix-frame {
   position: relative;
   margin: 1.4em 0 0;
@@ -1245,6 +1248,14 @@ body[data-mode="original"] del.change-deleted details.disclose > summary {
   text-decoration: none;
 }
 body[data-mode="original"] del.change-deleted details.disclose[open] > span::after {
+  display: none;
+}
+.change-paragraph-break {
+  user-select: none;
+}
+body[data-mode="original"] .change-paragraph-break,
+body[data-mode="clean"] .change-paragraph-break,
+.change-unchecked > .change-paragraph-break {
   display: none;
 }
 /* Clean: accept all — show insertions plain, hide deletions and whole-deleted

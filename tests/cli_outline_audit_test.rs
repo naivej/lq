@@ -647,9 +647,72 @@ fn citation_coverage_tracks_one_line_entries_active_bibitems_and_read_failures()
 }
 
 #[test]
+fn changes_identify_only_terminal_paragraph_marks_even_in_a_footnote() {
+    let session = MutationSession::new();
+    let file = session.copy_fixture("Synthetic/paragraph_breaks.lyx", "breaks.lyx");
+    let changes = outline(&session, &file, &["change"]);
+    let items = changes["items"].as_array().unwrap();
+    assert_eq!(items.len(), 6);
+    for (i, item) in items.iter().enumerate() {
+        assert_eq!(item["nth"], i + 1);
+        assert_eq!(
+            item.get("paragraph_break"),
+            matches!(i, 0 | 3 | 5).then_some(&Value::Bool(true)),
+            "{item}"
+        );
+    }
+    assert_eq!(items[0]["snippet"], "");
+    assert_eq!(items[2]["snippet"], "inset[Formula] ($x$)");
+    assert_eq!(items[3]["author_name"], "Bob");
+    assert!(items[3]["at"].as_str().unwrap().contains("Plain Layout"));
+    assert_eq!(items[5]["snippet"], "Removed");
+}
+
+#[test]
+fn changes_keep_saved_ids_and_positions_when_resolving_reviewers() {
+    let session = MutationSession::new();
+    let file = session.copy_fixture("Synthetic/review_changes.lyx", "review.lyx");
+    let changes = outline(
+        &session,
+        &file,
+        &["change", "--scope", "layout[Standard]:nth-match(2)"],
+    );
+    let items = changes["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    for (index, (id, name)) in [(1, "Alice"), (2, "Bob"), (1, "Alice")].iter().enumerate() {
+        assert_eq!(items[index]["author"], *id);
+        assert_eq!(items[index]["author_name"], *name);
+        assert_eq!(items[index]["nth"], index + 2);
+        assert_eq!(items[index]["at"], items[0]["at"]);
+    }
+    let file = session.write_lyx(
+        "authors.lyx",
+        &layout("Standard", "\\change_inserted -1 1\nA\n\\change_deleted 2 2\nB\n\\change_inserted 3 3\nC\n\\change_deleted 4 4\nD\n\\change_unchanged\n"),
+        "\\author -1 \"Alex\"\n\\author 2 \"Alex\"\n\\author 3 \"Alice\"\n\\author 3 \"Bob\"\n",
+    );
+    let changes = outline(&session, &file, &["change"]);
+    let items = changes["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    for (item, (id, name)) in
+        items
+            .iter()
+            .zip([(-1, Some("Alex")), (2, Some("Alex")), (3, None), (4, None)])
+    {
+        assert_eq!(item["author"], id);
+        assert_eq!(item.get("author_name"), Some(&json!(name)));
+    }
+    assert_eq!(
+        outline(&session, &file, &["change", "--filter", "Alex"])["items"],
+        json!([])
+    );
+}
+
+#[test]
 fn discovers_document_lists_and_locally_defined_lists() {
     let session = MutationSession::new();
     let header = r#"\textclass article
+\author 1 "Alice"
+\author 2 "Bob"
 \branch draft
 \selected 0
 \end_branch
@@ -698,7 +761,7 @@ End
         + "\\change_inserted 1 100\nTracked text\n\\change_unchanged\n"
         + &inset(
             "Tabular",
-            "<lyxtabular version=\"3\" rows=\"1\" columns=\"1\">\n<features>\n<column change=\"inserted 1 100\">\n<row change=\"deleted 1 200\">\n<cell>\n</cell>\n</row>\n</lyxtabular>\n",
+            "<lyxtabular version=\"3\" rows=\"1\" columns=\"1\">\n<features>\n<column change=\"inserted 1 100\">\n<row change=\"deleted 2 200\">\n<cell>\n</cell>\n</row>\n</lyxtabular>\n",
         );
     let file = session.write_lyx(
         "lists.lyx",
@@ -736,6 +799,10 @@ End
     assert_eq!(changes["items"][0]["snippet"], "Tracked text");
     assert_eq!(changes["items"][1]["column"], 1);
     assert_eq!(changes["items"][2]["row"], 1);
+    assert_eq!(changes["items"][1]["author_name"], "Alice");
+    assert_eq!(changes["items"][2]["author_name"], "Bob");
+    assert!(changes["items"][1].get("paragraph_break").is_none());
+    assert!(changes["items"][2].get("paragraph_break").is_none());
     assert_eq!(
         outline(&session, &file, &["note", "--scope", "inset[Note Comment]"])["items"][0]["text"],
         "An editorial note"

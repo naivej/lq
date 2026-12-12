@@ -4,8 +4,11 @@
 
 Feature
 - Navigate tracked edits by author in LyX Outline. In Preview, open **Changes → Tracked** to choose which authors' insertions and deletions appear marked.
+- `lq outline FILE change` shows the reviewer’s name alongside the saved author ID, including on row and column changes. Missing or conflicting names appear as `null`.
+- The Changes list identifies tracked paragraph breaks with **¶**. Tracked view shows the mark between paragraphs. The CLI and Preview report `paragraph_break: true` separately from the text snippet.
 
 Change
+- Tracked edits reuse the saved author ID when your name has a single match. For a new name, lq calculates the same ID across documents and stops if that ID is already in use.
 - Preview text wraps to the available pane width. Tracked edits, toolbar controls, and diagnostic banners use theme-aware colors.
 - Preview centers figure and table captions across the available text column when the caption occupies its own paragraph below or above the content.
 - Open the table of contents and standard float lists in LyX Outline from Preview. The List of Listings leads to code captions. The index, nomenclature, and custom float lists expand in place.
@@ -17,6 +20,9 @@ Performance
 - Bulk tracked edits locate their undo targets in one pass through the document and validate selected paragraphs without searching for each one again.
 
 Fix
+- Tracked edits and selective undo stop if several saved author IDs share your name. The message lists the matching IDs and explains how to proceed.
+- Preview uses LyX’s page-reference labels and flags missing or unverified targets. Hover over a page reference to see the target key.
+- Tracked `set --find` now saves the insertion first when replacing unchanged text directly, matching the order used for the same edit through a paragraph or table cell.
 - Author-scoped undo joins paragraphs when rejecting an inserted paragraph break, preserves other authors’ edits, and leaves changes with ambiguous saved author records untouched.
 - In save-reload mode, a failed buffer switch stops the disk edit before LyX can reload it.
 - When LyX has unsaved edits, it can ask before reloading. An unconfirmed reload request now reports that the file was written and explains how to respond to the dialog.

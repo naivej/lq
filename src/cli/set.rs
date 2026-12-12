@@ -2,9 +2,8 @@
 
 use super::common::{CliError, print_json, push_warning, with_line};
 use super::mutate::{
-    MutationEnv, alloc_text, assert_tracking_header, brief_text, commit_and_refresh,
-    count_occurrences, hidden_prose_hint, no_mutation_match, node_label, now_ts, set_prop_value,
-    set_text,
+    MutationEnv, alloc_text, brief_text, commit_and_refresh, count_occurrences, hidden_prose_hint,
+    no_mutation_match, node_label, set_prop_value, set_text,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::{ScopePredicate, mutation_scopes};
@@ -15,8 +14,8 @@ use crate::text_utils::{
 use crate::tracked_changes::{
     ChangeKind, apply_cross_node_replace, apply_cross_node_replace_in_selection,
     apply_tracked_delete_to_children, ensure_tracking_changes_in_header, paragraph_break_change,
-    resolve_author_id, restore_paragraph_break, rewrite_layout_text, rewrite_tracked_text_node,
-    trim_common_affixes, wrap_in_change_markers,
+    restore_paragraph_break, rewrite_layout_text, rewrite_tracked_text_node, trim_common_affixes,
+    wrap_in_change_markers,
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
@@ -80,18 +79,10 @@ pub fn run_set(
     };
 
     let pre_snapshots = collect_snapshots(doc, nodes, SnapshotMode::OnNode);
-    assert_tracking_header(doc, env.track_changes)?;
 
-    let tc_ts = if env.track_changes {
-        now_ts()
-    } else {
-        String::new()
-    };
-    let tc_aid = if env.track_changes {
-        resolve_author_id(doc, env.author_name)
-    } else {
-        0
-    };
+    let tracking = env.content_tracking(doc, nodes)?;
+    let track_content = tracking.is_some();
+    let (tc_aid, tc_ts) = tracking.unwrap_or_default();
 
     for &node in nodes {
         let scope = scopes.get(&node);
@@ -364,7 +355,7 @@ Use one of:\n  --find <substring>   surgical replacement of a parameter value (s
         push_warning(find_msg);
     }
 
-    if env.track_changes {
+    if track_content {
         ensure_tracking_changes_in_header(doc);
     }
     let lines = commit_and_refresh(doc, &pre_snapshots, env)?;
@@ -427,6 +418,12 @@ fn build_tracked_direct_text_replacement(
     } else {
         vec![0]
     };
+    // LyX Replace All inserts at the start of each match. Plain set keeps
+    // the single-replacement order.
+    let mut parts = [(old, ChangeKind::Deleted), (new, ChangeKind::Inserted)];
+    if find_str.is_some() {
+        parts.reverse();
+    }
     let mut nodes = Vec::new();
     let mut cursor = 0;
     for &offset in &matches {
@@ -434,7 +431,7 @@ fn build_tracked_direct_text_replacement(
         if start > cursor {
             nodes.push(alloc_text(doc, &text[cursor..start]));
         }
-        for (content, kind) in [(old, ChangeKind::Deleted), (new, ChangeKind::Inserted)] {
+        for (content, kind) in parts {
             if !content.is_empty() {
                 let node = alloc_text(doc, content);
                 nodes.extend(wrap_in_change_markers(doc, &[node], kind, author_id, ts));

@@ -11,6 +11,7 @@ use crate::text_utils::{
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn is_change_opener(key: &str) -> bool {
@@ -208,21 +209,120 @@ pub(crate) fn document_authors(doc: &Document) -> HashMap<i32, String> {
         .collect()
 }
 
-pub fn resolve_author_id(doc: &mut Document, author_name: &str) -> i32 {
-    let (id, new_author_header) = prepare_author_id(doc, author_name);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthorError {
+    MissingHeader,
+    Ambiguous { name: String, ids: Vec<i32> },
+    IdInUse { id: i32, name: Option<String> },
+    OrphanedChange(i32),
+}
+
+impl fmt::Display for AuthorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingHeader => write!(
+                f,
+                "This document has no '\\begin_header' block to hold the author record."
+            ),
+            Self::Ambiguous { name, ids } => write!(
+                f,
+                "The name '{name}' matches author IDs {ids:?} in this document."
+            ),
+            Self::IdInUse {
+                id,
+                name: Some(owner),
+            } => write!(
+                f,
+                "The generated author ID {id} already belongs to '{owner}' in this document."
+            ),
+            Self::IdInUse { id, name: None } => write!(
+                f,
+                "The generated author ID {id} has conflicting or unreadable author records in this document."
+            ),
+            Self::OrphanedChange(id) => write!(
+                f,
+                "The generated author ID {id} is already used by tracked changes with no author record in this document."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AuthorError {}
+
+/// A saved ID takes precedence over the ID a new author would receive.
+/// Repeated records for one ID are already collapsed by `author_names`.
+fn matching_author_id(
+    authors: &HashMap<i32, Option<&str>>,
+    author_name: &str,
+) -> Result<Option<i32>, AuthorError> {
+    let mut ids: Vec<_> = authors
+        .iter()
+        .filter_map(|(&id, &name)| (name == Some(author_name)).then_some(id))
+        .collect();
+    match ids.as_slice() {
+        [] => Ok(None),
+        [id] => Ok(Some(*id)),
+        _ => {
+            ids.sort_unstable();
+            Err(AuthorError::Ambiguous {
+                name: author_name.to_owned(),
+                ids,
+            })
+        }
+    }
+}
+
+/// Selective undo cannot infer ownership from a name hash.
+pub(crate) fn saved_author_id(
+    doc: &Document,
+    author_name: &str,
+) -> Result<Option<i32>, AuthorError> {
+    let Some(header) = get_header(doc) else {
+        return Ok(None);
+    };
+    matching_author_id(&author_names(doc, header), author_name)
+}
+
+/// LyX 2.5.1 Author.cpp computeHash(name, empty email). Fix the signed
+/// UTF-8 byte convention used by LyX on Windows across all lq platforms.
+fn lyx_author_id(name: &str) -> i32 {
+    name.bytes().fold(5381_i32, |hash, byte| {
+        hash.wrapping_mul(33).wrapping_add(i32::from(byte as i8))
+    })
+}
+
+/// Resolve or register a tracked author. On error the document is unchanged.
+pub fn resolve_author_id(doc: &mut Document, author_name: &str) -> Result<i32, AuthorError> {
+    let (id, new_author_header) = prepare_author_id(doc, author_name)?;
     if let Some(header) = new_author_header {
         register_author(doc, header, id, author_name);
     }
-    id
+    Ok(id)
 }
 
 /// Plan an identity before changing the document. Register it only if the edit is saved.
-pub(crate) fn prepare_author_id(doc: &Document, author_name: &str) -> (i32, Option<NodeId>) {
-    let Some(header) = get_header(doc) else {
-        return (0, None);
-    };
-    let (id, is_new) = author_assignment(doc, header, author_name);
-    (id, is_new.then_some(header))
+pub(crate) fn prepare_author_id(
+    doc: &Document,
+    author_name: &str,
+) -> Result<(i32, Option<NodeId>), AuthorError> {
+    let header = get_header(doc).ok_or(AuthorError::MissingHeader)?;
+    let authors = author_names(doc, header);
+    if let Some(id) = matching_author_id(&authors, author_name)? {
+        return Ok((id, None));
+    }
+
+    let id = lyx_author_id(author_name);
+    if let Some(&name) = authors.get(&id) {
+        return Err(AuthorError::IdInUse {
+            id,
+            name: name.map(str::to_owned),
+        });
+    }
+    // A missing author record does not make the IDs of old changes available.
+    if change_uses_author(doc, doc.root(), id) {
+        return Err(AuthorError::OrphanedChange(id));
+    }
+    Ok((id, Some(header)))
 }
 
 pub(crate) fn register_author(doc: &mut Document, header: NodeId, id: i32, name: &str) {
@@ -233,62 +333,24 @@ pub(crate) fn register_author(doc: &mut Document, header: NodeId, id: i32, name:
     doc.push_child(header, record);
 }
 
-pub(crate) fn saved_author_id(doc: &Document, author_name: &str) -> Option<i32> {
-    let header = get_header(doc)?;
-    let authors = author_names(doc, header);
-    matching_author_id(doc, header, &authors, author_name)
-}
-
-fn matching_author_id(
-    doc: &Document,
-    header: NodeId,
-    authors: &HashMap<i32, Option<&str>>,
-    author_name: &str,
-) -> Option<i32> {
-    author_records(doc, header)
-        .map(|(id, _)| id)
-        .find(|id| authors.get(id).copied().flatten() == Some(author_name))
-}
-
-fn author_assignment(doc: &Document, header: NodeId, author_name: &str) -> (i32, bool) {
-    let authors = author_names(doc, header);
-    if let Some(id) = matching_author_id(doc, header, &authors, author_name) {
-        return (id, false);
-    }
-    // Older documents can retain a text or table change after losing its author record.
-    let mut reserved: HashSet<_> = authors.into_keys().collect();
-    reserve_change_authors(doc, doc.root(), &mut reserved);
-    let max_id = reserved.iter().copied().max().unwrap_or_default().max(0);
-    let new_id = if max_id == i32::MAX {
-        let mut candidate = 1;
-        while reserved.contains(&candidate) {
-            candidate += 1;
-        }
-        candidate
-    } else {
-        max_id + 1
-    };
-    (new_id, true)
-}
-
-fn reserve_change_authors(doc: &Document, parent: NodeId, reserved: &mut HashSet<i32>) {
+fn change_uses_author(doc: &Document, parent: NodeId, author_id: i32) -> bool {
     let tabular = crate::table::is_tabular(doc, parent);
-    for &id in &doc.node(parent).children {
-        match &doc.node(id).kind {
-            NodeKind::Block { .. } => reserve_change_authors(doc, id, reserved),
+    doc.node(parent)
+        .children
+        .iter()
+        .any(|&id| match &doc.node(id).kind {
+            NodeKind::Block { .. } => change_uses_author(doc, id, author_id),
             NodeKind::Property { key, value } if is_change_opener(key) => {
-                reserved.insert(parse_change_marker(value.as_deref()).author_id);
+                parse_change_marker(value.as_deref()).author_id == author_id
             }
             NodeKind::Text { text } if tabular && is_tabular_line_change_text(text) => {
-                for line in text.lines() {
-                    if let Some((_, author)) = crate::table::parse_change_attr(line) {
-                        reserved.insert(author);
-                    }
-                }
+                text.lines().any(|line| {
+                    crate::table::parse_change_attr(line)
+                        .is_some_and(|(_, author)| author == author_id)
+                })
             }
-            _ => {}
-        }
-    }
+            _ => false,
+        })
 }
 
 pub fn ensure_tracking_changes_in_header(doc: &mut Document) {
@@ -858,22 +920,32 @@ fn same_region(a: &RegionState, b: &RegionState) -> bool {
     }
 }
 
-fn last_change(doc: &Document, children: &[NodeId]) -> Option<RegionState> {
+fn last_change(doc: &Document, children: &[NodeId]) -> Option<(NodeId, RegionState)> {
     children
         .iter()
         .rev()
         .find_map(|&child| match &doc.node(child).kind {
-            NodeKind::Property { key, value } => RegionState::from_marker(key, value.as_deref()),
+            NodeKind::Property { key, value } => {
+                RegionState::from_marker(key, value.as_deref()).map(|state| (child, state))
+            }
             _ => None,
         })
 }
 
-pub(crate) fn paragraph_break_change(doc: &Document, layout: NodeId) -> Option<RegionState> {
+pub(crate) fn paragraph_break_marker(
+    doc: &Document,
+    layout: NodeId,
+) -> Option<(NodeId, RegionState)> {
     let node = doc.node(layout);
     if matches!(&node.kind, NodeKind::Block { tag, .. } if tag == "layout") {
-        return last_change(doc, &node.children).filter(|change| *change != RegionState::Current);
+        return last_change(doc, &node.children)
+            .filter(|(_, change)| *change != RegionState::Current);
     }
     None
+}
+
+pub(crate) fn paragraph_break_change(doc: &Document, layout: NodeId) -> Option<RegionState> {
+    paragraph_break_marker(doc, layout).map(|(_, change)| change)
 }
 
 /// A layout's last change state also applies to its paragraph break in LyX.
@@ -882,7 +954,7 @@ pub(crate) fn restore_paragraph_break(
     children: &mut Vec<NodeId>,
     change: &RegionState,
 ) {
-    if last_change(doc, children).is_some_and(|current| same_region(&current, change)) {
+    if last_change(doc, children).is_some_and(|(_, current)| same_region(&current, change)) {
         return;
     }
     let marker = change.marker(doc);

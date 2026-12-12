@@ -168,6 +168,10 @@ describe("parseLiveStdout", () => {
     assert.equal(render.changes.length, 2);
     assert.equal(render.changes[0]!.author, "Alice");
     assert.throws(
+      () => parseLiveStdout(validRender({ changes: [{ ...render.changes[0], paragraph_break: "false" }] })),
+      (e: unknown) => e instanceof AdapterError && e.code === "CONTRACT",
+    );
+    assert.throws(
       () => parseLiveStdout(validRender({ changes: [{ ordinal: 1, type: "other" }] })),
       (e: unknown) => e instanceof AdapterError && e.code === "CONTRACT",
     );

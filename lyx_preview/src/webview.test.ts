@@ -84,6 +84,25 @@ describe("Changes menu", () => {
     assert.deepEqual(ui.scrolled, ["listing-101"]);
   });
 
+  it("only shows paragraph marks for selected Tracked authors and keeps them out of prose selections", () => {
+    const mark = '<span class="change-paragraph-break">¶</span>';
+    const ui = controls(`<div><ins data-ref="change-1" id="change-1" class="change-inserted">ca${mark}</ins><del id="change-2" class="change-deleted">${mark}</del></div>`, changes.slice(0, 2));
+    const visible = () => Array.from(ui.doc.querySelectorAll(".change-paragraph-break"),
+      el => ui.window.getComputedStyle(el).display !== "none");
+    assert.deepEqual(visible(), [true, true]);
+    ui.window.getSelection()!.selectAllChildren(ui.$("#change-1"));
+    ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+    assert.equal(ui.messages.find(message => message.type === "select")?.selectedText, "ca");
+    ui.tick("Alice");
+    assert.deepEqual(visible(), [false, true]);
+    for (const mode of ["clean", "original"]) {
+      ui.receive({ type: "setMode", mode });
+      assert.deepEqual(visible(), [false, false]);
+    }
+    ui.receive({ type: "setMode", mode: "tracked" });
+    assert.deepEqual(visible(), [false, true]);
+  });
+
   it("renders each saved cart range for all four author selections", () => {
     const ui = controls();
     const ranges = () => Array.from(ui.doc.querySelectorAll("article ins, article del"), el => {

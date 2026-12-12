@@ -22,7 +22,7 @@ use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
 use crate::text_utils::{
     TextRegion, TraversalState, advance_traversal_state, create_traversal_state, document_branches,
-    enter_traversal_state, is_non_output_inset, traversal_region,
+    enter_traversal_state, is_non_output_inset, split_keys, traversal_region,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -46,11 +46,10 @@ pub(crate) fn render_layout_inline(
     if in_title {
         ctx.in_title = true;
     }
-    let children = ctx.doc().node(layout).children.clone();
     let mut state = outer_state
         .map(enter_traversal_state)
         .unwrap_or_else(create_traversal_state);
-    let html = render_children(&children, &mut state, ctx);
+    let html = render_children(layout, &mut state, ctx);
     ctx.in_title = prev;
     html
 }
@@ -71,10 +70,24 @@ pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     format!(r#"<div class="initial">{cap}{body}</div>"#)
 }
 
-pub(crate) fn render_children(
-    children: &[NodeId],
+fn render_children(parent: NodeId, state: &mut TraversalState, ctx: &mut RenderCtx<'_>) -> String {
+    render_inline_children(parent, state, ctx, None)
+}
+
+pub(super) fn render_tracked_description(
+    layout: NodeId,
+    ctx: &mut RenderCtx<'_>,
+) -> (String, String) {
+    let mut term = String::new();
+    let body = render_inline_children(layout, &mut create_traversal_state(), ctx, Some(&mut term));
+    (term, body)
+}
+
+fn render_inline_children(
+    parent: NodeId,
     state: &mut TraversalState,
     ctx: &mut RenderCtx<'_>,
+    mut description_term: Option<&mut String>,
 ) -> String {
     let mut html = String::new();
     let mut open: Vec<String> = Vec::new();
@@ -111,7 +124,7 @@ pub(crate) fn render_children(
 
     let mut wrapper: Option<ChangeWrapper> = None;
 
-    for &child in children {
+    for child in ctx.doc().node(parent).children.clone() {
         let kind_owned = ctx.doc().node(child).kind.clone();
         match kind_owned {
             NodeKind::Property { key, value } => {
@@ -196,7 +209,25 @@ pub(crate) fn render_children(
                     inline_open,
                     &inline_close,
                 );
-                html.push_str(&mapping::text_node_to_live_html(&text));
+                if description_term.is_some()
+                    && let Some(cut) = text.find([' ', '\t'])
+                    && let Some(term) = description_term.take()
+                {
+                    let word = mapping::text_node_to_live_html(&text[..cut]);
+                    if wrapper.is_some() {
+                        // A single change can span the term and definition. Keep
+                        // its anchor, snippet and author filter together.
+                        html.push_str(&format!("<strong>{word}</strong> "));
+                    } else {
+                        html.push_str(&word);
+                        close_all(&mut html, &mut open);
+                        *term = std::mem::take(&mut html);
+                        sync_font(state, &mut html, &mut open, inline_open, &inline_close);
+                    }
+                    html.push_str(&mapping::text_node_to_live_html(&text[cut + 1..]));
+                } else {
+                    html.push_str(&mapping::text_node_to_live_html(&text));
+                }
                 if let Some(w) = wrapper.as_mut() {
                     w.snippet.push_str(&mapping::expand_special_in_text(&text));
                 }
@@ -223,7 +254,17 @@ pub(crate) fn render_children(
             _ => {}
         }
     }
-    close_wrapper(ctx, &mut html, &mut open, &mut wrapper, close_all);
+    let paragraph_break = (wrapper.is_some()
+        && crate::tracked_changes::paragraph_break_change(ctx.doc(), parent).is_some())
+    .then_some(parent);
+    close_wrapper(
+        ctx,
+        &mut html,
+        &mut open,
+        &mut wrapper,
+        close_all,
+        paragraph_break,
+    );
     close_all(&mut html, &mut open);
     html
 }
@@ -386,11 +427,21 @@ fn close_wrapper(
     open: &mut Vec<String>,
     wrapper: &mut Option<ChangeWrapper>,
     close_all: impl Fn(&mut String, &mut Vec<String>),
+    paragraph_break: Option<NodeId>,
 ) {
     let Some(w) = wrapper.take() else {
         return;
     };
     close_all(html, open);
+    // LyX's Changes list includes final marks, but its work area only
+    // draws the pilcrow between paragraphs (TextMetrics::tokenizeParagraph).
+    if paragraph_break.is_some_and(|layout| mapping::has_following_paragraph(ctx, layout)) {
+        let verb = match w.type_ {
+            LiveChangeType::Inserted => "Inserted",
+            LiveChangeType::Deleted => "Deleted",
+        };
+        html.push_str(&format!(r#"<span class="change-paragraph-break" role="img" aria-label="{verb} paragraph break">¶</span>"#));
+    }
     html.push_str(match w.type_ {
         LiveChangeType::Inserted => "</ins>",
         LiveChangeType::Deleted => "</del>",
@@ -404,6 +455,7 @@ fn close_wrapper(
         ts: w.ts,
         anchor_id: format!("change-{}", w.ordinal),
         snippet,
+        paragraph_break: paragraph_break.is_some(),
     });
 }
 
@@ -431,7 +483,7 @@ fn sync_change(
             &state.inserted_ts,
         )
     } else {
-        close_wrapper(ctx, html, open, wrapper, close_all);
+        close_wrapper(ctx, html, open, wrapper, close_all, None);
         sync_font(state, html, open, inline_open, inline_close);
         return;
     };
@@ -441,7 +493,7 @@ fn sync_change(
     {
         return;
     }
-    close_wrapper(ctx, html, open, wrapper, close_all);
+    close_wrapper(ctx, html, open, wrapper, close_all, None);
     let author_slot = if let Some(&slot) = ctx.author_slots.get(&author_id) {
         slot
     } else {
@@ -496,9 +548,8 @@ pub(crate) fn render_inset(
         _ => return String::new(),
     };
     if tag != "inset" {
-        let children = ctx.doc().node(block).children.clone();
         let mut state = enter_traversal_state(parent_state);
-        return render_children(&children, &mut state, ctx);
+        return render_children(block, &mut state, ctx);
     }
     let kind = args.as_deref().unwrap_or("").trim().to_string();
     let owner = token_owner(ctx, block);
@@ -966,9 +1017,8 @@ fn render_foot_inner(
 ) -> String {
     let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
     if nested.is_empty() {
-        let children = ctx.doc().node(block).children.clone();
         let mut state = enter_traversal_state(parent_state);
-        return render_children(&children, &mut state, ctx);
+        return render_children(block, &mut state, ctx);
     }
     let in_title = ctx.in_title;
     nested
@@ -997,9 +1047,8 @@ fn render_inset_layouts(
     if !nested.is_empty() {
         return flow::render_flow_items(&nested, ctx, Some(parent_state));
     }
-    let children = ctx.doc().node(block).children.clone();
     let mut state = enter_traversal_state(parent_state);
-    render_children(&children, &mut state, ctx)
+    render_children(block, &mut state, ctx)
 }
 
 pub(crate) use crate::text_utils::formula_source;
@@ -1025,6 +1074,8 @@ pub(crate) fn formula_numbers(
                     ctx.labels.insert(label.clone(), number.clone());
                     ctx.label_kinds.insert(label.clone(), LabelKind::Equation);
                 }
+            } else {
+                ctx.page_targets.extra.extend(line.labels.iter().cloned());
             }
         }
     }
@@ -1081,21 +1132,35 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
     let plan = plan_formula_lines(&source);
     let nos = formula_numbers(block, &plan, ctx, deleted);
     let no_refs: Vec<Option<&str>> = nos.iter().map(|n| n.as_deref()).collect();
-    let mut html = render_formula_html(&source, &no_refs, ctx.math_macros.as_ref());
-    let mut ids = Vec::new();
-    if !deleted {
-        for (i, line) in plan.lines.iter().enumerate() {
-            let Some(no) = nos.get(i).and_then(|n| n.as_deref()) else {
-                continue;
-            };
-            if no.is_empty() {
-                continue;
-            }
-            let lab = line.labels.first();
-            let id = lab
-                .map(|l| xml_id(l))
-                .unwrap_or_else(|| format!("eq-{}", no.replace('.', "-")));
-            ids.push(id.clone());
+    let html = render_formula_html(&source, &no_refs, ctx.math_macros.as_ref());
+    // Keep one slot per rendered row. An unnumbered row can still be the
+    // destination of a page reference, without becoming an Outline equation.
+    let mut rows = Vec::new();
+    for (i, line) in plan.lines.iter().enumerate() {
+        let number = no_refs
+            .get(i)
+            .copied()
+            .flatten()
+            .filter(|n| !deleted && !n.is_empty());
+        let lab = line.labels.first().filter(|_| !deleted);
+        let preferred = lab
+            .map(|s| xml_id(s))
+            .or_else(|| number.map(|no| format!("eq-{}", no.replace('.', "-"))));
+        let (id, attrs) = if i == 0
+            && let Some(owner) = ctx.current_inset.clone()
+        {
+            let id = take_owner_id(ctx, preferred.as_deref());
+            emit_token(ctx, &id, &owner);
+            let attrs = mapping_attrs(&id);
+            (id, attrs)
+        } else if let Some(id) = preferred {
+            let id = take_owner_id(ctx, Some(&id));
+            let attrs = format!(r#" id="{}""#, escape_live_html(&id));
+            (id, attrs)
+        } else {
+            (String::new(), String::new())
+        };
+        if let Some(no) = number {
             let snippet: String = line
                 .tex
                 .replace("\\label{", "")
@@ -1107,7 +1172,7 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
                 .collect();
             ctx.nav_equations.push(LiveNavEntry {
                 kind: "equation".into(),
-                number: no.to_string(),
+                number: no.to_owned(),
                 text: snippet,
                 id,
                 name: lab.cloned(),
@@ -1115,64 +1180,37 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
                 children: None,
             });
         }
-    }
-    let map_id = if let Some(owner) = ctx.current_inset.clone() {
-        let id = if let Some(first) = ids.first() {
-            take_owner_id(ctx, Some(first))
-        } else {
-            take_owner_id(ctx, None)
-        };
-        emit_token(ctx, &id, &owner);
-        Some(id)
-    } else {
-        None
-    };
-    if ids.len() == 1 {
-        let id = map_id.clone().unwrap_or_else(|| ids[0].clone());
-        let ref_attr = if map_id.is_some() {
-            mapping_attrs(&id)
-        } else {
-            format!(r#" id="{}""#, escape_live_html(&id))
-        };
-        html = html.replacen(
-            r#"<span class="formula""#,
-            &format!(r#"<span class="formula"{ref_attr}"#),
-            1,
-        );
-    } else if ids.len() > 1 {
-        let mut n = 0usize;
-        let mut out = String::new();
-        let mut rest = html.as_str();
-        let needle = r#"<span class="formula-row""#;
-        while let Some(pos) = rest.find(needle) {
-            out.push_str(&rest[..pos]);
-            n += 1;
-            let id = ids.get(n - 1);
-            if n == 1 && map_id.is_some() {
-                out.push_str(&format!(
-                    r#"<span class="formula-row"{}"#,
-                    mapping_attrs(map_id.as_deref().expect("invariant: map_id"))
-                ));
-            } else if let Some(id) = id {
-                out.push_str(&format!(
-                    r#"<span class="formula-row" id="{}""#,
-                    escape_live_html(id)
-                ));
-            } else {
-                out.push_str(needle);
+        let mut anchors = String::new();
+        if !deleted {
+            for alias in line.labels.iter().skip(1) {
+                let id = xml_id(alias);
+                if ctx.used_token_ids.insert(id.clone()) {
+                    anchors.push_str(&format!(r#"<span id="{}"></span>"#, escape_live_html(&id)));
+                }
             }
-            rest = &rest[pos + needle.len()..];
         }
-        out.push_str(rest);
-        html = out;
-    } else if let Some(map_id) = &map_id {
-        html = html.replacen(
-            r#"<span class="formula""#,
-            &format!(r#"<span class="formula"{}"#, mapping_attrs(map_id)),
-            1,
-        );
+        rows.push((attrs, anchors));
     }
-    html
+    let tag = if rows.len() > 1 {
+        r#"<span class="formula-row""#
+    } else {
+        r#"<span class="formula""#
+    };
+    let mut rest = html.as_str();
+    let mut out = String::with_capacity(html.len());
+    for (attrs, anchors) in rows {
+        let Some((before, after)) = rest.split_once(&format!("{tag}>")) else {
+            break;
+        };
+        out.push_str(before);
+        out.push_str(tag);
+        out.push_str(&attrs);
+        out.push('>');
+        out.push_str(&anchors);
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn wrap_disclosure(
@@ -2269,9 +2307,8 @@ fn find_tags(meta: &str, tag: &str) -> Vec<String> {
 fn render_cell(block: NodeId, parent_state: &TraversalState, ctx: &mut RenderCtx<'_>) -> String {
     let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
     if nested.is_empty() {
-        let children = ctx.doc().node(block).children.clone();
         let mut state = enter_traversal_state(parent_state);
-        return render_children(&children, &mut state, ctx);
+        return render_children(block, &mut state, ctx);
     }
     // Several layouts in one cell stack as in the LyX window, not as inline spans.
     let stack = nested.len() > 1;
@@ -2590,11 +2627,10 @@ fn render_caption_inline(
 ) -> String {
     let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
     if nested.is_empty() {
-        let children = ctx.doc().node(block).children.clone();
         let mut state = parent_state
             .map(enter_traversal_state)
             .unwrap_or_else(create_traversal_state);
-        return render_children(&children, &mut state, ctx);
+        return render_children(block, &mut state, ctx);
     }
     if ctx.current_inset.is_none() {
         return nested
@@ -3389,6 +3425,78 @@ fn render_bibliography(ctx: &RenderCtx<'_>) -> String {
     html
 }
 
+fn page_reference<'a>(
+    ctx: &RenderCtx<'_>,
+    block: NodeId,
+    command: &str,
+    target: &'a str,
+) -> Option<(&'static str, &'a str, String)> {
+    let prefix = match command {
+        "pageref" => "Page",
+        "vpageref" => "TextPage",
+        "cpageref" => "PrefPage",
+        _ => return None,
+    };
+    // InsetRef::addToToc treats a list as one reference and uses the first
+    // available label. An external file is outside Preview's label index.
+    let files = find_property(ctx.doc(), block, "filenames").unwrap_or_default();
+    let external: std::collections::HashSet<_> = split_keys(&files)
+        .filter_map(|pair| pair.split_once('@').map(|(label, _)| label))
+        .collect();
+    let known = |key: &str| {
+        !external.contains(key)
+            && (ctx.labels.contains_key(key) || ctx.page_targets.extra.contains(key))
+    };
+    let resolved = split_keys(target).find(|key| known(key));
+    let (class, status) = if resolved.is_some() {
+        ("ref pageref", "")
+    } else if ctx.page_targets.incomplete
+        || split_keys(target)
+            .any(|key| external.contains(key) || ctx.page_targets.ert.contains(key))
+    {
+        ("ref pageref unverified", "UNVERIFIED: ")
+    } else {
+        ("ref pageref broken", "BROKEN: ")
+    };
+    let key = resolved
+        .or_else(|| split_keys(target).next())
+        .unwrap_or(target);
+    if resolved.is_some()
+        && command == "cpageref"
+        && crate::tracked_changes::get_header(ctx.doc())
+            .and_then(|header| find_property(ctx.doc(), header, "use_formatted_ref"))
+            .as_deref()
+            .is_some_and(crate::text_utils::lyx_bool)
+    {
+        // InsetRef::displayString substitutes the original reference text
+        // for each unresolved member of a partially resolved reference.
+        let parts: Vec<_> = split_keys(target)
+            .map(|label| if known(label) { "elsewhere" } else { target })
+            .collect();
+        let text = match parts.as_slice() {
+            [one] => (*one).to_owned(),
+            [a, b] if find_property(ctx.doc(), block, "tuple").as_deref() != Some("list") => {
+                format!("{a}–{b}")
+            }
+            [a, b] => format!("{a} and {b}"),
+            [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+            [] => unreachable!("resolved references have a label"),
+        };
+        return Some((class, key, text));
+    }
+    let star = if find_property(ctx.doc(), block, "nolink").as_deref() == Some("true") {
+        "*"
+    } else {
+        ""
+    };
+    let mut text = format!("{prefix}{star}: {target}");
+    // LyX truncates the work-area label before adding the broken marker.
+    if text.chars().nth(24).is_some() {
+        text = text.chars().take(23).chain(['…']).collect();
+    }
+    Some((class, key, format!("{status}{text}")))
+}
+
 fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> String {
     let subtype = kind["CommandInset ".len()..].trim();
     let name = find_property(ctx.doc(), block, "name").unwrap_or_default();
@@ -3404,10 +3512,8 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
         mapping_attrs(&id)
     };
     if subtype == "citation" {
-        let keys: Vec<String> = (if key.is_empty() { &name } else { &key })
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+        let keys: Vec<String> = split_keys(if key.is_empty() { &name } else { &key })
+            .map(str::to_owned)
             .collect();
         let before = find_property(ctx.doc(), block, "before").unwrap_or_default();
         let after = find_property(ctx.doc(), block, "after").unwrap_or_default();
@@ -3436,31 +3542,41 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
     }
     if matches!(
         subtype,
-        "ref" | "pageref" | "formatted" | "eqref" | "nameref" | "vref" | "vpageref" | "labelonly"
+        "ref"
+            | "pageref"
+            | "formatted"
+            | "eqref"
+            | "nameref"
+            | "vref"
+            | "vpageref"
+            | "cpageref"
+            | "labelonly"
     ) {
         let target = find_property(ctx.doc(), block, "reference").unwrap_or(name.clone());
+        if let Some((class, destination, text)) = page_reference(ctx, block, &command, &target)
+            .or_else(|| page_reference(ctx, block, subtype, &target))
+        {
+            return format!(
+                r##"<a class="{class}"{} href="#{}" title="{} — Page number available in the typeset document">{}</a>"##,
+                map_cmd(ctx),
+                escape_live_html(&xml_id(destination)),
+                escape_live_html(&target),
+                escape_live_html(&text)
+            );
+        }
         let id = xml_id(&target);
-        let resolved = ctx.labels.get(&target).cloned();
-        let named = ctx.label_titles.get(&target).cloned();
-        let mut text = resolved.clone().unwrap_or_else(|| target.clone());
+        let mut text = ctx
+            .labels
+            .get(&target)
+            .cloned()
+            .unwrap_or_else(|| target.clone());
         if command == "eqref" || subtype == "eqref" {
             text = format!("({text})");
-        } else if matches!(command.as_str(), "pageref" | "vpageref")
-            || matches!(subtype, "pageref" | "vpageref")
-        {
-            text = resolved.unwrap_or(target.clone());
         } else if command == "nameref" || subtype == "nameref" {
-            text = named.or(resolved).unwrap_or(target.clone());
+            text = ctx.label_titles.get(&target).cloned().unwrap_or(text);
         }
-        let title = if matches!(command.as_str(), "pageref" | "vpageref")
-            || matches!(subtype, "pageref" | "vpageref")
-        {
-            r#" title="page reference (Preview shows target number/name, not a page)""#
-        } else {
-            ""
-        };
         return format!(
-            r##"<a class="ref"{} href="#{}"{title}>{}</a>"##,
+            r##"<a class="ref"{} href="#{}">{}</a>"##,
             map_cmd(ctx),
             escape_live_html(&id),
             escape_live_html(&text)

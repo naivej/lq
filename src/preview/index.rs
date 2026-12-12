@@ -6,13 +6,23 @@ use super::mapping::{self, find_property, inset_kind, xml_id};
 use super::{FloatListEntry, LabelKind, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{bibliography_filenames, parse_bibtex};
-use crate::latex_math::{MathMacroMap, parse_newcommands};
+use crate::latex_math::{MathMacroMap, literal_commands, parse_newcommands};
 use crate::paths::{TextReadError, read_text_file};
 use crate::text_utils::{
     TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
     inset_param, is_non_output_inset,
 };
+use std::collections::HashSet;
 use std::path::Path;
+
+/// Page references also reach labels without a displayed number, including
+/// forward references into child documents. A raw TeX label is only a hint.
+#[derive(Default)]
+pub(super) struct PageTargets {
+    pub extra: HashSet<String>,
+    pub ert: HashSet<String>,
+    pub incomplete: bool,
+}
 
 pub(crate) fn extract_math_macros(ast: &Document) -> Option<MathMacroMap> {
     let preamble = find_named_block(ast, ast.root(), "preamble")?;
@@ -154,7 +164,7 @@ fn walk_index(
             continue;
         }
         let kind = inset_kind(ctx.doc(), id);
-        if is_non_output_inset(ctx.doc(), id, ctx.branches()) || kind == "ERT" {
+        if is_non_output_inset(ctx.doc(), id, ctx.branches()) {
             continue;
         }
         if index_generated_inset(ctx, id, &kind, &state) {
@@ -272,18 +282,7 @@ fn walk_index(
             continue;
         }
         if kind.starts_with("CommandInset include") && insets::include_is_listings(ctx.doc(), id) {
-            let deleted = state.deleted_depth > 0 || state.outer_deleted_depth > 0;
             let taken = ctx.number_at(id).and_then(|number| number.counter.clone());
-            let params = find_property(ctx.doc(), id, "lstparams").unwrap_or_default();
-            let label = insets::listing_param(&params, "label");
-
-            if !deleted
-                && !label.is_empty()
-                && let Some(ref taken) = taken
-            {
-                ctx.labels.insert(label.clone(), taken.clone());
-                ctx.label_kinds.insert(label, LabelKind::Float);
-            }
             walk_index(
                 &children,
                 ctx,
@@ -439,7 +438,6 @@ fn index_child_lists(nodes: &[NodeId], ctx: &mut RenderCtx<'_>, inherited: &Trav
                 if tag == "inset" {
                     let kind = inset_kind(ctx.doc(), id);
                     if is_non_output_inset(ctx.doc(), id, ctx.branches())
-                        || kind == "ERT"
                         || index_generated_inset(ctx, id, &kind, &state)
                     {
                         continue;
@@ -474,7 +472,29 @@ fn index_generated_inset(
         return true;
     }
     if state.deleted_depth > 0 || state.outer_deleted_depth > 0 {
-        return false;
+        return kind == "ERT";
+    }
+    if kind == "ERT" {
+        let tex = crate::prose::project_ert(ctx.doc(), id);
+        for command in literal_commands(&tex.text).filter(|cmd| cmd.name == "label") {
+            ctx.page_targets
+                .ert
+                .extend(command.keys().map(str::to_owned));
+        }
+        return true;
+    }
+    if ctx.foreign.is_some() {
+        if kind == "CommandInset label"
+            && let Some(name) = find_property(ctx.doc(), id, "name")
+        {
+            ctx.page_targets.extra.insert(name);
+        } else if kind == "Formula" || kind.starts_with("Formula ") {
+            let plan =
+                crate::latex_math::plan_formula_lines(&insets::formula_source(ctx.doc(), id));
+            ctx.page_targets
+                .extra
+                .extend(plan.lines.into_iter().flat_map(|line| line.labels));
+        }
     }
     if kind == "listings" || kind.starts_with("listings ") {
         if let Some(number) = ctx.number_at(id).and_then(|n| n.counter.clone()) {
@@ -488,19 +508,35 @@ fn index_generated_inset(
     } else if matches!(kind, "CommandInset include" | "CommandInset input") {
         if insets::include_is_listings(ctx.doc(), id) {
             let params = find_property(ctx.doc(), id, "lstparams").unwrap_or_default();
+            let label = insets::listing_param(&params, "label");
+            let number = ctx.number_at(id).and_then(|n| n.counter.clone());
+            if !label.is_empty() {
+                if ctx.foreign.is_none()
+                    && let Some(number) = &number
+                {
+                    ctx.labels.insert(label.clone(), number.clone());
+                    ctx.label_kinds.insert(label, LabelKind::Float);
+                } else {
+                    ctx.page_targets.extra.insert(label);
+                }
+            }
             let caption = insets::listing_param(&params, "caption");
             if !caption.is_empty()
-                && let Some(number) = ctx.number_at(id).and_then(|n| n.counter.clone())
+                && let Some(number) = number
             {
                 note_listing(ctx, id, &number, &caption);
             }
         } else if find_property(ctx.doc(), id, "LatexCommand")
             .is_some_and(|c| matches!(c.as_str(), "input" | "include"))
-            && let Some(filename) = find_property(ctx.doc(), id, "filename")
         {
-            insets::with_child_document(id, &filename, ctx, |body, ctx| {
+            let filename = find_property(ctx.doc(), id, "filename").unwrap_or_default();
+            if insets::with_child_document(id, &filename, ctx, |body, ctx| {
                 index_child_lists(body, ctx, state)
-            });
+            })
+            .is_none()
+            {
+                ctx.page_targets.incomplete = true;
+            }
         }
     }
     false

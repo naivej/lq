@@ -5,5 +5,5 @@
   {"anchorId": "change-4", "author": "Alice", "ordinal": 4, "snippet": "three", "ts": "1724000200", "type": "inserted"},
   {"anchorId": "change-5", "author": "Alice", "ordinal": 5, "snippet": "ins", "ts": "1724000300", "type": "inserted"},
   {"anchorId": "change-6", "author": "Bob", "ordinal": 6, "snippet": "[Foot]", "ts": "1724000400", "type": "deleted"},
-  {"anchorId": "change-7", "author": "Alice", "ordinal": 7, "snippet": "This whole paragraph was deleted.", "ts": "1724000500", "type": "deleted"}
+  {"anchorId": "change-7", "author": "Alice", "ordinal": 7, "snippet": "This whole paragraph was deleted.", "ts": "1724000500", "type": "deleted", "paragraph_break": true}
 ]

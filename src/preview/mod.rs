@@ -127,6 +127,8 @@ pub struct LiveChangeEntry {
     #[serde(rename = "anchorId")]
     pub anchor_id: String,
     pub snippet: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paragraph_break: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,7 +593,18 @@ pub fn render_live_html(
     ast: &Document,
     options: LiveRenderOptions,
 ) -> Result<LiveHtml, PreviewError> {
-    render_html(ast, options, false, PreviewAssetOutput::Embedded)
+    render_html(
+        ast,
+        options,
+        PreviewSourceOptions::default(),
+        PreviewAssetOutput::Embedded,
+    )
+}
+
+#[derive(Default)]
+pub(crate) struct PreviewSourceOptions {
+    pub source_lines: bool,
+    pub structure_recovered: bool,
 }
 
 pub(crate) enum PreviewAssetOutput<'a> {
@@ -603,7 +616,7 @@ pub(crate) enum PreviewAssetOutput<'a> {
 fn render_html(
     ast: &Document,
     options: LiveRenderOptions,
-    source_lines: bool,
+    source: PreviewSourceOptions,
     asset_output: PreviewAssetOutput<'_>,
 ) -> Result<LiveHtml, PreviewError> {
     let (search_paths, system_layouts_dir) = if options.overlay_layouts_dir.is_none()
@@ -676,6 +689,10 @@ fn render_html(
         icon_uri_memo: HashMap::new(),
         icon_aliases: None,
         labels: HashMap::new(),
+        page_targets: index::PageTargets {
+            incomplete: source.structure_recovered || crate::counters::requires_master(ast),
+            ..Default::default()
+        },
         label_kinds: HashMap::new(),
         label_titles: HashMap::new(),
         bib: HashMap::new(),
@@ -705,7 +722,7 @@ fn render_html(
         change_seq: 0,
         author_slots: HashMap::new(),
         tokens: Vec::new(),
-        source_lines,
+        source_lines: source.source_lines,
         query_index: crate::address::build_query_index(ast, ast.root()),
         tok_seq: 0,
         current_layout: None,
@@ -766,7 +783,7 @@ pub fn build_live_response(
             system_layouts_dir: system_layouts_dir.map(Path::to_path_buf),
             ..Default::default()
         },
-        false,
+        PreviewSourceOptions::default(),
         PreviewAssetOutput::Embedded,
     )
 }
@@ -777,12 +794,12 @@ pub(crate) fn build_live_response_with_options(
     text: &str,
     disk_hash: Option<&str>,
     mut options: LiveRenderOptions,
-    source_lines: bool,
+    source: PreviewSourceOptions,
     asset_output: PreviewAssetOutput<'_>,
 ) -> Result<LiveRenderResult, PreviewError> {
     let resolved = resolve_path(file_path);
     options.file_path = Some(resolved.clone());
-    let rendered = render_html(ast, options, source_lines, asset_output)?;
+    let rendered = render_html(ast, options, source, asset_output)?;
     let hash = match disk_hash {
         Some(h) => h.to_string(),
         None => hash_file(&resolved).unwrap_or_else(|_| crate::cache::hash_text(text)),
@@ -876,6 +893,7 @@ pub(crate) struct RenderCtx<'a> {
     pub icon_uri_memo: HashMap<String, Option<String>>,
     pub icon_aliases: Option<Vec<(String, String)>>,
     pub labels: HashMap<String, String>,
+    page_targets: index::PageTargets,
     pub label_kinds: HashMap<String, LabelKind>,
     pub label_titles: HashMap<String, String>,
     pub bib: HashMap<String, Citation>,

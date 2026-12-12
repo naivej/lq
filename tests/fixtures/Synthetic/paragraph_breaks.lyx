@@ -1,0 +1,52 @@
+#LyX 2.5 created this file.
+\lyxformat 643
+\begin_document
+\begin_header
+\textclass article
+\language english
+\inputencoding utf8
+\tracking_changes true
+\output_changes true
+\author 1 "Alice"
+\author 2 "Bob"
+\end_header
+
+\begin_body
+
+\begin_layout Section
+Theory
+\change_inserted 1 1724000000
+\end_layout
+
+\begin_layout Standard
+\change_inserted 1 1724000001
+Closed
+\change_unchanged
+\change_deleted 2 1724000002
+
+\begin_inset Formula $x$
+\end_inset
+
+\change_unchanged
+\end_layout
+
+\begin_layout Standard
+Footnote
+\begin_inset Foot
+status open
+
+\begin_layout Plain Layout
+Final
+\change_inserted 2 1724000003
+\end_layout
+
+\end_inset
+
+\change_inserted 2 1724000004
+Added
+\change_deleted 1 1724000005
+Removed
+\end_layout
+
+\end_body
+\end_document

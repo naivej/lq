@@ -21,6 +21,270 @@ fn message(v: &serde_json::Value) -> &str {
 }
 
 #[test]
+fn same_name_reviewers_block_tracked_writes_and_replay_in_both_header_orders() {
+    let first = "\\author 11 \"Alex\" first@example.org\n";
+    let second = "\\author -22 \"Alex\" second@example.org\n";
+    for header in [format!("{first}{second}"), format!("{second}{first}")] {
+        let env = MutationSession::with_config(json!({"authorName": "Alex"}));
+        let file = env.write_lyx(
+            "reviewers.lyx",
+            "\\begin_layout Standard\nBody\n\\change_inserted 11 10\nfirst\n\\change_inserted -22 20\nsecond\n\\change_unchanged\n\\end_layout\n\\begin_layout Standard\nSeed\n\\end_layout\n",
+            &header,
+        );
+        let p = path_arg(&file);
+        let original = fs::read(&file).unwrap();
+        let edit = env.run(&["set", p, "layout[Standard]:last", "Updated"]);
+        assert_eq!(edit["modified_nodes"], 1, "{edit}");
+        let before = fs::read(&file).unwrap();
+        let changes = env.run(&["outline", p, "change"]);
+        assert_eq!(changes["items"][0]["author"], 11);
+        assert_eq!(changes["items"][1]["author"], -22);
+        // Selective undo needs an identity even with tracking off.
+        assert_eq!(code(&env.run(&["undo", p, "layout"])), "AMBIGUOUS_AUTHOR");
+        env.run(&["init", "--global", "--track-changes", "on"]);
+        for args in [
+            &["undo", p, "layout", "first"][..],
+            &["set", p, "layout", "NEW", "--find", "Body"],
+            &["delete", p, "layout"],
+            &[
+                "insert",
+                p,
+                "layout:first",
+                "after",
+                "--layout",
+                "Standard",
+                "--text",
+                "New",
+            ],
+        ] {
+            let error = env.run(args);
+            assert_eq!(code(&error), "AMBIGUOUS_AUTHOR", "{args:?} {error}");
+            for hint in [
+                "Alex",
+                "-22, 11",
+                "cannot tell which changes",
+                "property[author]",
+            ] {
+                assert!(message(&error).contains(hint), "{error}");
+            }
+            assert_author_recovery_hint(&error);
+            assert_eq!(fs::read(&file).unwrap(), before);
+        }
+        assert_eq!(env.run(&["undo", p])["method"], "snapshot");
+        assert_eq!(fs::read(&file).unwrap(), original);
+    }
+}
+
+fn assert_author_recovery_hint(error: &serde_json::Value) {
+    for hint in [
+        "--author-name Alex1",
+        "future edits",
+        "earlier changes",
+        "accept or reject",
+        "LyX",
+        "save",
+    ] {
+        assert!(message(error).contains(hint), "missing {hint}: {error}");
+    }
+    assert!(!message(error).contains("--author-id"), "{error}");
+}
+
+#[test]
+fn generated_id_collisions_refuse_writes_without_claiming_old_changes_or_replacing_the_snapshot() {
+    for (header, reason) in [
+        ("\\author 2088930575 \"Sam\" sam@example.org\n", "Sam"),
+        (
+            "\\author 2088930575 \"Alex\"\n\\author 2088930575 \"Sam\"\n",
+            "conflicting",
+        ),
+        ("\\author 2088930575 \"Alex\" Reviewer\"\n", "unreadable"),
+        ("", "no author record"),
+    ] {
+        let env = MutationSession::with_config(json!({"authorName": "Alex"}));
+        let file = env.write_lyx(
+            "occupied.lyx",
+            "\\begin_layout Standard\n\\change_inserted 2088930575 10\nPrevious\n\\change_unchanged\n\\end_layout\n\\begin_layout Standard\nCurrent\n\\end_layout\n",
+            header,
+        );
+        let p = path_arg(&file);
+        let original = fs::read(&file).unwrap();
+        let edit = env.run(&["set", p, "layout:last", "Updated"]);
+        assert_eq!(edit["modified_nodes"], 1, "{edit}");
+        let before = fs::read(&file).unwrap();
+        env.run(&["init", "--global", "--track-changes", "on"]);
+        let replay = env.run(&["undo", p, "layout"]);
+        assert_eq!(replay["undone_changes"], 0, "{replay}");
+        assert_eq!(fs::read(&file).unwrap(), before);
+        for args in [
+            &["set", p, "layout:last", "New"][..],
+            &["delete", p, "layout:last"],
+            &[
+                "insert",
+                p,
+                "layout:last",
+                "after",
+                "--layout",
+                "Standard",
+                "--text",
+                "New",
+            ],
+        ] {
+            let error = env.run(args);
+            assert_eq!(code(&error), "AUTHOR_ID_COLLISION", "{args:?} {error}");
+            for hint in ["Alex", "2088930575", reason] {
+                assert!(message(&error).contains(hint), "{error}");
+            }
+            assert_author_recovery_hint(&error);
+            assert_eq!(fs::read(&file).unwrap(), before);
+        }
+        assert_eq!(env.run(&["undo", p])["method"], "snapshot");
+        assert_eq!(fs::read(&file).unwrap(), original);
+    }
+}
+
+#[test]
+fn a_unique_saved_id_takes_priority_over_the_name_hash_for_edits_and_undo() {
+    let env = MutationSession::tracked("Alex");
+    let file = env.write_lyx(
+        "legacy.lyx",
+        "\\begin_layout Standard\nBody\n\\change_inserted 2088930575 10\nSam\n\\change_unchanged\n\\end_layout\n",
+        "\\author 2088930575 \"Sam\"\n\\author -22 \"Alex\" alex@example.org\n\\author -22 \"Alex\" alex@example.org\n",
+    );
+    let p = path_arg(&file);
+    let edit = env.run(&["set", p, "layout", "Text", "--find", "Body"]);
+    assert_eq!(edit["modified_nodes"], 1, "{edit}");
+    let changes = env.run(&["outline", p, "change"]);
+    assert_eq!(changes["items"][0]["author"], -22);
+    assert_eq!(changes["items"][1]["author"], -22);
+    assert_eq!(env.run(&["undo", p, "layout"])["undone_changes"], 2);
+    let changes = env.run(&["outline", p, "change"]);
+    assert_eq!(changes["items"].as_array().unwrap().len(), 1);
+    assert_eq!(changes["items"][0]["author"], 2088930575);
+}
+
+#[test]
+fn a_new_name_only_rejects_that_names_saved_changes() {
+    let env = MutationSession::tracked("Alex1");
+    let file = env.write_lyx(
+        "renamed.lyx",
+        "\\begin_layout Standard\nBody\n\\change_inserted 11 1\nFirst\n\\change_inserted 22 2\nSecond\n\\change_unchanged\n\\end_layout\n",
+        "\\author 11 \"Alex\"\n\\author 22 \"Alex\"\n",
+    );
+    let p = path_arg(&file);
+    let before = fs::read(&file).unwrap();
+    assert_eq!(env.run(&["undo", p, "layout"])["undone_changes"], 0);
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert_eq!(
+        env.run(&["set", p, "layout", "Text", "--find", "Body"])["modified_nodes"],
+        1
+    );
+    assert_eq!(env.run(&["undo", p, "layout"])["undone_changes"], 2);
+    let changes = env.run(&["outline", p, "change"]);
+    assert_eq!(changes["items"].as_array().unwrap().len(), 2);
+    assert_eq!(changes["items"][0]["author"], 11);
+    assert_eq!(changes["items"][1]["author"], 22);
+}
+
+#[test]
+fn insert_and_delete_use_the_same_new_signed_id_in_separate_documents() {
+    let env = MutationSession::tracked("Reviewer");
+    for (command, options, marker) in [
+        (
+            "insert",
+            &["after", "--layout", "Standard", "--text", "New"][..],
+            "inserted",
+        ),
+        ("delete", &[][..], "deleted"),
+    ] {
+        let file = env.write_file(&format!("{command}.lyx"), MINI_DOC);
+        let mut args = vec![command, path_arg(&file), "layout[Standard]"];
+        args.extend_from_slice(options);
+        let result = env.run(&args);
+        assert!(result.get("code").is_none(), "{result}");
+        let saved = fs::read_to_string(&file).unwrap();
+        assert!(
+            saved.contains("\\author -1570135218 \"Reviewer\""),
+            "{saved}"
+        );
+        assert!(
+            saved.contains(&format!("\\change_{marker} -1570135218 ")),
+            "{saved}"
+        );
+    }
+}
+
+#[test]
+fn property_only_edits_do_not_claim_an_author_even_when_tracking_is_enabled() {
+    let env = MutationSession::tracked("Alex");
+    let body = "\\begin_layout Standard\nBody\n\\end_layout\n";
+    let raw = env.write_file("emphasis.raw", "\\emph on\n");
+    for authors in ["", "\\author 1 \"Alex\"\n\\author 2 \"Alex\"\n"] {
+        let file = env.write_lyx(
+            "properties.lyx",
+            body,
+            &format!("\\language english\n{authors}"),
+        );
+        let p = path_arg(&file);
+        let before = fs::read_to_string(&file).unwrap();
+        let set = env.run(&["set", p, "header property[language]", "french"]);
+        assert_eq!(set["modified_nodes"], 1, "{set}");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            before.replace("english", "french")
+        );
+        let insert = env.run(&[
+            "insert",
+            p,
+            "layout[Standard] text:first",
+            "before",
+            "--raw-file",
+            path_arg(&raw),
+        ]);
+        assert!(insert.get("code").is_none(), "{insert}");
+        let saved = fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            saved,
+            before
+                .replace("english", "french")
+                .replace("Body", "\\emph on\nBody")
+        );
+    }
+}
+
+#[test]
+fn tracked_commands_do_not_offer_an_author_id_override() {
+    let env = MutationSession::tracked("Alice");
+    for page in lq::HELP_PAGES {
+        assert!(
+            !lq::render_page_text(page).contains("--author-id"),
+            "{}",
+            page.id
+        );
+    }
+    let file = env.write_file("no-override.lyx", MINI_DOC);
+    let p = path_arg(&file);
+    for args in [
+        &["undo", p, "layout", "--author-id", "1"][..],
+        &["set", p, "layout", "X", "--author-id=1"],
+        &[
+            "insert",
+            p,
+            "layout",
+            "after",
+            "--text",
+            "X",
+            "--author-id",
+            "1",
+        ],
+        &["delete", p, "layout", "--author-id", "1"],
+        &["table", p, "add-row", "--author-id", "1"],
+    ] {
+        assert_eq!(code(&env.run(args)), "INVALID_FLAG", "{args:?}");
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), MINI_DOC);
+}
+
+#[test]
 fn mutation_engine_guard_core_document_nodes() {
     let env = MutationSession::new();
     let file = env.template("temp_guard_test.lyx");

@@ -77,12 +77,18 @@ export class NavigateTreeItem extends vscode.TreeItem {
     } else if (node.type === "change") {
       const e = node.entry;
       const verb = e.type === "inserted" ? "Inserted" : "Deleted";
+      const text = e.paragraph_break ? [e.snippet, "¶"].filter(Boolean).join(" ") : e.snippet;
       super(
-        `${e.ordinal} ${verb} — ${e.snippet}`,
+        `${e.ordinal} ${verb} — ${text}`,
         vscode.TreeItemCollapsibleState.None,
       );
       const time = formatChangeTime(e.ts);
       this.description = time ? `${e.author} · ${time}` : e.author;
+      if (e.paragraph_break) {
+        this.accessibilityInformation = {
+          label: [`${e.ordinal} ${verb} paragraph break`, e.snippet, this.description].filter(Boolean).join(", "),
+        };
+      }
       this.iconPath = new vscode.ThemeIcon(
         e.type === "inserted" ? "diff-added" : "diff-removed",
       );
