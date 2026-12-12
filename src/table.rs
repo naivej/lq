@@ -432,10 +432,18 @@ fn json_data(input: &str, example: &str) -> Result<Value, TableError> {
         ));
     }
     serde_json::from_str(input).map_err(|error| {
-        TableError::new(
-            "INVALID_DATA",
-            format!("Could not parse JSON data ({error}). Use JSON such as {example}."),
-        )
+        let trimmed = input.trim_start();
+        let looks_like_csv = !trimmed.starts_with('[')
+            && !trimmed.starts_with('{')
+            && (trimmed.contains(',') || trimmed.contains('\n'));
+        let detail = if looks_like_csv {
+            format!(
+                "Could not parse JSON data ({error}). CSV table data is not supported; pass JSON such as {example}."
+            )
+        } else {
+            format!("Could not parse JSON data ({error}). Use JSON such as {example}.")
+        };
+        TableError::new("INVALID_DATA", detail)
     })
 }
 

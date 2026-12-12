@@ -282,3 +282,147 @@ fn cli_init_refresh_save_reload_succeeds() {
     assert_eq!(out.code, 0, "{}", out.stdout);
     assert_eq!(json_stdout(&out)["data"]["refresh"], "save-reload");
 }
+
+#[test]
+fn cli_section_scope_and_selective_undo_acceptance_check() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/Synthetic/review_scope.lyx");
+    let source = fs::read_to_string(&fixture).unwrap();
+
+    // (S, layouts, hits, replacements, marks_after_set, marks_after_undo)
+    let cases = [
+        ("layout[Standard]", 4usize, 4usize, 3usize, 6usize, 2usize),
+        ("layout", 6, 4, 4, 8, 0),
+        ("layout[Standard]:not(inset[Foot])", 3, 2, 2, 4, 2),
+        ("layout[Plain Layout]", 2, 2, 2, 4, 0),
+    ];
+
+    for (arm, layouts, hits, replacements, marks_after_set, marks_after_undo) in cases {
+        let home = IsolatedHome::new();
+        let work = WorkDir::new();
+        let file = work.path().join("review_scope.lyx");
+        fs::write(&file, &source).unwrap();
+        let file_arg = file.to_str().unwrap();
+
+        let init = run_cli_with(
+            &[
+                "init",
+                "--track-changes",
+                "on",
+                "--refresh",
+                "none",
+                "--author-name",
+                "Alice",
+            ],
+            &home,
+            work.path(),
+        );
+        assert_eq!(init.code, 0, "{arm}: {}", init.stdout);
+
+        let selector = format!("layout[Section]:first ~ {arm}:until(layout[Section])");
+
+        let count_out = run_cli_with(
+            &["read", file_arg, &selector, "--count"],
+            &home,
+            work.path(),
+        );
+        assert_eq!(count_out.code, 0, "{arm}: {}", count_out.stdout);
+        let layout_total: usize = json_stdout(&count_out)["count"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_u64().unwrap() as usize)
+            .sum();
+        assert_eq!(layout_total, layouts, "{arm}: read --count");
+
+        let find_out = run_cli_with(
+            &["find", file_arg, "OLD", "--scope", &selector, "--count"],
+            &home,
+            work.path(),
+        );
+        assert_eq!(find_out.code, 0, "{arm}: {}", find_out.stdout);
+        assert_eq!(
+            json_stdout(&find_out)["count"].as_u64().unwrap() as usize,
+            hits,
+            "{arm}: find --scope --count"
+        );
+
+        let set_out = run_cli_with(
+            &["set", file_arg, &selector, "NEW", "--find", "OLD"],
+            &home,
+            work.path(),
+        );
+        assert_eq!(set_out.code, 0, "{arm}: {}", set_out.stdout);
+        assert_eq!(
+            json_stdout(&set_out)["modified_nodes"].as_u64().unwrap() as usize,
+            replacements,
+            "{arm}: set modified_nodes"
+        );
+
+        let changes_after_set = run_cli_with(&["outline", file_arg, "change"], &home, work.path());
+        assert_eq!(
+            changes_after_set.code, 0,
+            "{arm}: {}",
+            changes_after_set.stdout
+        );
+        assert_eq!(
+            json_stdout(&changes_after_set)["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            marks_after_set,
+            "{arm}: marks after set"
+        );
+
+        let undo_out = run_cli_with(&["undo", file_arg, &selector], &home, work.path());
+        assert_eq!(undo_out.code, 0, "{arm}: {}", undo_out.stdout);
+
+        let changes_after_undo = run_cli_with(&["outline", file_arg, "change"], &home, work.path());
+        assert_eq!(
+            changes_after_undo.code, 0,
+            "{arm}: {}",
+            changes_after_undo.stdout
+        );
+        let remaining = json_stdout(&changes_after_undo)["items"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(remaining.len(), marks_after_undo, "{arm}: marks after undo");
+
+        if marks_after_undo == 2 {
+            let expected_at = "inset[Tabular]:nth-match(1) inset[Text] layout[Plain Layout]";
+            assert_eq!(remaining[0]["at"], expected_at, "{arm}: cell at[0]");
+            assert_eq!(remaining[1]["at"], expected_at, "{arm}: cell at[1]");
+
+            let clear_cell = run_cli_with(&["undo", file_arg, expected_at], &home, work.path());
+            assert_eq!(clear_cell.code, 0, "{arm}: {}", clear_cell.stdout);
+
+            let after_cell = run_cli_with(&["outline", file_arg, "change"], &home, work.path());
+            assert_eq!(after_cell.code, 0, "{arm}: {}", after_cell.stdout);
+            assert_eq!(
+                json_stdout(&after_cell)["items"].as_array().unwrap().len(),
+                0,
+                "{arm}: marks after cell undo"
+            );
+        }
+
+        let results_check = run_cli_with(
+            &[
+                "read",
+                file_arg,
+                "layout[Section]:contains(Results):first ~ layout[Standard]",
+                "--text-only",
+            ],
+            &home,
+            work.path(),
+        );
+        assert_eq!(results_check.code, 0, "{arm}: {}", results_check.stdout);
+        assert!(
+            json_stdout(&results_check)["text"]
+                .as_str()
+                .unwrap()
+                .contains("OLD"),
+            "{arm}: Results section must still contain OLD"
+        );
+    }
+}

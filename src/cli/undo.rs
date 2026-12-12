@@ -512,7 +512,9 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
             if let Err(e) = std::fs::write(env.file_path, &new_text) {
                 return Err(CliError::new(
                     "WRITE_ERROR",
-                    format!("Failed to write file: {e}"),
+                    format!(
+                        "Failed to write file: {e}. Check the file path and write permissions."
+                    ),
                 ));
             }
             clear_snapshot_for_file(Path::new(env.file_path), &current_hash, env.state);
@@ -538,7 +540,7 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
             return Err(CliError::new(
                 "UNDO_SNAPSHOT_UNAVAILABLE",
                 format!(
-                    "The undo path '{}' is not a directory. Restore a writable undo directory before the next edit.",
+                    "The undo path '{}' is not a directory. Remove or rename that file so lq can create a writable undo directory before the next edit.",
                     env.state.undo.display()
                 ),
             ));
@@ -557,18 +559,22 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
     if !has_tracked_changes(doc, &doc.node(doc.root()).children) {
         return Err(CliError::new(
             "UNDO_STALE",
-            "Nothing to undo. No snapshot found and no tracked changes to revert.",
+            format!(
+                "Nothing to undo. No snapshot found and no tracked changes to revert. Inspect changes with 'lq outline {} change' or restore an earlier copy in LyX.",
+                env.file_path
+            ),
         ));
     }
     Err(CliError::new(
         "UNDO_SNAPSHOT_UNAVAILABLE",
         format!(
             "{snapshot_failure} Possibly because a previous 'undo' already consumed the snapshot \
-(snapshot restore is 1-level) or because the file was changed externally. \
-To replay tracked changes, provide a selector: \
+(snapshot undo is 1-level) or because the file was changed externally. \
+To run replay undo on tracked changes, provide a selector: \
 'lq undo <file> <selector> [<substring>]'. \
-For a table row or column mark, use the catalog at selector (or inset[Tabular]). \
-Replay does not restore a paired set edit as one unit."
+For a table row or column mark, find its grid_at with 'lq outline {} table' (or use 'inset[Tabular]'). \
+Replay undo does not restore a paired set edit as one unit.",
+            env.file_path
         ),
     ))
 }

@@ -156,7 +156,10 @@ fn cli_bib_invalid_utf8_is_bib_read_error_not_file_not_found() {
     assert_eq!(value["code"], "BIB_READ_ERROR");
     assert_eq!(
         value["message"],
-        format!("File exists but is not valid UTF-8: {}", path.display())
+        format!(
+            "File exists but is not valid UTF-8: {}. Save the file as UTF-8 and retry.",
+            path.display()
+        )
     );
 }
 
@@ -456,11 +459,11 @@ fn cli_bib_on_file_without_bibliography() {
         ),
     );
     let out = run_bib(&document, &[]);
-    assert_error(
-        &out,
-        "NO_BIBLIO",
-        "No bibliography inset was found. Inspect the document with 'lq read <file> \"inset[CommandInset bibtex]\"' or add a bibliography in LyX, then rerun 'lq bib'.",
+    let expected = format!(
+        "No bibliography inset was found. Inspect the document with 'lq read {} \"inset[CommandInset bibtex]\"' or add a bibliography in LyX, then rerun 'lq bib'.",
+        document.display()
     );
+    assert_error(&out, "NO_BIBLIO", &expected);
 }
 
 #[test]

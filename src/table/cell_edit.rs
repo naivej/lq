@@ -106,7 +106,7 @@ pub(super) fn prepare(
         {
             return Err(TableError::new(
                 "INVALID_CONTEXT",
-                format!("This paragraph holds an inset with status ({}). Move the inset in LyX before removing the paragraph.", inset.kind),
+                format!("This paragraph holds a collapsible inset ({}). Move the inset in LyX before removing the paragraph.", inset.kind),
             ).with_at(inset.at.clone()));
         }
     }

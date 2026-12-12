@@ -71,7 +71,10 @@ fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), Cl
                 Err(_) => {
                     return Err(CliError::new(
                         "BIB_READ_ERROR",
-                        format!("File exists but is not valid UTF-8: {}", bib_path.display()),
+                        format!(
+                            "File exists but is not valid UTF-8: {}. Save the file as UTF-8 and retry.",
+                            bib_path.display()
+                        ),
                     ));
                 }
             },
@@ -118,7 +121,9 @@ fn collect_bib_paths(ast: &Document, file_path: &str) -> Result<Vec<PathBuf>, Cl
     if nodes.is_empty() {
         return Err(CliError::new(
             "NO_BIBLIO",
-            "No bibliography inset was found. Inspect the document with 'lq read <file> \"inset[CommandInset bibtex]\"' or add a bibliography in LyX, then rerun 'lq bib'.",
+            format!(
+                "No bibliography inset was found. Inspect the document with 'lq read {file_path} \"inset[CommandInset bibtex]\"' or add a bibliography in LyX, then rerun 'lq bib'."
+            ),
         ));
     }
     let lyx_dir = lyx_dir(file_path);

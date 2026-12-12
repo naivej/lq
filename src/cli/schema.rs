@@ -13,7 +13,7 @@ pub fn run_schema(ast: &Document, config: &UserConfig) -> Result<(), CliError> {
     let Some(textclass) = ctx.textclass.as_deref().filter(|s| !s.is_empty()) else {
         return Err(CliError::new(
             "NO_TEXTCLASS",
-            "Could not determine textclass from the document.",
+            "Could not determine textclass from the document. Inspect the header with 'lq read FILE \"header property[textclass]\"' or set a document class in LyX.",
         ));
     };
     let modules: Vec<&str> = ctx.modules.iter().map(String::as_str).collect();
@@ -21,7 +21,7 @@ pub fn run_schema(ast: &Document, config: &UserConfig) -> Result<(), CliError> {
         Ok(schema) => print_json(json!({ "data": schema })),
         Err(error) => {
             push_warning(format!(
-                "Could not read layout file for textclass '{textclass}': {}",
+                "Could not read layout file for textclass '{textclass}': {}. Set a layouts directory with 'lq init --layouts-dir <path>' if needed.",
                 error.message
             ));
             print_json(json!({ "data": fallback_schema(textclass) }));

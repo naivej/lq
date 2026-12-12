@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const MISSING_ARGS_MESSAGE: &str =
-    "Usage: lq <command> <file> [selector] [value]. Run 'lq help' for details.";
+    "Usage: lq read <file> [selector] [value]. Run 'lq read --help' for details.";
 const MISSING_SELECTOR_MESSAGE: &str =
     "A CSS selector is required for this command. Run 'lq help selectors' for selector syntax.";
 const UNTIL_MESSAGE: &str = ":until() has no effect here: it only bounds the target of a ~ sibling range. Move it after a ~ (e.g. 'layout[A] ~ layout[B]:until(layout[C])') or drop ':until'.";

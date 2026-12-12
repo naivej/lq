@@ -211,7 +211,7 @@ fn cli_schema_without_textclass_reports_no_textclass() {
     assert_eq!(result["code"], "NO_TEXTCLASS");
     assert_eq!(
         result["message"],
-        "Could not determine textclass from the document."
+        "Could not determine textclass from the document. Inspect the header with 'lq read FILE \"header property[textclass]\"' or set a document class in LyX."
     );
 }
 

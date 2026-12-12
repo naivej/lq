@@ -194,7 +194,9 @@ Enable LyXServer in LyX Preferences and restart LyX."
     })() {
         return Err(CliError::new(
             "WRITE_ERROR",
-            format!("Failed to write config file: {e}"),
+            format!(
+                "Failed to write config file: {e}. Check directory permissions and disk space."
+            ),
         ));
     }
 

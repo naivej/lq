@@ -52,7 +52,7 @@ pub fn run_set(
     if env.rest.is_empty() {
         return Err(CliError::new(
             "MISSING_ARGS",
-            "A new text value is required for the 'set' command.",
+            "A new text value is required for the 'set' command. Usage: lq set FILE SELECTOR \"New text\" [--find OLD]. Run 'lq set --help'.",
         ));
     }
     let new_value = env.rest.join(" ");
@@ -123,7 +123,7 @@ Alternatives:\n  - Delete the old inset + insert a new one (both operations are 
                         return Err(CliError::new(
                             "INVALID_CONTEXT",
                             "Default 'set' on an inset would destroy its structure (e.g. wiping LatexCommand and name lines).\n\
-Use one of:\n  --find <substring>   surgical replacement of a parameter value (stays on one line; requires tracking off)\n  --replace-all        deliberate full replacement — wipes ALL children, including LatexCommand\n  --raw-file           for complete structural rewrites via insert",
+Use one of:\n  --find <substring>                 surgical replacement of a parameter value (stays on one line; requires tracking off)\n  --replace-all                      deliberate full replacement — wipes ALL children, including LatexCommand\n  lq insert ... --raw-file <path>    complete structural rewrites via insert",
                         ));
                     }
                     if find_str.is_some()

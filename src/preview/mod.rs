@@ -1035,7 +1035,7 @@ fn load_layout_html(
             "LAYOUT_NOT_FOUND",
             format!(
                 "Layout file not found for textclass '{name}' (no layout search paths). \
-Install LyX or set --layouts-dir / config layoutsDir."
+Install LyX or run 'lq init --layouts-dir <path>'."
             ),
         ));
     }

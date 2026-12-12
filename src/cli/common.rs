@@ -319,10 +319,18 @@ fn unknown_long_flag(command_name: &str, key: &str, peeked_value: Option<&str>) 
                 ),
             );
         }
+        let placeholder = match key {
+            "source-lines" | "track-changes" => "on|off",
+            "refresh" => "<mode>",
+            "author-name" => "<name>",
+            "layouts-dir" => "<path>",
+            "max-cache-entries" => "<n>",
+            _ => "<value>",
+        };
         return CliError::new(
             "INVALID_FLAG",
             format!(
-                "--{key} is an 'init' flag, not a '{command_name}' flag. Change it with 'lq init --{key}', then re-run this command."
+                "--{key} is an 'init' flag, not a '{command_name}' flag. Change it with 'lq init --{key} {placeholder}', then re-run this command."
             ),
         );
     }

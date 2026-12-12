@@ -264,6 +264,145 @@ fn every_cli_command_has_help_page_and_documents_every_typed_flag() {
     }
 }
 
+#[test]
+fn v09_help_content_and_removed_terms_guard() {
+    let home = render_page_text(find_page("home").unwrap());
+    assert!(home.contains("--version"));
+    assert!(home.contains("lq help find"));
+    assert!(home.contains("lq help outline"));
+    assert!(home.contains("lq help non-output"));
+
+    let selectors = render_page_text(find_page("concepts/selectors").unwrap());
+    for expected in [
+        "header",
+        "body",
+        "preamble",
+        "modules",
+        "branch",
+        "deeper",
+        "index",
+        "property[cite_engine]",
+        "Section scope and nested edits",
+        "layout[Section]:first ~ <arm>:until(layout[Section])",
+        "layout[Standard]:not(inset[Foot])",
+        "outline <file> change --scope <selector>",
+    ] {
+        assert!(
+            selectors.contains(expected),
+            "concepts/selectors missing '{expected}'"
+        );
+    }
+
+    for cmd_id in [
+        "commands/find",
+        "commands/set",
+        "commands/outline",
+        "commands/undo",
+    ] {
+        let page = find_page(cmd_id).unwrap();
+        assert!(
+            page.further_reading
+                .iter()
+                .any(|link| link.page == "concepts/selectors"),
+            "{cmd_id} must link back to concepts/selectors"
+        );
+    }
+
+    let non_output = render_page_text(find_page("concepts/non-output").unwrap());
+    assert!(non_output.contains("Note Note"));
+    assert!(non_output.contains("Note Comment"));
+    assert!(non_output.contains("inactive branches"));
+
+    let table = render_page_text(find_page("commands/table").unwrap());
+    for expected in [
+        "\"formula\"",
+        "\"ref\"",
+        "\"citation\"",
+        "\"label\"",
+        "\"graphics\"",
+        "\"superscript\"",
+        "insets_with_status",
+        "row_changes",
+        "sourceLines",
+    ] {
+        assert!(
+            table.contains(expected),
+            "commands/table missing '{expected}'"
+        );
+    }
+
+    let insert = render_page_text(find_page("commands/insert").unwrap());
+    assert!(insert.contains("--formula"));
+    assert!(insert.contains("--table-file"));
+    assert!(insert.contains("accepted text"));
+
+    for p in all_pages() {
+        let text = render_page_text(p);
+        for forbidden in [
+            "dump --toc",
+            "lq grep",
+            "lq outliner",
+            "--item",
+            "CSV",
+            "private-notes",
+            "snapshot restore",
+            "selective undo",
+            "lq outline FILE",
+            "lq table FILE",
+            "lq read FILE",
+            "--table JSON",
+            "--table-file PATH",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "{} contains removed or non-canonical wording '{forbidden}'",
+                p.id
+            );
+        }
+    }
+}
+
+#[test]
+fn help_internal_format_and_style_consistency() {
+    for p in all_pages() {
+        assert!(
+            !p.title.contains('’'),
+            "{} title has curly apostrophe",
+            p.id
+        );
+        for link in p.further_reading {
+            assert!(
+                !link.hint.contains('`'),
+                "{} further_reading hint '{}' contains backticks (rendered literally)",
+                p.id,
+                link.hint
+            );
+        }
+        for s in p.sections {
+            assert!(
+                !s.body.contains('’'),
+                "{} / '{}' contains curly apostrophe",
+                p.id,
+                s.heading
+            );
+        }
+        if group_of(p.id) == Some(PageGroup::Commands) {
+            assert_eq!(
+                p.sections.first().map(|s| s.heading),
+                Some("Purpose"),
+                "{} must begin with a Purpose section",
+                p.id
+            );
+            assert_eq!(
+                p.sections.get(1).map(|s| s.heading),
+                Some("Usage"),
+                "{} must place Usage immediately after Purpose",
+                p.id
+            );
+        }
+    }
+}
+
 fn collect_escapes(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = s;

@@ -7,9 +7,9 @@ LyX Preview is registered as a VS Code editor and renders a read-only preview of
 ## Features
 
 - **LyX-Familiar Appearance:** Renders layouts, sections, formatting, tables, images, and math with styling largely faithful to the LyX editor.
-- **LyX Outline View:** Dedicated panel in the Explorer sidebar to navigate the Table of Contents, figures, tables, equations, tracked changes, footnotes, and labels/references across both the raw `.lyx` buffer and the preview.
+- **LyX Outline View:** Dedicated panel in the Explorer sidebar to navigate the Table of Contents, tracked changes (grouped by author), figures, tables, equations, listings, algorithms, and labels/references across both the raw `.lyx` buffer and the preview.
 - **Tracked-Change Views:** **Original** (before tracked edits), **Tracked** (edits with markup, filtered by authors), and **Clean** (tracked edits applied). These views change the display only.
-- **Agent Context Sharing:** Selecting text or constructs in the preview generates a temporary `lqsel.json` file next to the previewed `.lyx` file. To share context, attach it explicitly in a conversation with AI agents.
+- **Agent Context Sharing:** Selecting text or constructs in the preview generates a temporary `lqsel.json` file next to the previewed `.lyx` file (including saved one-based `line` and `via.line` when `lq init --source-lines on` is enabled). To share context, attach it explicitly in a conversation with AI agents.
 - **Status Bar Inspection:** Displays the active `lq` selector, and tracked-change author/timestamp metadata in the VS Code status bar.
 - **Built-in Webview Search:** Full support for standard search (`Ctrl+F` / `Cmd+F`) inside the preview panel.
 

@@ -1,11 +1,12 @@
 # Editing inset and preamble data
 
-Formula, ERT, and preamble payloads are opaque text nodes, not CST structure — except inline formulas, whose payload sits on the `\begin_inset` line itself.
+Formula, ERT, and preamble payloads are opaque text nodes, not CST structure — except inline formulas (`\begin_inset Formula $...$`), whose payload sits on the opening line (`lq help insets`).
 
-- **Inspect first.** `lq read file.lyx "inset[Formula] text"` shows a display formula's raw LaTeX lines; `lq read file.lyx "preamble"` shows the preamble. That is the ground truth for what a later `--find` can match.
-- **Display formulas and multi-line data are text.** With tracking off, `set --find` edits them surgically — one line is one text node, so keep the match within a line: `lq set file.lyx "inset[Formula]" "p_2" --find "p_{2}"`. The preamble works the same: `lq set file.lyx "preamble" "new@mail.org" --find "a@b.c"` touches only the address, not the surrounding `\newcommand`.
-- **Inline formulas are a whole-inset unit.** `\begin_inset Formula $...$` stores math on its opening line. In prose, replace the whole inset with `delete` and `insert --formula` relative to a surviving selector. In a table, replace its Formula object with `table set`.
-- **Tracking is the constraint.** LyX does not track changes inside inset parameters or preamble lines. With tracking on, `set` on inset *parameters* is rejected with `TRACKING_ERROR`. A default `set` on an inset block (no `--find`) is rejected with `INVALID_CONTEXT` even when tracking is off — it would destroy inset structure. Preamble and `#`-comment lines are not a trackable surface. Two reviewable-safe paths: disable tracking (`lq init --track-changes off`) then `set --find` for surgical data edits, or keep tracking on and `delete` the old inset + `insert` the new one.
-- **Insert math with `--formula`.** For inline math, use `lq insert file.lyx SELECTOR split-after "define " --formula '$x^2+y^2=z^2$'`. For display math, pass `\[...\]` or a matching environment. LyX tracks the whole new Formula inset.
-- **Do not fabricate structural blocks with `insert`.** A `\begin_preamble ... \end_preamble` payload is not placed into the header; it lands in the body with markers LyX would read literally. Edit the existing preamble with `set --find` (tracking off) or add preamble content in LyX.
-- **ERT is a text inset.** Its payload lives in a nested `Plain Layout`, so tracked edits target `inset[ERT] layout[Plain Layout]`, and the raw `\backslash`-style content is that layout's prose.
+- **Inspect first.** `lq read file.lyx "inset[Formula] text"` or `lq read file.lyx "preamble"` shows the exact lines a later `--find` can match.
+- **Display formulas, ERT, and preamble are line-based text.** With tracking off, `set --find` edits them surgically within one line (one line = one text node):
+  - `lq set file.lyx "inset[Formula]" "p_2" --find "p_{2}"`
+  - `lq set file.lyx "inset[ERT]" "NEW" --find "OLD"`
+  - `lq set file.lyx "preamble" "new@mail.org" --find "a@b.c"`
+- **Inline formulas are whole-inset units.** Replace them in prose with `delete` + `insert --formula` (relative to a surviving selector), or in a table with `table set`. Insert math in prose with `lq insert file.lyx "<sel>" split-after "define " --formula '$x^2+y^2=z^2$'` (use `\[...\]` or a matching environment for display math).
+- **Choose the tracking-safe path.** Inset parameters and preamble lines reject tracked edits (`TRACKING_ERROR`), and default `set` on an inset rejects (`INVALID_CONTEXT`). Either disable tracking (`lq init --track-changes off`) for surgical `set --find` data edits, or keep tracking on and `delete` + `insert` the whole inset.
+- **Do not fabricate structural blocks with `insert`.** A `\begin_preamble ... \end_preamble` payload lands in the body where LyX reads it literally. Edit an existing preamble with `set --find` (tracking off) or add a new preamble in LyX.

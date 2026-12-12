@@ -189,7 +189,7 @@ pub(crate) fn no_mutation_match(
         return CliError::new(
             "NO_MATCH",
             format!(
-                "The selector matched only content inside a private note or an inactive branch.{HIDDEN_INSET_PATH_HINT}"
+                "The selector matched only content inside a non-output inset (a private note or an inactive branch).{HIDDEN_INSET_PATH_HINT}"
             ),
         );
     }
@@ -336,7 +336,12 @@ pub(super) fn commit_and_refresh(
         env.state,
         env.source_lines,
     )
-    .map_err(|error| CliError::new("WRITE_ERROR", format!("Failed to write file: {error}")))?;
+    .map_err(|error| {
+        CliError::new(
+            "WRITE_ERROR",
+            format!("Failed to write file: {error}. Check the file path and write permissions."),
+        )
+    })?;
     if !result.snapshot_ok {
         push_warning(format!(
             "The file was written, but its undo snapshot could not be saved. Check that '{}' is a writable directory before the next edit.",
@@ -384,7 +389,7 @@ pub fn handle_refresh_pre(file_path: &str, mode: RefreshMode) -> Result<(), CliE
         RefreshPreStep::Disconnect => Err(CliError::new(
             "REFRESH_PRE_ERROR",
             "save-reload: Cannot connect to LyX or complete the document switch and send the save command.\n\
-Open this document in LyX with LyXServer enabled (see 'lq init --refresh' help), then retry.",
+Open this document in LyX with LyXServer enabled (see 'lq help init'), then retry.",
         )),
         RefreshPreStep::Error => Err(CliError::new(
             "REFRESH_PRE_ERROR",

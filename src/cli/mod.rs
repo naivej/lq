@@ -182,7 +182,9 @@ fn run_cli_inner(args: &[String]) -> Result<(), CliError> {
     if parsed.positional.is_empty() {
         return Err(CliError::new(
             "MISSING_ARGS",
-            "Usage: lq <command> <file> [selector] [value]. Run 'lq help' for details.",
+            format!(
+                "Usage: lq {command} <file> [selector] [value]. Run 'lq {command} --help' for details."
+            ),
         ));
     }
 
@@ -398,7 +400,7 @@ or create a local .lq directory and run the command from that project.",
     if unsafe_nodes && matches!(command, "set" | "delete" | "insert") {
         return Err(CliError::new(
             "INVALID_CONTEXT",
-            "Cannot mutate core document structures ('document', 'body', 'header') directly. Target specific layouts or properties instead.",
+            "Cannot mutate core document structures ('document', 'body', 'header') directly. Target specific layouts or properties instead (e.g. 'layout[Standard]' or 'header property[textclass]'). Run 'lq help selectors' for selector syntax.",
         ));
     }
 

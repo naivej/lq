@@ -372,7 +372,7 @@ fn select_grid<'a>(
                 return Err(CliError::new(
                     "NO_MATCH",
                     format!(
-                        "No editable grids in scope. Insert one with lq insert \"{file}\" SELECTOR after --table '[[\"A\"]]'."
+                        "No editable grids in scope. Run 'lq outline \"{file}\" table' to inspect tables, or insert one with 'lq insert \"{file}\" \"<selector>\" after --table '[[\"A\"]]'."
                     ),
                 ));
             }
