@@ -15,6 +15,8 @@ mod inline;
 mod lists;
 #[path = "mapping.rs"]
 mod mapping;
+#[path = "tabular.rs"]
+mod tabular;
 
 fn render(header: &str, body: &str) -> (lq::Document, lq::LivePreviewResponse) {
     let work = WorkDir::new();
