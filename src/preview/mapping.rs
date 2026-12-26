@@ -164,26 +164,10 @@ pub(crate) fn xml_id(name: &str) -> String {
         .collect()
 }
 
-pub(crate) fn is_status_line(text: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "status",
-        "name",
-        "LatexCommand",
-        "LatexName",
-        "labelwidthstring",
-        "range",
-        "pageformat",
-        "type",
-        "literal",
-    ];
-    for p in PREFIXES {
-        if let Some(rest) = text.strip_prefix(p)
-            && rest.starts_with(|c: char| c.is_whitespace())
-        {
-            return true;
-        }
-    }
-    false
+/// Inset parameters and paragraph text use the same CST node. A paragraph
+/// can start with any parameter name (for example, "range of values").
+pub(crate) fn is_paragraph(ast: &Document, id: NodeId) -> bool {
+    matches!(&ast.node(id).kind, NodeKind::Block {tag, ..} if tag == "layout")
 }
 
 const SPECIAL_CHAR: &[(&str, &str)] = &[
@@ -518,7 +502,7 @@ fn nomencl_walk(ast: &Document, id: NodeId, out: &mut String) {
     for &c in &ast.node(id).children {
         match &ast.node(c).kind {
             NodeKind::Text { text } => {
-                if !is_status_line(text) {
+                if is_paragraph(ast, id) {
                     out.push_str(text);
                 }
             }
@@ -533,18 +517,20 @@ fn collapse_ws(s: &str) -> String {
 }
 
 pub(crate) fn argument_text(ast: &Document, block: NodeId, name: &str) -> String {
-    let want = format!("Argument {name}");
-    let found = collect_blocks(
-        ast,
-        block,
-        |ast, id| {
-            matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "inset")
-                && inset_kind(ast, id) == want
-        },
-        None,
-    );
-    found
-        .first()
-        .map(|&id| nomencl_text(ast, id))
+    fn find(ast: &Document, block: NodeId, name: &str) -> Option<NodeId> {
+        ast.node(block).children.iter().find_map(|&id| {
+            match &ast.node(id).kind {
+                // Arguments in a nested inset belong to that inset. A
+                // nomenclature sort key is never the heading's short title.
+                NodeKind::Block { tag, args, .. } if tag == "inset" => {
+                    (args.as_deref()?.trim().strip_prefix("Argument ") == Some(name)).then_some(id)
+                }
+                NodeKind::Block { .. } => find(ast, id, name),
+                _ => None,
+            }
+        })
+    }
+    find(ast, block, name)
+        .map(|id| nomencl_text(ast, id))
         .unwrap_or_default()
 }

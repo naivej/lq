@@ -3,6 +3,8 @@ use super::*;
 use proptest::prelude::*;
 use std::collections::HashSet;
 
+#[path = "catalog.rs"]
+mod catalog;
 #[path = "citations.rs"]
 mod citations;
 #[path = "direction.rs"]

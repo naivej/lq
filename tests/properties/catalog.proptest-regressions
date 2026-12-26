@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f910b78e717f2902df9971b284dd141860caaeed48663f46e1e123809dad656e # shrinks to symbols = [("B", None), ("A", None)], first = false
+cc 0d17ab1a9492c63850a3968ce4f40a106d40fe1ec6867db0e6329899e93bc5b8 # shrinks to term = "aa", other = "A", before = false, also = false
+cc 15b235d2a952671c7db7697598f838b546ae5757ddede5b6ac04799dfce9d03d # shrinks to prefix = "range", noun = "a", use_short = false
+cc 4a1116898b42fc34f3fe48705e4ea5d94759ae1dc177ae9d65a666236c149d6a # shrinks to name = "A", sort = "a", short = None, before = false

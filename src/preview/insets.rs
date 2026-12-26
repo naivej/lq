@@ -895,7 +895,7 @@ fn walk_visible(
                 if traversal_region(state) == TextRegion::Deleted {
                     continue;
                 }
-                if !mapping::is_status_line(text) {
+                if mapping::is_paragraph(ast, id) {
                     out.push_str(text);
                 }
             }
@@ -2510,11 +2510,7 @@ pub(crate) fn collect_nomencl_entry(block: NodeId, ctx: &mut RenderCtx<'_>) -> N
     NomenclEntry {
         symbol,
         desc,
-        sort: if prefix.is_empty() {
-            String::new()
-        } else {
-            prefix
-        },
+        sort: prefix,
         id,
     }
 }
@@ -2530,7 +2526,7 @@ fn collect_nomencl_walk(
     for &c in &ast.node(id).children {
         match &ast.node(c).kind {
             NodeKind::Text { text } => {
-                if !mapping::is_status_line(text) {
+                if mapping::is_paragraph(ast, id) {
                     symbol.push_str(text);
                 }
             }
@@ -2541,7 +2537,7 @@ fn collect_nomencl_walk(
                     let text = mapping::nomencl_text(ast, c);
                     if name == "1" {
                         *prefix = text;
-                    } else if name.starts_with("post:") {
+                    } else if name == "post:1" {
                         *desc = text;
                     }
                     continue;
@@ -2616,7 +2612,7 @@ fn collect_index_walk(
                 term.push_str(mapping::special_char(value.as_deref().unwrap_or("")));
             }
             NodeKind::Text { text } => {
-                if !mapping::is_status_line(text) {
+                if mapping::is_paragraph(ast, id) {
                     term.push_str(&mapping::expand_special_in_text(text));
                 }
             }
@@ -2650,8 +2646,15 @@ fn collect_index_walk(
 }
 
 fn render_nomenclature(ctx: &RenderCtx<'_>) -> String {
-    let mut items = ctx.nomencl.clone();
-    items.sort_by(|a, b| a.sort.cmp(&b.sort));
+    fn key(item: &NomenclEntry) -> &str {
+        if item.sort.is_empty() {
+            &item.symbol
+        } else {
+            &item.sort
+        }
+    }
+    let mut items: Vec<_> = ctx.nomencl.iter().collect();
+    items.sort_by(|a, b| key(a).cmp(key(b)));
     let mut html = String::from(
         r#"<details class="generated-list nomencl"><summary>Nomenclature</summary><dl>"#,
     );
@@ -2670,29 +2673,25 @@ fn render_nomenclature(ctx: &RenderCtx<'_>) -> String {
 fn render_index(ctx: &RenderCtx<'_>, title: &str) -> String {
     let mut items = ctx.index.clone();
     items.sort_by_key(|a| a.sort.to_lowercase());
-    let mut groups: Vec<(String, Vec<&super::IndexEntry>)> = Vec::new();
+    let mut groups: Vec<Vec<&super::IndexEntry>> = Vec::new();
+    let mut positions = HashMap::new();
     for e in &items {
-        let label = e.terms.join(", ");
-        let key = if e.see.is_empty() {
-            label.clone()
-        } else {
-            format!("{}::see::{}", label, e.see)
-        };
-        if key.is_empty() {
+        let key = (e.terms.join(", "), e.see.as_str());
+        if key.0.is_empty() && key.1.is_empty() {
             continue;
         }
-        if let Some(g) = groups.iter_mut().find(|(k, _)| k == &key) {
-            g.1.push(e);
-        } else {
-            groups.push((key, vec![e]));
-        }
+        let i = positions.entry(key).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[*i].push(e);
     }
     let t = if title.is_empty() { "Index" } else { title };
     let mut html = format!(
         r#"<details class="generated-list index"><summary>{}</summary><ul class="index">"#,
         escape_live_html(t)
     );
-    for (_, group) in groups {
+    for group in groups {
         let first = group[0];
         let label = first.terms.join(", ");
         if !first.see.is_empty() {

@@ -229,7 +229,7 @@ fn walk_heading_text(ast: &Document, id: NodeId, out: &mut String) {
     for &c in &ast.node(id).children {
         match &ast.node(c).kind {
             NodeKind::Text { text } => {
-                if !mapping::is_status_line(text) {
+                if mapping::is_paragraph(ast, id) {
                     out.push_str(&mapping::expand_special_in_text(text));
                 }
             }
@@ -239,6 +239,18 @@ fn walk_heading_text(ast: &Document, id: NodeId, out: &mut String) {
             NodeKind::Block { tag, args, .. } => {
                 if tag == "inset" {
                     let kind = args.as_deref().unwrap_or("").trim();
+                    // InsetRef::forOutliner uses the plain-text key even
+                    // when the reference has a formatted display value.
+                    if kind == "CommandInset ref" {
+                        if let Some(key) = mapping::find_property(ast, c, "reference") {
+                            write!(out, "[{key}]").unwrap();
+                        }
+                        continue;
+                    }
+                    if kind == "space" || kind.starts_with("space ") {
+                        out.push(' ');
+                        continue;
+                    }
                     if mapping::is_omitted_inset_kind(kind) {
                         continue;
                     }
@@ -558,7 +570,7 @@ fn walk_content_kinds(
                 advance_traversal_state(state, key, value.as_deref());
             }
             NodeKind::Text { text } => {
-                if mapping::is_status_line(text) || text.trim().is_empty() {
+                if !mapping::is_paragraph(ast, id) || text.trim().is_empty() {
                     continue;
                 }
                 if traversal_region(state) == TextRegion::Deleted {
