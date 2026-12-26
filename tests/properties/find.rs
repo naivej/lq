@@ -276,4 +276,43 @@ proptest! {
         args.push("--count");
         prop_assert_eq!(env.run(&args)["count"].as_u64(), Some(n as u64));
     }
+
+    #[test]
+    fn fragments_use_the_first_body_and_partial_results_never_hide_errors(
+        envelope in 0..4usize,
+        tail in prop::sample::select(vec!["", "\\begin_layout Standard\n", "\\end_inset\n"]),
+        invalid_pattern in any::<bool>(),
+        rows in 1..8usize,
+    ) {
+        let env = MutationSession::new();
+        let line = "\\begin_layout Standard\nhit\n\\end_layout\n";
+        let text = line.repeat(rows);
+        let wrapped =
+            format!("{line}\\begin_body\n{text}\\end_body\n\\begin_body\n{line}\\end_body\n");
+        let content = match envelope {
+            0 => text,
+            1 => wrapped,
+            2 => format!("{line}\\begin_document\n{text}\\end_document\n"),
+            _ => format!(
+                "{line}\\begin_document\n{wrapped}\\end_document\n\\begin_document\n{line}\\end_document\n"
+            ),
+        };
+        let path = env.write_file("fragment.lyx", &format!("#LyX\n{content}{tail}"));
+        let pattern = if invalid_pattern { "(" } else { "hit" };
+        let file = path_arg(&path);
+        let full = env.run(&["find", file, pattern, "--regex"]);
+        let count = env.run(&["find", file, pattern, "--regex", "--count"]);
+        if !tail.is_empty() || invalid_pattern {
+            let expected = if tail.is_empty() {
+                "INVALID_PATTERN"
+            } else {
+                "PARSE_ERROR"
+            };
+            prop_assert_eq!(&count["code"], expected);
+            prop_assert_eq!(count, full);
+        } else {
+            prop_assert_eq!(full["paragraphs"].as_array().unwrap().len(), rows);
+            prop_assert_eq!(&count["count"], &json!(rows));
+        }
+    }
 }

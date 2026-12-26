@@ -4,6 +4,7 @@ use crate::ast::{Document, NodeId, NodeKind};
 use std::collections::HashMap;
 use std::ops::Range;
 
+pub(crate) mod branches;
 pub(crate) mod direct;
 
 /// LyX stores reference targets and citation keys as comma-separated lists.
@@ -440,20 +441,27 @@ pub(crate) fn separate_paragraph(
     *after_paragraph = is_paragraph;
 }
 
+fn text_parameter<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let value = line.trim().strip_prefix(key)?;
+    if !value.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let value = value.trim();
+    Some(
+        value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value),
+    )
+}
+
 pub(crate) fn inset_param<'a>(doc: &'a Document, node: NodeId, key: &str) -> Option<&'a str> {
     for &child in &doc.node(node).children {
         match &doc.node(child).kind {
             NodeKind::Block { .. } => break,
             NodeKind::Property { key: k, value } if k == key => return value.as_deref(),
             NodeKind::Text { text } => {
-                if let Some(value) = text.trim().strip_prefix(key)
-                    && value.starts_with(char::is_whitespace)
-                {
-                    let value = value.trim();
-                    let value = value
-                        .strip_prefix('"')
-                        .and_then(|v| v.strip_suffix('"'))
-                        .unwrap_or(value);
+                if let Some(value) = text_parameter(text, key) {
                     return (!value.is_empty()).then_some(value);
                 }
             }

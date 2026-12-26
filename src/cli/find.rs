@@ -1,6 +1,8 @@
 //! `lq find` searches accepted prose in document order.
 
-use super::common::{CliError, ParsedArgs, print_json, scoped_nodes};
+mod scan;
+
+use super::common::{CliError, ParsedArgs, print_json, read_lyx_source, scoped_nodes};
 use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::prose::{ErtLines, Prose, ProseProjection, search_text};
@@ -18,6 +20,14 @@ enum Pattern<'a> {
 }
 
 impl<'a> Pattern<'a> {
+    fn from_flags(flags: &'a ParsedArgs) -> Result<Self, CliError> {
+        Self::new(
+            &flags.positional[1],
+            flags.bool("regex"),
+            flags.bool("ignore-case"),
+        )
+    }
+
     fn new(pattern: &'a str, regex: bool, ignore_case: bool) -> Result<Self, CliError> {
         if pattern.is_empty() {
             return Err(CliError::new(
@@ -283,16 +293,27 @@ impl Serialize for Paragraphs<'_> {
     }
 }
 
+pub(super) fn run_count(file_path: &str, flags: &ParsedArgs) -> Result<(), CliError> {
+    let source = read_lyx_source(file_path)?;
+    let error = |e: crate::parser::ParseError| CliError::new("PARSE_ERROR", e.message);
+    if let Ok(pattern) = Pattern::from_flags(flags)
+        && let Some(count) = scan::count(&source, &pattern, flags.bool("word")).map_err(error)?
+    {
+        print_json(json!({ "count": count }));
+        return Ok(());
+    }
+    // Preserve parse errors ahead of pattern errors for invalid documents.
+    let doc = crate::parser::parse(&source, false).map_err(error)?;
+    drop(source);
+    run_find(&doc, flags, false)
+}
+
 pub(super) fn run_find(
     doc: &Document,
     flags: &ParsedArgs,
     source_lines: bool,
 ) -> Result<(), CliError> {
-    let pattern = Pattern::new(
-        &flags.positional[1],
-        flags.bool("regex"),
-        flags.bool("ignore-case"),
-    )?;
+    let pattern = Pattern::from_flags(flags)?;
     let word = flags.bool("word");
     let index = (!flags.bool("count")).then(|| build_query_index(doc, doc.root()));
     let visibility = match &index {

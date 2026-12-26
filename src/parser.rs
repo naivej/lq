@@ -149,6 +149,42 @@ fn parse_tree(text: &str, mode: Mode) -> Result<RecoveredParse, ParseError> {
     })
 }
 
+/// Follow only the first direct header or body in the first document,
+/// just as get_header and find_body do for an editable tree.
+#[derive(Default)]
+pub(crate) enum DocumentSection {
+    #[default]
+    Before,
+    Document,
+    Inside,
+    Done,
+}
+
+impl DocumentSection {
+    /// Includes the opening block itself and all descendants.
+    pub(crate) fn visit(&mut self, depth: usize, node: Syntax<'_>, name: &str) -> bool {
+        match (&self, depth) {
+            (Self::Before, 0)
+                if matches!(
+                    node,
+                    Syntax::Block {
+                        tag: "document",
+                        ..
+                    }
+                ) =>
+            {
+                *self = Self::Document
+            }
+            (Self::Document, 0) | (Self::Inside, 0..=1) => *self = Self::Done,
+            (Self::Document, 1) if matches!(node, Syntax::Block { tag, .. } if tag == name) => {
+                *self = Self::Inside
+            }
+            _ => {}
+        }
+        matches!(self, Self::Inside)
+    }
+}
+
 /// Visit each node in document order. Consumers must finish validation before
 /// publishing any results, including when they omit entire subtrees.
 pub(crate) fn visit_document<'a>(

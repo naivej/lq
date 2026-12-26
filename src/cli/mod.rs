@@ -321,6 +321,10 @@ or create a local .lq directory and run the command from that project.",
         return outline::run_outline(file_path, selector, &parsed, &user_config);
     }
 
+    if command == "find" && parsed.bool("count") && parsed.str("scope").is_none() {
+        return find::run_count(file_path, &parsed);
+    }
+
     let loaded = load_lyx_full(file_path, command == "preview")?;
     if command == "preview" {
         let max_cache_entries = user_config
