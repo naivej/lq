@@ -2,7 +2,8 @@
 
 use crate::inline_inset::unescape_param;
 use crate::paths::{TextReadError, read_text_file};
-use std::collections::HashSet;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -18,30 +19,62 @@ pub fn format_bind_sequence(portable: &str) -> String {
 }
 
 fn format_bind_key(portable: &str) -> String {
-    let mut mods: Vec<String> = Vec::new();
-    let mut key = String::new();
-    for part in portable.split('-') {
-        if part == "C" {
-            mods.push("Ctrl".into());
-        } else if part == "M" {
-            mods.push("Alt".into());
-        } else if part == "S" {
-            mods.push("Shift".into());
-        } else if part == "~S" {
-            continue;
-        } else if !part.is_empty() {
-            key = if part.len() == 1 {
-                part.to_uppercase()
-            } else {
-                part.strip_prefix("KP_").unwrap_or(part).to_string()
-            };
+    // A modifier letter in the final position is the key itself (C-S-M).
+    let (prefix, key) = portable.rsplit_once('-').unwrap_or(("", portable));
+    let mut output = String::new();
+    for (code, name) in [("C", "Ctrl+"), ("M", "Alt+"), ("S", "Shift+")] {
+        if prefix.split('-').any(|part| part == code) {
+            output.push_str(name);
         }
     }
-    mods.push(key);
-    mods.into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("+")
+    let key = key.strip_prefix("KP_").unwrap_or(key);
+    let name = match key {
+        "space" => "Space",
+        "Next" => "PgDown",
+        "Prior" => "PgUp",
+        "Escape" => "Esc",
+        "BackSpace" => "Backspace",
+        "ISO_Left_Tab" => "Backtab",
+        "minus" | "Subtract" => "-",
+        "plus" | "Add" => "+",
+        "asterisk" | "Multiply" => "*",
+        "slash" | "Divide" => "/",
+        "period" | "Decimal" => ".",
+        "backslash" => "\\",
+        "quotedbl" => "\"",
+        "apostrophe" | "quoteright" => "'",
+        "braceleft" => "{",
+        "braceright" => "}",
+        "bracketleft" => "[",
+        "bracketright" => "]",
+        "parenleft" => "(",
+        "parenright" => ")",
+        "less" => "<",
+        "greater" => ">",
+        "equal" => "=",
+        "ampersand" => "&",
+        "bar" => "|",
+        "underscore" => "_",
+        "comma" => ",",
+        "colon" => ":",
+        "semicolon" => ";",
+        "exclam" => "!",
+        "question" => "?",
+        "numbersign" => "#",
+        "at" => "@",
+        "percent" => "%",
+        "dollar" => "$",
+        "asciicircum" => "^",
+        "asciitilde" => "~",
+        "grave" | "quoteleft" => "`",
+        other if other.len() == 1 => {
+            output.push(other.as_bytes()[0].to_ascii_uppercase() as char);
+            return output;
+        }
+        other => other,
+    };
+    output.push_str(name);
+    output
 }
 
 pub(crate) fn bind_dir_from_layouts(layouts_dir: Option<&Path>) -> Option<PathBuf> {
@@ -54,61 +87,101 @@ pub(crate) fn images_dir_from_layouts(layouts_dir: Option<&Path>) -> Option<Path
         .map(|p| p.join("images"))
 }
 
-pub(crate) fn load_shortcut_map(bind_dir: Option<&Path>) -> (ShortcutMap, Vec<String>) {
-    let mut out = ShortcutMap::new();
-    let mut warnings = Vec::new();
-    let Some(bind_dir) = bind_dir else {
-        return (out, warnings);
-    };
-    if !bind_dir.is_dir() {
-        return (out, warnings);
-    }
-    let mut visited = HashSet::new();
-    load_bind_file(
-        &bind_dir.join("cua.bind"),
-        bind_dir,
-        &mut out,
-        &mut visited,
-        &mut warnings,
-    );
-    (out, warnings)
+// Preserve file diagnostics even for documents without Info insets. Most
+// previews never need to parse, format and index the individual bindings.
+#[derive(Default)]
+pub(crate) struct Bindings {
+    commands: String,
+    user_start: usize,
+    shortcuts: OnceCell<ShortcutMap>,
 }
 
-pub(crate) fn load_shortcut_map_merged(
-    system_bind_dir: Option<&Path>,
-    user_bind_dir: Option<&Path>,
-) -> (ShortcutMap, Vec<String>) {
-    let (mut map, mut warnings) = load_shortcut_map(system_bind_dir);
-    let Some(user_bind_dir) = user_bind_dir else {
-        return (map, warnings);
-    };
-    if system_bind_dir.is_some_and(|s| s == user_bind_dir) {
-        return (map, warnings);
-    }
-    let (user, user_warnings) = load_shortcut_map(Some(user_bind_dir));
-    warnings.extend(user_warnings);
-    for (lfun, keys) in user {
-        let existing = map.remove(&lfun).unwrap_or_default();
-        let mut merged = Vec::new();
-        for k in keys {
-            if !merged.contains(&k) {
-                merged.push(k);
+impl Bindings {
+    pub fn load(system: Option<&Path>, user: Option<&Path>) -> (Self, Vec<String>) {
+        let mut input = Self::default();
+        let mut warnings = Vec::new();
+        let mut visited = HashSet::new();
+        for (personal, dir) in [(false, system), (true, user)] {
+            if personal {
+                input.user_start = input.commands.len();
+            }
+            let Some(dir) = dir.filter(|dir| dir.is_dir()) else {
+                continue;
+            };
+            for file in ["site.bind", "cua.bind", "user.bind"] {
+                load_bind_file(
+                    &dir.join(file),
+                    dir,
+                    &mut input.commands,
+                    &mut visited,
+                    &mut warnings,
+                );
             }
         }
-        for k in existing {
-            if !merged.contains(&k) {
-                merged.push(k);
-            }
-        }
-        map.insert(lfun, merged);
+        (input, warnings)
     }
-    (map, warnings)
+
+    pub fn shortcuts(&self) -> &ShortcutMap {
+        self.shortcuts.get_or_init(|| {
+            let (system, user) = self.commands.split_at(self.user_start);
+            struct Binding<'a> {
+                personal: bool,
+                position: usize,
+                action: &'a str,
+            }
+            let mut bindings: HashMap<&str, Binding<'_>> = HashMap::new();
+            for (personal, commands) in [(false, system), (true, user)] {
+                for (pos, line) in commands.lines().enumerate() {
+                    let Some((command, fields)) = line.split_once(char::is_whitespace) else {
+                        continue;
+                    };
+                    let Some((seq, rest)) = quoted_field(fields) else {
+                        continue;
+                    };
+                    let Some((action, _)) = quoted_field(rest) else {
+                        continue;
+                    };
+                    let action = action.trim();
+                    if command == "\\unbind" {
+                        if bindings.get(seq).is_some_and(|binding| {
+                            action.is_empty() || action == "*" || binding.action == action
+                        }) {
+                            bindings.remove(seq);
+                        }
+                    } else if command == "\\bind" && !seq.is_empty() && !action.is_empty() {
+                        // LyX replaces an existing key in place. A user
+                        // override takes priority over the system file.
+                        let entry = bindings.entry(seq).or_insert(Binding {
+                            personal,
+                            position: pos,
+                            action,
+                        });
+                        if personal != entry.personal {
+                            entry.personal = personal;
+                            entry.position = pos;
+                        }
+                        entry.action = action;
+                    }
+                }
+            }
+            let mut bindings: Vec<_> = bindings.into_iter().collect();
+            bindings.sort_unstable_by_key(|(_, binding)| (!binding.personal, binding.position));
+            let mut out = ShortcutMap::new();
+            for (seq, binding) in bindings {
+                let keys = format_bind_sequence(&unescape_param(seq));
+                if !keys.is_empty() {
+                    push_key(&mut out, &unescape_param(binding.action), &keys);
+                }
+            }
+            out
+        })
+    }
 }
 
 fn load_bind_file(
     file_path: &Path,
     bind_dir: &Path,
-    out: &mut ShortcutMap,
+    out: &mut String,
     visited: &mut HashSet<PathBuf>,
     warnings: &mut Vec<String>,
 ) {
@@ -149,19 +222,9 @@ fn load_bind_file(
             }
             continue;
         }
-        let Some(rest) = line.strip_prefix("\\bind") else {
-            continue;
-        };
-        let Some((seq, rest)) = quoted_field(rest) else {
-            continue;
-        };
-        let Some((action, _)) = quoted_field(rest) else {
-            continue;
-        };
-        let keys = format_bind_sequence(&unescape_param(seq));
-        let action = unescape_param(action.trim());
-        if !keys.is_empty() && !action.is_empty() {
-            push_key(out, &action, &keys);
+        if line.starts_with("\\bind") || line.starts_with("\\unbind") {
+            out.push_str(line);
+            out.push('\n');
         }
     }
 }
@@ -254,23 +317,25 @@ mod tests {
         )
         .unwrap();
         std::fs::write(user.join("cua.bind"), "\\bind \"C-F12\" \"math-mode\"\n").unwrap();
-        let (map, _) = load_shortcut_map(Some(&system));
+        let (bindings, _) = Bindings::load(Some(&system), None);
+        let map = bindings.shortcuts();
         assert_eq!(
-            lookup_shortcut(Some(&map), "buffer-new", false).as_deref(),
+            lookup_shortcut(Some(map), "buffer-new", false).as_deref(),
             Some("Ctrl+N")
         );
         assert_eq!(
-            lookup_shortcut(Some(&map), "math-mode", false).as_deref(),
+            lookup_shortcut(Some(map), "math-mode", false).as_deref(),
             Some("Ctrl+M")
         );
-        let all = lookup_shortcut(Some(&map), "math-mode", true).unwrap();
+        let all = lookup_shortcut(Some(map), "math-mode", true).unwrap();
         assert!(all.contains("Ctrl+M"), "{all}");
-        let (merged, _) = load_shortcut_map_merged(Some(&system), Some(&user));
+        let (bindings, _) = Bindings::load(Some(&system), Some(&user));
+        let merged = bindings.shortcuts();
         assert_eq!(
-            lookup_shortcut(Some(&merged), "math-mode", false).as_deref(),
+            lookup_shortcut(Some(merged), "math-mode", false).as_deref(),
             Some("Ctrl+F12")
         );
-        let all = lookup_shortcut(Some(&merged), "math-mode", true).unwrap();
+        let all = lookup_shortcut(Some(merged), "math-mode", true).unwrap();
         assert!(all.contains("Ctrl+M"), "{all}");
         let _ = std::fs::remove_dir_all(&system);
         let _ = std::fs::remove_dir_all(&user);

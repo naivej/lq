@@ -1282,8 +1282,9 @@ fn render_info(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
             return String::new();
         }
         let arg = crate::inline_inset::unescape_param(&arg);
-        let resolved = lookup_shortcut(ctx.shortcuts.as_ref(), &arg, type_ == "shortcuts");
-        let (body, title) = if ctx.shortcuts.as_ref().is_some_and(|map| !map.is_empty()) {
+        let shortcuts = ctx.bindings.shortcuts();
+        let resolved = lookup_shortcut(Some(shortcuts), &arg, type_ == "shortcuts");
+        let (body, title) = if !shortcuts.is_empty() {
             (resolved.as_deref().unwrap_or("undefined"), arg.as_str())
         } else {
             (arg.as_str(), "LFUN")

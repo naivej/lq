@@ -20,9 +20,7 @@ pub(crate) use tokens::{COLUMN_FORMAT, PreviewTokens};
 
 use crate::ast::{Document, NodeId};
 use crate::bib::Citation;
-use crate::bind::{
-    ShortcutMap, bind_dir_from_layouts, images_dir_from_layouts, load_shortcut_map_merged,
-};
+use crate::bind::{Bindings, bind_dir_from_layouts, images_dir_from_layouts};
 use crate::cache::hash_file;
 use crate::latex_math::MathMacroMap;
 use crate::schema::{
@@ -642,8 +640,7 @@ fn render_html<T: From<PreviewTokens>>(
     let system_bind = bind_dir_from_layouts(system_ref);
     let user_layouts = get_lyx_user_layouts_dir(system_ref);
     let user_bind = bind_dir_from_layouts(user_layouts.as_deref());
-    let (shortcuts, bind_warnings) =
-        load_shortcut_map_merged(system_bind.as_deref(), user_bind.as_deref());
+    let (bindings, bind_warnings) = Bindings::load(system_bind.as_deref(), user_bind.as_deref());
     let mut warnings = loaded_layouts.warnings;
     warnings.extend(bind_warnings);
     let body = find_body(ast);
@@ -709,7 +706,7 @@ fn render_html<T: From<PreviewTokens>>(
         numbering: loaded_layouts.numbering,
         numbers,
         justify: mapping::document_justified(ast),
-        shortcuts: Some(shortcuts),
+        bindings,
         math_macros: index::extract_math_macros(ast),
         math_cache: Default::default(),
         catalog: catalog::Catalog::default(),
@@ -888,7 +885,7 @@ pub(crate) struct RenderCtx<'a> {
     pub numbering: crate::schema::OutlineLayout,
     pub numbers: crate::counters::DocumentNumbers,
     pub justify: bool,
-    pub shortcuts: Option<ShortcutMap>,
+    pub bindings: Bindings,
     pub math_macros: Option<MathMacroMap>,
     pub math_cache: crate::latex_math::MathCache,
     catalog: catalog::Catalog,

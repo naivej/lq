@@ -89,4 +89,101 @@ proptest! {
             html
         );
     }
+
+    #[test]
+    fn modifiers_are_prefixes_and_the_last_letter_always_names_the_key(
+        first in prop::sample::select(vec!["C", "M", "S"]),
+        mask in 0..8usize,
+        reverse in any::<bool>(),
+        ignored in any::<bool>(),
+        punctuation in prop::sample::select(vec![
+            ("space", "Space"),
+            ("comma", ","),
+            ("quotedbl", "\""),
+            ("minus", "-"),
+            ("plus", "+"),
+            ("equal", "="),
+            ("less", "<"),
+            ("greater", ">"),
+            ("parenleft", "("),
+            ("braceright", "}"),
+            ("bracketright", "]"),
+            ("period", "."),
+            ("backslash", "\\"),
+            ("bar", "|"),
+            ("slash", "/"),
+            ("apostrophe", "'"),
+            ("ampersand", "&"),
+            ("underscore", "_"),
+            ("Next", "PgDown"),
+            ("Prior", "PgUp"),
+        ]),
+    ) {
+        let mut modifiers = Vec::new();
+        let mut output = String::new();
+        for (bit, prefix, name) in [(1, "C-", "Ctrl+"), (2, "M-", "Alt+"), (4, "S-", "Shift+")] {
+            if mask & bit != 0 {
+                modifiers.push(prefix);
+                output.push_str(name);
+            } else if ignored {
+                modifiers.push(match bit {
+                    1 => "~C-",
+                    2 => "~M-",
+                    _ => "~S-",
+                });
+            }
+        }
+        if reverse {
+            modifiers.reverse();
+        }
+        let prefix = modifiers.concat();
+        let (key, shown) = punctuation;
+        let input = format!("{prefix}{first} {prefix}{key}");
+        prop_assert_eq!(
+            lq::format_bind_sequence(&input),
+            format!("{output}{first} {output}{shown}")
+        );
+    }
+
+    // LyX reads site.bind before the selected binding file. Rebinding a
+    // key keeps its place, removing a key also removes it from shortcuts.
+    #[test]
+    fn site_bindings_are_overridden_in_place_and_unbound_keys_disappear(
+        prefix in "[a-h]",
+        fallback in "[j-w]",
+        unbind in any::<bool>(),
+        rebind in any::<bool>(),
+    ) {
+        let work = WorkDir::new();
+        let dir = work.path().join("bind");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("site.bind"),
+            format!(
+                "\\bind \"Return\" \"paragraph-break\"\n\\bind \"C-{prefix}\" \"cell-split\"\n"
+            ),
+        )
+        .unwrap();
+        let mut main = format!(
+            "\\bind \"C-{fallback}\" \"buffer-next\"\n\\bind \"C-{prefix}\" \"buffer-next\"\n"
+        );
+        if unbind {
+            main.push_str(&format!("\\unbind \"C-{prefix}\" \"buffer-next\"\n"));
+        }
+        if rebind {
+            main.push_str(&format!("\\bind \"C-{prefix}\" \"buffer-previous\"\n"));
+        }
+        fs::write(dir.join("cua.bind"), main).unwrap();
+        let first = format!("Ctrl+{}", prefix.to_uppercase());
+        let second = format!("Ctrl+{}", fallback.to_uppercase());
+        let expected = if unbind || rebind {
+            second
+        } else {
+            format!("{first}, {second}")
+        };
+        let html = shortcut_document(&work, "buffer-next", true);
+        prop_assert!(html.contains(&format!(">{expected}</kbd>")), "{}", html);
+        prop_assert!(shortcut_document(&work, "paragraph-break", false).contains(">Return</kbd>"));
+        prop_assert!(shortcut_document(&work, "cell-split", false).contains(">undefined</kbd>"));
+    }
 }
