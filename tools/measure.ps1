@@ -2,16 +2,16 @@
 # Pass two executables to interleave their runs on exactly the same inputs.
 param(
     [string[]] $Binary = @("target/release/lq"),
-    [ValidateRange(1,100)] [int] $Samples = 5,
+    [ValidateRange(1,100)] [int] $Samples = 6,
     [string] $Filter = '.',
     [switch] $LongRanges
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-$executables = foreach ($path in $Binary) {
+$executables = @(foreach ($path in $Binary) {
     if ($IsWindows -and !$path.EndsWith('.exe')) { $path += '.exe' }
     Get-Item -LiteralPath $path
-}
+})
 $dir = Join-Path $root "target/measure/run-$([Guid]::NewGuid().ToString('N'))"
 $state = New-Item -ItemType Directory -Path "$dir/.lq" -Force
 Set-Content -LiteralPath "$state/config.json" -Value '{"refresh":"none"}' -Encoding utf8NoBOM
@@ -236,6 +236,12 @@ function Measure-Workload($exe, $name) {
     }
     Measure-LqProcess $exe $cases[$name]
 }
+function Get-RunMedian([double[]] $Values) {
+    [Array]::Sort($Values)
+    $middle = [Math]::Floor($Values.Length / 2)
+    if ($Values.Length % 2) { return $Values[$middle] }
+    return ($Values[$middle - 1] + $Values[$middle]) / 2
+}
 foreach ($name in $cases.Keys) {
     if ($name -notmatch $Filter) { continue }
     $config = @{ refresh = 'none'; trackChanges = $name -ne '20k untracked delete' }
@@ -246,19 +252,21 @@ foreach ($name in $cases.Keys) {
         $runs[$exe.FullName] = @()
     }
     for ($i = 0; $i -lt $Samples; $i++) {
-        foreach ($exe in $executables) {
+        # Rotate the first binary each round. With two builds, an even
+        # sample count balances order-dependent file and snapshot costs.
+        for ($j = 0; $j -lt $executables.Count; $j++) {
+            $exe = $executables[($i + $j) % $executables.Count]
             $runs[$exe.FullName] += Measure-Workload $exe $name
         }
     }
     foreach ($exe in $executables) {
         $results = $runs[$exe.FullName]
-        $middle = [math]::Floor($Samples / 2)
         [pscustomobject]@{
             Workload = $name
             Binary = $exe.Name
             Bytes = $exe.Length
-            MS = [math]::Round(@($results.MS | Sort-Object)[$middle], 2)
-            PeakMiB = [math]::Round(@($results.MiB | Sort-Object)[$middle], 2)
+            MS = [math]::Round((Get-RunMedian $results.MS), 2)
+            PeakMiB = [math]::Round((Get-RunMedian $results.MiB), 2)
         }
     }
 }
