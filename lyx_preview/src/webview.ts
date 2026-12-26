@@ -53,7 +53,9 @@ export function renderWebviewHtml(options: {
   const selected = options.authors == null ? null : new Set(options.authors);
   const groups = changesByAuthor(options.render?.changes ?? []);
   const authorRows = Array.from(groups, ([name, entries]) => {
-    const anchors = escapeHostText(JSON.stringify(entries.map(entry => entry.anchorId)));
+    // Most anchors are change-N. Preserve custom IDs from other live-1 producers.
+    const anchors = escapeHostText(JSON.stringify(entries.map(({ anchorId, ordinal }) =>
+      anchorId === "change-" + ordinal ? ordinal : anchorId)));
     const checked = selected === null || selected.has(name);
     return `<label><input type="checkbox" name="author" value="${escapeHostText(name)}" data-anchors="${anchors}"${checked ? " checked" : ""}> ${escapeHostText(name)} (${entries.length})</label>`;
   }).join("");
@@ -1234,7 +1236,7 @@ body[data-mode="tracked"] details[data-change-kind] > summary {
 }
 /* Dark-theme author inks need a dark surface on both sides of a disclosure. */
 body[data-mode="tracked"]:is(.vscode-dark, .vscode-high-contrast)
-  details.disclose:is([data-change-kind], :has(:is(ins, del)[data-change-author]:not(.change-unchecked)))
+  details.disclose:is([data-change-kind], :has(:is(ins.change-inserted, del.change-deleted):not(.change-unchecked)))
   > :is(summary, .disclose-body, .foot_inner, .foot_intitle_inner) {
   background: var(--vscode-editor-background);
   color: inherit;

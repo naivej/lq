@@ -10,22 +10,15 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
   const notice = document.getElementById("lyx-change-notice")!;
   const modes = Array.from(menu.querySelectorAll<HTMLButtonElement>("button[data-mode]"));
   const authors = Array.from(menu.querySelectorAll<HTMLInputElement>("input[name=author]"));
-  const deletedParagraphs = document.querySelectorAll("article.lyx-live div.change-deleted");
-  const chips = Array.from(document.querySelectorAll<HTMLElement>("details.disclose"), chip => ({
-    chip, owner: chip.closest("ins.change-inserted, del.change-deleted"),
-  }));
-
-  const groups = authors.map(box => {
-    const changes: HTMLElement[] = [];
-    for (const id of JSON.parse(box.dataset.anchors!) as string[]) {
-      const el = document.getElementById(id);
-      if (el?.matches("ins.change-inserted, del.change-deleted")) {
-        el.dataset.changeAuthor = box.value;
-        changes.push(el);
-      }
-    }
-    return { box, changes };
-  });
+  const changeSelector = "ins.change-inserted, del.change-deleted";
+  const hidden = new Set<HTMLInputElement>();
+  // The CLI initially shows all edits. Only disclosures need a decoration on first paint.
+  function decorate(chip: HTMLElement) {
+    const owner = chip.closest(changeSelector);
+    if (owner && !owner.classList.contains("change-unchecked")) chip.dataset.changeKind = owner.localName;
+    else delete chip.dataset.changeKind;
+  }
+  if (authors.length) document.querySelectorAll<HTMLElement>("details.disclose").forEach(decorate);
 
   function updateControls() {
     const mode = document.body.dataset.mode;
@@ -44,15 +37,37 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
   }
 
   function applyFilter() {
-    for (const { box, changes } of groups) {
-      for (const el of changes) el.classList.toggle("change-unchecked", !box.checked);
+    // Resolve only the authors that changed. Keep their IDs in the menu instead of
+    // retaining a second copy of every change, paragraph and disclosure in JS.
+    const paragraphs = new Set<Element>();
+    const chips = new Set<HTMLElement>();
+    for (const box of authors) {
+      const hide = !box.checked;
+      if (hidden.has(box) === hide) continue;
+      if (hide) hidden.add(box);
+      else hidden.delete(box);
+      for (const anchor of JSON.parse(box.dataset.anchors!) as (number | string)[]) {
+        const id = typeof anchor === "number" ? "change-" + anchor : anchor;
+        const el = document.getElementById(id);
+        if (!el?.matches(changeSelector)) continue;
+        el.classList.toggle("change-unchecked", hide);
+        if (hide) el.dataset.changeAuthor = box.value;
+        else delete el.dataset.changeAuthor;
+        if (el.firstElementChild) {
+          el.querySelectorAll<HTMLElement>("details.disclose").forEach(chip => chips.add(chip));
+        }
+        if (el.localName !== "del") continue;
+        // A deletion can hide paragraphs inside it, or be the last visible mark
+        // of a surrounding deleted paragraph. Reconcile both after all authors.
+        if (el.firstElementChild) {
+          el.querySelectorAll("div.change-deleted").forEach(p => paragraphs.add(p));
+        }
+        for (let p = el.parentElement?.closest("div.change-deleted"); p;
+          p = p.parentElement?.closest("div.change-deleted")) paragraphs.add(p);
+      }
     }
-    // A disclosure's nearest change owns its label and open-body decoration.
-    for (const { chip, owner } of chips) {
-      if (owner && !owner.classList.contains("change-unchecked")) chip.dataset.changeKind = owner.localName;
-      else delete chip.dataset.changeKind;
-    }
-    for (const paragraph of deletedParagraphs) {
+    chips.forEach(decorate);
+    for (const paragraph of paragraphs) {
       const visible = Array.from(paragraph.querySelectorAll("del.change-deleted"))
         .some(el => !el.closest("del.change-unchecked"));
       paragraph.classList.toggle("change-hidden-paragraph", !visible);
