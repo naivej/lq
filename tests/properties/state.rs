@@ -193,4 +193,82 @@ proptest! {
         prop_assert_eq!(fs::read(&file).unwrap(), original);
         prop_assert!(!home.path().join(".lq/undo").exists());
     }
+
+    // 0d1c35b, cd997e4, DL97 and DL127. A missing or invalid local
+    // config must never borrow an opt-out from a different scope.
+    #[test]
+    fn edits_without_init_keep_tracking_enabled_and_undoable(
+        local in any::<bool>(),
+        config in prop::sample::select(vec![None, Some("not json"), Some("{}")]),
+        flag in prop::sample::select(vec![
+            "",
+            "\\tracking_changes false\n",
+            "\\tracking_changes true\n",
+        ]),
+        action in 0..4usize,
+        text in "[A-Za-zΩ字]{1,13}",
+    ) {
+        let home = IsolatedHome::new();
+        let project = WorkDir::new();
+        let global = home.path().join(".lq");
+        let root = if local {
+            fs::write(
+                global.join("config.json"),
+                r#"{"trackChanges":false,"authorName":"Other"}"#,
+            )
+            .unwrap();
+            let marker = project.path().join(".lq");
+            fs::create_dir(&marker).unwrap();
+            marker
+        } else {
+            global.clone()
+        };
+        if let Some(contents) = config {
+            fs::write(root.join("config.json"), contents).unwrap();
+        }
+        let source = format!(
+            "#LyX\n\\begin_document\n\\begin_header\n{flag}\\end_header\n\\begin_body\n\
+             \\begin_layout Standard\nOriginal {text}\n\\end_layout\n\\end_body\n\\end_document\n"
+        );
+        let file = project.path().join("first edit.lyx");
+        fs::write(&file, &source).unwrap();
+        let path = path_arg(&file);
+        let args = match action {
+            0 => vec!["set", path, "layout", "Updated"],
+            1 => vec!["set", path, "layout text", "After", "--find", "Original"],
+            2 => vec!["delete", path, "layout text"],
+            _ => vec![
+                "insert", path, "layout", "after", "--layout", "Standard", "--text", "Added",
+            ],
+        };
+        let run = |args: &[&str]| run_cli_with(args, &home, project.path());
+        let result = run(&args);
+        prop_assert_eq!(result.code, 0, "{}", result.stdout);
+        let output = json_stdout(&result);
+        let warnings = common::json_warnings(&output).join("\n");
+        prop_assert_eq!(
+            warnings.contains("config.json"),
+            local && config != Some("{}"),
+            "{}",
+            output
+        );
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert_eq!(saved.matches("\\tracking_changes true\n").count(), 1);
+        prop_assert!(!saved.contains("\\tracking_changes false"));
+        prop_assert!(
+            saved.contains("\"lq user\"") && !saved.contains("\"Other\""),
+            "{}",
+            saved
+        );
+        prop_assert_eq!(saved.contains("\\change_deleted "), action != 3);
+        prop_assert_eq!(saved.contains("\\change_inserted "), action != 2);
+        let result = run(&["undo", path]);
+        prop_assert_eq!(&json_stdout(&result)["method"], "snapshot");
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        let after = fs::read_to_string(root.join("config.json")).ok();
+        prop_assert_eq!(after.as_deref(), config);
+        if local {
+            prop_assert!(!global.join("undo").exists());
+        }
+    }
 }
