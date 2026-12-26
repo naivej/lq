@@ -20,7 +20,7 @@ describe("preview roster", () => {
     const roster = new PreviewRoster();
     assert.equal(roster.open(A), true);
     assert.equal(roster.open(A), false);
-    assert.equal(roster.open("C:\\docs\\a.lyx"), false);
+    if (process.platform === "win32") assert.equal(roster.open("C:\\docs\\a.lyx"), false);
     assert.equal(roster.size, 1);
   });
 
@@ -151,7 +151,7 @@ describe("Preview focus across files", () => {
       let focus: {file: number; kind: "preview" | "editor"} | undefined;
       let active: number | undefined;
       for (const [i, {file, op, split, reverse, restoreEditor}] of steps.entries()) {
-        const path = reverse ? files[file].replaceAll("/", "\\") : files[file];
+        const path = reverse && process.platform === "win32" ? files[file].replaceAll("/", "\\") : files[file];
         const current = order.filter(id => opened.get(id) === file);
         const chosen = current[split % current.length];
         if (op === "open") {

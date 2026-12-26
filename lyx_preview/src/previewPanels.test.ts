@@ -7,7 +7,7 @@ describe("split Preview panels", () => {
     const panels = new PreviewPanels<object>();
     const first = {}, second = {};
     assert.equal(panels.add(first, "C:/docs/a.lyx"), true);
-    assert.equal(panels.add(second, "C:\\docs\\a.lyx"), false);
+    assert.equal(panels.add(second, process.platform === "win32" ? "C:\\docs\\a.lyx" : "C:/docs/a.lyx"), false);
     assert.equal(panels.remove(first), false);
     assert.equal(panels.find("C:/docs/a.lyx"), second);
     assert.equal(panels.remove(second), true);

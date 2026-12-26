@@ -1,7 +1,8 @@
 /** Host-aware filesystem path compare for the LyX Preview extension. */
 
 export function normalizeFsPath(p: string): string {
-  return p.replace(/\\/g, "/");
+  // A backslash is part of the filename on Unix.
+  return process.platform === "win32" ? p.replace(/\\/g, "/") : p;
 }
 
 /** Map key only. Keep the original case for display and calls to LyX. */

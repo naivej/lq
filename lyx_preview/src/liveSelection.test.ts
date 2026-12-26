@@ -453,7 +453,7 @@ describe("JSON / path", () => {
 
 describe("Preview selection properties", () => {
   const line = fc.integer({min:1,max:0xffff_ffff});
-  const alias = (s:string) => (process.platform === "win32" ? s.toUpperCase() : s).replaceAll("/", "\\");
+  const alias = (s:string) => process.platform === "win32" ? s.toUpperCase().replaceAll("/", "\\") : s;
 
   it("keeps the correct occurrence of a repeated Include and drops obsolete saved lines", () => {
     fc.assert(fc.property(fc.integer({min:2,max:16}), line, line, line, fc.boolean(), fc.boolean(),

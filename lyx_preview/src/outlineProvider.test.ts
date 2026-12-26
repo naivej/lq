@@ -268,7 +268,7 @@ describe("outline cache identity and access order", () => {
   it("treats alternate spellings as one entry and retains the latest complete render", () => {
     fc.assert(fc.property(fc.integer({ min: 0, max: 10000 }), fc.integer({min: 1, max: 100}), (index, line) => {
       const first = "C:/FIRST/alias-" + index + ".lyx";
-      const second = (process.platform === "win32" ? first.toLowerCase() : first).replaceAll("/", "\\");
+      const second = process.platform === "win32" ? first.toLowerCase().replaceAll("/", "\\") : first;
       try {
         const change: LiveChangeEntry = { ordinal: 1, type: "deleted", author: "A", ts: "42", anchorId: "c", snippet: "x" };
         rememberOutline(first, [], undefined, [change]);
@@ -279,6 +279,23 @@ describe("outline cache identity and access order", () => {
         forgetOutline(second);
         assert.equal(getCachedOutline(first), undefined);
       } finally { forgetOutline(first); }
+    }));
+  });
+
+  it("keeps files containing literal backslashes distinct on POSIX", {skip:process.platform === "win32"}, () => {
+    fc.assert(fc.property(fc.nat(), fc.nat(), (a,b) => {
+      const file = "/tmp/" + a + "\\" + b + ".lyx";
+      const nested = "/tmp/" + a + "/" + b + ".lyx";
+      try {
+        rememberOutline(file, [{level:1,id:"flat",number:"",text:"F"}]);
+        rememberOutline(nested, [{level:1,id:"nested",number:"",text:"N"}]);
+        assert.equal(getCachedOutline(file)?.[0]?.id, "flat");
+        forgetOutline(file);
+        assert.equal(getCachedOutline(nested)?.[0]?.id, "nested");
+      } finally {
+        forgetOutline(file);
+        forgetOutline(nested);
+      }
     }));
   });
 
