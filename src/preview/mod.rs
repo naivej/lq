@@ -922,7 +922,7 @@ pub(crate) struct RenderCtx<'a> {
     pub authors: HashMap<i32, String>,
     pub changes: Vec<LiveChangeEntry>,
     pub change_seq: u32,
-    pub author_slots: HashMap<i32, u32>,
+    pub author_slots: HashMap<(i32, String), u32>,
     pub tokens: Vec<LiveToken>,
     source_lines: bool,
     pub query_index: crate::address::QueryIndex,

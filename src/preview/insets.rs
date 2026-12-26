@@ -493,20 +493,23 @@ fn sync_change(
         return;
     }
     close_wrapper(ctx, html, open, wrapper, close_all, None);
-    let author_slot = if let Some(&slot) = ctx.author_slots.get(&author_id) {
-        slot
-    } else {
-        let slot = (ctx.author_slots.len() as u32) % AUTHOR_COLOR_COUNT;
-        ctx.author_slots.insert(author_id, slot);
-        slot
-    };
-    ctx.change_seq += 1;
-    let ordinal = ctx.change_seq;
-    let author = ctx
-        .authors
+    // Saved author IDs are local to a document. The master and a child
+    // can both use ID 1 for different reviewers.
+    let authors = ctx
+        .foreign
+        .as_ref()
+        .map_or(&ctx.authors, |f| f.source.authors());
+    let author = authors
         .get(&author_id)
         .cloned()
         .unwrap_or_else(|| format!("Author {author_id}"));
+    let next = (ctx.author_slots.len() as u32) % AUTHOR_COLOR_COUNT;
+    let author_slot = *ctx
+        .author_slots
+        .entry((author_id, author.clone()))
+        .or_insert(next);
+    ctx.change_seq += 1;
+    let ordinal = ctx.change_seq;
     let (tag, class) = match type_ {
         LiveChangeType::Inserted => ("ins", "change-inserted"),
         LiveChangeType::Deleted => ("del", "change-deleted"),

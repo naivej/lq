@@ -30,6 +30,7 @@ pub(crate) struct ChildSource {
     pub branches: HashMap<String, bool>,
     pub disk_hash: String,
     addresses: OnceLock<QueryIndex>,
+    authors: OnceLock<HashMap<i32, String>>,
 }
 
 impl ChildSource {
@@ -54,7 +55,13 @@ impl ChildSource {
                 String::new()
             },
             addresses: OnceLock::new(),
+            authors: OnceLock::new(),
         })
+    }
+
+    pub(crate) fn authors(&self) -> &HashMap<i32, String> {
+        self.authors
+            .get_or_init(|| crate::tracked_changes::document_authors(&self.doc))
     }
 
     pub(crate) fn addresses(&self) -> &QueryIndex {

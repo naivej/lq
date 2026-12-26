@@ -184,6 +184,40 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn each_change_uses_the_author_table_of_the_file_that_contains_it(
+        id in 1i32..99999, shared_id in any::<bool>(), repeated in 1usize..4, ambiguous in any::<bool>(),
+    ) {
+        // LyX 2.5.0 exports each input with its own \lyxadded{author},
+        // even where the same number is declared differently in the master.
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let child_id = if shared_id { id } else { id+1 };
+        let mut header = format!("\\textclass article\n\\author {child_id} \"Carol\"\n");
+        if ambiguous { header.push_str(&format!("\\author {child_id} \"Dan\"\n")); }
+        let change = |who, what: &str| format!("\\begin_layout Standard\n\\change_inserted {who} 1700000000\n{what}\n\\change_unchanged\n\\end_layout\n");
+        let leaf = env.write_lyx("leaf.lyx", &change(child_id,"child"), &header);
+        let input = "\\begin_layout Standard\n\\begin_inset CommandInset include\nLatexCommand input\nfilename \"leaf.lyx\"\n\\end_inset\n\\end_layout\n";
+        let root = env.write_lyx("master.lyx", &(change(id,"before") + &input.repeat(repeated) + &change(id,"after")),
+            &format!("\\textclass article\n\\author {id} \"Alice\"\n"));
+        let result = env.run(&["preview",path_arg(&root)]);
+        let live = validate_live_response(&result).unwrap();
+        prop_assert_eq!(live.changes.len(), repeated+2);
+        let author = if ambiguous { format!("Author {child_id}") } else { "Carol".into() };
+        for (i, entry) in live.changes.iter().enumerate() {
+            let child = (1..=repeated).contains(&i);
+            let expected = if child { author.as_str() } else { "Alice" };
+            prop_assert_eq!(&entry.author, expected);
+            let token = live.tokens.iter().find(|token| token.id == entry.anchor_id).unwrap();
+            if child {
+                prop_assert_eq!(token.bundle.file.as_deref(), leaf.to_str());
+            } else {
+                prop_assert!(token.bundle.file.is_none());
+            }
+        }
+        prop_assert_eq!(live.html.matches("change-author-0").count(), 2);
+        prop_assert_eq!(live.html.matches("change-author-1").count(), repeated);
+    }
 }
 
 #[test]
