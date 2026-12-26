@@ -39,7 +39,7 @@ impl Serialize for Children<'_> {
 }
 
 pub(super) fn write(
-    path: &Path,
+    output: File,
     file_path: &str,
     doc: &Document,
     entries: &[SnapshotEntry],
@@ -51,7 +51,7 @@ pub(super) fn write(
             children: Children(doc, &entry.children),
         })
         .collect();
-    let mut writer = BufWriter::with_capacity(64 * 1024, File::create(path)?);
+    let mut writer = BufWriter::with_capacity(64 * 1024, output);
     serde_json::to_writer(&mut writer, &FileData { file_path, entries })
         .map_err(io::Error::other)?;
     writer.flush()

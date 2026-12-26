@@ -268,6 +268,55 @@ proptest! {
         }
     }
 
+    // A read-only file still has a valid snapshot of the previous save.
+    // A failed second write must neither publish new state nor retire it.
+    #[test]
+    fn failed_document_writes_preserve_the_last_successful_undo(
+        count in 1..8usize,
+        tracked in any::<bool>(),
+        value in "[a-z字]{2,12}",
+        insert in any::<bool>(),
+    ) {
+        let env =
+            MutationSession::with_config(json!({"trackChanges":tracked, "authorName":"Alice"}));
+        let body = "\\begin_layout Standard\nbefore\n\\end_layout\n".repeat(count);
+        let file = env.write_lyx("locked.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let ok = env.run(&["set", path, "layout", "accepted", "--find", "before"]);
+        prop_assert_eq!(&ok["modified_nodes"], count, "{}", ok);
+        let previous = fs::read(&file).unwrap();
+        let original = fs::metadata(&file).unwrap().permissions();
+        let mut locked = original.clone();
+        locked.set_readonly(true);
+        fs::set_permissions(&file, locked).unwrap();
+        // Root can bypass Unix permission bits. Only test a real denial.
+        if fs::OpenOptions::new().write(true).open(&file).is_ok() {
+            fs::set_permissions(&file, original).unwrap();
+            return Ok(());
+        }
+        let failed = if insert {
+            env.run(&[
+                "insert",
+                path,
+                "layout:first",
+                "after",
+                "--layout",
+                "Standard",
+                "--text",
+                &value,
+            ])
+        } else {
+            env.run(&["delete", path, "layout:first"])
+        };
+        fs::set_permissions(&file, original).unwrap();
+        prop_assert_eq!(&failed["code"], "WRITE_ERROR", "{}", failed);
+        prop_assert_eq!(fs::read(&file).unwrap(), previous);
+        let undo = env.run(&["undo", path]);
+        prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
     #[test]
     fn stale_or_unwritable_snapshots_never_fall_back_to_replay(
         blocked in any::<bool>(),

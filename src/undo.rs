@@ -180,42 +180,81 @@ pub fn save_snapshot(
     post_hash: &str,
     state: &StatePaths,
 ) -> std::io::Result<()> {
-    fs::create_dir_all(&state.undo)?;
-    let resolved = resolve_file_path(file_path);
-    let dest = snapshot_path(post_hash, state);
-    let mut previous = Vec::new();
-    for ent in fs::read_dir(&state.undo)? {
-        let ent = ent?;
-        let path = ent.path();
-        if path != dest
-            && path.extension().is_some_and(|s| s == "json")
-            && ent.file_type()?.is_file()
-            && storage::owner(&path).is_ok_and(|owner| same_snapshot_file(&owner, &resolved))
-        {
-            previous.push(path);
+    PendingSnapshot::prepare(doc, file_path, entries, state)?.publish(post_hash, state)
+}
+
+// Prepare the undo data while the original document is still intact. Do
+// not publish it or retire the last successful edit until the save succeeds.
+struct PendingSnapshot {
+    temp: PathBuf,
+    resolved: String,
+}
+
+impl Drop for PendingSnapshot {
+    fn drop(&mut self) {
+        if !self.temp.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.temp);
         }
     }
+}
 
-    // Keep the prior undo until the new file is complete. A different
-    // document can have exactly the same post-edit bytes.
-    let tmp = dest.with_extension(format!("json.{}.tmp", std::process::id()));
-    let result = (|| {
-        storage::write(&tmp, &resolved, doc, entries)?;
+impl PendingSnapshot {
+    fn prepare(
+        doc: &Document,
+        file_path: &Path,
+        entries: &[SnapshotEntry],
+        state: &StatePaths,
+    ) -> std::io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        fs::create_dir_all(&state.undo)?;
+        let (temp, output) = loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = state
+                .undo
+                .join(format!("snapshot.{}.{n}.tmp", std::process::id()));
+            match fs::File::create_new(&path) {
+                Ok(file) => break (path, file),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        let pending = Self {
+            temp,
+            resolved: resolve_file_path(file_path),
+        };
+        storage::write(output, &pending.resolved, doc, entries)?;
+        Ok(pending)
+    }
+
+    fn publish(mut self, post_hash: &str, state: &StatePaths) -> std::io::Result<()> {
+        let dest = snapshot_path(post_hash, state);
+        let mut previous = Vec::new();
+        for ent in fs::read_dir(&state.undo)? {
+            let ent = ent?;
+            let path = ent.path();
+            if path != dest
+                && path.extension().is_some_and(|s| s == "json")
+                && ent.file_type()?.is_file()
+                && storage::owner(&path)
+                    .is_ok_and(|owner| same_snapshot_file(&owner, &self.resolved))
+            {
+                previous.push(path);
+            }
+        }
+
         if let Ok(owner) = storage::owner(&dest)
-            && !same_snapshot_file(&owner, &resolved)
+            && !same_snapshot_file(&owner, &self.resolved)
         {
             fs::rename(&dest, colliding_snapshot_path(post_hash, &owner, state))?;
         }
-        fs::rename(&tmp, &dest)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-        return result;
+        fs::rename(&self.temp, &dest)?;
+        self.temp.clear();
+        for path in previous {
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
     }
-    for path in previous {
-        let _ = fs::remove_file(path);
-    }
-    Ok(())
 }
 
 pub fn load_snapshot(
@@ -281,9 +320,10 @@ pub(crate) fn commit_mutation_with_lines(
     state: &StatePaths,
     source_lines: bool,
 ) -> std::io::Result<(CommitResult, SavedLines)> {
+    let pending = PendingSnapshot::prepare(doc, file_path, pre_snapshots, state).ok();
     let (new_file_text, lines) = serialize_for_save(doc, source_lines);
     let post_hash = hash_text(&new_file_text);
-    let snapshot_ok = save_snapshot(doc, file_path, pre_snapshots, &post_hash, state).is_ok();
     fs::write(file_path, new_file_text)?;
+    let snapshot_ok = pending.is_some_and(|snapshot| snapshot.publish(&post_hash, state).is_ok());
     Ok((CommitResult { snapshot_ok }, lines))
 }
