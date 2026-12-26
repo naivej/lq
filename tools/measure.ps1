@@ -233,7 +233,7 @@ if ('400k untracked hits' -match $Filter) {
     $paragraph = "\begin_layout Standard`n$text`n\end_layout`n"
     Set-Content -LiteralPath $dense -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
 }
-if ('120k wrapped lines' -match $Filter -or '120k wrapped count' -match $Filter -or '120k wrapped phrase' -match $Filter) {
+if ('120k wrapped lines' -match $Filter -or '120k wrapped undo' -match $Filter -or '120k wrapped count' -match $Filter -or '120k wrapped phrase' -match $Filter) {
     $text = "Each line in this styled paragraph has words. `n" * 120000
     $paragraph = "\begin_layout Standard`n\emph on`n${text}once`n\end_layout`n"
     Set-Content -LiteralPath $manyLines -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
@@ -250,7 +250,7 @@ if ('6MiB pasted revision' -match $Filter -or '6MiB pasted revision pipe' -match
 # Every change has a different timestamp. Read filters only need the
 # regions, whereas a write must retain original authors and timestamps.
 $dated = Join-Path $dir 'dated.lyx'
-if ('40k dated changes' -match $Filter -or '40k dated edit' -match $Filter -or
+if ('40k dated changes' -match $Filter -or '40k dated undo' -match $Filter -or '40k dated edit' -match $Filter -or
     '40k dated deletion' -match $Filter -or '40k replace paragraph' -match $Filter -or
     '40k change lists' -match $Filter -or '40k change pick' -match $Filter -or '40k change preview pipe' -match $Filter) {
     $datedRuns = foreach ($i in 1..40000) {
@@ -610,6 +610,9 @@ $cases = [ordered]@{
     '20k tracked replace' = $replace
     '12k named branches' = 'set', $edit, 'inset[Branch]', 'revised', '--find', 'word'
     '20k undo' = 'undo', $edit
+    '20k insert undo' = 'undo', $edit
+    '120k wrapped undo' = 'undo', $edit
+    '40k dated undo' = 'undo', $edit
     '80 includes preview' = 'preview', $master
     '80 includes audit' = 'outline', $master, 'brokenrefs'
     '24k formatted runs' = 'preview', $styled
@@ -711,8 +714,9 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $namedBranches -Destination $edit
     } elseif ($name -eq '400k untracked hits') {
         Copy-Item -LiteralPath $dense -Destination $edit
-    } elseif ($name -eq '120k wrapped lines') {
+    } elseif ($name -in '120k wrapped lines','120k wrapped undo') {
         Copy-Item -LiteralPath $manyLines -Destination $edit
+        if ($name -eq '120k wrapped undo') { $null = Measure-LqProcess $exe $cases['120k wrapped lines'] }
     } elseif ($name -in '12k styled replace','12k direct text') {
         Copy-Item -LiteralPath $styled -Destination $edit
     } elseif ($name -eq '8k cells patch') {
@@ -725,16 +729,18 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $noteCell -Destination $edit
     } elseif ($name -eq '400 table rows replay') {
         Copy-Item -LiteralPath $table -Destination $edit
-    } elseif ($name -in '40k dated edit', '40k dated deletion', '40k replace paragraph') {
+    } elseif ($name -in '40k dated edit', '40k dated deletion', '40k replace paragraph', '40k dated undo') {
         Copy-Item -LiteralPath $dated -Destination $edit
+        if ($name -eq '40k dated undo') { $null = Measure-LqProcess $exe $cases['40k dated edit'] }
     } elseif ($name -like '800 *') {
         Copy-Item -LiteralPath $review -Destination $edit
     } elseif ($name -like '20 untracked boxes*') {
         Copy-Item -LiteralPath $deepDelete -Destination $edit
         if ($name -eq '20 untracked boxes undo') { $null = Measure-LqProcess $exe $cases['20 untracked boxes'] }
-    } elseif ($name -in '20k tracked replace', '20k undo', '20k delete one', '20k untracked delete', '20k insert one') {
+    } elseif ($name -in '20k tracked replace', '20k undo', '20k delete one', '20k untracked delete', '20k insert one', '20k insert undo') {
         # Recreate the same isolated input and use this binary's own snapshot.
         Copy-Item -LiteralPath $large -Destination $edit
+        if ($name -eq '20k insert undo') { $null = Measure-LqProcess $exe $cases['20k insert one'] }
         if ($name -eq '20k undo') { $null = Measure-LqProcess $exe $replace }
     }
     Measure-LqProcess $exe $cases[$name] -Pipe:($name -like '* pipe')
@@ -752,7 +758,11 @@ foreach ($name in $cases.Keys) {
         Set-Content -LiteralPath "$cwd/.lq/config.json" -Value (ConvertTo-Json $config) -Encoding utf8NoBOM
     }
     $runs = @{}
-    foreach ($exe in $executables) {
+    # Warm up in the rotation immediately preceding the first sample.
+    # On Windows, consecutive launches of the same file have a distinct
+    # cost. Starting with the same warm-up order favors the first binary.
+    for ($j = 0; $j -lt $executables.Count; $j++) {
+        $exe = $executables[$j - 1]
         $null = Measure-Workload $exe $name
         $runs[$exe.FullName] = @()
     }
