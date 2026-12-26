@@ -678,8 +678,6 @@ fn render_html<T: From<PreviewTokens>>(
     let mut ctx = RenderCtx {
         warnings,
         diagnostics: loaded_layouts.diagnostics,
-        footnote: 0,
-        title_foot: 0,
         counters: crate::counters::CounterState::default(),
         in_title: false,
         in_wrap: false,
@@ -859,8 +857,6 @@ pub(crate) struct FloatListEntry {
 pub(crate) struct RenderCtx<'a> {
     pub warnings: Vec<String>,
     pub diagnostics: Vec<LiveDiagnostic>,
-    pub footnote: u32,
-    pub title_foot: u32,
     pub counters: crate::counters::CounterState,
     pub in_title: bool,
     pub in_wrap: bool,

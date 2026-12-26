@@ -99,7 +99,10 @@ pub(crate) fn with_layout<T>(
 ) -> T {
     let owner = token_owner(ctx, item.node);
     let previous = ctx.current_layout.replace(owner.clone());
+    let previous_title = ctx.in_title;
+    ctx.in_title |= crate::counters::layout_in_title(&ctx.numbering, &item.layout);
     let out = f(ctx, &owner);
+    ctx.in_title = previous_title;
     ctx.current_layout = previous;
     out
 }
@@ -327,8 +330,6 @@ pub(crate) const SKIP_LAYOUT_PROPS: &[&str] = &[
 ];
 
 pub(crate) const AUTHOR_COLOR_COUNT: u32 = 8;
-
-pub(crate) const TITLE_MARKS: &[&str] = &["*", "†", "‡", "§", "¶", "‖", "**", "††"];
 
 // The renderer may switch to a child document during an inset. Copy the
 // parameter before doing so, and never search layouts for a missing setting.

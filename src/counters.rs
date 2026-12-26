@@ -66,10 +66,47 @@ pub(crate) struct CounterState {
     floats: HashMap<String, u32>,
     subfloats: HashMap<String, u32>,
     equation: u32,
+    thanks: u32,
+    footnote: u32,
     subequation: Option<(u32, u32)>,
 }
 
+fn foot_symbol(n: u32) -> &'static str {
+    ["?", "*", "†", "‡", "§", "¶", "‖", "**", "††", "‡‡"]
+        .get(n as usize)
+        .copied()
+        .unwrap_or("?")
+}
+
+pub(crate) fn layout_in_title(layout: &OutlineLayout, name: &str) -> bool {
+    layout
+        .styles
+        .get(name)
+        .and_then(|style| style.in_title)
+        .unwrap_or(matches!(
+            name,
+            "Title" | "Subtitle" | "Author" | "Date" | "Address"
+        ))
+}
+
 impl CounterState {
+    pub(crate) fn footnote(&mut self, title: bool, deleted: bool) -> String {
+        let count = if title {
+            &mut self.thanks
+        } else {
+            &mut self.footnote
+        };
+        let n = *count + 1;
+        if !deleted {
+            *count = n;
+        }
+        if title {
+            foot_symbol(n).into()
+        } else {
+            n.to_string()
+        }
+    }
+
     pub(crate) fn enter_chapter(&mut self, number: &str) {
         self.chapter = number.to_string();
         self.floats.clear();
@@ -486,10 +523,7 @@ impl Pass<'_> {
                         self.state.appendix = true;
                     }
                     if let Some(name) = args.as_deref().map(str::trim) {
-                        let style = self.layout.styles.get(name);
-                        nested.in_title |= style.and_then(|style| style.in_title).unwrap_or(
-                            matches!(name, "Title" | "Subtitle" | "Author" | "Date" | "Address"),
-                        );
+                        nested.in_title |= layout_in_title(self.layout, name);
                         if !is_deleted(&state) {
                             self.number_layout(
                                 node,
@@ -987,9 +1021,7 @@ impl Pass<'_> {
                 "alph" => alphabetic(value, false),
                 "Roman" => roman(value),
                 "roman" => roman(value).to_ascii_lowercase(),
-                "fnsymbol" => ["", "*", "†", "‡", "§", "¶", "‖", "**", "††", "‡‡"]
-                    .get(value as usize)?
-                    .to_string(),
+                "fnsymbol" => foot_symbol(value).into(),
                 _ => self.format_counter(counter, stack)?,
             };
             output.push_str(&part);

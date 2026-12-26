@@ -10,14 +10,14 @@ use super::graphics;
 use super::inline::render_children;
 use super::labels::LabelKind;
 use super::mapping::{
-    self, TITLE_MARKS, argument_text, collect_blocks, emit_token, find_property, flex_native_class,
-    inset_kind, layout_slug, mapping_attrs, take_owner_id, token_owner, with_layout, xml_id,
+    self, argument_text, collect_blocks, emit_token, find_property, flex_native_class, inset_kind,
+    layout_slug, mapping_attrs, take_owner_id, token_owner, with_layout, xml_id,
 };
 use super::{FloatListEntry, LiveNavEntry, LiveTokenVia, RenderCtx, escape_live_html};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{author_surnames, format_bibliography_entry};
 use crate::bind::lookup_shortcut;
-use crate::counters::{ChildSource, IncludeMode, NumberedInclude};
+use crate::counters::{ChildSource, IncludeMode, NumberedInclude, is_deleted};
 use crate::latex_math::{FormulaLinePlan, plan_formula_lines};
 use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
@@ -32,25 +32,18 @@ use std::path::{Path, PathBuf};
 pub(crate) fn render_layout_inline(
     layout: NodeId,
     ctx: &mut RenderCtx<'_>,
-    in_title: bool,
     outer_state: Option<&TraversalState>,
 ) -> String {
-    let prev = ctx.in_title;
-    if in_title {
-        ctx.in_title = true;
-    }
     let mut state = outer_state
         .map(enter_traversal_state)
         .unwrap_or_else(create_traversal_state);
-    let html = render_children(layout, &mut state, ctx);
-    ctx.in_title = prev;
-    html
+    render_children(layout, &mut state, ctx)
 }
 
 pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>, attrs: &str) -> String {
     let letter = argument_text(ctx.doc(), node, "2");
     let rest = argument_text(ctx.doc(), node, "3");
-    let body = render_layout_inline(node, ctx, false, None);
+    let body = render_layout_inline(node, ctx, None);
     let cap = if letter.is_empty() {
         String::new()
     } else {
@@ -115,7 +108,10 @@ fn render_inset_body(
         } else {
             "note note-note"
         };
+        // InsetText::updateBuffer resets and restores counters for notes.
+        let saved = std::mem::take(&mut ctx.counters);
         let inner = render_inset_layouts(block, parent_state, ctx);
+        ctx.counters = saved;
         return wrap_disclosure(ctx, cls, label, &inner, None);
     }
     if is_non_output_inset(ctx.doc(), block, ctx.branches()) {
@@ -132,13 +128,15 @@ fn render_inset_body(
         );
     }
     if kind == "Foot" || kind.starts_with("Foot ") {
+        // Use the same provisional (deleted) or live number as the
+        // document pass. Disclosed private content has local counters.
+        let mark = match ctx.number_at(block) {
+            Some(n) => n.counter.clone().unwrap_or_else(|| "#".into()),
+            None => ctx
+                .counters
+                .footnote(ctx.in_title, is_deleted(parent_state)),
+        };
         if ctx.in_title {
-            let mark = TITLE_MARKS
-                .get(ctx.title_foot as usize)
-                .copied()
-                .map(str::to_string)
-                .unwrap_or_else(|| "*".repeat(ctx.title_foot as usize + 1));
-            ctx.title_foot += 1;
             let inner = render_foot_inner(block, parent_state, ctx);
             return wrap_disclosure(
                 ctx,
@@ -148,18 +146,11 @@ fn render_inset_body(
                 Some(("foot_intitle_label", "foot_intitle_inner")),
             );
         }
-        let deleted = parent_state.deleted_depth > 0 || parent_state.outer_deleted_depth > 0;
-        let n = if deleted {
-            ctx.footnote + 1
-        } else {
-            ctx.footnote += 1;
-            ctx.footnote
-        };
         let inner = render_inset_layouts(block, parent_state, ctx);
         return wrap_disclosure(
             ctx,
             "foot",
-            &n.to_string(),
+            &mark,
             &inner,
             Some(("foot_label", "foot_inner")),
         );
@@ -283,7 +274,7 @@ fn render_inset_body(
                     with_layout(ctx, item, |ctx, owner| {
                         let id = take_owner_id(ctx, None);
                         emit_token(ctx, &id, owner);
-                        let body = render_layout_inline(item.node, ctx, false, Some(parent_state));
+                        let body = render_layout_inline(item.node, ctx, Some(parent_state));
                         format!(
                             r#"<span class="{}"{}>{body}</span>"#,
                             layout_slug(&item.layout),
@@ -579,14 +570,14 @@ fn render_foot_inner(
         let mut state = enter_traversal_state(parent_state);
         return render_children(block, &mut state, ctx);
     }
-    let in_title = ctx.in_title;
+
     nested
         .iter()
         .map(|item| {
             with_layout(ctx, item, |ctx, owner| {
                 let id = take_owner_id(ctx, None);
                 emit_token(ctx, &id, owner);
-                let inner = render_layout_inline(item.node, ctx, in_title, Some(parent_state));
+                let inner = render_layout_inline(item.node, ctx, Some(parent_state));
                 format!(
                     r#"<div class="{}"{}>{inner}</div>"#,
                     layout_slug(&item.layout),
@@ -696,6 +687,7 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
     let source = formula_source(ctx.doc(), block);
     let plan = plan_formula_lines(&source);
     let nos = formula_numbers(block, &plan, ctx, deleted);
+    let navigable = !deleted && ctx.document_numbers().formula(block).is_some();
     let no_refs: Vec<Option<&str>> = nos.iter().map(|n| n.as_deref()).collect();
     // Keep one slot per rendered row. An unnumbered row can still be the
     // destination of a page reference, without becoming an Outline equation.
@@ -705,7 +697,7 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
             .get(i)
             .copied()
             .flatten()
-            .filter(|n| !deleted && !n.is_empty());
+            .filter(|n| navigable && !n.is_empty());
         let lab = line.labels.first().filter(|_| !deleted);
         let preferred = lab
             .and_then(|key| ctx.labels.at(block, key, ctx.foreign.as_ref()))
@@ -849,7 +841,7 @@ fn render_nomencl_argument(
                 with_layout(ctx, item, |ctx, owner| {
                     let id = take_owner_id(ctx, None);
                     emit_token(ctx, &id, owner);
-                    let body = render_layout_inline(item.node, ctx, false, Some(parent_state));
+                    let body = render_layout_inline(item.node, ctx, Some(parent_state));
                     format!(
                         r#"<div class="{}"{}>{body}</div>"#,
                         layout_slug(&item.layout),
@@ -1202,7 +1194,7 @@ fn render_flex_inline(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
                 format!(
                     "<span{}>{}</span>",
                     mapping_attrs(&id),
-                    render_layout_inline(item.node, ctx, false, None)
+                    render_layout_inline(item.node, ctx, None)
                 )
             })
         })
@@ -1421,7 +1413,7 @@ fn render_caption_inline(
     if ctx.current_inset.is_none() {
         return nested
             .iter()
-            .map(|item| render_layout_inline(item.node, ctx, false, parent_state))
+            .map(|item| render_layout_inline(item.node, ctx, parent_state))
             .collect();
     }
     nested
@@ -1430,7 +1422,7 @@ fn render_caption_inline(
             with_layout(ctx, item, |ctx, owner| {
                 let id = take_owner_id(ctx, None);
                 emit_token(ctx, &id, owner);
-                let inner = render_layout_inline(item.node, ctx, false, parent_state);
+                let inner = render_layout_inline(item.node, ctx, parent_state);
                 format!("<span{}>{inner}</span>", mapping_attrs(&id))
             })
         })
@@ -1545,7 +1537,7 @@ fn render_captioned_float(
                 } else {
                     String::new()
                 };
-                let body = render_layout_inline(item.node, ctx, false, parent_state);
+                let body = render_layout_inline(item.node, ctx, parent_state);
                 html.push_str(&format!(r#"<figcaption{class}{attrs}>{body}</figcaption>"#));
             });
             continue;
@@ -1553,7 +1545,7 @@ fn render_captioned_float(
         html.push_str(&with_layout(ctx, item, |ctx, owner| {
             let body_id = take_owner_id(ctx, None);
             emit_token(ctx, &body_id, owner);
-            let inner = render_layout_inline(item.node, ctx, false, parent_state);
+            let inner = render_layout_inline(item.node, ctx, parent_state);
             format!(
                 r#"<div class="float-body"{}>{inner}</div>"#,
                 mapping_attrs(&body_id)

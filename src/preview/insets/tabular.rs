@@ -703,7 +703,7 @@ fn render_cell(
             with_layout(ctx, item, |ctx, owner| {
                 let id = take_owner_id(ctx, None);
                 emit_token(ctx, &id, owner);
-                let inner = render_layout_inline(item.node, ctx, false, Some(parent_state));
+                let inner = render_layout_inline(item.node, ctx, Some(parent_state));
                 let extra = if stack {
                     r#" style="display:block""#
                 } else {

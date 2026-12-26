@@ -366,7 +366,7 @@ pub(super) fn write_flow(
                         html,
                         r#"<{tag} class="{class}"{}>{}</{tag}>"#,
                         mapping::mapping_attrs(&id),
-                        insets::render_layout_inline(item.node, ctx, true, outer_state)
+                        insets::render_layout_inline(item.node, ctx, outer_state)
                     )
                     .unwrap();
                 });
@@ -426,7 +426,7 @@ pub(super) fn write_flow(
                         "<section><{tag}{}{}>{num_html}{}</{tag}>",
                         mapping::mapping_attrs(&id),
                         paragraph_style_attr(ctx, item.node, &item.layout),
-                        insets::render_layout_inline(item.node, ctx, false, outer_state)
+                        insets::render_layout_inline(item.node, ctx, outer_state)
                     )
                     .unwrap();
                 });
@@ -445,7 +445,7 @@ pub(super) fn write_flow(
             LayoutRole::Flow => {}
         }
         mapping::with_layout(ctx, item, |ctx, owner| {
-            let inner = insets::render_layout_inline(item.node, ctx, false, outer_state);
+            let inner = insets::render_layout_inline(item.node, ctx, outer_state);
             let trimmed = inner.trim();
             if trimmed.is_empty() || (lists.is_open() && is_break_chrome_only(trimmed)) {
                 // A separator ends this level but leaves outer items open.
@@ -695,7 +695,7 @@ impl<'a> OpenLists<'a> {
                     self.0.last().unwrap().item,
                     mapping::mapping_attrs(&id),
                     paragraph_style_attr(ctx, item.node, &item.layout),
-                    insets::render_layout_inline(item.node, ctx, false, None)
+                    insets::render_layout_inline(item.node, ctx, None)
                 )
                 .unwrap();
             }
@@ -749,7 +749,7 @@ impl Group {
             }
         };
         let separate_lines = matches!(self, Self::Env { item, .. } if item == "NONE");
-        let in_title = matches!(self, Self::Abstract);
+
         let styled = matches!(self, Self::Env { .. }) && !separate_lines;
         let mut count = 0;
         for item in items {
@@ -771,7 +771,7 @@ impl Group {
                     html,
                     "<{item_tag}{attrs}{}{style}>{}</{item_tag}>",
                     mapping::mapping_attrs(&id),
-                    insets::render_layout_inline(item.node, ctx, in_title, None)
+                    insets::render_layout_inline(item.node, ctx, None)
                 )
                 .unwrap();
             });
