@@ -121,7 +121,7 @@ Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($bod
 # to one of two familiar states in each paragraph. The selector asks for
 # two of the styles. Both visible and deleted runs exercise the query plan.
 $rich = Join-Path $dir 'styled-notes.lyx'
-if ('12k styled notes' -match $Filter -or '12k nested filters' -match $Filter) {
+if ('12k styled notes' -match $Filter -or '12k nested filters' -match $Filter -or '12k filtered text' -match $Filter -or '12k filtered blocks' -match $Filter) {
     $sheet = @'
 \begin_layout Standard
 \family sans
@@ -334,6 +334,8 @@ $cases = [ordered]@{
     '10k bib search' = 'bib', $bib, '--search', 'key8678'
     '20k dump shallow' = 'dump', $large, '--depth', '2'
     '12k styled notes' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)', '--count'
+    '12k filtered text' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)'
+    '12k filtered blocks' = 'read', $rich, 'layout[Standard]:property(lang=french), inset[Foot]:change(deleted)', '--text-only'
     '12k nested filters' = 'read', $rich, 'layout[Standard]:not(inset[Note]):not(text:property(lang=french)):not(:contains("Unknown"))', '--count'
     '40k dated changes' = 'read', $dated, 'text:change(inserted)', '--count'
     '40k dated edit' = 'set', $edit, 'text:change(inserted):last', 'new'

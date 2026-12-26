@@ -147,6 +147,8 @@ proptest! {
         ),
         crlf in any::<bool>(),
         structural in any::<bool>(),
+        lines in any::<bool>(),
+        with_count in any::<bool>(),
     ) {
         let markers = [
             "\\change_unchanged",
@@ -184,13 +186,25 @@ proptest! {
             expr.push("property[emph], inset[Note]".into());
         }
         let selector = expr.join(", ");
-        let env = MutationSession::new();
+        let env = MutationSession::with_config(json!({"sourceLines": lines}));
         let file = env.write_file("marked.lyx", &src);
         let full = env.run(&["read", path_arg(&file), &selector]);
-        let expected = tally(full["data"].as_array().unwrap());
+        // The impossible descendant arm keeps an independent reference
+        // through the general matcher while preserving text-arm order.
+        let reference = format!("{selector}, absent[Missing] layout");
+        let general = env.run(&["read", path_arg(&file), &reference]);
+        prop_assert_eq!(&full, &general, "{}", selector);
+        let expected = tally(general["data"].as_array().unwrap());
         let count = env.run(&["read", path_arg(&file), &selector, "--count"]);
         prop_assert_eq!(&count["count"], &expected, "{}", selector);
         prop_assert!(count.get("data").is_none());
+        let mut args = vec!["read", path_arg(&file), &selector, "--text-only"];
+        if with_count {
+            args.push("--count");
+        }
+        let plain = env.run(&args);
+        args[2] = &reference;
+        prop_assert_eq!(plain, env.run(&args), "{}", selector);
     }
 
     #[test]
