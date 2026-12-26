@@ -100,4 +100,33 @@ proptest! {
             prop_assert!(rows[line + 2].contains(label["name"].as_str().unwrap()));
         }
     }
+
+    // LyX 2.5.0 batch LaTeX export preserved the escaped single brace in
+    // \markleftedge, the commented redefinition and the next \marker.
+    #[test]
+    fn preamble_comments_and_escaped_braces_keep_later_macros_visible(
+        left in any::<bool>(),
+        text in "[a-z]{1,8}",
+        repeat in 1..7usize,
+    ) {
+        let edge = if left { "\\{" } else { "\\}" };
+        let header = format!(
+            "\\begin_preamble\n% leading\n\\newcommand{{\\markleftedge}}[1]{{{edge}#1}}\n{}\
+            \\newcommand{{\\marker}}[1]{{\\underline{{#1}}}}\n\\end_preamble\n",
+            "% \\newcommand{\\markleftedge}[1]{wrong}\n".repeat(repeat)
+        );
+        let body = format!(
+            "\\begin_layout Standard\n\\begin_inset Formula $\\markleftedge{{w}}+\\marker{{{text}}}$\n\
+             \\end_inset\n\\end_layout\n"
+        );
+        let (_, render) = preview(&header, &body);
+        let expected = if left { "<mo>{</mo>" } else { "<mo>}</mo>" };
+        prop_assert!(render.html.contains(expected), "{}", render.html);
+        prop_assert!(
+            render.html.contains("notation=\"bottom\""),
+            "{}",
+            render.html
+        );
+        prop_assert_eq!(render.html.matches("<mi>").count(), text.len() + 1);
+    }
 }

@@ -15,6 +15,8 @@ mod format;
 mod insert;
 #[path = "properties/layouts.rs"]
 mod layouts;
+#[path = "properties/math.rs"]
+mod math;
 #[path = "properties/preview.rs"]
 mod preview;
 #[path = "properties/read.rs"]

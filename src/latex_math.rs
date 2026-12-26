@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 const MAX_MACRO_EXPANSION_DEPTH: usize = 64;
+const MAX_MACRO_ARGS: usize = 9;
 
 include!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -688,12 +689,14 @@ pub(crate) fn literal_commands(source: &str) -> impl Iterator<Item = LiteralComm
         Some(LiteralCommand {
             offset,
             name,
-            argument: literal_argument(after)?,
+            argument: braced_argument(after)?.0,
         })
     })
 }
 
-fn literal_argument(after: &str) -> Option<Cow<'_, str>> {
+/// Return one balanced TeX argument and the unconsumed tail. Escaped
+/// delimiters and braces inside comments cannot open or close a group.
+fn braced_argument(after: &str) -> Option<(Cow<'_, str>, &str)> {
     let text = after.strip_prefix('{')?;
     let mut cursor = 0;
     let mut piece = 0;
@@ -706,10 +709,10 @@ fn literal_argument(after: &str) -> Option<Cow<'_, str>> {
             b'{' => depth += 1,
             b'}' if depth == 0 => {
                 if piece == 0 {
-                    return Some(Cow::Borrowed(&text[..at]));
+                    return Some((Cow::Borrowed(&text[..at]), &text[cursor..]));
                 }
                 argument.push_str(&text[piece..at]);
-                return Some(Cow::Owned(argument));
+                return Some((Cow::Owned(argument), &text[cursor..]));
             }
             b'}' => depth -= 1,
             b'%' => {
@@ -939,59 +942,45 @@ pub fn latex_to_mathml(source: &str, macros: Option<&MathMacroMap>, macro_depth:
 pub fn parse_newcommands(preamble: &str) -> MathMacroMap {
     let mut out = MathMacroMap::new();
     let mut rest = preamble;
-    while let Some(idx) = rest.find("\\newcommand") {
-        rest = &rest[idx + "\\newcommand".len()..];
-        if let Some(r) = rest.strip_prefix('*') {
-            rest = r;
-        }
+    while let Some((_, _, after)) = tex_controls(rest).find(|(_, cmd, _)| *cmd == "newcommand") {
+        rest = after.strip_prefix('*').unwrap_or(after).trim_start();
         let Some(r) = rest.strip_prefix("{\\") else {
             continue;
         };
-        let Some(name_end) = r.find('}') else {
+        let Some((name, tail)) = r.split_once('}') else {
             break;
         };
-        let name = &r[..name_end];
-        if !name.chars().all(|c| c.is_ascii_alphabetic()) {
-            rest = &r[name_end..];
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphabetic()) {
             continue;
         }
-        rest = &r[name_end + 1..];
-        let mut nargs = 0usize;
+        rest = tail.trim_start();
+        let mut nargs = 0;
         let mut optional_default = None;
-        if let Some(r) = rest.strip_prefix('[')
-            && let Some(end) = r.find(']')
-        {
-            nargs = r[..end].parse().unwrap_or(0);
-            rest = &r[end + 1..];
-        }
-        if let Some(r) = rest.strip_prefix('[')
-            && let Some(end) = r.find(']')
-        {
-            optional_default = Some(r[..end].to_string());
-            rest = &r[end + 1..];
-        }
-        let Some(r) = rest.strip_prefix('{') else {
-            continue;
-        };
-        let mut depth = 1i32;
-        let mut i = 0usize;
-        let bytes = r.as_bytes();
-        while i < bytes.len() && depth > 0 {
-            if bytes[i] == b'{' {
-                depth += 1;
-            } else if bytes[i] == b'}' {
-                depth -= 1;
+        if let Some((arity, after)) = rest.strip_prefix('[').and_then(|s| s.split_once(']')) {
+            rest = after.trim_start();
+            let Ok(count @ 0..=MAX_MACRO_ARGS) = arity.trim().parse::<usize>() else {
+                continue;
+            };
+            nargs = count;
+            if let Some((default, after)) = rest.strip_prefix('[').and_then(|s| s.split_once(']')) {
+                optional_default = Some(default.to_string());
+                rest = after.trim_start();
             }
-            i += 1;
         }
-        let body = r[..i.saturating_sub(1)].to_string();
-        rest = &r[i..];
+        if !rest.starts_with('{') {
+            continue;
+        }
+        let Some((body, after)) = braced_argument(rest) else {
+            // Preview may run while the last definition is still being typed.
+            break;
+        };
+        rest = after;
         out.insert(
             name.to_string(),
             MathMacro {
                 nargs,
                 optional_default,
-                body,
+                body: body.into_owned(),
             },
         );
     }

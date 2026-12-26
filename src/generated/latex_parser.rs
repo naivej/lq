@@ -1276,7 +1276,7 @@ impl<'a> Parser<'a> {
     }
 
     fn expand_macro(&mut self, name: &str, macro_: &MathMacro) -> String {
-        if self.macro_depth >= MAX_MACRO_EXPANSION_DEPTH {
+        if self.macro_depth >= MAX_MACRO_EXPANSION_DEPTH || macro_.nargs > MAX_MACRO_ARGS {
             return format!("<mtext>\\{name}</mtext>");
         }
         let mut args: Vec<String> = Vec::new();

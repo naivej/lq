@@ -695,7 +695,11 @@ fn find_named_block(ast: &Document, id: NodeId, tag: &str) -> Option<NodeId> {
 
 fn collect_text(ast: &Document, id: NodeId, out: &mut String) {
     match &ast.node(id).kind {
-        NodeKind::Text { text } => out.push_str(text),
+        NodeKind::Text { text } => {
+            // The end of a saved preamble line also ends a TeX comment.
+            out.push_str(text);
+            out.push('\n');
+        }
         _ => {
             for &c in &ast.node(id).children {
                 collect_text(ast, c, out);

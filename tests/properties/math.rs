@@ -1,0 +1,241 @@
+use lq::{latex_to_mathml, parse_newcommands, render_formula_html, unwrap_latex_source};
+use proptest::prelude::*;
+
+proptest! {
+    #![proptest_config(crate::common::property_cases(128))]
+
+    // DL153. MathML Core uses actual mathematical letters. An inner font
+    // declaration must not change either neighboring identifier.
+    #[test]
+    fn font_groups_map_every_letter_and_restore_the_outer_font(
+        letters in "[a-z]{1,18}",
+        font in prop::sample::select(vec![
+            ("mathbf", 0x1d41a),
+            ("boldsymbol", 0x1d482),
+            ("mathsf", 0x1d5ba),
+            ("mathtt", 0x1d68a),
+            ("mathbb", 0x1d552),
+            ("mathds", 0x1d552),
+        ]),
+    ) {
+        let (name, base) = font;
+        let html = latex_to_mathml(&format!("Q\\{name}{{{letters}}}Z"), None, 0);
+        let mut expected = String::from("Q");
+        for ch in letters.chars() {
+            expected.push(char::from_u32(base + ch as u32 - 'a' as u32).unwrap());
+        }
+        expected.push('Z');
+        let glyphs: String = html
+            .split("<mi>")
+            .skip(1)
+            .map(|part| part.split_once("</mi>").unwrap().0)
+            .collect();
+        prop_assert_eq!(glyphs, expected, "{}", html);
+        prop_assert!(!html.contains("mathvariant"));
+    }
+
+    // DL154. A fence can open in one cell and close across an alignment
+    // character or a row break. Invisible delimiters do not print dots.
+    #[test]
+    fn braces_and_invisible_fences_do_not_swallow_matrix_boundaries(
+        rows in 1..6usize,
+        cols in 1..6usize,
+        open in prop::sample::select(vec!["\\{", "\\left\\{", "\\left\\lbrace ", "\\left."]),
+        close in prop::sample::select(vec!["\\}", "\\right\\}", "\\right\\rbrace ", "\\right."]),
+        gap in any::<bool>(),
+    ) {
+        let mut data = vec![vec!["x".to_owned(); cols]; rows];
+        data[0][0].insert_str(0, open);
+        data[rows - 1][cols - 1].push_str(close);
+        let rows_text: Vec<_> = data.iter().map(|row| row.join(" & ")).collect();
+        let sep = if gap { "\\\\[2pt]\n" } else { "\\\\ " };
+        let src = format!(
+            "\\begin{{array}}{{{}}}{}\\end{{array}}",
+            "c".repeat(cols),
+            rows_text.join(sep)
+        );
+        let html = latex_to_mathml(&src, None, 0);
+        for (part, n) in [
+            ("<mtr>", rows),
+            ("<mtd>", rows * cols),
+            ("<mi>x</mi>", rows * cols),
+            ("<mo>{</mo>", usize::from(!open.ends_with('.'))),
+            ("<mo>}</mo>", usize::from(!close.ends_with('.'))),
+            ("<mo>.</mo>", 0),
+            ("<mo>\\</mo>", 0),
+        ] {
+            prop_assert_eq!(
+                html.matches(part).count(),
+                n,
+                "{} in {} for {}",
+                part,
+                html,
+                src
+            );
+        }
+    }
+
+    // DL130. Preserve escaped text, the source annotation and the wrapper,
+    // including LyX's empty display formula and whitespace-only inline math.
+    #[test]
+    fn formulas_keep_empty_display_and_escape_the_annotation(
+        content in "[a-zA-Z0-9<>&é🙂]{0,26}",
+        pad in "[ \t\n]{0,6}",
+        wrapper in 0..5usize,
+    ) {
+        let (left, right) = [
+            ("$", "$"),
+            ("$$", "$$"),
+            ("\\[", "\\]"),
+            ("\\begin{equation}", "\\end{equation}"),
+            ("\\begin{equation*}", "\\end{equation*}"),
+        ][wrapper];
+        let src = format!("{pad}{left}{pad}{content}{pad}{right}{pad}");
+        let unwrapped = unwrap_latex_source(&src);
+        let display = wrapper != 0 || (content.is_empty() && pad.is_empty());
+        prop_assert_eq!(unwrapped.display, display);
+        prop_assert_eq!(unwrapped.numbered, wrapper == 3);
+        prop_assert_eq!(&unwrapped.body, &content);
+        let html = render_formula_html(&src, &[Some("17")], None);
+        let escaped = content
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        prop_assert!(
+            html.contains(&format!("application/x-tex\">{escaped}</annotation>")),
+            "{}",
+            html
+        );
+        prop_assert_eq!(html.contains("display=\"block\""), display);
+        prop_assert_eq!(html.contains("class=\"eqno\""), wrapper == 3);
+    }
+
+    #[test]
+    fn aligned_numbers_stay_on_their_rows_with_tags_suppression_and_nested_matrices(
+        forms in prop::collection::vec(0..5usize, 2..12),
+        env in prop::sample::select(vec![
+            "align", "alignat", "xalignat", "flalign", "gather", "eqnarray",
+        ]),
+        spacing in any::<bool>(),
+        nested in any::<bool>(),
+    ) {
+        let mut rows = Vec::new();
+        let mut expected = Vec::new();
+        let mut numbers = Vec::new();
+        for (i, &form) in forms.iter().enumerate() {
+            numbers.push((i + 13).to_string());
+            let cmd = ["", "\\notag", "\\nonumber", "\\tag{custom}", "\\tag*{raw}"][form];
+            let matrix = if nested && i % 2 == 0 {
+                "\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}"
+            } else {
+                "x"
+            };
+            rows.push(format!("{matrix}&={i}\\label{{eq:row{i}}}{cmd}"));
+            expected.push(match form {
+                0 => Some(format!("({})", i + 13)),
+                3 => Some("(custom)".into()),
+                4 => Some("raw".into()),
+                _ => None,
+            });
+        }
+        let cols = if env.ends_with("at") { "{2}" } else { "" };
+        let sep = if spacing { "\\\\*[4pt]\n" } else { "\\\\\n" };
+        let src = format!("\\begin{{{env}}}{cols}{}\\end{{{env}}}", rows.join(sep));
+        let numbers: Vec<_> = numbers.iter().map(|n| Some(n.as_str())).collect();
+        let html = render_formula_html(&src, &numbers, None);
+        let actual: Vec<_> = html
+            .split("<span class=\"formula-row\">")
+            .skip(1)
+            .map(|row| {
+                row.split_once("class=\"eqno\">")
+                    .map(|(_, s)| s.split_once("</span>").unwrap().0.to_owned())
+            })
+            .collect();
+        prop_assert_eq!(actual, expected, "{} => {}", src, html);
+        prop_assert!(!html.contains("eq:row"));
+    }
+}
+
+proptest! {
+    #![proptest_config(crate::common::property_cases(40))]
+
+    // DL130, DL132. Preserve optional arguments in nested commands and
+    // stop following a cycle or a long chain at the documented fallback.
+    #[test]
+    fn optional_arguments_keep_frame_color_and_recursion_has_a_visible_fallback(
+        text in "[a-z]{1,9}",
+        color in prop::sample::select(vec!["red", "green", "blue", "white"]),
+        override_default in any::<bool>(),
+        cycle in any::<bool>(),
+        n in 1..90usize,
+    ) {
+        let mut preamble = String::from(r"\newcommand{\fr}[3][white]{\fcolorbox{#2}{#1}{$#3$}}");
+        let name = |i| format!("cmd{}", "a".repeat(i));
+        for i in 0..n {
+            let target = if i + 1 < n {
+                format!("\\{}", name(i + 1))
+            } else if cycle {
+                format!("\\{}", name(0))
+            } else {
+                "Z".into()
+            };
+            preamble.push_str(&format!("\\newcommand{{\\{}}}{{{target}}}", name(i)));
+        }
+        let macros = parse_newcommands(&preamble);
+        let option = if override_default {
+            format!("[{color}]")
+        } else {
+            String::new()
+        };
+        let src = format!("\\fr{option}{{{color}}}{{\\underline{{{text}}}}}");
+        let html = latex_to_mathml(&src, Some(&macros), 0);
+        let background = if override_default { color } else { "white" };
+        prop_assert!(
+            html.contains(&format!("border:2px solid {color}")),
+            "{}",
+            html
+        );
+        prop_assert!(
+            html.contains(&format!("mathbackground=\"{background}\"")),
+            "{}",
+            html
+        );
+        prop_assert!(html.contains("notation=\"bottom\""));
+        let result = latex_to_mathml("\\cmd", Some(&macros), 0);
+        if cycle || n > 64 {
+            let index = if cycle { 64 % n } else { 64 };
+            prop_assert_eq!(result, format!("<mtext>\\{}</mtext>", name(index)));
+        } else {
+            prop_assert_eq!(result, "<mi>Z</mi>");
+        }
+    }
+
+    #[test]
+    fn a_truncated_preamble_keeps_only_complete_definitions(
+        ch in prop::sample::select(vec!["字", "é", "🙂", "ξ"]),
+        prefix in "[a-z]{0,8}",
+        depth in 1..6usize,
+    ) {
+        let source = format!(
+            "\\newcommand{{\\ok}}{{x}}\\newcommand{{\\incomplete}}{}{prefix}{ch}",
+            "{".repeat(depth)
+        );
+        let macros = parse_newcommands(&source);
+        prop_assert_eq!(macros.len(), 1);
+        prop_assert_eq!(&macros["ok"].body, "x");
+    }
+
+    // InsetMathMacroTemplate diagnoses arities above nine. Unsupported
+    // declarations must never allocate or read that many arguments.
+    #[test]
+    fn unsupported_argument_counts_leave_later_definitions_usable(
+        count in 10..=u32::MAX,
+        name in "[a-z]{1,20}",
+    ) {
+        let source =
+            format!("\\newcommand{{\\bad{name}}}[{count}]{{#1}}\\newcommand{{\\good}}[1]{{#1}}");
+        let macros = parse_newcommands(&source);
+        prop_assert_eq!(macros.len(), 1);
+        prop_assert_eq!(macros["good"].nargs, 1);
+    }
+}
