@@ -143,6 +143,37 @@ function Write-RuledTable($path, $rows, $cols) {
 }
 if ('4 x 2048 table' -match $Filter) { Write-RuledTable $wideTable 4 2048 }
 if ('1024 x 8 table' -match $Filter) { Write-RuledTable $tallTable 1024 8 }
+$index = Join-Path $dir 'index.lyx'
+if ('12k index entries' -match $Filter) {
+    # Mostly distinct entries, with repeated terms needing several links.
+    $terms = [Text.StringBuilder]::new()
+    for ($i = 0; $i -lt 12000; $i++) {
+        $term = ($i * 137) % 10000
+        $null = $terms.AppendLine(@"
+\begin_layout Standard
+Paragraph $i
+\begin_inset Index idx
+range none
+pageformat default
+status collapsed
+
+\begin_layout Plain Layout
+Term $term
+\end_layout
+\end_inset
+\end_layout
+"@)
+    }
+    $null = $terms.AppendLine(@'
+\begin_layout Standard
+\begin_inset CommandInset index_print
+LatexCommand printindex
+type "idx"
+\end_inset
+\end_layout
+'@)
+    Set-Content -LiteralPath $index -Encoding utf8NoBOM -Value $sample.Replace($body, $terms.ToString())
+}
 $referencesDoc = Join-Path $dir 'references.lyx'
 $reference = "See`n\begin_inset CommandInset ref`nLatexCommand ref`nreference `"sec:missing`"`n\end_inset`n"
 $series = "\begin_layout Standard`n" + ($reference * 2000) + "\end_layout`n"
@@ -197,6 +228,7 @@ $cases = [ordered]@{
     'guide find count' = 'find', $guide, 'the', '--count'
     'guide find' = 'find', $guide, 'the'
     'guide outline' = 'outline', $guide
+    '12k index entries' = 'preview', $index
     '2k reference excerpts' = 'outline', $referencesDoc, 'brokenrefs'
     'guide audit' = 'outline', $guide, 'brokenrefs'
     'guide preview' = 'preview', $guide
