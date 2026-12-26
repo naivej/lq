@@ -15,7 +15,7 @@ use crate::text_utils::{TextRegion, traversal_region};
 use crate::tracked_changes::{
     ensure_tracking_changes_in_header, prepare_author_id, register_author,
 };
-use crate::undo::{SnapshotEntry, SnapshotMode, collect_snapshots};
+use crate::undo::{SnapshotEntry, SnapshotMode, begin_snapshots};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -201,12 +201,12 @@ fn execute(
                 warnings,
             });
         }
-        let before = collect_snapshots(doc, &[grid], SnapshotMode::OnNode);
+        let before = begin_snapshots(doc, &[grid], SnapshotMode::OnNode);
         warnings.extend(edit.warnings.iter().cloned());
         edit.apply(doc);
         before
     } else {
-        let before = collect_snapshots(doc, &[grid], SnapshotMode::OnNode);
+        let before = begin_snapshots(doc, &[grid], SnapshotMode::OnNode);
         let result = match op {
             "add-row" => table::add_row(
                 doc,

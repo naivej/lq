@@ -100,6 +100,29 @@ pub fn collect_snapshots(
     nodes: &[NodeId],
     mode: SnapshotMode,
 ) -> Vec<SnapshotEntry> {
+    // Library callers can keep multiple independent snapshots indefinitely.
+    let mut entries = snapshot_entries(doc, nodes, mode);
+    for entry in &mut entries {
+        for child in &mut entry.children {
+            *child = doc.clone_subtree(*child);
+        }
+    }
+    entries
+}
+
+/// Each CLI operation commits once or drops its document on error. Keep
+/// the IDs of the original children and share unmodified descendants.
+pub(crate) fn begin_snapshots(
+    doc: &mut Document,
+    nodes: &[NodeId],
+    mode: SnapshotMode,
+) -> Vec<SnapshotEntry> {
+    let entries = snapshot_entries(doc, nodes, mode);
+    doc.begin_edit();
+    entries
+}
+
+fn snapshot_entries(doc: &Document, nodes: &[NodeId], mode: SnapshotMode) -> Vec<SnapshotEntry> {
     let header = get_header(doc);
     let mut remaining: HashSet<_> = nodes.iter().copied().chain(header).collect();
     let mut paths = HashMap::with_capacity(remaining.len());
@@ -131,11 +154,9 @@ pub fn collect_snapshots(
         let Some(target) = node_at_path(doc, path) else {
             continue;
         };
-        let kids = doc.node(target).children.clone();
-        let children = kids.into_iter().map(|c| doc.clone_subtree(c)).collect();
         entries.push(SnapshotEntry {
             path: path.to_vec(),
-            children,
+            children: doc.node(target).children.clone(),
         });
     }
     entries

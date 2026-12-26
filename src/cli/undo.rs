@@ -15,8 +15,8 @@ use crate::tracked_changes::{
     paragraph_break_change, parse_change_marker, saved_author_id, scan_region_end,
 };
 use crate::undo::{
-    SnapshotMode, clear_snapshot_for_file, collect_snapshots, find_node_path,
-    load_snapshot_for_file, node_at_path,
+    SnapshotMode, begin_snapshots, clear_snapshot_for_file, find_node_path, load_snapshot_for_file,
+    node_at_path,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -65,7 +65,7 @@ pub fn run_undo(
         collect_paragraph_joins(doc, doc.root(), &mut None, &reject_breaks, &mut joins);
     }
     let pre = if joins.is_empty() {
-        collect_snapshots(doc, nodes, SnapshotMode::OnNode)
+        begin_snapshots(doc, nodes, SnapshotMode::OnNode)
     } else {
         // Joining paragraphs shifts saved paths throughout the body, including
         // those of selected descendants and unselected following paragraphs.
@@ -85,9 +85,9 @@ pub fn run_undo(
             .unwrap_or(document);
         if body == doc.root() {
             let root_child = doc.node(body).children[0];
-            collect_snapshots(doc, &[root_child], SnapshotMode::OnParent)
+            begin_snapshots(doc, &[root_child], SnapshotMode::OnParent)
         } else {
-            collect_snapshots(doc, &[body], SnapshotMode::OnNode)
+            begin_snapshots(doc, &[body], SnapshotMode::OnNode)
         }
     };
     let mut undone_count = 0usize;

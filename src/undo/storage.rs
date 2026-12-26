@@ -2,7 +2,7 @@
 //! Write directly from the pre-edit tree. Read into typed nodes before
 //! allocating any of them in the document, so invalid input has no effect.
 use super::{SnapshotEntry, SnapshotFile};
-use crate::annotated::Annotated;
+use crate::annotated::OutputNode;
 use crate::ast::{Document, NodeId, NodeKind};
 use serde::{Deserialize, Serialize, Serializer};
 use std::fs::File;
@@ -26,7 +26,15 @@ struct Children<'a>(&'a Document, &'a [NodeId]);
 
 impl Serialize for Children<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.1.iter().map(|&id| Annotated::stored(self.0, id)))
+        serializer.collect_seq(self.1.iter().map(|&id| {
+            let node = self.0.before_edit(id);
+            OutputNode {
+                kind: node.kind.syntax(),
+                line: None,
+                region: None,
+                children: Children(self.0, &node.children),
+            }
+        }))
     }
 }
 

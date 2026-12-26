@@ -376,7 +376,7 @@ pub(super) fn report_undo(
 }
 
 pub(super) fn commit_and_refresh(
-    doc: &Document,
+    doc: &mut Document,
     snaps: &[SnapshotEntry],
     env: &MutationEnv<'_>,
 ) -> Result<SavedLines, CliError> {
@@ -394,6 +394,7 @@ pub(super) fn commit_and_refresh(
             format!("Failed to write file: {error}. Check the file path and write permissions."),
         )
     })?;
+    doc.finish_edit();
     if !result.snapshot_ok {
         push_warning(format!(
             "The file was written, but its undo snapshot could not be saved. Check that '{}' is a writable directory before the next edit.",

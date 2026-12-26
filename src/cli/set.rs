@@ -17,7 +17,7 @@ use crate::tracked_changes::{
     restore_paragraph_break, rewrite_layout_text, rewrite_tracked_text_nodes, trim_common_affixes,
     wrap_in_change_markers,
 };
-use crate::undo::{SnapshotMode, collect_snapshots};
+use crate::undo::{SnapshotMode, begin_snapshots};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
@@ -79,7 +79,7 @@ pub fn run_set(
         HashSet::new()
     };
 
-    let pre_snapshots = collect_snapshots(doc, nodes, SnapshotMode::OnNode);
+    let pre_snapshots = begin_snapshots(doc, nodes, SnapshotMode::OnNode);
 
     let tracking = env.content_tracking(doc, nodes)?;
     let track_content = tracking.is_some();

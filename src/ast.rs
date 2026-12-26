@@ -107,6 +107,16 @@ pub struct Document {
     nodes: Vec<NodeData>,
     lines: Vec<u32>,
     root: NodeId,
+    originals: OriginalNodes,
+}
+
+/// A CLI edit needs one pre-edit view until its undo file is written.
+/// IDs are stable and append-only. Save a node at its first write, even
+/// when multiple snapshot paths overlap or an edit detaches its subtree.
+#[derive(Clone, Debug, Default)]
+struct OriginalNodes {
+    slots: Vec<u32>,
+    saved: Vec<NodeData>,
 }
 
 impl PartialEq for Document {
@@ -124,6 +134,7 @@ impl Document {
             nodes: Vec::new(),
             lines: Vec::new(),
             root: NodeId(0),
+            originals: OriginalNodes::default(),
         };
         doc.root = doc.alloc(NodeKind::Document);
         doc
@@ -138,7 +149,32 @@ impl Document {
     }
 
     pub fn node_mut(&mut self, id: NodeId) -> &mut NodeData {
-        &mut self.nodes[id.index()]
+        let node = &mut self.nodes[id.index()];
+        let originals = &mut self.originals;
+        if let Some(slot) = originals.slots.get_mut(id.index())
+            && *slot == u32::MAX
+        {
+            *slot = originals.saved.len() as u32;
+            originals.saved.push(node.clone());
+        }
+        node
+    }
+
+    pub(crate) fn begin_edit(&mut self) {
+        debug_assert!(self.originals.slots.is_empty());
+        self.originals.slots = vec![u32::MAX; self.nodes.len()];
+    }
+
+    pub(crate) fn before_edit(&self, id: NodeId) -> &NodeData {
+        self.originals
+            .slots
+            .get(id.index())
+            .and_then(|&slot| self.originals.saved.get(slot as usize))
+            .unwrap_or_else(|| self.node(id))
+    }
+
+    pub(crate) fn finish_edit(&mut self) {
+        self.originals = OriginalNodes::default();
     }
 
     pub fn alloc(&mut self, kind: NodeKind) -> NodeId {
@@ -165,15 +201,17 @@ impl Document {
     }
 
     pub fn push_child(&mut self, parent: NodeId, child: NodeId) {
-        self.nodes[parent.index()].children.push(child);
+        self.node_mut(parent).children.push(child);
     }
 
     pub fn set_children(&mut self, id: NodeId, children: Vec<NodeId>) {
-        self.nodes[id.index()].children = children;
+        if self.node(id).children != children {
+            self.node_mut(id).children = children;
+        }
     }
 
     pub fn set_kind(&mut self, id: NodeId, kind: NodeKind) {
-        self.nodes[id.index()].kind = kind;
+        self.node_mut(id).kind = kind;
     }
 
     /// Deep copy of `id` and its descendants into new arena slots (Deno `structuredClone`).

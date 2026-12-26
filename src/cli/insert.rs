@@ -24,7 +24,7 @@ use crate::tracked_changes::{
     ChangeKind, ensure_tracking_changes_in_header, is_change_closer, is_change_opener,
     paragraph_break_change, restore_paragraph_break, wrap_in_change_markers, wrap_with_tracking,
 };
-use crate::undo::{SnapshotMode, collect_snapshots};
+use crate::undo::{SnapshotMode, begin_snapshots};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
@@ -257,7 +257,7 @@ pub fn run_insert(
     } else {
         SnapshotMode::OnNode
     };
-    let pre = collect_snapshots(doc, nodes, snap_mode);
+    let pre = begin_snapshots(doc, nodes, snap_mode);
     let tracking = env.content_tracking(doc, &templates)?;
     if tracking.is_some() {
         ensure_tracking_changes_in_header(doc);

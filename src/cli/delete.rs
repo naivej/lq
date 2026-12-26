@@ -8,7 +8,7 @@ use crate::tracked_changes::{
     ChangeKind, apply_tracked_delete_to_children, ensure_tracking_changes_in_header,
     is_content_node, paragraph_break_change, restore_paragraph_break, wrap_with_tracking,
 };
-use crate::undo::{SnapshotMode, collect_snapshots};
+use crate::undo::{SnapshotMode, begin_snapshots};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -45,7 +45,7 @@ pub fn run_delete(
             print_json(json!({"tracked_deleted_nodes": 0, "changes": []}));
             return Ok(());
         }
-        let pre = collect_snapshots(doc, &nodes, SnapshotMode::OnParent);
+        let pre = begin_snapshots(doc, &nodes, SnapshotMode::OnParent);
         let author_id = env.resolve_author_id(doc)?;
         let delete_ts = now_ts();
         ensure_tracking_changes_in_header(doc);
@@ -64,7 +64,7 @@ pub fn run_delete(
         return Ok(());
     }
 
-    let pre = collect_snapshots(doc, nodes, SnapshotMode::OnParent);
+    let pre = begin_snapshots(doc, nodes, SnapshotMode::OnParent);
     let to_delete: HashSet<NodeId> = nodes.iter().copied().collect();
     let root_kids = doc.node(doc.root()).children.clone();
     let new_root = filter_deleted(doc, &root_kids, &to_delete);

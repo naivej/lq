@@ -8,7 +8,7 @@ use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 pub(crate) struct Annotated<'a> {
     doc: &'a Document,
     id: NodeId,
-    region: Option<TextRegion>,
+    region: TextRegion,
     depth: usize,
     line: Option<u32>,
     wrap: bool,
@@ -24,18 +24,10 @@ impl<'a> Annotated<'a> {
         Self {
             doc,
             id,
-            region: Some(region),
+            region,
             depth: usize::MAX,
             line,
             wrap: false,
-        }
-    }
-
-    /// Undo files store the original marker properties without view metadata.
-    pub(crate) fn stored(doc: &'a Document, id: NodeId) -> Self {
-        Self {
-            region: None,
-            ..Self::node(doc, id, TextRegion::Current, None)
         }
     }
 
@@ -58,7 +50,7 @@ impl Serialize for Annotated<'_> {
         OutputNode {
             kind,
             line: self.line,
-            region: self.region,
+            region: Some(self.region),
             children: Children(*self, children),
         }
         .serialize(serializer)
@@ -149,10 +141,8 @@ impl Serialize for Children<'_> {
                 line: None,
                 wrap: false,
             })?;
-            if let (Some(current), Some(inherited)) = (region, parent.region)
-                && let NodeKind::Property { key, .. } = &parent.doc.node(id).kind
-            {
-                region = Some(advance_region(current, inherited, key));
+            if let NodeKind::Property { key, .. } = &parent.doc.node(id).kind {
+                region = advance_region(region, parent.region, key);
             }
         }
         seq.end()
