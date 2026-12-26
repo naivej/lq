@@ -176,60 +176,72 @@ fn place_omitted(
     targets: &mut Vec<Target>,
     moved: &mut Vec<String>,
 ) {
-    let anchor_pairs: Vec<_> = targets
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            item.original()
-                .filter(|position| position.paragraph == paragraph)
-                .map(|position| (position.atom, index))
-        })
-        .collect();
-    let mut placements = Vec::new();
-    for (index, atom) in source.atoms.iter().enumerate() {
-        let SourceKind::Inset(inset) = &atom.kind else {
-            continue;
-        };
-        if atom.state.is_deleted() || inset.inline.is_some() {
-            continue;
+    let omitted = |atom: &SourceAtom| {
+        !atom.state.is_deleted()
+            && matches!(&atom.kind, SourceKind::Inset(inset) if inset.inline.is_none())
+    };
+    if !source.atoms.iter().any(omitted) {
+        return;
+    }
+
+    // The nearest surviving insets in the saved paragraph delimit each
+    // edit. They may now be out of order in the target. Index its prose
+    // once so even overlapping target spans are cheap to look up.
+    let mut anchors = vec![None; source.atoms.len()];
+    let mut prose = String::new();
+    let mut offsets = vec![0];
+    for (index, target) in targets.iter().enumerate() {
+        if let Some(position) = target.original()
+            && position.paragraph == paragraph
+        {
+            anchors[position.atom] = Some(index);
         }
-        let before = anchor_pairs
-            .iter()
-            .filter(|(atom, _)| *atom < index)
-            .max_by_key(|(atom, _)| atom);
-        let after = anchor_pairs
-            .iter()
-            .filter(|(atom, _)| *atom > index)
-            .min_by_key(|(atom, _)| atom);
-        let old_start = before.map_or(0, |(atom, _)| atom + 1);
-        let old_end = after.map_or(source.atoms.len(), |(atom, _)| *atom);
-        let start = before.map_or(0, |(_, target)| target + 1);
-        let end = after.map_or(targets.len(), |(_, target)| *target);
-        let mut placement = None;
-        if start <= end {
-            let old = old_prose(&source.atoms[old_start..old_end]);
-            let offset = old_prose(&source.atoms[old_start..index]).len();
-            let new = target_prose(&targets[start..end]);
-            let mapped = place_inset_in_rewrite(&trim_common_affixes(&old, &new), offset);
-            if !mapped.ambiguous {
-                placement = Some(target_offset(targets, start..end, mapped.offset));
+        if let Target::Text(text) = target {
+            prose.push_str(text);
+        }
+        offsets.push(prose.len());
+    }
+    anchors.push(Some(targets.len()));
+    let mut placements = Vec::new();
+    let mut old_start = 0;
+    let mut start = 0;
+    for (old_end, end) in anchors.into_iter().enumerate() {
+        let Some(end) = end else { continue };
+        let span = &source.atoms[old_start..old_end];
+        if span.iter().any(omitted) {
+            let old = old_prose(span);
+            let edit = (start <= end)
+                .then(|| trim_common_affixes(&old, &prose[offsets[start]..offsets[end]]));
+            let mut offset = 0;
+            for (i, atom) in span.iter().enumerate() {
+                if let Some(text) = live_text(atom) {
+                    offset += text.len();
+                } else if let SourceKind::Inset(inset) = &atom.kind
+                    && omitted(atom)
+                {
+                    let placement = edit
+                        .as_ref()
+                        .map(|edit| place_inset_in_rewrite(edit, offset))
+                        .filter(|mapped| !mapped.ambiguous);
+                    let (slot, byte) = if let Some(mapped) = placement {
+                        target_offset(&offsets, start..end, mapped.offset)
+                    } else {
+                        moved.push(inset.kind.clone());
+                        (targets.len(), 0)
+                    };
+                    placements.push((
+                        slot,
+                        byte,
+                        Position {
+                            paragraph,
+                            atom: old_start + i,
+                        },
+                    ));
+                }
             }
         }
-        let (slot, byte) = placement.unwrap_or_else(|| {
-            moved.push(inset.kind.clone());
-            (targets.len(), 0)
-        });
-        placements.push((
-            slot,
-            byte,
-            Position {
-                paragraph,
-                atom: index,
-            },
-        ));
-    }
-    if placements.is_empty() {
-        return;
+        old_start = old_end + 1;
+        start = end + 1;
     }
     placements.sort_by_key(|&(slot, byte, _)| (slot, byte));
     let mut places = placements.into_iter().peekable();
@@ -265,23 +277,16 @@ fn place_omitted(
     *targets = result;
 }
 
-fn target_offset(targets: &[Target], range: Range<usize>, mut offset: usize) -> (usize, usize) {
-    if offset == 0 {
-        return (range.start, 0);
+// At an exact boundary, place the note directly after the preceding
+// text, before any other insertions at the same byte offset.
+fn target_offset(offsets: &[usize], range: Range<usize>, offset: usize) -> (usize, usize) {
+    let byte = offsets[range.start] + offset;
+    let index = range.start + offsets[range.start..range.end].partition_point(|&at| at < byte);
+    if offsets[index] == byte {
+        (index, 0)
+    } else {
+        (index - 1, byte - offsets[index - 1])
     }
-    let end = range.end;
-    for index in range {
-        if let Target::Text(text) = &targets[index] {
-            if offset < text.len() {
-                return (index, offset);
-            }
-            offset -= text.len();
-            if offset == 0 {
-                return (index + 1, 0);
-            }
-        }
-    }
-    (end, 0)
 }
 
 fn live_text(atom: &SourceAtom) -> Option<&str> {
