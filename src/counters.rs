@@ -1,13 +1,15 @@
 //! Class-based numbering shared by the CLI and Preview.
 
+mod includes;
+pub(crate) use includes::{ChildSource, IncludeMode, IncludedDocument};
+
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::latex_math::plan_formula_lines;
-use crate::parser::parse;
-use crate::paths::{read_text_file, resolve_document_asset};
+use crate::paths::resolve_document_asset;
 use crate::schema::{CounterLayout, OutlineLayout, default_heading_hierarchy};
 use crate::text_utils::{
-    TraversalState, advance_traversal_state, create_traversal_state, document_branches,
-    enter_traversal_state, find_body, formula_source, inset_args, inset_param, is_non_output_inset,
+    TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
+    formula_source, inset_args, inset_param, is_non_output_inset,
 };
 use crate::tracked_changes::get_header;
 use regex::Regex;
@@ -31,12 +33,6 @@ pub(crate) struct DocumentNumbers {
     includes: HashMap<NodeId, NumberedInclude>,
 }
 
-pub(crate) struct IncludedDocument {
-    pub path: PathBuf,
-    pub doc: Document,
-    pub branches: HashMap<String, bool>,
-}
-
 pub(crate) enum NumberedInclude {
     Numbered {
         numbers: Arc<DocumentNumbers>,
@@ -56,13 +52,6 @@ impl DocumentNumbers {
 
     pub(crate) fn formula(&self, node: NodeId) -> Option<&[Option<String>]> {
         self.formulas.get(&node).map(Vec::as_slice)
-    }
-
-    pub(crate) fn included(&self, node: NodeId) -> Option<Arc<DocumentNumbers>> {
-        match self.includes.get(&node) {
-            Some(NumberedInclude::Numbered { numbers, .. }) => Some(Arc::clone(numbers)),
-            _ => None,
-        }
     }
 
     pub(crate) fn include_source(&self, node: NodeId) -> Option<&NumberedInclude> {
@@ -382,7 +371,7 @@ struct Pass<'a> {
     source: Option<&'a Path>,
     root: Option<&'a Path>,
     system_docs: Option<&'a Path>,
-    retain_include_sources: bool,
+    sources: &'a mut includes::Sources,
     numbered_captions: HashSet<NodeId>,
 }
 
@@ -420,7 +409,7 @@ pub(crate) fn number_document(
     branches: &HashMap<String, bool>,
     file: Option<&Path>,
     system_docs: Option<&Path>,
-    retain_include_sources: bool,
+    mode: IncludeMode,
 ) -> DocumentNumbers {
     let class = header_value(doc, "textclass").unwrap_or("article");
     let levels = heading_levels(layout);
@@ -463,7 +452,7 @@ pub(crate) fn number_document(
         source: file,
         root: file,
         system_docs,
-        retain_include_sources,
+        sources: &mut includes::Sources::new(mode),
         numbered_captions: HashSet::new(),
     };
     pass.walk(
@@ -656,7 +645,7 @@ impl Pass<'_> {
             .unwrap_or_default()
             .to_ascii_lowercase();
         let lyx_child = filename.to_ascii_lowercase().ends_with(".lyx");
-        if command.contains("verbatim") || !lyx_child && !self.retain_include_sources {
+        if command.contains("verbatim") || !lyx_child && self.sources.mode != IncludeMode::Audit {
             return;
         }
         let path = resolve_document_asset(
@@ -686,27 +675,20 @@ impl Pass<'_> {
             self.unscanned_include(node, path, "child", "recursive_include");
             return;
         }
-        let Ok(text) = read_text_file(&path) else {
-            self.unscanned_include(node, path, "child", "unreadable");
-            return;
+        let (source, retain) = match self.sources.load(&path, canonical, self.master_branches) {
+            Ok(child) => child,
+            Err(reason) => {
+                self.unscanned_include(node, path, "child", reason);
+                return;
+            }
         };
-        let Ok(doc) = parse(&text, false) else {
-            self.unscanned_include(node, path, "child", "parse_error");
-            return;
-        };
-        if !has_document_body(&doc) {
-            self.unscanned_include(node, path, "child", "parse_error");
-            return;
-        }
-        let mut branches = document_branches(&doc);
-        branches.extend(self.master_branches.clone());
-        self.state.open_files.push(canonical);
+        self.state.open_files.push(source.canonical.clone());
         let numbers = {
             let mut child = Pass {
-                doc: &doc,
+                doc: &source.doc,
                 layout: self.layout,
                 levels: self.levels,
-                branches: &branches,
+                branches: &source.branches,
                 master_branches: self.master_branches,
                 rules: self.rules,
                 state: &mut *self.state,
@@ -716,23 +698,14 @@ impl Pass<'_> {
                 source: Some(&path),
                 root: self.root,
                 system_docs: self.system_docs,
-                retain_include_sources: self.retain_include_sources,
+                sources: self.sources,
                 numbered_captions: HashSet::new(),
             };
-            child.walk(
-                &find_body(&doc),
-                inherited,
-                parent,
-                ParagraphContext::default(),
-            );
+            child.walk(&source.body, inherited, parent, ParagraphContext::default());
             child.numbers
         };
         self.state.open_files.pop();
-        let source = self.retain_include_sources.then_some(IncludedDocument {
-            path,
-            doc,
-            branches,
-        });
+        let source = retain.then_some(IncludedDocument { path, source });
         self.numbers.includes.insert(
             node,
             NumberedInclude::Numbered {
@@ -749,7 +722,7 @@ impl Pass<'_> {
         kind: &'static str,
         reason: &'static str,
     ) {
-        if self.retain_include_sources {
+        if self.sources.mode == IncludeMode::Audit {
             self.numbers
                 .includes
                 .insert(node, NumberedInclude::Unscanned { path, kind, reason });

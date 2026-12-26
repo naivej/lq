@@ -653,7 +653,7 @@ fn render_html(
         &master_branches,
         options.file_path.as_deref(),
         system_docs.as_deref(),
-        false,
+        crate::counters::IncludeMode::Preview,
     );
     let raster_dir = options.raster_dir.clone().or_else(|| {
         let cwd = options
@@ -737,7 +737,6 @@ fn render_html(
             .file_path
             .as_ref()
             .and_then(|path| path.canonicalize().ok())
-            .map(|path| path.to_string_lossy().into_owned())
             .into_iter()
             .collect(),
         master_branches,
@@ -837,12 +836,9 @@ pub(crate) struct ForeignInclude {
     pub occurrence: String,
     pub master_line: Option<i32>,
     pub file: String,
-    pub disk_hash: String,
     pub via: LiveTokenVia,
-    pub query_index: crate::address::QueryIndex,
-    pub branches: HashMap<String, bool>,
+    pub source: std::sync::Arc<crate::counters::ChildSource>,
     pub numbers: std::sync::Arc<crate::counters::DocumentNumbers>,
-    pub ast: Document,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -936,7 +932,7 @@ pub(crate) struct RenderCtx<'a> {
     pub foreign: Option<ForeignInclude>,
     used_token_ids: mapping::TokenIds,
     pub bibitem: u32,
-    pub include_stack: Vec<String>,
+    pub include_stack: Vec<PathBuf>,
     pub master_branches: HashMap<String, bool>,
     pub par_indent: bool,
     pub cite_settings: cite::CiteSettings,
@@ -979,14 +975,14 @@ impl RenderCtx<'_> {
 
     pub(crate) fn doc(&self) -> &Document {
         match &self.foreign {
-            Some(f) => &f.ast,
+            Some(f) => &f.source.doc,
             None => self.ast,
         }
     }
 
     pub(crate) fn branches(&self) -> &HashMap<String, bool> {
         match &self.foreign {
-            Some(f) => &f.branches,
+            Some(f) => &f.source.branches,
             None => &self.master_branches,
         }
     }

@@ -8,7 +8,7 @@ use super::common::{
 };
 use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::counters::{DocumentNumbers, float_kind, heading_levels, number_document};
+use crate::counters::{DocumentNumbers, IncludeMode, float_kind, heading_levels, number_document};
 use crate::traversal::TraversalIndex;
 
 use crate::schema::{
@@ -364,7 +364,11 @@ impl<'a> Source<'a> {
             &document_branches(doc),
             Some(file),
             Some(&roots.system.join("..").join("doc")),
-            audit,
+            if audit {
+                IncludeMode::Audit
+            } else {
+                IncludeMode::Numbers
+            },
         );
         Self::with_numbers(
             doc,

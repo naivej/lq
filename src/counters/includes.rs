@@ -1,0 +1,118 @@
+//! One immutable revision can appear many times in a document. Resolution
+//! paths and counters belong to the occurrence, source addresses to the file.
+use crate::address::{QueryIndex, build_query_index};
+use crate::ast::{Document, NodeId};
+use crate::cache::hash_text;
+use crate::parser::parse;
+use crate::paths::read_text_file;
+use crate::text_utils::{document_branches, find_body};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IncludeMode {
+    Numbers,
+    Audit,
+    Preview,
+}
+
+#[derive(Clone)]
+pub(crate) struct IncludedDocument {
+    pub path: PathBuf,
+    pub source: Arc<ChildSource>,
+}
+
+pub(crate) struct ChildSource {
+    pub canonical: PathBuf,
+    pub doc: Document,
+    pub body: Vec<NodeId>,
+    pub branches: HashMap<String, bool>,
+    pub disk_hash: String,
+    addresses: OnceLock<QueryIndex>,
+}
+
+impl ChildSource {
+    pub(crate) fn parse(
+        text: &str,
+        canonical: PathBuf,
+        master: &HashMap<String, bool>,
+        mode: IncludeMode,
+    ) -> Option<Self> {
+        let doc = parse(text, false).ok()?;
+        let body = find_body(&doc);
+        let mut branches = document_branches(&doc);
+        branches.extend(master.clone());
+        Some(Self {
+            canonical,
+            doc,
+            body,
+            branches,
+            disk_hash: if mode == IncludeMode::Preview {
+                hash_text(text)
+            } else {
+                String::new()
+            },
+            addresses: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn addresses(&self) -> &QueryIndex {
+        self.addresses
+            .get_or_init(|| build_query_index(&self.doc, self.doc.root()))
+    }
+}
+
+pub(super) struct Sources {
+    pub mode: IncludeMode,
+    files: HashMap<PathBuf, Arc<ChildSource>>,
+    bytes: usize,
+    nodes: usize,
+}
+
+impl Sources {
+    pub fn new(mode: IncludeMode) -> Self {
+        Self {
+            mode,
+            files: HashMap::new(),
+            bytes: 0,
+            nodes: 0,
+        }
+    }
+
+    /// Audits already need every child for the next pass. Preview can fall
+    /// back to loading a child on demand, so bound retained text and tree
+    /// size independently. A book with many chapters need not fit in memory.
+    pub fn load(
+        &mut self,
+        path: &Path,
+        canonical: PathBuf,
+        master: &HashMap<String, bool>,
+    ) -> Result<(Arc<ChildSource>, bool), &'static str> {
+        if let Some(source) = self.files.get(&canonical) {
+            return Ok((Arc::clone(source), true));
+        }
+        let text = read_text_file(path).map_err(|_| "unreadable")?;
+        let source =
+            ChildSource::parse(&text, canonical, master, self.mode).ok_or("parse_error")?;
+        if !super::has_document_body(&source.doc) {
+            return Err("parse_error");
+        }
+        let source = Arc::new(source);
+        let retain = match self.mode {
+            IncludeMode::Numbers => false,
+            IncludeMode::Audit => true,
+            IncludeMode::Preview => {
+                self.nodes + source.doc.node_count() <= 32_768
+                    && self.bytes + text.len() <= 2 * 1024 * 1024
+            }
+        };
+        if retain {
+            self.nodes += source.doc.node_count();
+            self.bytes += text.len();
+            self.files
+                .insert(source.canonical.clone(), Arc::clone(&source));
+        }
+        Ok((source, retain))
+    }
+}

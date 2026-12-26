@@ -185,3 +185,39 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn oversized_children_remain_navigable_without_retaining_the_whole_book() {
+    let env = MutationSession::with_config(json!({"sourceLines":true}));
+    let input = |file: &str| {
+        format!(
+            "\\begin_layout Standard\n\\begin_inset CommandInset include\nLatexCommand input\nfilename \"{file}\"\n\\end_inset\n\\end_layout\n"
+        )
+    };
+    let header = "\\textclass article\n";
+    let mut body = String::new();
+    let mut hashes = Vec::new();
+    for (name, preamble) in [
+        ("nodes.lyx", "%\n".repeat(33_000)),
+        ("bytes.lyx", "%".repeat(2_100_000)),
+    ] {
+        let child = env.write_lyx(
+            name,
+            &format!("\\begin_layout Standard\n{name} content\n\\end_layout\n"),
+            &format!("{header}\\begin_preamble\n{preamble}\n\\end_preamble\n"),
+        );
+        hashes.push(lq::hash_text(&fs::read_to_string(&child).unwrap()));
+        body.push_str(&input(name));
+    }
+    let root = env.write_lyx("book.lyx", &body, header);
+    let result = env.run(&["preview", path_arg(&root)]);
+    let live = validate_live_response(&result).unwrap();
+    let targets: Vec<_> = live
+        .tokens
+        .into_iter()
+        .filter_map(|t| t.bundle.disk_hash)
+        .collect();
+    assert_eq!(targets, hashes);
+    assert!(live.html.contains("nodes.lyx content"));
+    assert!(live.html.contains("bytes.lyx content"));
+}

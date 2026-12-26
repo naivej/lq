@@ -10,18 +10,17 @@ use super::mapping::{
 };
 use super::{
     FloatListEntry, LabelKind, LiveChangeEntry, LiveChangeType, LiveNavEntry, LiveTokenVia,
-    NomenclEntry, RenderCtx, escape_live_html, find_body,
+    NomenclEntry, RenderCtx, escape_live_html,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{author_surnames, format_bibliography_entry};
 use crate::bind::lookup_shortcut;
-use crate::cache::hash_text;
+use crate::counters::{ChildSource, IncludeMode, NumberedInclude};
 use crate::latex_math::{FormulaLinePlan, plan_formula_lines, render_formula_html};
-use crate::parser::parse;
 use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
 use crate::text_utils::{
-    TextRegion, TraversalState, advance_traversal_state, create_traversal_state, document_branches,
+    TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
     enter_traversal_state, is_non_output_inset, split_keys, traversal_region,
 };
 use std::collections::HashMap;
@@ -3130,19 +3129,30 @@ pub(super) fn with_child_document<R>(
     if !base.to_ascii_lowercase().ends_with(".lyx") {
         return None;
     }
-    let resolved = resolve_graphic_path(filename, ctx);
-    let resolved_s = resolved
-        .canonicalize()
-        .unwrap_or_else(|_| resolved.clone())
-        .to_string_lossy()
-        .into_owned();
-    if ctx.include_stack.iter().any(|p| p == &resolved_s) {
-        return None;
-    }
-    let child_text = read_include_child(&resolved, filename, ctx)?;
-    let Ok(child_ast) = parse(&child_text, false) else {
-        mapping::warn_once(ctx, &format!("Could not parse included file '{filename}'."));
-        return None;
+    let (saved, numbers) = match ctx.document_numbers().include_source(block) {
+        Some(NumberedInclude::Numbered { numbers, source }) => {
+            (source.clone(), Some(numbers.clone()))
+        }
+        _ => (None, None),
+    };
+    let (resolved, source) = if let Some(saved) = saved {
+        (saved.path, saved.source)
+    } else {
+        // Includes in non-output insets and sources over the retention
+        // budget are loaded only for the duration of this visit.
+        let resolved = resolve_graphic_path(filename, ctx);
+        let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
+        if ctx.include_stack.contains(&canonical) {
+            return None;
+        }
+        let text = read_include_child(&resolved, filename, ctx)?;
+        let Some(source) =
+            ChildSource::parse(&text, canonical, &ctx.master_branches, IncludeMode::Preview)
+        else {
+            mapping::warn_once(ctx, &format!("Could not parse included file '{filename}'."));
+            return None;
+        };
+        (resolved, std::sync::Arc::new(source))
     };
     let include = ctx
         .current_inset
@@ -3159,23 +3169,18 @@ pub(super) fn with_child_document<R>(
         line: include.node.and_then(|node| ctx.source_line(node)),
     };
     let child_file = std::path::absolute(&resolved).unwrap_or(resolved.clone());
-    let child_hash = hash_text(&child_text);
-    let child_index = crate::address::build_query_index(&child_ast, child_ast.root());
-    let mut branches = document_branches(&child_ast);
-    branches.extend(ctx.master_branches.clone());
-    let body = find_body(&child_ast);
-    let numbers = ctx.document_numbers().included(block).unwrap_or_else(|| {
+    let numbers = numbers.unwrap_or_else(|| {
         std::sync::Arc::new(crate::counters::number_document(
-            &child_ast,
-            &body,
+            &source.doc,
+            &source.body,
             &ctx.numbering,
-            &branches,
+            &source.branches,
             Some(&child_file),
             ctx.system_doc_dir.as_deref(),
-            false,
+            IncludeMode::Numbers,
         ))
     });
-    ctx.include_stack.push(resolved_s);
+    ctx.include_stack.push(source.canonical.clone());
     let occurrence = ctx.inset_anchor("include", block);
     let master_line = ctx.master_line(block);
     let prev_foreign = ctx.foreign.take();
@@ -3183,16 +3188,13 @@ pub(super) fn with_child_document<R>(
     let prev_layout = ctx.current_layout.take();
     ctx.foreign = Some(super::ForeignInclude {
         file: child_file.to_string_lossy().into_owned(),
-        disk_hash: child_hash,
         occurrence,
         master_line,
         via,
-        query_index: child_index,
-        branches,
+        source: source.clone(),
         numbers,
-        ast: child_ast,
     });
-    let result = visit(&body, ctx);
+    let result = visit(&source.body, ctx);
     ctx.foreign = prev_foreign;
     ctx.current_inset = prev_inset;
     ctx.current_layout = prev_layout;

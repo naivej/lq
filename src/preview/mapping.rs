@@ -48,7 +48,7 @@ pub(crate) fn inset_kind(ast: &Document, block: NodeId) -> String {
 
 fn active_query_index<'a>(ctx: &'a RenderCtx<'_>) -> &'a QueryIndex {
     match &ctx.foreign {
-        Some(ForeignInclude { query_index, .. }) => query_index,
+        Some(ForeignInclude { source, .. }) => source.addresses(),
         None => &ctx.query_index,
     }
 }
@@ -108,7 +108,7 @@ pub(crate) fn emit_token(ctx: &mut RenderCtx<'_>, id: &str, owner: &TokenOwner) 
     };
     if let Some(foreign) = &ctx.foreign {
         bundle.file = Some(foreign.file.clone());
-        bundle.disk_hash = Some(foreign.disk_hash.clone());
+        bundle.disk_hash = Some(foreign.source.disk_hash.clone());
         bundle.via = Some(foreign.via.clone());
     }
     ctx.tokens.push(LiveToken {

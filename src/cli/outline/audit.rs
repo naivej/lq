@@ -11,8 +11,8 @@ use crate::paths::{read_text_file, resolve_document_asset};
 use crate::prose::{MarkerExcerpts, Prose, project_ert};
 use crate::text_utils::split_keys;
 use crate::text_utils::{
-    document_branches, find_body, formula_source_node_at, formula_source_parts, inset_args,
-    inset_param, is_non_output_inset, listing_param,
+    document_branches, formula_source_node_at, formula_source_parts, inset_args, inset_param,
+    is_non_output_inset, listing_param,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -449,11 +449,12 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                 source:
                     Some(IncludedDocument {
                         path,
-                        doc,
-                        branches,
+                        source: revision,
                     }),
             }) => {
                 self.scan(path);
+                let doc = &revision.doc;
+                let branches = &revision.branches;
                 let source = Source::with_numbers(
                     doc,
                     Arc::clone(&file.source.layout),
@@ -468,7 +469,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                     branches,
                     report: false,
                 };
-                self.walk(&child, &find_body(doc), context, None, true);
+                self.walk(&child, &revision.body, context, None, true);
             }
             Some(NumberedInclude::Unscanned { path, kind, reason }) => self.gap(path, kind, reason),
             _ => {}
