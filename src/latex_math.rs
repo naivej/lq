@@ -694,6 +694,37 @@ pub(crate) fn literal_commands(source: &str) -> impl Iterator<Item = LiteralComm
     })
 }
 
+/// Borrow one delimited argument. A backslash protects the next scalar,
+/// including a literal brace. An unfinished group extends to end of input.
+fn take_group<'a>(text: &'a str, cursor: &mut usize, open: char, close: char) -> Option<&'a str> {
+    let tail = text[*cursor..].strip_prefix(open)?;
+    let start = text.len() - tail.len();
+    let mut chars = tail.char_indices();
+    let mut depth = 0;
+    while let Some((at, ch)) = chars.next() {
+        if ch == '\\' {
+            chars.next();
+        } else if ch == open {
+            depth += 1;
+        } else if ch == close {
+            if depth == 0 {
+                *cursor = start + at + ch.len_utf8();
+                return Some(&tail[..at]);
+            }
+            depth -= 1;
+        }
+    }
+    *cursor = text.len();
+    Some(tail)
+}
+
+fn take_scalar<'a>(text: &'a str, cursor: &mut usize) -> &'a str {
+    let tail = &text[*cursor..];
+    let len = tail.chars().next().map_or(0, char::len_utf8);
+    *cursor += len;
+    &tail[..len]
+}
+
 /// Return one balanced TeX argument and the unconsumed tail. Escaped
 /// delimiters and braces inside comments cannot open or close a group.
 fn braced_argument(after: &str) -> Option<(Cow<'_, str>, &str)> {

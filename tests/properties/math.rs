@@ -392,4 +392,52 @@ proptest! {
         prop_assert!(!html.contains("<mn>1</mn>"), "{}", html);
         prop_assert!(!html.contains("<mn>2</mn>"), "{}", html);
     }
+
+    // DL130, c4140c6. LyX exported H^{λ} as H^{\lambda}. Every
+    // Unicode script and the terms after it survive a trip through \ce.
+    #[test]
+    fn chemical_terms_advance_by_character_and_preserve_bonds_and_arrow_labels(
+        ch in prop::sample::select(vec!['λ', 'β', 'μ', 'é', '文', '𝛅', 'Å', '∞']),
+        sub in any::<bool>(),
+        grouped in any::<bool>(),
+        direction in any::<bool>(),
+        bonds in prop::collection::vec(0..3usize, 1..10),
+    ) {
+        let standalone = latex_to_mathml(&format!("\\ce{{H{ch}Z}}"), None, 0);
+        prop_assert!(
+            standalone.contains(ch) && standalone.contains(">Z</mi>"),
+            "{}",
+            standalone
+        );
+        let (script, tag) = if sub { ('_', "msub") } else { ('^', "msup") };
+        let arg = if grouped {
+            format!("{{{ch}}}")
+        } else {
+            ch.to_string()
+        };
+        let arrow = if direction { "->" } else { "<-" };
+        let glyph = if direction { '→' } else { '←' };
+        let tex = format!("\\ce{{H{script}{arg} {arrow}[{ch}][k] O2}}");
+        let lookup = latex_to_mathml(&tex, None, 0);
+        prop_assert_eq!(lookup.matches(ch).count(), 2, "{}", lookup);
+        let script_end = format!("<mi>{ch}</mi></{tag}>");
+        prop_assert!(lookup.contains(&script_end), "{}", lookup);
+        let labels = format!("<munderover><mo>{glyph}</mo><mi>k</mi><mi>{ch}</mi></munderover>");
+        prop_assert!(lookup.contains(&labels), "{}", lookup);
+        prop_assert!(lookup.contains("<mn>2</mn></msub>"), "{}", lookup);
+        let bond_names = ["sbond", "dbond", "tbond"];
+        let operators = ['−', '=', '≡'];
+        let chain = bonds
+            .iter()
+            .map(|&n| format!("\\{} B", bond_names[n]))
+            .collect::<String>();
+        let result = latex_to_mathml(&format!("\\ce{{A{chain}}}"), None, 0);
+        let signs: String = result
+            .split("<mo>")
+            .skip(1)
+            .map(|tail| tail.chars().next().unwrap())
+            .collect();
+        let expected: String = bonds.iter().map(|&i| operators[i]).collect();
+        prop_assert_eq!(signs, expected, "{}", result);
+    }
 }

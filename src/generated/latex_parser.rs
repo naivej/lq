@@ -1,25 +1,8 @@
-fn parse_cd_group(line: &str, mut i: usize) -> (String, usize) {
-    let b = line.as_bytes();
-    if i < b.len() && b[i] == b'{' {
-        let mut depth = 1i32;
-        i += 1;
-        let start = i;
-        while i < b.len() && depth > 0 {
-            if b[i] == b'{' {
-                depth += 1;
-            } else if b[i] == b'}' {
-                depth -= 1;
-            }
-            if depth > 0 {
-                i += 1;
-            }
-        }
-        let text = line[start..i].to_string();
-        if i < b.len() && b[i] == b'}' {
-            i += 1;
-        }
-        return (text, i);
+fn parse_cd_group(line: &str, mut i: usize) -> (&str, usize) {
+    if let Some(group) = take_group(line, &mut i, '{', '}') {
+        return (group, i);
     }
+    let b = line.as_bytes();
     let start = i;
     while i < b.len() {
         let ch = b[i] as char;
@@ -28,10 +11,10 @@ fn parse_cd_group(line: &str, mut i: usize) -> (String, usize) {
         }
         i += 1;
     }
-    (line[start..i].to_string(), i)
+    (&line[start..i], i)
 }
 
-fn cd_labeled_arrow(ch: &str, over: &str, under: &str) -> String {
+fn labeled_arrow(ch: &str, over: &str, under: &str) -> String {
     let mut inner = format!("<mo>{ch}</mo>");
     let top = if over.is_empty() {
         String::new()
@@ -74,7 +57,7 @@ fn parse_cd_arrow(line: &str, mut i: usize) -> (String, usize) {
             i = ni;
             if i >= b.len() || b[i] != mark {
                 return (
-                    cd_labeled_arrow(if dir == b'>' { "→" } else { "←" }, &a, ""),
+                    labeled_arrow(if dir == b'>' { "→" } else { "←" }, a, ""),
                     i,
                 );
             }
@@ -85,7 +68,7 @@ fn parse_cd_arrow(line: &str, mut i: usize) -> (String, usize) {
                 i += 1;
             }
             (
-                cd_labeled_arrow(if dir == b'>' { "→" } else { "←" }, &a, &bb),
+                labeled_arrow(if dir == b'>' { "→" } else { "←" }, a, bb),
                 i,
             )
         }
@@ -96,7 +79,7 @@ fn parse_cd_arrow(line: &str, mut i: usize) -> (String, usize) {
             let (a, ni) = parse_cd_group(line, i);
             i = ni;
             if i >= b.len() || b[i] != mark {
-                return (cd_labeled_arrow(ch, &a, ""), i);
+                return (labeled_arrow(ch, a, ""), i);
             }
             i += 1;
             let (bb, ni) = parse_cd_group(line, i);
@@ -104,7 +87,7 @@ fn parse_cd_arrow(line: &str, mut i: usize) -> (String, usize) {
             if i < b.len() && b[i] == mark {
                 i += 1;
             }
-            (cd_labeled_arrow(ch, &a, &bb), i)
+            (labeled_arrow(ch, a, bb), i)
         }
         _ => (String::new(), i),
     }
@@ -115,59 +98,6 @@ fn expand_chem_expr(tex: &str) -> String {
     let b = s.as_bytes();
     let mut parts: Vec<String> = Vec::new();
     let mut i = 0usize;
-    let read_bracket = |i: &mut usize| -> String {
-        if *i >= b.len() || b[*i] != b'[' {
-            return String::new();
-        }
-        *i += 1;
-        let start = *i;
-        let mut depth = 1i32;
-        while *i < b.len() && depth > 0 {
-            if b[*i] == b'[' {
-                depth += 1;
-            } else if b[*i] == b']' {
-                depth -= 1;
-            }
-            if depth > 0 {
-                *i += 1;
-            }
-        }
-        let text = s[start..*i].to_string();
-        if *i < b.len() && b[*i] == b']' {
-            *i += 1;
-        }
-        text
-    };
-    let read_group = |i: &mut usize| -> String {
-        if *i < b.len() && b[*i] == b'{' {
-            *i += 1;
-            let mut depth = 1i32;
-            let mut out = String::new();
-            while *i < b.len() && depth > 0 {
-                let ch = b[*i] as char;
-                *i += 1;
-                if ch == '{' {
-                    depth += 1;
-                } else if ch == '}' {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                if depth > 0 {
-                    out.push(ch);
-                }
-            }
-            return out;
-        }
-        if *i < b.len() {
-            let ch = b[*i] as char;
-            *i += 1;
-            ch.to_string()
-        } else {
-            String::new()
-        }
-    };
     while i < b.len() {
         if s[i..].starts_with("<=>") || s[i..].starts_with("<->") {
             parts.push("<mo>⇌</mo>".into());
@@ -175,48 +105,21 @@ fn expand_chem_expr(tex: &str) -> String {
             continue;
         }
         if s[i..].starts_with("->") || s[i..].starts_with("<-") {
-            let right = s[i..].starts_with("->");
+            let arrow = if b[i] == b'-' { "→" } else { "←" };
             i += 2;
-            let over = read_bracket(&mut i);
-            let under = read_bracket(&mut i);
-            let mut arrow = format!("<mo>{}</mo>", if right { "→" } else { "←" });
-            let top = if over.is_empty() {
-                String::new()
-            } else {
-                latex_to_mathml(&over, None, 0)
-            };
-            let bot = if under.is_empty() {
-                String::new()
-            } else {
-                latex_to_mathml(&under, None, 0)
-            };
-            if !top.is_empty() && !bot.is_empty() {
-                arrow = format!("<munderover>{arrow}{bot}{top}</munderover>");
-            } else if !top.is_empty() {
-                arrow = format!("<mover>{arrow}{top}</mover>");
-            } else if !bot.is_empty() {
-                arrow = format!("<munder>{arrow}{bot}</munder>");
-            }
-            parts.push(arrow);
+            let over = take_group(s, &mut i, '[', ']').unwrap_or_default();
+            let under = take_group(s, &mut i, '[', ']').unwrap_or_default();
+            parts.push(labeled_arrow(arrow, over, under));
             continue;
         }
-        if b[i] == b'^' {
+        if matches!(b[i], b'^' | b'_') {
+            let tag = if b[i] == b'^' { "msup" } else { "msub" };
             i += 1;
-            let script = read_group(&mut i);
+            let script = take_group(s, &mut i, '{', '}').unwrap_or_else(|| take_scalar(s, &mut i));
             let prev = parts.pop().unwrap_or_else(|| "<mrow/>".into());
             parts.push(format!(
-                "<msup>{prev}{}</msup>",
-                latex_to_mathml(&script, None, 0)
-            ));
-            continue;
-        }
-        if b[i] == b'_' {
-            i += 1;
-            let script = read_group(&mut i);
-            let prev = parts.pop().unwrap_or_else(|| "<mrow/>".into());
-            parts.push(format!(
-                "<msub>{prev}{}</msub>",
-                latex_to_mathml(&script, None, 0)
+                "<{tag}>{prev}{}</{tag}>",
+                latex_to_mathml(script, None, 0)
             ));
             continue;
         }
@@ -265,9 +168,8 @@ fn expand_chem_expr(tex: &str) -> String {
             parts.push(latex_to_mathml(&s[i..], None, 0));
             break;
         }
-        let ch = b[i] as char;
-        i += 1;
-        parts.push(format!("<mtext>{}</mtext>", escape_live_html(&ch.to_string())));
+        let ch = take_scalar(s, &mut i);
+        parts.push(format!("<mtext>{}</mtext>", escape_live_html(ch)));
     }
     match parts.len() {
         0 => "<mrow/>".into(),
@@ -611,10 +513,10 @@ impl<'a> Parser<'a> {
             return if let Some(css) = text_font_style(&name) {
                 format!(
                     "<mtext style=\"{css}\">{}</mtext>",
-                    escape_live_html(&inner)
+                    escape_live_html(inner)
                 )
             } else {
-                format!("<mtext>{}</mtext>", escape_live_html(&inner))
+                format!("<mtext>{}</mtext>", escape_live_html(inner))
             };
         }
         if name == "mbox" {
@@ -650,7 +552,7 @@ impl<'a> Parser<'a> {
             self.read_group_text();
             let a = self.parse_group_or_atom();
             let b = self.parse_group_or_atom();
-            let frac = if matches!(bar.as_str(), "0pt" | "0" | "0mm") {
+            let frac = if matches!(bar, "0pt" | "0" | "0mm") {
                 format!("<mfrac linethickness=\"0\">{a}{b}</mfrac>")
             } else {
                 format!("<mfrac>{a}{b}</mfrac>")
@@ -663,12 +565,12 @@ impl<'a> Parser<'a> {
                 if left.is_empty() {
                     String::new()
                 } else {
-                    format!("<mo>{}</mo>", escape_live_html(&left))
+                    format!("<mo>{}</mo>", escape_live_html(left))
                 },
                 if right.is_empty() {
                     String::new()
                 } else {
-                    format!("<mo>{}</mo>", escape_live_html(&right))
+                    format!("<mo>{}</mo>", escape_live_html(right))
                 }
             );
         }
@@ -814,8 +716,8 @@ impl<'a> Parser<'a> {
             let left = self.read_group_text();
             let right = self.read_group_text();
             let op = self.parse_with_scripts();
-            let left_scripts = self.parse_side_scripts(&left);
-            let right_scripts = self.parse_side_scripts(&right);
+            let left_scripts = self.parse_side_scripts(left);
+            let right_scripts = self.parse_side_scripts(right);
             return format!(
                 "<mmultiscripts>{op}{}{}<mprescripts/>{}{}</mmultiscripts>",
                 right_scripts.0, right_scripts.1, left_scripts.0, left_scripts.1
@@ -851,7 +753,7 @@ impl<'a> Parser<'a> {
         }
         if name == "intertext" || name == "shortintertext" {
             let inner = self.read_group_text();
-            return format!("<mtext>{}</mtext>", escape_live_html(&inner));
+            return format!("<mtext>{}</mtext>", escape_live_html(inner));
         }
         if name == "varliminf" {
             return "<munder><mi>lim</mi><mo>―</mo></munder>".into();
@@ -877,7 +779,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.read_color_word()
             };
-            return format!("<mtext>{}</mtext>", escape_live_html(&inner));
+            return format!("<mtext>{}</mtext>", escape_live_html(inner));
         }
         if name == "uptau" {
             return "<mi>τ</mi>".into();
@@ -912,13 +814,13 @@ impl<'a> Parser<'a> {
         if name == "ensuremath" {
             if self.peek() == Some('{') {
                 let inner = self.read_group_text();
-                return latex_to_mathml(&inner, None, 0);
+                return latex_to_mathml(inner, None, 0);
             }
             return self.parse_with_scripts();
         }
         if name == "ce" {
             if self.peek() == Some('{') {
-                return expand_chem_expr(&self.read_group_text());
+                return expand_chem_expr(self.read_group_text());
             }
             return self.parse_with_scripts();
         }
@@ -1058,8 +960,8 @@ impl<'a> Parser<'a> {
             if env == "CD" {
                 return self.parse_cd();
             }
-            if matrix_fences(&env).is_some() {
-                return self.parse_matrix(&env);
+            if matrix_fences(env).is_some() {
+                return self.parse_matrix(env);
             }
             return String::new();
         }
@@ -1459,29 +1361,9 @@ impl<'a> Parser<'a> {
         self.bump().map(|c| c.to_string()).unwrap_or_default()
     }
 
-    fn read_group_text(&mut self) -> String {
+    fn read_group_text(&mut self) -> &'a str {
         self.skip_space();
-        if self.peek() != Some('{') {
-            return String::new();
-        }
-        self.i += 1;
-        let mut depth = 1i32;
-        let mut out = String::new();
-        while self.i < self.s.len() && depth > 0 {
-            let ch = self.bump().unwrap();
-            if ch == '{' {
-                depth += 1;
-            } else if ch == '}' {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            if depth > 0 {
-                out.push(ch);
-            }
-        }
-        out
+        take_group(self.s, &mut self.i, '{', '}').unwrap_or_default()
     }
 
     fn parse_expr_until(&mut self, stop: char) -> String {
@@ -1513,13 +1395,13 @@ impl<'a> Parser<'a> {
             .is_some_and(|c| c.is_ascii_alphabetic())
     }
 
-    fn read_color_word(&mut self) -> String {
+    fn read_color_word(&mut self) -> &'a str {
         self.skip_space();
-        let mut name = String::new();
+        let start = self.i;
         while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
-            name.push(self.bump().unwrap());
+            self.i += 1;
         }
-        name
+        &self.s[start..self.i]
     }
 
     fn skip_space(&mut self) {
