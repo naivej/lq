@@ -6,7 +6,6 @@ use crate::paths::StatePaths;
 use crate::serializer::{SavedLines, serialize_for_save};
 use crate::tracked_changes::get_header;
 mod storage;
-use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -101,7 +100,7 @@ pub fn collect_snapshots(
     mode: SnapshotMode,
 ) -> Vec<SnapshotEntry> {
     // Library callers can keep multiple independent snapshots indefinitely.
-    let mut entries = snapshot_entries(doc, nodes, mode);
+    let mut entries = snapshot_entries(doc, nodes, mode, Coverage::All);
     for entry in &mut entries {
         for child in &mut entry.children {
             *child = doc.clone_subtree(*child);
@@ -117,49 +116,93 @@ pub(crate) fn begin_snapshots(
     nodes: &[NodeId],
     mode: SnapshotMode,
 ) -> Vec<SnapshotEntry> {
-    let entries = snapshot_entries(doc, nodes, mode);
+    let entries = snapshot_entries(doc, nodes, mode, Coverage::Outermost);
     doc.begin_edit();
     entries
 }
 
-fn snapshot_entries(doc: &Document, nodes: &[NodeId], mode: SnapshotMode) -> Vec<SnapshotEntry> {
-    let header = get_header(doc);
-    let mut remaining: HashSet<_> = nodes.iter().copied().chain(header).collect();
-    let mut paths = HashMap::with_capacity(remaining.len());
-    if !remaining.is_empty() {
-        walk_node_paths(doc, doc.root(), &mut Vec::new(), &mut |id, path| {
-            if remaining.remove(&id) {
-                paths.insert(id, path.to_vec());
-            }
-            remaining.is_empty()
-        });
-    }
+#[derive(Clone, Copy, PartialEq)]
+enum Coverage {
+    All,
+    Outermost,
+}
 
-    let mut entries = Vec::new();
-    let mut seen = HashSet::new();
-    let targets = nodes
-        .iter()
-        .map(|&node| (node, mode))
-        .chain(header.map(|node| (node, SnapshotMode::OnNode)));
-    for (node, mode) in targets {
-        let Some(mut path) = paths.get(&node).map(Vec::as_slice) else {
-            continue;
-        };
-        if mode == SnapshotMode::OnParent || !is_block(doc, node) {
-            path = &path[..path.len() - 1];
+/// A serialized parent already contains every descendant. During a CLI
+/// edit keep only the outermost paths. Library callers can also request
+/// individual children and restore their snapshots independently.
+struct Plan {
+    mode: SnapshotMode,
+    coverage: Coverage,
+    header: Option<NodeId>,
+    targets: Vec<usize>,
+    entries: Vec<(usize, SnapshotEntry)>,
+}
+
+impl Plan {
+    fn collect(&mut self, doc: &Document, parent: NodeId, path: &mut Vec<usize>, mut rank: usize) {
+        let children = &doc.node(parent).children;
+        let start = self.entries.len();
+        for (pos, &id) in children.iter().enumerate() {
+            // A library document can share children. Only the first
+            // occurrence of a target participates, as in find_node_path.
+            let first = std::mem::replace(&mut self.targets[id.index()], usize::MAX);
+            let block = is_block(doc, id);
+            let mut own = if self.mode == SnapshotMode::OnParent || !block {
+                rank = rank.min(first);
+                usize::MAX
+            } else {
+                first
+            };
+            if self.header == Some(id) {
+                self.header = None;
+                // The implicit header follows all explicit targets.
+                own = own.min(usize::MAX - 1);
+            }
+            if block && (self.coverage == Coverage::All || rank == usize::MAX) {
+                path.push(pos);
+                self.collect(doc, id, path, own);
+                path.pop();
+            }
         }
-        if !seen.insert(path) {
-            continue;
+        if rank != usize::MAX {
+            if self.coverage == Coverage::Outermost {
+                // A later sibling may have selected this container after
+                // some of its descendants were already collected.
+                self.entries.truncate(start);
+            }
+            self.entries.push((
+                rank,
+                SnapshotEntry {
+                    path: path.clone(),
+                    children: children.clone(),
+                },
+            ));
         }
-        let Some(target) = node_at_path(doc, path) else {
-            continue;
-        };
-        entries.push(SnapshotEntry {
-            path: path.to_vec(),
-            children: doc.node(target).children.clone(),
-        });
     }
-    entries
+}
+
+fn snapshot_entries(
+    doc: &Document,
+    nodes: &[NodeId],
+    mode: SnapshotMode,
+    coverage: Coverage,
+) -> Vec<SnapshotEntry> {
+    let mut targets = vec![usize::MAX; doc.node_count()];
+    for (order, &id) in nodes.iter().enumerate().rev() {
+        if let Some(rank) = targets.get_mut(id.index()) {
+            *rank = order;
+        }
+    }
+    let mut plan = Plan {
+        mode,
+        coverage,
+        header: get_header(doc),
+        targets,
+        entries: Vec::new(),
+    };
+    plan.collect(doc, doc.root(), &mut Vec::new(), usize::MAX);
+    plan.entries.sort_unstable_by_key(|(rank, _)| *rank);
+    plan.entries.into_iter().map(|(_, entry)| entry).collect()
 }
 
 fn resolve_file_path(file_path: &Path) -> String {

@@ -521,6 +521,17 @@ proptest! {
         let saved = fs::read_to_string(&file).unwrap();
         prop_assert!(saved.contains("\nsentinel\n"));
         prop_assert_eq!(saved.matches("secret").count(), if tracked { n } else { 0 });
+        let undo_file = fs::read_dir(env.home.path().join(".lq/undo"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+            .unwrap();
+        let bytes = fs::read_to_string(undo_file).unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+        // The body covers all n inner paragraphs. The header is independent.
+        prop_assert_eq!(snapshot["entries"].as_array().unwrap().len(), 2);
+        prop_assert_eq!(bytes.matches("secret").count(), n);
         let undo = env.run(&["undo", path]);
         prop_assert_eq!(undo["method"].as_str(), Some("snapshot"), "{}", undo);
         prop_assert_eq!(fs::read(&file).unwrap(), before);
