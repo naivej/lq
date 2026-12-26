@@ -6,6 +6,7 @@ import { normalizeFsPath, sameFsPath } from "./fsPath";
 import {
   formatChangeTime,
   type LiveChangeEntry,
+  type LiveRender,
 } from "./previewSession";
 import { ensureCompanionLq } from "./lqClient";
 import { PreviewDocument } from "./previewDocument";
@@ -196,13 +197,13 @@ class LivePreviewPanel {
         };
         this.authors = retainAuthors(this.authors, render.changes);
         if (first) {
-          this.publishOutline(render.outline, render.navigate, render.changes);
+          this.publishOutline(render);
           this.rematchSelection();
         } else if (event === "attached" && this.panel.active) {
           this.syncOutline();
         }
       } else if (first && event === "failed") {
-        this.publishOutline(scanLyxHeadingLines(this.document.getText().split(/\r?\n/)), undefined);
+        this.syncOutline();
       }
       this.paint();
     }));
@@ -299,36 +300,27 @@ class LivePreviewPanel {
     return open?.isDirty ?? false;
   }
 
-  private publishOutline(
-    entries: import("./previewSession").LiveOutlineEntry[],
-    navigate?: import("./previewSession").LiveNavigate,
-    changes?: LiveChangeEntry[],
-  ): void {
-    const { outline: withLines, navigate: nav } = locateOutline(
-      entries, navigate ?? this.session.lastValid?.navigate, () => this.document.getText().split(/\r?\n/),
+  private publishOutline(render: LiveRender): void {
+    const { outline, navigate } = locateOutline(
+      render.outline, render.navigate, () => this.document.getText().split(/\r?\n/),
     );
-    const cachedChanges = changes ?? this.session.lastValid?.changes;
-    rememberOutline(this.filePath, entries, nav, cachedChanges);
+    rememberOutline(this.filePath, outline, navigate, render.changes);
     if (roster.showsOutline(this.filePath)) {
-      this.outlineTree.refresh(this.filePath, withLines, nav, cachedChanges);
+      this.outlineTree.refresh(this.filePath, outline, navigate, render.changes);
     }
   }
 
-  /** Push this file’s outline into the tree (this panel is the outline target). */
+  /** A successful render owns its outline, including an empty one. */
   syncOutline(): void {
-    const render = this.session.lastValid;
-    if (render) {
-      const cached = getCachedNavigation(this.filePath);
-      if (cached?.outline === render.outline && render.outline.every(entry => entry.line !== undefined)) {
-        if (roster.showsOutline(this.filePath)) {
-          this.outlineTree.refresh(this.filePath, cached.outline, cached.navigate, cached.changes);
-        }
-      } else {
-        this.publishOutline(render.outline, render.navigate, render.changes);
-      }
-      return;
+    if (!roster.showsOutline(this.filePath)) return;
+    const cached = getCachedNavigation(this.filePath);
+    if (cached) {
+      this.outlineTree.refresh(this.filePath, cached.outline, cached.navigate, cached.changes);
+    } else if (this.session.lastValid) {
+      this.publishOutline(this.session.lastValid);
+    } else {
+      this.outlineTree.refresh(this.filePath, bufferHeadings(this.document));
     }
-    this.publishOutline(scanLyxHeadingLines(this.document.getText().split(/\r?\n/)), undefined);
   }
 
   private rematchSelection(): void {
@@ -457,30 +449,34 @@ function commandDocumentUri(uri?: vscode.Uri): vscode.Uri | undefined {
   return LivePreviewPanel.active()?.documentUri;
 }
 
+const bufferCache = new WeakMap<vscode.TextDocument, {
+  version: number;
+  entries: ReturnType<typeof scanLyxHeadingLines>;
+}>();
+
+function bufferHeadings(doc: vscode.TextDocument) {
+  const previous = bufferCache.get(doc);
+  if (previous && previous.version === doc.version) return previous.entries;
+  const entries = scanLyxHeadingLines(doc.getText());
+  bufferCache.set(doc, { version: doc.version, entries });
+  return entries;
+}
+
 function refreshOutlineForPath(
   outlineTree: LyxOutlineTreeProvider,
   filePath: string,
   doc?: vscode.TextDocument,
 ): void {
-  const document = doc ?? vscode.workspace.textDocuments.find((d) =>
+  const panel = LivePreviewPanel.find(filePath);
+  if (panel) return panel.syncOutline();
+  const document = doc ?? vscode.workspace.textDocuments.find(d =>
     sameFsPath(d.uri.fsPath, filePath)
   );
   if (document && document.fileName.toLowerCase().endsWith(".lyx")) {
-    let buffer: string[] | undefined;
-    const lines = () => buffer ??= document.getText().split(/\r?\n/);
-    const live = getCachedNavigation(document.uri.fsPath);
-    const { outline, navigate } = locateOutline(
-      live?.outline.length ? live.outline : scanLyxHeadingLines(lines()), live?.navigate, lines,
-    );
-    outlineTree.refresh(document.uri.fsPath, outline, navigate, live?.changes);
-    return;
+    outlineTree.refresh(document.uri.fsPath, bufferHeadings(document));
+  } else {
+    outlineTree.clear();
   }
-  const live = getCachedNavigation(filePath);
-  if (live) {
-    outlineTree.refresh(filePath, live.outline, live.navigate, live.changes);
-    return;
-  }
-  outlineTree.clear();
 }
 
 let selectionFiles: LiveSelectionPersister | undefined;

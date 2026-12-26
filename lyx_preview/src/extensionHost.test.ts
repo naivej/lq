@@ -170,6 +170,65 @@ afterEach(() => {
 });
 
 describe("native Preview provider and commands", () => {
+  it("reuses complete, empty and older renders while the editor and Preview trade focus", async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.constantFrom("complete", "empty", "legacy"),
+      fc.array(fc.boolean(), { minLength: 2, maxLength: 20 }),
+      async (mode, focus) => {
+        const doc = document(A), p = panel(true);
+        let reads = 0;
+        doc.getText = () => {
+          reads++;
+          return "intro\n\\begin_layout Section\nOnly heading\n\\end_layout";
+        };
+        pending = async file => ({
+          ...render(file),
+          outline: mode === "empty" ? [] : [{
+            text: "Only heading", id: "sec-1", number: "1", level: 1,
+            line: mode === "legacy" ? undefined : 1,
+          }],
+        });
+        try {
+          await resolve(doc, p);
+          for (const preview of [true, false, ...focus]) {
+            if (preview) p.activate();
+            else editorEvent.fire({ document: doc });
+            const roots = await outlineProvider.getChildren();
+            assert.equal(roots!.length, mode === "empty" ? 0 : 1);
+            if (mode !== "empty") assert.equal(getCachedOutline(A)![0].line, 1);
+          }
+          assert.equal(reads, mode === "legacy" ? 1 : 0);
+        } finally {
+          p.dispose();
+          docs.pop();
+          panels.pop();
+        }
+      },
+    ), { numRuns: 18 });
+  });
+
+  it("rescans unrendered source only on a new buffer or a new version", () => {
+    fc.assert(fc.property(fc.array(fc.boolean(), { minLength: 3, maxLength: 40 }), edits => {
+      let reads = 0, expected = 0;
+      for (let reopen = 0; reopen < 2; reopen++) {
+        const doc = {
+          uri: Uri.file(B), fileName: B, version: 1,
+          getText() {
+            reads++;
+            return "\\begin_layout Section\nDraft " + this.version + "\n\\end_layout";
+          },
+        };
+        expected++;
+        editorEvent.fire({ document: doc });
+        for (const changed of [false, ...edits]) {
+          if (changed) { doc.version++; expected++; }
+          editorEvent.fire({ document: doc });
+          assert.equal(reads, expected);
+        }
+      }
+    }));
+  });
+
   it("names changed paragraph breaks in Changes and keeps the existing anchors", async () => {
     pending = async file => ({
       ...render(file),
