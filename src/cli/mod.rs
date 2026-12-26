@@ -33,10 +33,9 @@ use common::{
     reject_unexpected_args, scan_help_flags,
 };
 use mutate::{
-    MutationEnv, blast_radius_warning, collect_text_parents, handle_refresh_pre, is_core_node,
-    node_label, parse_refresh_mode,
+    MutationEnv, TextParents, blast_radius_warning, handle_refresh_pre, is_core_node, node_label,
+    parse_refresh_mode,
 };
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub const KNOWN_COMMANDS: &[&str] = &[
@@ -431,9 +430,9 @@ or create a local .lq directory and run the command from that project.",
             .iter()
             .any(|&node| matches!(ast.node(node).kind, NodeKind::Text { .. }))
     {
-        collect_text_parents(&ast)
+        TextParents::new(&ast)
     } else {
-        HashMap::new()
+        TextParents::default()
     };
     if track_changes && matches!(command, "set" | "delete") {
         tracking_target_guards(
@@ -487,7 +486,7 @@ fn tracking_target_guards(
     command: &str,
     file_path: &str,
     selector: &str,
-    text_parents: &HashMap<NodeId, (NodeId, usize)>,
+    text_parents: &TextParents,
 ) -> Result<(), CliError> {
     for &node in nodes {
         let in_layout = match &ast.node(node).kind {
@@ -529,7 +528,7 @@ Run 'lq read {file_path} \"{selector}\" --count' to verify the target.",
                 }
                 continue;
             }
-            NodeKind::Text { .. } => text_parents.get(&node).is_some_and(|&(parent, _)| {
+            NodeKind::Text { .. } => text_parents.get(node).is_some_and(|parent| {
                 matches!(&ast.node(parent).kind, NodeKind::Block { tag, .. } if tag == "layout")
             }),
             _ => false,

@@ -579,28 +579,6 @@ pub(crate) fn is_change_marker_key(key: &str) -> bool {
     key == "change_deleted" || key == "change_inserted" || key == "change_unchanged"
 }
 
-/// Region of `parent`'s child at `index` from sibling change markers only.
-pub(crate) fn region_at(doc: &Document, parent: NodeId, index: usize) -> TextRegion {
-    let mut deleted_depth = 0i32;
-    let mut inserted_depth = 0i32;
-    for &id in doc.node(parent).children.iter().take(index) {
-        if let NodeKind::Property { key, .. } = &doc.node(id).kind
-            && is_change_marker_key(key)
-        {
-            let (d, ins) = advance_change_depths(key, deleted_depth, inserted_depth);
-            deleted_depth = d;
-            inserted_depth = ins;
-        }
-    }
-    if deleted_depth > 0 {
-        TextRegion::Deleted
-    } else if inserted_depth > 0 {
-        TextRegion::Inserted
-    } else {
-        TextRegion::Current
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct ConcatOpts {
     pub recurse_layouts: bool,

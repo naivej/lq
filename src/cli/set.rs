@@ -2,11 +2,11 @@
 
 use super::common::{CliError, push_warning};
 use super::mutate::{
-    MutationEnv, alloc_text, commit_and_refresh, no_mutation_match, node_label, report_edit,
-    set_prop_value, set_text,
+    MutationEnv, TextParents, alloc_text, commit_and_refresh, no_mutation_match, node_label,
+    report_edit, set_prop_value, set_text,
 };
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::text_utils::{TextRegion, region_at};
+use crate::text_utils::{TextRegion, traversal_region};
 use crate::tracked_changes::{
     ChangeKind, apply_tracked_delete_to_children, ensure_tracking_changes_in_header,
     paragraph_break_change, restore_paragraph_break, rewrite_layout_text,
@@ -14,11 +14,9 @@ use crate::tracked_changes::{
 };
 use crate::undo::{SnapshotMode, begin_snapshots};
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 mod find;
-
-type TextParents = HashMap<NodeId, (NodeId, usize)>;
 
 pub fn run_set(
     doc: &mut Document,
@@ -109,21 +107,15 @@ fn replace_values(
 ) -> Result<(), CliError> {
     let new_value = edit.new_value;
     let (tc_aid, tc_ts) = (edit.author, edit.ts);
-    let mut processed_parents = HashSet::new();
-    let batches = batchable_paragraphs(nodes, env, text_parents);
-    let selected_text: HashSet<_> = if batches.is_empty() {
-        HashSet::new()
-    } else {
-        nodes.iter().copied().collect()
-    };
-    for &node in nodes {
-        let batch = text_parents
-            .get(&node)
-            .is_some_and(|(parent, _)| batches.contains(parent));
-        if batch && !processed_parents.insert(text_parents[&node].0) {
+    // A structural edit can change the children that later targets see.
+    // Only group uninterrupted selections of direct text.
+    let is_text = |id: &NodeId| env.track_changes && text_parents.get(*id).is_some();
+    for group in nodes.chunk_by(|a, b| is_text(a) && is_text(b)) {
+        let node = group[0];
+        if is_text(&node) {
+            replace_text_group(doc, group, env, text_parents, edit);
             continue;
         }
-
         match &doc.node(node).kind {
             NodeKind::Property { key, .. } => {
                 let key = key.clone();
@@ -190,81 +182,78 @@ Use one of:\n  --find <substring>                 surgical replacement of a para
                     }
                 }
             }
-            NodeKind::Text { .. } => {
-                let parent_ctx = text_parents.get(&node).copied();
-                let node_region = if let Some(state) = env.traversal.get(&node) {
-                    crate::text_utils::traversal_region(state)
-                } else if let Some((parent, index)) = parent_ctx {
-                    region_at(doc, parent, index)
-                } else {
-                    TextRegion::Current
-                };
-                if env.track_changes
-                    && let Some((parent, _)) = parent_ctx
-                {
-                    let selected = |id| {
-                        if batch {
-                            selected_text.contains(&id)
-                        } else {
-                            id == node
-                        }
-                    };
-                    if node_region == TextRegion::Current {
-                        replace_current_runs(doc, parent, selected, None, edit, |_, _| {});
-                    } else {
-                        let children = rewrite_tracked_text_nodes(
-                            doc,
-                            parent,
-                            selected,
-                            new_value,
-                            tc_aid,
-                            tc_ts,
-                            env.traversal.get(&parent),
-                        );
-                        doc.set_children(parent, children);
-                    }
-                } else {
-                    set_text(doc, node, new_value);
-                }
-            }
+            NodeKind::Text { .. } => set_text(doc, node, new_value),
             NodeKind::Document => {}
         }
     }
     Ok(())
 }
 
-/// Adjacent current runs use LyX's direct replacement order. Existing changes
-/// use the revision-aware rewrite instead. Keep selector order for a mixture
-/// of the two or for selectors that also edit an enclosing block.
-fn batchable_paragraphs(
+/// A replacement in an existing review normalizes the paragraph's flat
+/// change markers. Group all such replacements at the last one in selector
+/// order. Current text before it goes through that normalization and current
+/// text after it keeps the ordinary deletion-before-insertion order.
+fn replace_text_group(
+    doc: &mut Document,
     nodes: &[NodeId],
     env: &MutationEnv<'_>,
     parents: &TextParents,
-) -> HashSet<NodeId> {
-    if !env.track_changes || nodes.len() < 2 || parents.is_empty() {
-        return HashSet::new();
-    }
-    let mut counts = HashMap::<NodeId, (usize, usize)>::new();
-    for id in nodes {
-        let Some(&(parent, _)) = parents.get(id) else {
-            return HashSet::new();
-        };
-        let (total, current) = counts.entry(parent).or_default();
-        *total += 1;
-        if env
-            .traversal
+    edit: &Edit<'_>,
+) {
+    let parent = |id: &NodeId| parents.get(*id).expect("selected text has a layout");
+    let pending = |id: &NodeId| {
+        env.traversal
             .get(id)
-            .is_some_and(|state| crate::text_utils::traversal_region(state) == TextRegion::Current)
-        {
-            *current += 1;
+            .is_some_and(|state| traversal_region(state) != TextRegion::Current)
+    };
+
+    // A selection can leave a paragraph to visit an inset, then return to
+    // the same paragraph. Preserve selector order within every parent.
+    let mut ordered = nodes.to_vec();
+    ordered.sort_by_key(|id| parent(id).index());
+    for group in ordered.chunk_by(|a, b| parent(a) == parent(b)) {
+        let owner = parent(&group[0]);
+        let last = group.iter().rposition(pending).map_or(0, |i| i + 1);
+        let (reviewed, tail) = group.split_at(last);
+        let mut selected = HashSet::new();
+        if !reviewed.is_empty() {
+            selected.extend(reviewed.iter().filter(|id| !pending(id)).copied());
+            if !selected.is_empty() {
+                replace_current_runs(
+                    doc,
+                    owner,
+                    |id| selected.contains(&id),
+                    None,
+                    edit,
+                    |_, _| {},
+                );
+                selected.clear();
+            }
+            selected.extend(reviewed.iter().filter(|id| pending(id)).copied());
+            let children = rewrite_tracked_text_nodes(
+                doc,
+                owner,
+                |id| selected.contains(&id),
+                edit.new_value,
+                edit.author,
+                edit.ts,
+                env.traversal.get(&owner),
+            );
+            doc.set_children(owner, children);
+            selected.clear();
+        }
+        if !tail.is_empty() {
+            selected.extend(tail.iter().copied());
+            replace_current_runs(
+                doc,
+                owner,
+                |id| selected.contains(&id),
+                None,
+                edit,
+                |_, _| {},
+            );
         }
     }
-    counts
-        .into_iter()
-        .filter_map(|(parent, (total, current))| {
-            (total > 1 && (current == total || current == 0)).then_some(parent)
-        })
-        .collect()
 }
 
 fn replace_current_runs(

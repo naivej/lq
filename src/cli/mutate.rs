@@ -14,7 +14,6 @@ use crate::text_utils::{
 use crate::tracked_changes::{self, AuthorError};
 use crate::traversal::TraversalIndex;
 use crate::undo::{SnapshotEntry, commit_mutation_with_lines};
-use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -416,21 +415,29 @@ pub fn block_args(doc: &Document, id: NodeId) -> Option<&str> {
     }
 }
 
-pub fn collect_text_parents(doc: &Document) -> HashMap<NodeId, (NodeId, usize)> {
-    let mut map = HashMap::new();
-    fn walk(doc: &Document, owner: NodeId, map: &mut HashMap<NodeId, (NodeId, usize)>) {
-        for (i, &id) in doc.node(owner).children.iter().enumerate() {
-            match &doc.node(id).kind {
-                NodeKind::Text { .. } => {
-                    map.insert(id, (owner, i));
+/// Text nodes are selected by their original IDs, even after a sibling edit.
+#[derive(Default)]
+pub(super) struct TextParents(Vec<Option<NodeId>>);
+
+impl TextParents {
+    pub(super) fn new(doc: &Document) -> Self {
+        fn walk(doc: &Document, owner: NodeId, entries: &mut [Option<NodeId>]) {
+            for &child in &doc.node(owner).children {
+                match doc.node(child).kind {
+                    NodeKind::Text { .. } => entries[child.index()] = Some(owner),
+                    NodeKind::Block { .. } => walk(doc, child, entries),
+                    _ => {}
                 }
-                NodeKind::Block { .. } => walk(doc, id, map),
-                _ => {}
             }
         }
+        let mut entries = vec![None; doc.node_count()];
+        walk(doc, doc.root(), &mut entries);
+        Self(entries)
     }
-    walk(doc, doc.root(), &mut map);
-    map
+
+    pub(super) fn get(&self, node: NodeId) -> Option<NodeId> {
+        self.0.get(node.index()).copied().flatten()
+    }
 }
 
 pub(crate) use crate::ast::{alloc_block, alloc_prop, alloc_text};

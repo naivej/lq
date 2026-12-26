@@ -859,4 +859,121 @@ proptest! {
         prop_assert_eq!(views(&restored).deleted, left, "{}", restored);
         prop_assert!(restored.contains("\\change_deleted 1 123"), "{}", restored);
     }
+
+    // DL84/85 and DL120. Each direct target is one saved text run. The
+    // last existing paragraph break is outside all of those replacements.
+    #[test]
+    fn mixed_run_batches_preserve_review_ownership_order_and_terminal_breaks(
+        extra in prop::collection::vec((0..4usize, any::<bool>()), 0..16),
+        value in "[A-Zé字🙂]{1,9}",
+        reverse in any::<bool>(),
+        break_kind in prop::sample::select(vec!["inserted", "deleted"]),
+        union in any::<bool>(),
+    ) {
+        let env = MutationSession::tracked("Alice");
+        let mut body = "\\begin_layout Standard\n".to_owned();
+        let mut expected = String::new();
+        let mut statuses = Vec::new();
+        let mut all = vec![(0, true), (1, true), (2, true), (3, true), (0, false)];
+        all.extend(extra);
+        if reverse {
+            all.reverse();
+        }
+        let mut count = 0;
+        for (i, (kind, select)) in all.into_iter().enumerate() {
+            let word = format!("word{i}!");
+            if select {
+                body.push_str("\\emph on\n");
+            }
+            let marker = match kind {
+                0 => String::new(),
+                1 => format!("\\change_inserted 1 {}\n", 200 + i),
+                2 => format!("\\change_inserted 2 {}\n", 200 + i),
+                _ => format!("\\change_deleted 2 {}\n", 200 + i),
+            };
+            body.push_str(&format!("{marker}{word}\n"));
+            if kind != 0 {
+                body.push_str("\\change_unchanged\n");
+            }
+            if select {
+                body.push_str("\\emph default\n");
+            }
+            body.push_str("|\n");
+            let inserted = (value.clone(), "change_inserted 1");
+            if select {
+                count += 1;
+                expected.push_str(&value);
+                if kind == 0 {
+                    statuses.push((word, "change_deleted 1"));
+                    statuses.push(inserted);
+                } else {
+                    statuses.push(inserted);
+                    if kind != 1 {
+                        statuses.push((
+                            word,
+                            if kind == 3 {
+                                "change_deleted 2"
+                            } else {
+                                "change_deleted 1"
+                            },
+                        ));
+                    }
+                }
+            } else {
+                if kind != 3 {
+                    expected.push_str(&word);
+                }
+                statuses.push((
+                    word,
+                    [
+                        "",
+                        "change_inserted 1",
+                        "change_inserted 2",
+                        "change_deleted 2",
+                    ][kind],
+                ));
+            }
+            expected.push('|');
+            statuses.push(("|".to_owned(), ""));
+        }
+        let end = format!("\\change_{break_kind} 2 987\n\\end_layout\n");
+        body.push_str(&end);
+        let file = env.write_lyx("alternating.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let selector = if union {
+            "layout text:property(emph):change(inserted), layout text:property(emph):last, layout text:property(emph)"
+        } else {
+            "layout text:property(emph)"
+        };
+        let result = env.run(&["set", path, selector, &value]);
+        prop_assert_eq!(result["modified_nodes"].as_u64(), Some(count), "{}", result);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert_eq!(views(&saved).accepted, expected, "{}", saved);
+        prop_assert!(saved.contains(&end), "{}", saved);
+        let mut marker = "";
+        let mut expected = statuses.into_iter();
+        for line in saved
+            .lines()
+            .skip_while(|line| !line.starts_with("\\begin_layout"))
+            .skip(1)
+            .take_while(|line| *line != "\\end_layout")
+        {
+            if line == "\\change_unchanged" {
+                marker = "";
+            } else if line.starts_with("\\change_") {
+                marker = line[1..].rsplit_once(' ').unwrap().0;
+            } else if !line.starts_with('\\') && !line.is_empty() {
+                prop_assert_eq!(
+                    expected.next(),
+                    Some((line.to_owned(), marker)),
+                    "{}",
+                    saved
+                );
+            }
+        }
+        prop_assert_eq!(expected.next(), None);
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
 }

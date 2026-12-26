@@ -157,7 +157,7 @@ pub(super) fn replace(
                 }
             }
             NodeKind::Text { text } => {
-                let parent = parents[&node].0;
+                let parent = parents.get(node).expect("selected text has a parent");
                 let state = env.traversal.get(&node);
                 let region = state.map_or(TextRegion::Current, traversal_region);
                 if region == TextRegion::Deleted && !deleted {
