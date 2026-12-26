@@ -202,6 +202,43 @@ End
         let values: Vec<_> = links(&r.html).map(|(_, text, _)| text).collect();
         prop_assert_eq!(values, expected, "{}", r.html);
     }
+
+    // Paragraph labels and references have independent templates. In
+    // the LyX 2.5.1 work area a "Claim 1-I." can be referenced as 1.1.
+    #[test]
+    fn paragraph_templates_use_each_named_counter_with_its_own_format(
+        groups in prop::collection::vec(1..15usize, 1..7),
+        lower in any::<bool>(),
+        style in prop::sample::select(vec!["Named", "Claim", "Corollary"]),
+    ) {
+        let name = if lower { "roman" } else { "Roman" };
+        let header = LOCAL.replace("\\theclaim.", &format!("\\thesection-\\{name}{{claim}}."));
+        let mut body = String::new();
+        let mut labels = Vec::new();
+        let mut expected = Vec::new();
+        let mut refs = String::new();
+        for (i, n) in groups.into_iter().enumerate() {
+            let section = i + 1;
+            body.push_str(&layout("Section", "Topic"));
+            for j in 1..=n {
+                let key = format!("stmt:{section}a{j}");
+                body.push_str(&layout(style, &format!("Result\n{}", label(&key))));
+                body.push_str(&layout("Standard", "Comment"));
+                refs.push_str(&reference("ref", &key, ""));
+                let mut roman = roman_number(j);
+                if lower {
+                    roman.make_ascii_lowercase();
+                }
+                labels.push(format!("{style} {section}-{roman}."));
+                expected.push(format!("{section}.{j}"));
+            }
+        }
+        body.push_str(&layout("Standard", &refs));
+        let (_, r) = render(&header, &body);
+        let actual: Vec<_> = links(&r.html).map(|(_, shown, _)| shown).collect();
+        prop_assert_eq!(actual, expected);
+        prop_assert_eq!(painted_labels(&r.html), labels);
+    }
 }
 
 fn roman_number(n: usize) -> String {

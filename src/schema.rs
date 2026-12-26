@@ -190,6 +190,7 @@ impl LayoutArgument {
 pub(crate) struct OutlineStyle {
     pub level: Option<i32>,
     pub counter: Option<String>,
+    pub label_template: Option<String>,
     pub arguments: HashMap<String, LayoutArgument>,
     pub add_to_toc: Option<String>,
     pub is_toc_caption: Option<bool>,
@@ -1108,6 +1109,20 @@ fn render_metadata(parsed: ParsedLayout, class_loaded: bool) -> LayoutRenderMeta
             .label_type
             .as_deref()
             .is_some_and(|label| label.eq_ignore_ascii_case("enumerate"));
+        if paragraph
+            && style
+                .html
+                .label_type
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("static"))
+        {
+            style.outline.label_template = style
+                .html
+                .label_string
+                .as_ref()
+                .filter(|s| s.contains('\\'))
+                .cloned();
+        }
         out.outline.styles.insert(name.clone(), style.outline);
         out.html.insert(name, style.html);
     }

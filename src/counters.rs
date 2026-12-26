@@ -30,6 +30,7 @@ pub(crate) struct NodeNumber {
 #[derive(Default)]
 pub(crate) struct DocumentNumbers {
     nodes: HashMap<NodeId, NodeNumber>,
+    paragraph_labels: HashMap<NodeId, String>,
     formulas: HashMap<NodeId, Vec<Option<String>>>,
     includes: HashMap<NodeId, NumberedInclude>,
 }
@@ -47,6 +48,10 @@ pub(crate) enum NumberedInclude {
 }
 
 impl DocumentNumbers {
+    pub(crate) fn paragraph_label(&self, node: NodeId) -> Option<&str> {
+        self.paragraph_labels.get(&node).map(String::as_str)
+    }
+
     pub(crate) fn get(&self, node: &NodeId) -> Option<&NodeNumber> {
         self.nodes.get(node)
     }
@@ -898,6 +903,15 @@ impl Pass<'_> {
                 .filter(|name| !name.is_empty() && *name != "none")
         }) {
             let value = self.step(counter);
+            // Paragraph labels can combine several counters and formats.
+            // References always use the counter's own representation.
+            if self.sources.mode == IncludeMode::Preview
+                && !self.levels.contains_key(name)
+                && let Some(template) = style.and_then(|s| s.label_template.as_deref())
+                && let Some(label) = self.state.series.paragraph_label(template)
+            {
+                self.numbers.paragraph_labels.insert(node, label);
+            }
             self.record(node, value, true, true);
         }
     }

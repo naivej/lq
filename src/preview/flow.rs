@@ -1043,7 +1043,9 @@ fn static_layout_label(node: NodeId, name: &str, first: bool, ctx: &mut RenderCt
     if fmt == name {
         return String::new();
     }
-    if let Some(counter) = spec.label_counter.as_deref() {
+    if let Some(label) = ctx.document_numbers().paragraph_label(node) {
+        fmt = label.to_owned();
+    } else if let Some(counter) = spec.label_counter.as_deref() {
         let number = match ctx.number_at(node) {
             Some(n) => n.counter.as_deref().unwrap_or("??").to_owned(),
             None => ctx.counters.local_label(counter).to_string(),

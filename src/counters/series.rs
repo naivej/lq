@@ -9,6 +9,7 @@ type Id = usize;
 pub(super) struct Series {
     ids: HashMap<String, Id>,
     counters: Vec<Counter>,
+    paragraph_labels: HashMap<String, Option<Template>>,
     appendix: bool,
     appendix_counter: Option<Id>,
 }
@@ -61,6 +62,7 @@ impl Series {
             appendix_counter: ids.get(appendix).copied(),
             ids,
             counters,
+            paragraph_labels: HashMap::new(),
             appendix: false,
         }
     }
@@ -103,6 +105,14 @@ impl Series {
             self.counters[id].value -= 1;
         }
         label
+    }
+
+    pub fn paragraph_label(&mut self, template: &str) -> Option<String> {
+        if !self.paragraph_labels.contains_key(template) {
+            self.paragraph_labels
+                .insert(template.to_owned(), Template::parse(&self.ids, template));
+        }
+        self.paragraph_labels[template].as_ref()?.render(self)
     }
 
     fn label(&self, id: Id) -> &Template {
