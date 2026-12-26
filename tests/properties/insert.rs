@@ -936,4 +936,75 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
+
+    // D19/31/60/61. Unknown raw insets are extensions. Unknown inline
+    // directives are errors when a schema is available.
+    #[test]
+    fn raw_insets_warn_once_but_invalid_properties_reject_the_entire_batch(
+        key in "future[a-z]{2,8}",
+        subtype in any::<bool>(),
+        position in prop::sample::select(vec!["append", "prepend"]),
+        outside in any::<bool>(),
+        count in 2..6usize,
+        tracked in any::<bool>(),
+    ) {
+        let env = session(tracked);
+        fs::write(env.home.path().join(".lq/config.json"),json!({
+            "layoutsDir":env.work.path(),"trackChanges":tracked,"authorName":"Alice","refresh":"none"
+        }).to_string()).unwrap();
+        env.write_file("testclass.layout", "Format 111\nStyle Standard\nEnd\n");
+        let body = "\\begin_layout Standard\nKeep\n\\end_layout\n".repeat(count);
+        let file = env.write_lyx("rules.lyx", &body, "\\textclass testclass\n");
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let kind = if subtype {
+            format!("CommandInset {key}")
+        } else {
+            format!("{key} name")
+        };
+        let mut snippet = format!("\\begin_inset {kind}\narg data\n\\end_inset\n");
+        if !outside {
+            snippet = format!(
+                "\\begin_inset Foot\nstatus open\n\n\\begin_layout Plain Layout\n{snippet}\\end_layout\n\n\\end_inset\n"
+            );
+        }
+        let raw = env.write_file("payload.raw", &format!("{snippet}\\{key} on\n"));
+        let args = [
+            "insert",
+            path,
+            "layout",
+            position,
+            "--raw-file",
+            path_arg(&raw),
+        ];
+        let rejected = env.run(&args);
+        prop_assert_eq!(&rejected["code"], "INVALID_PROPERTY", "{}", rejected);
+        prop_assert!(rejected["message"].as_str().unwrap().contains(&key));
+        prop_assert!(crate::common::json_warnings(&rejected).is_empty());
+        prop_assert_eq!(&fs::read(&file).unwrap(), &before);
+        fs::write(&raw, &snippet).unwrap();
+        let inserted = crate::common::run_cli_with(&args, &env.home, env.work.path());
+        prop_assert_eq!(inserted.code, 0, "{}", inserted.stdout);
+        prop_assert!(inserted.stderr.is_empty());
+        let output = crate::common::json_stdout(&inserted);
+        let warnings = crate::common::json_warnings(&output);
+        prop_assert_eq!(
+            warnings.iter().filter(|w| w.contains(&key)).count(),
+            1,
+            "{:?}",
+            warnings
+        );
+        prop_assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| w.contains(&format!("matches {count} nodes")))
+                .count(),
+            1
+        );
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert_eq!(saved.matches(&snippet).count(), count);
+        prop_assert_eq!(saved.matches("Keep").count(), count);
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
 }
