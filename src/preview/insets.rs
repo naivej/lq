@@ -203,8 +203,15 @@ fn render_inset_body(
         return String::new();
     }
     if kind == "Phantom" || kind.starts_with("Phantom ") {
-        let text = collect_visible_text(ctx, block);
-        return wrap_plain_text_marker(ctx, "phantom", &phantom_summary_label(kind), &text);
+        // InsetPhantom draws an InsetCollapsible. Its contents still
+        // own links, changes and selections when the reader opens it.
+        let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
+        let label = phantom_summary_label(kind);
+        if nested.is_empty() {
+            return wrap_plain_text_marker(ctx, "phantom", &label, "");
+        }
+        let body = flow::render_flow_items(&nested, ctx, Some(parent_state));
+        return wrap_disclosure(ctx, "phantom", &label, &body, None);
     }
     if kind == "Info" || kind.starts_with("Info ") {
         return render_info(block, ctx);

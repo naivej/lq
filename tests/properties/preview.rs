@@ -5,6 +5,8 @@ use std::collections::HashSet;
 
 #[path = "arguments.rs"]
 mod arguments;
+#[path = "branches.rs"]
+mod branches;
 #[path = "catalog.rs"]
 mod catalog;
 #[path = "citations.rs"]
