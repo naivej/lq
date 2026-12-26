@@ -318,6 +318,13 @@ or create a local .lq directory and run the command from that project.",
             source_lines,
         );
     }
+    if command == "read"
+        && parsed.bool("count")
+        && !parsed.bool("text-only")
+        && let Some(plan) = selector.and_then(crate::query::StateCount::parse)
+    {
+        return read::count_states(&common::read_lyx_source(file_path)?, &plan);
+    }
 
     let loaded = load_lyx_full(file_path, command == "preview")?;
     if command == "preview" {

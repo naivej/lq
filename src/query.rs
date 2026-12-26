@@ -1,11 +1,13 @@
 //! Selector parse + match (Deno `query.ts`).
 
 mod contains;
+mod count;
 mod paths;
 mod plan;
 mod positions;
 mod relations;
 
+pub(crate) use self::count::StateCount;
 use self::plan::{Part, Plan, Test};
 use self::positions::Positions;
 use self::relations::{is_ordinal, is_relation};

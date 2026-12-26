@@ -185,6 +185,14 @@ impl Recorder<'_> for HashMap<NodeId, TraversalState> {
     }
 }
 
+pub(crate) fn collects_text(tag: &str, parent: bool) -> bool {
+    match tag {
+        "layout" => true,
+        "inset" => false,
+        _ => parent,
+    }
+}
+
 fn visit<'a, R: Recorder<'a>>(
     doc: &'a Document,
     parent: NodeId,
@@ -199,11 +207,7 @@ fn visit<'a, R: Recorder<'a>>(
         }
         match kind {
             NodeKind::Block { tag, .. } => {
-                let in_layout = match tag.as_str() {
-                    "layout" => true,
-                    "inset" => false,
-                    _ => collect_text,
-                };
+                let in_layout = collects_text(tag, collect_text);
                 visit(doc, id, R::enter(&state), in_layout, recorder);
             }
             NodeKind::Property { key, value } => {

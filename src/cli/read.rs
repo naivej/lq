@@ -6,8 +6,7 @@ use super::common::{CliError, Sequence, assert_no_selector_mistakes, print_json}
 use crate::annotated::Annotated;
 use crate::ast::{Document, Syntax};
 use crate::parser::visit_document;
-use crate::query::StructuralSelector;
-use crate::query::query_in_document_order;
+use crate::query::{StateCount, StructuralSelector, query_in_document_order};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::traversal::TraversalIndex;
 use serde_json::{Map, Value, json};
@@ -21,6 +20,11 @@ fn increment(tally: &mut Map<String, Value>, kind: Syntax<'_>) {
 struct Read<T> {
     count: usize,
     data: T,
+}
+
+#[derive(Default, serde::Serialize)]
+struct Counts {
+    count: Map<String, Value>,
 }
 
 pub(super) fn read_structural(
@@ -41,16 +45,22 @@ pub(super) fn read_structural(
         });
         return Ok(());
     }
-    let mut tally = Map::new();
+    let mut tally = Counts::default();
     visit_document(text, |_, _, node| {
         if selector.matches(node) {
-            increment(&mut tally, node);
+            increment(&mut tally.count, node);
         }
     })
     .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
-    let mut response = Map::new();
-    response.insert("count".into(), Value::Object(tally));
-    print_json(Value::Object(response));
+    print_json(tally);
+    Ok(())
+}
+
+pub(super) fn count_states(text: &str, plan: &StateCount) -> Result<(), CliError> {
+    let mut tally = Counts::default();
+    plan.visit(text, |kind| increment(&mut tally.count, kind))
+        .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
+    print_json(tally);
     Ok(())
 }
 
@@ -75,13 +85,11 @@ pub fn run_read(
     assert_no_selector_mistakes(Some(selector))?;
 
     if count_only && !text_only {
-        let mut tally = Map::new();
+        let mut tally = Counts::default();
         for &node in &nodes {
-            increment(&mut tally, ast.node(node).kind.syntax());
+            increment(&mut tally.count, ast.node(node).kind.syntax());
         }
-        let mut result = Map::new();
-        result.insert("count".into(), Value::Object(tally));
-        print_json(Value::Object(result));
+        print_json(tally);
         return Ok(());
     }
     let traversal = TraversalIndex::regions(ast);
