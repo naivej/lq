@@ -1,6 +1,6 @@
 //! Line CST writer (Deno `serializer.ts`). Always joins with `\n`.
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 
 pub fn serialize(doc: &Document) -> String {
     serialize_document(doc, false).text
@@ -44,7 +44,7 @@ fn serialize_document(doc: &Document, source_lines: bool) -> Output {
         }),
         next_line: 1,
     };
-    serialize_nodes(doc, &doc.node(doc.root()).children, &mut output, 0);
+    serialize_nodes(doc, doc.children(doc.root()), &mut output, 0);
     output
 }
 
@@ -82,28 +82,29 @@ impl Output {
 fn serialize_nodes(doc: &Document, ids: &[NodeId], output: &mut Output, depth: usize) {
     output.depth = output.depth.max(depth);
     for &id in ids {
-        match &doc.node(id).kind {
-            NodeKind::Document => {
-                serialize_nodes(doc, &doc.node(id).children, output, depth);
+        let node = doc.view(id);
+        match node.kind {
+            Syntax::Document => {
+                serialize_nodes(doc, node.children, output, depth);
             }
-            NodeKind::Block {
+            Syntax::Block {
                 tag,
                 args,
                 is_begin_variant,
             } => {
-                let prefix = if *is_begin_variant { "\\begin_" } else { "\\" };
+                let prefix = if is_begin_variant { "\\begin_" } else { "\\" };
                 match args {
                     Some(args) => output.push(Some(id), &[prefix, tag, " ", args]),
                     None => output.push(Some(id), &[prefix, tag]),
                 }
-                serialize_nodes(doc, &doc.node(id).children, output, depth + 1);
+                serialize_nodes(doc, node.children, output, depth + 1);
                 output.push(None, &["\\end_", tag]);
             }
-            NodeKind::Property { key, value } => match value {
+            Syntax::Property { key, value } => match value {
                 Some(value) => output.push(Some(id), &["\\", key, " ", value]),
                 None => output.push(Some(id), &["\\", key]),
             },
-            NodeKind::Text { text } => {
+            Syntax::Text(text) => {
                 output.push(Some(id), &[text]);
             }
         }

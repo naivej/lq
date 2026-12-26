@@ -47,7 +47,7 @@ trait Names {
 
 impl Names for Document {
     fn name(&self, node: NodeId) -> Option<(Tag, &str)> {
-        Tag::parse(self.node(node).kind.syntax())
+        Tag::parse(self.kind(node))
     }
 }
 
@@ -106,7 +106,7 @@ pub(crate) fn build_query_index(doc: &Document, root: NodeId) -> QueryIndex {
         if let Some((tag, args)) = doc.name(node) {
             index.record(tag, args, start);
         }
-        for &child in &doc.node(node).children {
+        for &child in doc.children(node) {
             walk(doc, child, node, index, next);
         }
         index.links[node.index()] = Link {
@@ -322,7 +322,7 @@ mod tests {
         let index = build_query_index(&doc, doc.root());
         let mut pending = vec![doc.root()];
         while let Some(node) = pending.pop() {
-            pending.extend_from_slice(&doc.node(node).children);
+            pending.extend_from_slice(doc.children(node));
             if doc.name(node).is_none() {
                 continue;
             }

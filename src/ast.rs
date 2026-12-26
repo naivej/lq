@@ -32,7 +32,7 @@ pub enum NodeKind {
 }
 
 /// A node borrowed from the input text or from an editable document.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Syntax<'a> {
     Document,
     Block {
@@ -122,6 +122,22 @@ pub struct NodeData {
     pub children: Vec<NodeId>,
 }
 
+/// Read one node without requiring an editable copy of its fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NodeRef<'a> {
+    pub kind: Syntax<'a>,
+    pub children: &'a [NodeId],
+}
+
+impl NodeData {
+    fn view(&self) -> NodeRef<'_> {
+        NodeRef {
+            kind: self.kind.syntax(),
+            children: &self.children,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Document {
     nodes: Vec<NodeData>,
@@ -172,6 +188,18 @@ impl Document {
         &self.nodes[id.index()]
     }
 
+    pub(crate) fn view(&self, id: NodeId) -> NodeRef<'_> {
+        self.node(id).view()
+    }
+
+    pub(crate) fn kind(&self, id: NodeId) -> Syntax<'_> {
+        self.view(id).kind
+    }
+
+    pub(crate) fn children(&self, id: NodeId) -> &[NodeId] {
+        self.view(id).children
+    }
+
     pub fn node_mut(&mut self, id: NodeId) -> &mut NodeData {
         let node = &mut self.nodes[id.index()];
         let originals = &mut self.originals;
@@ -189,12 +217,12 @@ impl Document {
         self.originals.slots = vec![u32::MAX; self.nodes.len()];
     }
 
-    pub(crate) fn before_edit(&self, id: NodeId) -> &NodeData {
+    pub(crate) fn before_edit(&self, id: NodeId) -> NodeRef<'_> {
         self.originals
             .slots
             .get(id.index())
             .and_then(|&slot| self.originals.saved.get(slot as usize))
-            .unwrap_or_else(|| self.node(id))
+            .map_or_else(|| self.view(id), NodeData::view)
     }
 
     pub(crate) fn finish_edit(&mut self) {
@@ -245,7 +273,7 @@ impl Document {
     }
 
     pub fn set_children(&mut self, id: NodeId, children: Vec<NodeId>) {
-        if self.node(id).children != children {
+        if self.children(id) != children {
             self.node_mut(id).children = children;
         }
     }
@@ -256,8 +284,9 @@ impl Document {
 
     /// Deep copy of `id` and its descendants into new arena slots (Deno `structuredClone`).
     pub fn clone_subtree(&mut self, id: NodeId) -> NodeId {
-        let kind = self.node(id).kind.clone();
-        let children = self.node(id).children.clone();
+        let node = self.view(id);
+        let kind = node.kind.into_owned();
+        let children = node.children.to_vec();
         let new_id = self.alloc(kind);
         for child in children {
             let cloned = self.clone_subtree(child);

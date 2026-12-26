@@ -1,6 +1,6 @@
 //! `.layout` / `.inc` / `.module` class schema (Deno `schema.ts`).
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::paths::{TextReadError, read_text_file};
 use crate::registry::{INLINE_PROPERTIES, INSET_CATALOG, InsetKind, InsetMeta};
 use serde::Serialize;
@@ -736,10 +736,10 @@ pub struct LocalLayoutTexts {
 
 fn layout_block_to_text(doc: &Document, block: NodeId) -> String {
     let mut lines = Vec::new();
-    for &c in &doc.node(block).children {
-        match &doc.node(c).kind {
-            NodeKind::Text { text } => lines.push(text.clone()),
-            NodeKind::Property { key, value } => match value {
+    for &c in doc.children(block) {
+        match doc.kind(c) {
+            Syntax::Text(text) => lines.push(text.to_owned()),
+            Syntax::Property { key, value } => match value {
                 Some(v) if !v.is_empty() => lines.push(format!("\\{key} {v}")),
                 _ => lines.push(format!("\\{key}")),
             },
@@ -775,20 +775,20 @@ fn walk_layout_context(
     modules: &mut Vec<String>,
     local: &mut LocalLayoutTexts,
 ) {
-    for &n in &ast.node(id).children {
-        match &ast.node(n).kind {
-            NodeKind::Property { key, value } if key == "textclass" => {
+    for &n in ast.children(id) {
+        match ast.kind(n) {
+            Syntax::Property { key, value } if key == "textclass" => {
                 if textclass.is_none()
                     && let Some(v) = value
                     && !v.is_empty()
                 {
-                    *textclass = Some(v.clone());
+                    *textclass = Some(v.to_owned());
                 }
             }
-            NodeKind::Block { tag, .. } => match tag.as_str() {
+            Syntax::Block { tag, .. } => match tag {
                 "modules" => {
-                    for &c in &ast.node(n).children {
-                        if let NodeKind::Text { text } = &ast.node(c).kind {
+                    for &c in ast.children(n) {
+                        if let Syntax::Text(text) = ast.kind(c) {
                             let name = text.trim();
                             if !name.is_empty() {
                                 modules.push(name.to_string());

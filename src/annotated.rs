@@ -1,6 +1,6 @@
 //! Borrow the CST while serializing CLI results and undo records. A depth cutoff needs
 //! only the immediate child kinds. No JSON tree or discarded descendants.
-use crate::ast::{Document, NodeId, NodeKind, Syntax};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::{TextRegion, advance_region};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
@@ -41,11 +41,11 @@ impl<'a> Annotated<'a> {
 
 impl Serialize for Annotated<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let node = self.doc.node(self.id);
         let (kind, children) = if self.wrap {
             (Syntax::Document, std::slice::from_ref(&self.id))
         } else {
-            (node.kind.syntax(), node.children.as_slice())
+            let node = self.doc.view(self.id);
+            (node.kind, node.children)
         };
         OutputNode {
             kind,
@@ -126,7 +126,7 @@ impl Serialize for Children<'_> {
         if parent.depth == 0 {
             let mut counts = ChildCounts::default();
             for &child in *children {
-                counts.add(parent.doc.node(child).kind.syntax());
+                counts.add(parent.doc.kind(child));
             }
             return counts.serialize(serializer);
         }
@@ -141,7 +141,7 @@ impl Serialize for Children<'_> {
                 line: None,
                 wrap: false,
             })?;
-            if let NodeKind::Property { key, .. } = &parent.doc.node(id).kind {
+            if let Syntax::Property { key, .. } = parent.doc.kind(id) {
                 region = advance_region(region, parent.region, key);
             }
         }

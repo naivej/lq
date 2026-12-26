@@ -30,10 +30,10 @@ impl Serialize for Children<'_> {
         serializer.collect_seq(self.1.iter().map(|&id| {
             let node = self.0.before_edit(id);
             OutputNode {
-                kind: node.kind.syntax(),
+                kind: node.kind,
                 line: None,
                 region: None,
-                children: Children(self.0, &node.children),
+                children: Children(self.0, node.children),
             }
         }))
     }

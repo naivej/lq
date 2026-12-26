@@ -1,6 +1,6 @@
 //! Flat-model text walkers (Deno `text_utils.ts`).
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -111,11 +111,10 @@ pub(crate) fn args_match_selector(node_args: Option<&str>, arg: &str) -> bool {
 /// Only direct header properties are document settings. Nested blocks such
 /// as the LaTeX preamble contain their own language and commands.
 pub(crate) fn header_value<'a>(doc: &'a Document, name: &str) -> Option<&'a str> {
-    doc.node(crate::tracked_changes::get_header(doc)?)
-        .children
+    doc.children(crate::tracked_changes::get_header(doc)?)
         .iter()
-        .find_map(|&id| match &doc.node(id).kind {
-            NodeKind::Property { key, value } if key == name => value.as_deref(),
+        .find_map(|&id| match doc.kind(id) {
+            Syntax::Property { key, value } if key == name => value,
             _ => None,
         })
 }
@@ -124,20 +123,19 @@ pub(crate) fn document_branches(doc: &Document) -> HashMap<String, bool> {
     let Some(header) = crate::tracked_changes::get_header(doc) else {
         return HashMap::new();
     };
-    doc.node(header)
-        .children
+    doc.children(header)
         .iter()
-        .filter_map(|&id| match &doc.node(id).kind {
-            NodeKind::Block {
+        .filter_map(|&id| match doc.kind(id) {
+            Syntax::Block {
                 tag,
                 args: Some(name),
                 ..
             } if tag == "branch" => {
-                let selected = doc.node(id).children.iter().any(|&child| {
+                let selected = doc.children(id).iter().any(|&child| {
                     matches!(
-                        &doc.node(child).kind,
-                        NodeKind::Property { key, value } if key == "selected"
-                            && value.as_deref().is_some_and(lyx_bool)
+                        doc.kind(child),
+                        Syntax::Property { key, value } if key == "selected"
+                            && value.is_some_and(lyx_bool)
                     )
                 });
                 Some((name.trim().to_owned(), selected))
@@ -232,7 +230,7 @@ impl NonOutputIndex {
             if let Some(inset) = boundary {
                 index.closest.insert(node, inset);
             }
-            for &child in &doc.node(node).children {
+            for &child in doc.children(node) {
                 walk(doc, child, boundary, branches, index);
             }
         }
@@ -272,29 +270,25 @@ impl NonOutputScope<'_> {
 }
 
 pub(crate) fn find_body(ast: &Document) -> Vec<NodeId> {
-    let root_kids = &ast.node(ast.root()).children;
+    let root_kids = ast.children(ast.root());
     let doc = root_kids
         .iter()
         .copied()
-        .find(|&id| matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "document"));
-    let search = doc
-        .map(|id| ast.node(id).children.as_slice())
-        .unwrap_or(root_kids);
+        .find(|&id| matches!(ast.kind(id), Syntax::Block { tag, .. } if tag == "document"));
+    let search = doc.map(|id| ast.children(id)).unwrap_or(root_kids);
     if let Some(body) = search
         .iter()
         .copied()
-        .find(|&id| matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "body"))
+        .find(|&id| matches!(ast.kind(id), Syntax::Block { tag, .. } if tag == "body"))
     {
-        return ast.node(body).children.clone();
+        return ast.children(body).to_vec();
     }
     search.to_vec()
 }
 
 pub(crate) fn inset_args(doc: &Document, node: NodeId) -> Option<&str> {
-    match &doc.node(node).kind {
-        NodeKind::Block { tag, args, .. } if tag == "inset" => {
-            Some(args.as_deref().unwrap_or("").trim())
-        }
+    match doc.kind(node) {
+        Syntax::Block { tag, args, .. } if tag == "inset" => Some(args.unwrap_or("").trim()),
         _ => None,
     }
 }
@@ -314,10 +308,10 @@ pub(crate) fn has_status_param(doc: &Document, inset: NodeId) -> bool {
     if inset_kind(args) == "Formula" {
         return false;
     }
-    for &child in &doc.node(inset).children {
-        match &doc.node(child).kind {
-            NodeKind::Block { .. } => break,
-            NodeKind::Text { text } => {
+    for &child in doc.children(inset) {
+        match doc.kind(child) {
+            Syntax::Block { .. } => break,
+            Syntax::Text(text) => {
                 let line = text.trim();
                 if args == "ERT" && line.starts_with("\\begin_layout") {
                     break;
@@ -349,11 +343,11 @@ pub(crate) fn formula_source_parts(
         .trim();
     let mut children = String::new();
     let mut spans = Vec::new();
-    for &child in &doc.node(node).children {
+    for &child in doc.children(node) {
         let start = children.len();
-        match &doc.node(child).kind {
-            NodeKind::Text { text } => children.push_str(text),
-            NodeKind::Property { key, value } => {
+        match doc.kind(child) {
+            Syntax::Text(text) => children.push_str(text),
+            Syntax::Property { key, value } => {
                 children.push('\\');
                 children.push_str(key);
                 if let Some(value) = value {
@@ -403,7 +397,7 @@ pub(crate) fn tex_source_node_at(
 }
 
 pub(crate) fn is_paragraph_block(doc: &Document, node: NodeId) -> bool {
-    matches!(&doc.node(node).kind, NodeKind::Block { tag, .. } if matches!(tag.as_str(), "layout" | "deeper"))
+    matches!(doc.kind(node), Syntax::Block { tag, .. } if matches!(tag, "layout" | "deeper"))
 }
 
 pub(crate) fn separate_paragraph(
@@ -437,11 +431,11 @@ fn text_parameter<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn inset_param<'a>(doc: &'a Document, node: NodeId, key: &str) -> Option<&'a str> {
-    for &child in &doc.node(node).children {
-        match &doc.node(child).kind {
-            NodeKind::Block { .. } => break,
-            NodeKind::Property { key: k, value } if k == key => return value.as_deref(),
-            NodeKind::Text { text } => {
+    for &child in doc.children(node) {
+        match doc.kind(child) {
+            Syntax::Block { .. } => break,
+            Syntax::Property { key: k, value } if k == key => return value,
+            Syntax::Text(text) => {
                 if let Some(value) = text_parameter(text, key) {
                     return (!value.is_empty()).then_some(value);
                 }
@@ -464,9 +458,9 @@ pub(crate) fn prose_owners(
         branches: &HashMap<String, bool>,
         owners: &mut Vec<NodeId>,
     ) {
-        for &child in &doc.node(node).children {
-            match &doc.node(child).kind {
-                NodeKind::Block { tag, .. } => match tag.as_str() {
+        for &child in doc.children(node) {
+            match doc.kind(child) {
+                Syntax::Block { tag, .. } => match tag {
                     "layout" => owners.push(child),
                     "deeper" => {}
                     "inset"
@@ -692,10 +686,10 @@ fn walk(
     opts: &ConcatOpts,
     segments: &mut Vec<TextSegment>,
 ) {
-    let ids = &doc.node(list_owner).children;
+    let ids = doc.children(list_owner);
     let mut state = enter_traversal_state(inherited_state);
     for (i, &id) in ids.iter().enumerate() {
-        match &doc.node(id).kind {
+        match doc.kind(id) {
             kind if let Some(text) = kind.prose_text() => {
                 if collect_text
                     && (opts.include_deleted || traversal_region(&state) != TextRegion::Deleted)
@@ -713,14 +707,14 @@ fn walk(
                     });
                 }
             }
-            NodeKind::Property { key, value } => {
-                advance_traversal_state(&mut state, key, value.as_deref());
+            Syntax::Property { key, value } => {
+                advance_traversal_state(&mut state, key, value);
             }
-            NodeKind::Block { tag, args, .. } if opts.recurse_layouts => {
+            Syntax::Block { tag, args, .. } if opts.recurse_layouts => {
                 if tag == "layout" {
                     walk(doc, id, true, &state, opts, segments);
                 } else if tag == "inset" {
-                    if opts.skip_invisible_notes && is_invisible_inset(tag, args.as_deref()) {
+                    if opts.skip_invisible_notes && is_invisible_inset(tag, args) {
                         continue;
                     }
                     walk(doc, id, false, &state, opts, segments);
@@ -755,15 +749,15 @@ pub(crate) fn rejected_text_contains(
 ) -> bool {
     let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
     let mut span = String::new();
-    for &child in &doc.node(owner).children {
-        match &doc.node(child).kind {
+    for &child in doc.children(owner) {
+        match doc.kind(child) {
             kind if let Some(text) = kind.prose_text()
                 && traversal_region(&state) == TextRegion::Deleted =>
             {
                 span.push_str(text);
             }
-            NodeKind::Property { key, value } => {
-                advance_traversal_state(&mut state, key, value.as_deref());
+            Syntax::Property { key, value } => {
+                advance_traversal_state(&mut state, key, value);
             }
             _ => {
                 if span.contains(needle) {
@@ -867,7 +861,7 @@ mod tests {
         ] {
             let doc = parse(snippet, true).unwrap();
             assert_eq!(
-                has_status_param(&doc, doc.node(doc.root()).children[0]),
+                has_status_param(&doc, doc.children(doc.root())[0]),
                 expected,
                 "{snippet}"
             );
@@ -878,7 +872,7 @@ mod tests {
     fn concatenate_skips_deleted_by_default() {
         let src = "\\begin_layout Standard\nkeep\n\\change_deleted 1 1\ngone\n\\change_unchanged\nmore\n\\end_layout";
         let doc = parse(src, true).unwrap();
-        let layout = doc.node(doc.root()).children[0];
+        let layout = doc.children(doc.root())[0];
         let (_segs, full) = concatenate_text_nodes(&doc, layout, &ConcatOpts::default());
         assert_eq!(full, "keepmore");
         let (_segs, all) = concatenate_text_nodes(

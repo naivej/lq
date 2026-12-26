@@ -1,7 +1,7 @@
 //! Human-readable text for reads, change lists and mutation summaries.
 //! Keep a single UTF-8 prefix across text runs, markers and inset labels.
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::{
     formula_source, has_status_param, inset_args, inset_kind, inset_param, is_paragraph_block,
     separate_paragraph,
@@ -104,9 +104,9 @@ impl Excerpt {
     }
 
     fn node(&mut self, doc: &Document, node: NodeId, in_marker: bool) {
-        match &doc.node(node).kind {
+        match doc.kind(node) {
             kind if let Some(text) = kind.prose_text() => self.push(text),
-            NodeKind::Property { key, .. } => {
+            Syntax::Property { key, .. } => {
                 if in_marker && (is_change_opener(key) || is_change_closer(key)) {
                     self.push("}");
                 }
@@ -116,11 +116,11 @@ impl Excerpt {
                     self.push("{");
                 }
             }
-            NodeKind::Block { .. } => match inset_args(doc, node) {
+            Syntax::Block { .. } => match inset_args(doc, node) {
                 Some(args) => self.inset(doc, node, args, inset_prose),
-                None => self.children(doc, doc.node(node).children.iter().copied(), in_marker),
+                None => self.children(doc, doc.children(node).iter().copied(), in_marker),
             },
-            NodeKind::Document | NodeKind::Text { .. } => {}
+            Syntax::Document | Syntax::Text(_) => {}
         }
     }
 
@@ -155,7 +155,7 @@ impl Excerpt {
                 self.node(doc, child, marker_open);
                 separate_paragraph(&mut self.text, start, paragraph, &mut after_paragraph);
             }
-            if let NodeKind::Property { key, .. } = &doc.node(child).kind {
+            if let Syntax::Property { key, .. } = doc.kind(child) {
                 if is_change_opener(key) {
                     marker_open = true;
                 } else if is_change_closer(key) {
@@ -217,8 +217,7 @@ impl Excerpt {
 
 fn inset_prose(doc: &Document, node: NodeId, max_len: usize) -> String {
     let layouts = doc
-        .node(node)
-        .children
+        .children(node)
         .iter()
         .copied()
         .filter(|&child| is_paragraph_block(doc, child));
@@ -238,12 +237,12 @@ fn tabular_excerpt(
     let mut grid = String::new();
     let mut first_cell = true;
     let mut new_row = false;
-    for &child in &doc.node(tabular).children {
+    for &child in doc.children(tabular) {
         if grid.len() >= max_len {
             break;
         }
-        match &doc.node(child).kind {
-            NodeKind::Text { text } if text.trim_start().starts_with("<row") => new_row = true,
+        match doc.kind(child) {
+            Syntax::Text(text) if text.trim_start().starts_with("<row") => new_row = true,
             _ if inset_args(doc, child) == Some("Text") => {
                 if !first_cell {
                     grid.push_str(if new_row { "; " } else { " | " });

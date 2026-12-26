@@ -1,6 +1,6 @@
 //! Accepted text with searchable spans and their source nodes.
 
-use crate::ast::{Document, NodeId, NodeKind, Syntax};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::excerpt::inset_excerpt;
 use crate::text_utils::branches::HiddenInsets;
 use crate::text_utils::{
@@ -167,8 +167,8 @@ impl<'a> Prose<'a> {
         }
         let mut projection = ProseProjection::default();
         let mut state = ChangeContext::CURRENT;
-        for &child in &self.doc.node(node).children {
-            let kind = self.doc.node(child).kind.syntax();
+        for &child in self.doc.children(node) {
+            let kind = self.doc.kind(child);
             let accepted = !state.deleted();
             if let Some(args) = search_text(kind, accepted, |s| projection.append_text(child, s)) {
                 projection.continue_run = false;
@@ -205,18 +205,16 @@ impl<'a> Prose<'a> {
     fn inset_prose(&self, inset: NodeId, limit: usize) -> String {
         let mut text = String::new();
         let mut state = ChangeContext::CURRENT;
-        for &child in &self.doc.node(inset).children {
+        for &child in self.doc.children(inset) {
             if text.len() >= limit {
                 break;
             }
-            let layout = match &self.doc.node(child).kind {
-                NodeKind::Property { key, .. } => {
+            let layout = match self.doc.kind(child) {
+                Syntax::Property { key, .. } => {
                     state.advance(key);
                     continue;
                 }
-                NodeKind::Block { tag, .. } if tag == "layout" || tag == "deeper" => {
-                    tag == "layout"
-                }
+                Syntax::Block { tag, .. } if tag == "layout" || tag == "deeper" => tag == "layout",
                 _ => continue,
             };
             if state.deleted() {
@@ -291,8 +289,8 @@ pub(crate) fn ert_text(doc: &Document, node: NodeId) -> String {
 
 fn visit_ert(doc: &Document, node: NodeId, mut append: impl FnMut(NodeId, &str)) {
     let mut lines = ErtLines::default();
-    for &child in &doc.node(node).children {
-        if let NodeKind::Text { text } = &doc.node(child).kind
+    for &child in doc.children(node) {
+        if let Syntax::Text(text) = doc.kind(child)
             && let Some(part) = lines.next(text)
         {
             append(child, part);
@@ -436,8 +434,8 @@ mod tests {
         assert_eq!(run.chars, 0..24);
         assert_eq!(run.sources[0].chars, 0..7);
         assert_eq!(run.sources[1].chars, 7..23);
-        assert!(matches!(&doc.node(run.sources[1].node).kind,
-            NodeKind::Text { text } if text == " accepted phrase"));
+        assert!(matches!(doc.kind(run.sources[1].node),
+            Syntax::Text(text) if text == " accepted phrase"));
     }
 
     #[test]

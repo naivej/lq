@@ -1,7 +1,7 @@
 //! Traversal state is constant across runs of nodes. Store one snapshot for
 //! unchanged content and a small arena index per node. Text outside paragraphs
 //! deliberately has no entry, which matters for :change(current).
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 #[cfg(test)]
 use crate::registry::is_inline_style_key;
 use crate::text_utils::{
@@ -226,18 +226,18 @@ fn visit<'a, R: Recorder<'a>>(
     collect_text: bool,
     recorder: &mut R,
 ) {
-    for &id in &doc.node(parent).children {
-        let kind = &doc.node(id).kind;
-        if collect_text || !matches!(kind, NodeKind::Text { .. }) {
-            recorder.record(id, matches!(kind, NodeKind::Block { .. }), &mut state);
+    for &id in doc.children(parent) {
+        let kind = doc.kind(id);
+        if collect_text || !matches!(kind, Syntax::Text(_)) {
+            recorder.record(id, matches!(kind, Syntax::Block { .. }), &mut state);
         }
         match kind {
-            NodeKind::Block { tag, .. } => {
+            Syntax::Block { tag, .. } => {
                 let in_layout = collects_text(tag, collect_text);
                 visit(doc, id, R::enter(&state), in_layout, recorder);
             }
-            NodeKind::Property { key, value } => {
-                recorder.advance(&mut state, key, value.as_deref());
+            Syntax::Property { key, value } => {
+                recorder.advance(&mut state, key, value);
             }
             _ => {}
         }
@@ -277,7 +277,7 @@ mod tests {
                 let actual = index.get(&id).unwrap();
                 prop_assert_eq!(crate::text_utils::traversal_region(actual),
                     crate::text_utils::traversal_region(&expected));
-                if matches!(doc.node(id).kind, NodeKind::Block { .. }) {
+                if matches!(doc.kind(id), Syntax::Block { .. }) {
                     prop_assert_eq!(actual, &expected);
                 }
             }
@@ -307,7 +307,7 @@ mod tests {
             let only_changes = TraversalIndex::changes(&doc);
             let regions = TraversalIndex::regions(&doc);
             for (id, mut expected) in owned {
-                if !matches!(doc.node(id).kind, NodeKind::Block { .. }) {
+                if !matches!(doc.kind(id), Syntax::Block { .. }) {
                     for (depth, author, ts) in [
                         (expected.deleted_depth, &mut expected.deleted_author, &mut expected.deleted_ts),
                         (expected.inserted_depth, &mut expected.inserted_author, &mut expected.inserted_ts),

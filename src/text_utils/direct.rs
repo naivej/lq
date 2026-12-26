@@ -5,7 +5,7 @@ use super::{
     ChangeContext, TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
     enter_traversal_state, is_change_marker_key, traversal_region,
 };
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::registry::is_inline_style_key;
 use crate::traversal::TraversalIndex;
 use std::borrow::Cow;
@@ -21,13 +21,12 @@ pub(crate) fn prose_runs<'a>(
 ) -> impl Iterator<Item = (usize, &'a str, TextRegion)> {
     let mut changes =
         ChangeContext::within(inherited.map_or(TextRegion::Current, traversal_region));
-    doc.node(parent)
-        .children
+    doc.children(parent)
         .iter()
         .enumerate()
         .filter_map(move |(index, &child)| {
-            let kind = &doc.node(child).kind;
-            if let NodeKind::Property { key, .. } = kind {
+            let kind = doc.kind(child);
+            if let Syntax::Property { key, .. } = kind {
                 changes.advance(key);
             }
             Some((index, kind.prose_text()?, changes.region()))
@@ -78,11 +77,11 @@ pub(crate) fn text_runs<'a>(
     inherited: Option<&TraversalState>,
     traversal: Option<&'a TraversalIndex>,
 ) -> Vec<TextRun<'a>> {
-    let children = &doc.node(parent).children;
+    let children = doc.children(parent);
     // Non-paragraph text (such as inset parameters) has no index. A second
     // edit in the same paragraph may also have introduced new children.
     let saved = traversal.filter(|index| {
-        matches!(&doc.node(parent).kind, NodeKind::Block {tag, ..} if tag == "layout")
+        matches!(doc.kind(parent), Syntax::Block {tag, ..} if tag == "layout")
             && children.iter().all(|id| index.get(id).is_some())
     });
     let mut local = saved
@@ -92,7 +91,7 @@ pub(crate) fn text_runs<'a>(
     let mut section = 0;
     let mut skipped_before = false;
     for (child_index, id) in children.iter().enumerate() {
-        match &doc.node(*id).kind {
+        match doc.kind(*id) {
             kind if let Some(text) = kind.prose_text() => {
                 let snapshot = match &local {
                     Some(state) => Snapshot::Local(Rc::clone(state)),
@@ -115,13 +114,13 @@ pub(crate) fn text_runs<'a>(
                     runs.push(run);
                 }
             }
-            NodeKind::Property { key, value }
+            Syntax::Property { key, value }
                 if let Some(state) = &mut local
                     && (is_change_marker_key(key) || is_inline_style_key(key)) =>
             {
-                advance_traversal_state(Rc::make_mut(state), key, value.as_deref());
+                advance_traversal_state(Rc::make_mut(state), key, value);
             }
-            NodeKind::Block { .. } => section += 1,
+            Syntax::Block { .. } => section += 1,
             _ => {}
         }
     }
