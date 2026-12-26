@@ -53,6 +53,8 @@ class LivePreviewPanel {
   private get session() { return this.preview.session; }
   private disposed = false;
   private webviewReady = false;
+  private page = 0;
+  private pendingScroll?: string;
   /** DL133 per-session view mode: default Tracked, reset when the panel closes. */
   private mode: ChangeViewMode = "tracked";
   private authors: AuthorFilter = null;
@@ -88,7 +90,11 @@ class LivePreviewPanel {
       }
     }, null, this.disposables);
     this.panel.webview.onDidReceiveMessage(async (msg: unknown) => {
-      if (msg && typeof msg === "object" && "type" in msg && msg.type === "openOutlineGroup"
+      // The previous webview can still post after repaint. Token IDs and
+      // change ordinals describe the page that created them.
+      if (this.disposed || !msg || typeof msg !== "object" || !("page" in msg) ||
+          msg.page !== String(this.page) || !("type" in msg)) return;
+      if (msg.type === "openOutlineGroup"
         && "group" in msg && typeof msg.group === "string") {
         if (!roster.showsOutline(this.filePath)) {
           roster.activatePreview(this.filePath);
@@ -111,15 +117,19 @@ class LivePreviewPanel {
         this.authors = retainAuthors(authors, this.session.lastValid?.changes ?? []);
         return;
       }
-      if (msg !== null && typeof msg === "object" && (msg as { type?: unknown }).type === "ready") {
+      if (msg.type === "ready") {
         this.webviewReady = true;
+        if (this.pendingScroll && this.session.lastValid) {
+          this.postScrollToId(this.pendingScroll);
+          this.pendingScroll = undefined;
+        }
         // A save may have started while the previous page was still loading.
         if (this.preview.pending && this.session.lastValid) {
           void this.panel.webview.postMessage({ type: "pending" });
         }
         return;
       }
-      if (msg !== null && typeof msg === "object" && (msg as { type?: unknown }).type === "changeFocus") {
+      if (msg.type === "changeFocus") {
         const id = (msg as { id?: unknown }).id;
         const anchorId = typeof id === "string" && id ? id : undefined;
         const entry = anchorId
@@ -264,6 +274,10 @@ class LivePreviewPanel {
 
   private postScrollToId(id: string): void {
     if (!id) return;
+    if (!this.webviewReady || !this.session.lastValid) {
+      this.pendingScroll = id;
+      return;
+    }
     void this.panel.webview.postMessage({ type: "scrollToId", id });
   }
 
@@ -333,7 +347,6 @@ class LivePreviewPanel {
     const render = this.session.lastValid && html
       ? { ...this.session.lastValid, html }
       : this.session.lastValid;
-    const bust = render?.source.diskHash ?? `err-${Date.now()}`;
     const nonce = randomBytes(16).toString("base64url");
     this.panel.webview.html = renderWebviewHtml({
       title: this.panel.title,
@@ -345,8 +358,9 @@ class LivePreviewPanel {
       render,
       imgCsp: `${this.panel.webview.cspSource} data:`,
       scriptNonce: nonce,
+      page: ++this.page,
       scriptCsp: `'nonce-${nonce}'`,
-    }).replace("<head>", `<head>\n<!-- lyx-live ${bust} -->`);
+    });
   }
 
   private setMode(mode: ChangeViewMode): void {

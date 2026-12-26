@@ -29,6 +29,8 @@ export function renderWebviewHtml(options: {
   /** CSP script-src token(s); default none. Pass nonce-'…' for Explorer-outline scroll helper. */
   scriptCsp?: string;
   scriptNonce?: string;
+  /** Tag each message with the page that created it. */
+  page?: number;
 }): string {
   const recovery = (options.render?.diagnostics ?? []).find(
     (d) => d.code === "PREVIEW_RECOVERED" || d.code === "TEXTCLASS_FALLBACK",
@@ -69,6 +71,11 @@ export function renderWebviewHtml(options: {
     ? `<script nonce="${escapeHostText(nonce)}">
 (function () {
   var vscode = acquireVsCodeApi();
+  var page = document.body.dataset.page;
+  function post(msg) {
+    if (page) msg.page = page;
+    vscode.postMessage(msg);
+  }
   var toolbar = document.getElementById("lyx-controls");
   if (toolbar && typeof ResizeObserver !== "undefined") {
     new ResizeObserver(function () {
@@ -76,10 +83,10 @@ export function renderWebviewHtml(options: {
     }).observe(toolbar);
   }
   var focusedChangeId = null;
-  var changeMenu = (${bindChangeMenu.toString()})(function (msg) { vscode.postMessage(msg); }, function () {
+  var changeMenu = (${bindChangeMenu.toString()})(post, function () {
     if (focusedChangeId && !markedChange(document.getElementById(focusedChangeId))) postChangeFocus(null);
   });
-  vscode.postMessage({ type: "ready" });
+  post({ type: "ready" });
   function setBanner(kind, text) {
     var b = document.getElementById("lyx-banner");
     if (b) {
@@ -138,7 +145,7 @@ export function renderWebviewHtml(options: {
   });
   function postChangeFocus(id) {
     focusedChangeId = id;
-    vscode.postMessage({ type: "changeFocus", id: id || null });
+    post({ type: "changeFocus", id: id || null });
   }
   function markedChange(el) {
     return el && document.body.dataset.mode === "tracked" &&
@@ -167,7 +174,7 @@ export function renderWebviewHtml(options: {
     suppressSelectUntil = Date.now() + 400;
     var selDismiss = window.getSelection();
     if (selDismiss) selDismiss.removeAllRanges();
-    vscode.postMessage({ type: "select", id: null });
+    post({ type: "select", id: null });
   }
   var selectionLqText = (${selectionLqText.toString()});
   document.addEventListener("mousedown", function (ev) {
@@ -211,7 +218,7 @@ export function renderWebviewHtml(options: {
         text = "";
       }
     }
-    vscode.postMessage({ type: "select", id: id, selectedText: text, multi: multi });
+    post({ type: "select", id: id, selectedText: text, multi: multi });
   });
   // Click chip (summary) publishes object select even when toggle steals text selection.
   document.addEventListener("click", function (ev) {
@@ -221,7 +228,7 @@ export function renderWebviewHtml(options: {
     if (el.closest("#lyx-controls")) return;
     var outlineButton = el.closest("button[data-outline-group]");
     if (outlineButton) {
-      vscode.postMessage({ type: "openOutlineGroup", group: outlineButton.dataset.outlineGroup });
+      post({ type: "openOutlineGroup", group: outlineButton.dataset.outlineGroup });
       return;
     }
     var details = el.closest("details.disclose");
@@ -230,7 +237,7 @@ export function renderWebviewHtml(options: {
       if (sum && (el === sum || sum.contains(el))) {
         var oid = details.getAttribute("data-ref") || details.id;
         if (oid) {
-          vscode.postMessage({ type: "select", id: oid, selectedText: "", multi: false });
+          post({ type: "select", id: oid, selectedText: "", multi: false });
           return;
         }
       }
@@ -1226,7 +1233,7 @@ body[data-mode="clean"] div.change-deleted {
 .diagnostics { font-size: 0.85em; opacity: 0.85; }
 </style>
 </head>
-<body data-mode="${escapeHostText(mode)}">
+<body data-mode="${escapeHostText(mode)}"${options.page === undefined ? "" : ` data-page="${options.page}"`}>
 <div id="lyx-controls">
   <span id="lyx-change-notice" role="status"></span>
   <label id="lyx-change-label" for="lyx-change-view">Changes:</label>

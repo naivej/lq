@@ -135,7 +135,9 @@ function panel(active = false) {
     activate() {
       for (const other of panels) { if (other.active) { other.active = false; other.state.fire({ webviewPanel: other }); } }
       p.active = true; state.fire({ webviewPanel: p });
-    }, state, message,
+    }, state,
+    page: () => / data-page="([^"]+)"/.exec(p.webview.html)?.[1],
+    message: { fire(msg: object) { message.fire({page: p.page(), ...msg}); } },
     webview: { options: undefined, html: "", cspSource: "vscode-webview:", onDidReceiveMessage: message.listen, messages: [] as any[],
       postMessage: async (msg: any) => { p.webview.messages.push(msg); return true; }, asWebviewUri: (uri: Uri) => uri,
     },
@@ -376,6 +378,36 @@ describe("native Preview provider and commands", () => {
     }), { numRuns: 6 });
   });
 
+  it("ignores late selections, dismissals and readiness from a replaced page with reused token IDs", async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({min: 1, max: 4}), fc.boolean(), async (saves, dismiss) => {
+      const doc = document(A), p = panel(true);
+      const tick = () => new Promise<void>(done => setImmediate(done));
+      let count = 0;
+      pending = async path => ({
+        ...render(path), tokens: [{id:"tok-1", bundle:{selector:"layout:nth-match(" + (++count) + ")"}}],
+      });
+      try {
+        await resolve(doc, p);
+        const page = p.page();
+        for (let i = 0; i < saves; i++) {
+          await doc.save();
+          await tick();
+        }
+        p.message.fire({type:"select", id:"tok-1", selectedText:"current"});
+        const size = selectionWrites.length;
+        assert.equal(selectionWrites.at(-1)?.record?.selector, "layout:nth-match(" + count + ")");
+        p.message.fire({page, type:"select", id: dismiss ? null : "tok-1", selectedText:"old"});
+        assert.equal(selectionWrites.length, size);
+        p.message.fire({page, type:"ready"});
+        await commands.get("lyx-preview.revealOutline")!("sec-a");
+        await commands.get("lyx-preview.revealOutline")!("sec-b");
+        assert.equal(p.webview.messages.length, 0);
+        p.message.fire({type:"ready"});
+        assert.deepEqual(p.webview.messages, [{type:"scrollToId", id:"sec-b"}]);
+      } finally { p.dispose(); }
+    }), {numRuns: 14});
+  });
+
   it("refreshes nested Include locations in the capturing preview's selection file", async () => {
     const root = join(tmpdir(), "lq-host-root", "root.lyx");
     const leaf = join(tmpdir(), "lq-host-child", "leaf.lyx");
@@ -575,6 +607,56 @@ describe("native Preview provider and commands", () => {
     env.remoteName = undefined;
     await commands.get("lyx-preview.openInLyx")!(new Uri("untitled", A));
     assert.deepEqual(opened, []);
+  });
+
+  it("passes each original local path once through HTML escaping, including literal entity spellings", async () => {
+    const name = fc.array(fc.constantFrom("a", " ", "字", "🧪", "%", "#", "&", "'", "&amp;", "&quot;", "%2f", "$&"),
+      {minLength:1, maxLength:18}).map(parts => join(tmpdir(), parts.join("") + ".png"));
+    const encode = (s: string) => s.replaceAll("&", "&amp;").replaceAll("'", "&#39;");
+    await fc.assert(fc.asyncProperty(fc.array(name, {minLength: 1, maxLength: 9}), fc.boolean(), async (files, src) => {
+      const p = panel(true);
+      const requested: string[] = [];
+      const uri = "mapped/%20%2526.png?v=$&z=&#39;";
+      p.webview.asWebviewUri = (value: Uri) => {
+        requested.push(value.fsPath);
+        return new Uri("https", uri);
+      };
+      const images = files.map(file =>
+        '<img data-filepath="' + encode(file) + '"' + (src ? ' src="old"' : "") + ' alt="caption">');
+      pending = async path => ({...render(path), html:'<article>' + images.join("") + '</article>'});
+      try {
+        await resolve(document(A), p);
+        assert.deepEqual(requested, files);
+        const expected = 'src="https://' + encode(uri) + '"';
+        assert.equal(p.webview.html.split(expected).length - 1, files.length);
+        assert.ok(!p.webview.html.includes('src="old"'));
+      } finally { p.dispose(); }
+    }), {numRuns: 24});
+  });
+
+  it("uses the explicit URI or invoking tab despite a different active editor and rejects virtual targets", async () => {
+    const source = fc.constantFrom("raw", "preview", "toolbar");
+    await fc.assert(fc.asyncProperty(source, fc.boolean(), fc.boolean(), fc.boolean(), async (from, local, remote, dirty) => {
+      const chosen = join(tmpdir(), "chosen # 文 " + docs.length + ".lyx");
+      const other = document(A, true), target = document(chosen, dirty);
+      const uri = local ? target.uri : new Uri("untitled", chosen);
+      windowHost.activeTextEditor = {document:other};
+      windowHost.tabGroups.activeTabGroup.activeTab = {
+        input: from === "preview" ? new CustomInput(uri, "lyxPreview.live") :
+          new TextInput(from === "raw" ? uri : other.uri),
+      };
+      env.remoteName = remote ? "remote" : undefined;
+      const toolbar = from === "toolbar" ? uri : undefined;
+      opened.length = launched.length = executed.length = errors.length = 0;
+      await commands.get("lyx-preview.openInLyx")!(toolbar);
+      const expected = local && !remote ? [chosen] : [];
+      assert.deepEqual(opened, expected);
+      assert.deepEqual(launched, expected);
+      assert.equal(other.isDirty, true);
+      assert.equal(target.isDirty, dirty && (!local || remote));
+      await commands.get("lyx-preview.open")!(toolbar);
+      assert.deepEqual(executed, local ? [["vscode.openWith", uri, "lyxPreview.live", {viewColumn:-1}]] : []);
+    }));
   });
 });
 

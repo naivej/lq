@@ -6,13 +6,14 @@ import { renderWebviewHtml } from "./webview";
 import { parseChangeViewMessage, type AuthorFilter, type ChangeViewMode } from "./changeView";
 import type { LiveChangeEntry } from "./previewSession";
 
-function render(mode?: ChangeViewMode, changes: LiveChangeEntry[] = [], body = "x", authors: AuthorFilter = null): string {
+function render(mode?: ChangeViewMode, changes: LiveChangeEntry[] = [], body = "x", authors: AuthorFilter = null, page?: number): string {
   return renderWebviewHtml({
     title: "LyX Preview: a.lyx",
     stale: false,
     pending: false,
     mode,
     authors,
+    page,
     render: {
       contract: "lyx-preview/live-1",
       projection: "live",
@@ -60,21 +61,48 @@ describe("Changes menu", () => {
   ];
   const cart = '<div class="standard" data-ref="p"><ins class="change-inserted" id="change-1">ca</ins><del class="change-deleted" id="change-2">r</del><ins class="change-inserted" id="change-3">t</ins></div>';
 
-  function controls(body = cart, entries = changes, filter: AuthorFilter = null, mode: ChangeViewMode = "tracked") {
+  function controls(body = cart, entries = changes, filter: AuthorFilter = null, mode: ChangeViewMode = "tracked", page?: number) {
     const messages: any[] = [], scrolled: string[] = [];
-    const dom = new JSDOM(render(mode, entries, body, filter), { runScripts: "outside-only" });
+    const dom = new JSDOM(render(mode, entries, body, filter, page), { runScripts: "outside-only" });
     const { window } = dom;
     const doc = window.document;
     window.acquireVsCodeApi = () => ({ postMessage: (message: unknown) => messages.push(structuredClone(message)) });
     window.requestAnimationFrame = (fn: FrameRequestCallback) => { fn(0); return 1; };
     window.HTMLElement.prototype.scrollIntoView = function () { scrolled.push(this.id); };
     window.eval(doc.querySelector("script")!.textContent!);
+    const ready = messages[0];
     messages.length = 0;
     const $ = <T extends HTMLElement = HTMLElement>(selector: string) => doc.querySelector<T>(selector)!;
     const tick = (name: string) => $(`input[value="${name}"]`).click();
     const receive = (data: unknown) => window.dispatchEvent(new window.MessageEvent("message", { data }));
-    return { window, doc, $, tick, receive, messages, scrolled };
+    return { window, doc, $, tick, receive, messages, scrolled, ready };
   }
+
+  it("tags interactions with the page that owns the outline, selection and hidden changes", () => {
+    fc.assert(fc.property(fc.integer({min:1, max:0xffff_ffff}), fc.integer({min:1, max:6}), (page, depth) => {
+      let nested = '<div id="target">Words</div>';
+      for (let i = 1; i <= depth; i++) {
+        nested = '<details id="chip-' + i + '" data-ref="token-' + i + '" class="disclose">' +
+          '<summary><span>Note</span></summary><div class="disclose-body">' + nested + '</div></details>';
+      }
+      const ui = controls(cart + nested + '<button data-outline-group="tables">Tables</button>',
+        changes, null, "tracked", page);
+      try {
+        const tagged = (message: object) => ({...message, page:String(page)});
+        assert.deepEqual(ui.ready, tagged({type:"ready"}));
+        ui.receive({type:"scrollToId", id:"target"});
+        assert.deepEqual(ui.scrolled, ["chip-1"]);
+        assert.equal(ui.doc.querySelectorAll("details.disclose[open]").length, depth);
+        ui.$("#chip-1 summary span").click();
+        assert.deepEqual(ui.messages.at(-1), tagged({type:"select", id:"token-1", selectedText:"", multi:false}));
+        ui.$("button[data-outline-group]").click();
+        assert.deepEqual(ui.messages.at(-1), tagged({type:"openOutlineGroup", group:"tables"}));
+        ui.tick("Alice");
+        ui.window.dispatchEvent(new ui.window.Event("blur"));
+        assert.ok(ui.messages.every(msg => msg.page === String(page)));
+      } finally { ui.window.close(); }
+    }), {numRuns: 16});
+  });
 
   it("keeps nested changes, pills and paragraph visibility consistent through arbitrary author filters", () => {
     const authorNames = ["A", 'B <&" 🎓', "C"];
@@ -420,7 +448,7 @@ describe("renderWebviewHtml change views", () => {
   it("ships the setMode allowlist and changeFocus script", () => {
     const html = render("tracked");
     assert.match(html, /msg\.mode === "original" \|\| msg\.mode === "tracked" \|\| msg\.mode === "clean"/);
-    assert.match(html, /vscode\.postMessage\(\{ type: "changeFocus"/);
+    assert.match(html, /post\(\{ type: "changeFocus"/);
     assert.match(html, /closest\("ins\.change-inserted, del\.change-deleted"\)/);
     assert.match(html, /closest\("\[data-ref\]"\)/);
     assert.match(html, /type: "select"/);
@@ -719,6 +747,33 @@ describe("renderWebviewHtml recovery warning (DL051)", () => {
       },
     });
   }
+
+  it("keeps recovery diagnostics visible as text through error, refresh and dirty states", () => {
+    fc.assert(fc.property(fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean(),
+      fc.constantFrom("PREVIEW_RECOVERED", "TEXTCLASS_FALLBACK"), fc.string({maxLength:50, unit:"grapheme"}),
+      (failed, stale, pending, warning, code, suffix) => {
+        const value = "Word<&gt; '</li>\" 文 & " + suffix.replaceAll("\0", "�").replace(/\r\n?/g, "\n");
+        const diagnostics = [{code:"OTHER",message:value}];
+        if (warning) diagnostics.push({code, message: "Recovery " + value});
+        const html = renderRecovery({stale, pending, error:failed ? "Failed " + value : undefined, diagnostics});
+        const {window} = new JSDOM(html);
+        try {
+          const doc = window.document;
+          const banner = doc.querySelector("#lyx-banner");
+          const kind = failed ? "error" : pending ? "pending" : stale ? "stale" : warning ? "warning" : undefined;
+          assert.equal(banner?.className, kind && "banner " + kind);
+          if (kind === "error") assert.equal(banner?.textContent, "Failed " + value);
+          if (kind === "warning") assert.equal(banner?.textContent, "Recovery " + value);
+          assert.deepEqual([...doc.querySelectorAll(".diagnostics li")].map(el => el.textContent),
+            diagnostics.map(d => d.code + " " + d.message));
+          assert.equal(doc.querySelector("article")?.textContent, "Hello");
+          assert.equal(doc.querySelectorAll("script").length, 0);
+          const csp = doc.querySelector("meta[http-equiv]")!.getAttribute("content")!;
+          assert.match(csp, /default-src 'none'/);
+          assert.match(csp, /script-src 'none'/);
+        } finally { window.close(); }
+      }), {numRuns: 32});
+  });
 
   it("shows a warning banner and the article when the file was recovered", () => {
     const html = renderRecovery({
