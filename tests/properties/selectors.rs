@@ -655,3 +655,70 @@ proptest! {
         }
     }
 }
+
+fn combinations(n: usize, k: usize) -> u128 {
+    (0..k).fold(1, |count, i| count * (n - i) as u128 / (i + 1) as u128)
+}
+
+proptest! {
+    #![proptest_config(crate::common::property_cases(12))]
+
+    // Counting paths in a flat list is choosing k increasing row indices.
+    // Unrank just the requested combination, even above 2^64 occurrences.
+    #[test]
+    fn long_ranges_count_combinations_without_materializing_them(
+        size in 2000..5000usize,
+        hops in 5..9usize,
+        stride in 2..2_147_483_647u128,
+        from_end in any::<bool>(),
+    ) {
+        let doc = parse(
+            &"\\begin_layout Standard\ntext\n\\end_layout\n".repeat(size),
+            true,
+        )
+        .unwrap();
+        let rows = query(&doc, "layout").unwrap();
+        let mut selector = "layout".to_string() + &" ~ layout".repeat(hops);
+        let total = combinations(size, hops + 1);
+        let mut rank = if from_end {
+            selector.push_str(&format!(":nth-match({stride}n+1):last"));
+            (total - 1) / stride * stride
+        } else {
+            selector.push_str(&format!(":nth-match({stride})"));
+            stride - 1
+        };
+        let mut next = 0;
+        for remaining in (0..=hops).rev() {
+            loop {
+                let block = combinations(size - next - 1, remaining);
+                next += 1;
+                if rank < block {
+                    break;
+                }
+                rank -= block;
+            }
+        }
+        prop_assert_eq!(
+            query(&doc, &selector).unwrap(),
+            vec![rows[next - 1]],
+            "{}",
+            selector
+        );
+
+        // Even when the *total* is unrepresentable, the first few paths
+        // of a bounded filter do not depend on it.
+        let huge = "layout".to_owned() + &" ~ layout".repeat(20);
+        prop_assert_eq!(
+            query(&doc, &format!("{huge}:nth-match(3)")).unwrap(),
+            vec![rows[22]]
+        );
+        prop_assert_eq!(
+            query(&doc, &format!("{huge}:nth-match(-2n+5)")).unwrap(),
+            vec![rows[20], rows[22], rows[24]]
+        );
+        prop_assert_eq!(
+            query(&doc, &format!("{huge}:last")).unwrap(),
+            vec![rows[size - 1]]
+        );
+    }
+}

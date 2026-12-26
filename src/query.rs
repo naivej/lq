@@ -1,10 +1,9 @@
 //! Selector parse + match (Deno `query.ts`).
 
+mod paths;
 mod positions;
 mod relations;
-mod siblings;
 use self::relations::{is_ordinal, is_relation};
-use self::siblings::{build_parent_index, sibling_matches};
 
 use self::positions::Positions;
 use crate::ast::{Document, NodeId, NodeKind, Syntax};
@@ -1214,67 +1213,25 @@ pub(crate) fn query_groups(
         states: selector_states(doc, groups),
         default_state: create_traversal_state(),
     };
-    let parent_index = if groups
-        .iter()
-        .flatten()
-        .any(|part| part.combinator == Some(Combinator::Sibling))
-    {
-        build_parent_index(doc, root)
-    } else {
-        Vec::new()
-    };
-
     let mut results = Vec::new();
-
     for group in groups {
-        let mut current_nodes = vec![root];
-        let mut sibling_anchors: Vec<NodeId> = Vec::new();
         let scope = &group_non_output_scope(group);
-
-        for (i, part) in group.iter().enumerate() {
-            let mut next_nodes = Vec::new();
-            let mut consumed = 0;
-            if part.combinator == Some(Combinator::Sibling) {
-                (next_nodes, consumed) =
-                    sibling_matches(&matcher, &current_nodes, &group[i..], &parent_index, scope)?;
-                sibling_anchors = current_nodes;
-            } else {
-                for &node in &current_nodes {
-                    matcher.collect(&doc.node(node).children, part, scope, &mut next_nodes)?;
-                }
+        let mut current_nodes = if let [part] = &group[..]
+            && !part.pseudos.iter().any(is_relation)
+        {
+            let mut nodes = Vec::new();
+            matcher.collect(&doc.node(root).children, part, scope, &mut nodes)?;
+            if part.pseudos.iter().any(is_ordinal) {
+                let positions = Positions::select(nodes.len() as u128, &part.pseudos)?;
+                nodes = positions
+                    .indices(0..nodes.len())
+                    .map(|i| nodes[i])
+                    .collect();
             }
-            while consumed < part.pseudos.len() {
-                let filters = &part.pseudos[consumed..];
-                if is_relation(&filters[0]) {
-                    let allowed = matcher.relation(&filters[0], &sibling_anchors, scope)?;
-                    next_nodes.retain(|node| allowed[node.index()]);
-                    consumed += 1;
-                    continue;
-                }
-                let n = filters
-                    .iter()
-                    .position(is_relation)
-                    .unwrap_or(filters.len());
-                if filters[..n].iter().any(is_ordinal) {
-                    let positions = Positions::select(next_nodes.len() as u64, &filters[..n]);
-                    next_nodes = positions
-                        .segment(0, next_nodes.len())
-                        .map(|(start, end, step)| {
-                            next_nodes[start..end]
-                                .iter()
-                                .step_by(step)
-                                .copied()
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                }
-                consumed += n;
-            }
-            current_nodes = next_nodes;
-            if current_nodes.is_empty() {
-                break;
-            }
-        }
+            nodes
+        } else {
+            paths::select(&matcher, group, scope)?
+        };
 
         if prose_targets {
             // Preserve the selector's positional result before applying edit scope.

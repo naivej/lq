@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc d815c72bfd9fdd21a20eecd6d6cbb3009dc8e75d593c0e829462c30b54ab6e1c # shrinks to rows = [(true, 0), (true, 0)], k = 0, step = 1, offset = 0
+cc 096b8f45ff7684cfb751d5c9aa0381105378b13bea3a779c975594aef3651de2 # shrinks to rows = [(false, 0), (false, 0), (false, 0), (false, 0)], steps = [(1, 5, 1, 1), (1, 5, 1, 1)], final_stride = 1, take_last = false

@@ -1,16 +1,19 @@
 //! Position filters select arithmetic progressions in the logical result,
 //! including duplicates. Compose them before enumerating the requested nodes.
-use super::{PseudoClass, PseudoName, parse_nth_match_formula};
+use super::{PseudoClass, PseudoName, QueryError, err, parse_nth_match_formula};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Positions {
-    first: u64,
-    step: u64,
-    count: u64,
+    pub(super) first: u128,
+    step: u128,
+    pub(super) count: u128,
 }
 
 impl Positions {
-    pub(super) fn select(total: u64, filters: &[PseudoClass]) -> Self {
+    pub(super) fn select(total: u128, filters: &[PseudoClass]) -> Result<Self, QueryError> {
+        // At saturation we have an exact prefix. A finite upper bound
+        // inside it makes all later filters exact again.
+        let mut bounded = total != u128::MAX;
         let mut result = Self {
             first: 0,
             step: 1,
@@ -21,7 +24,11 @@ impl Positions {
                 break;
             }
             match filter.name {
-                PseudoName::First => result.count = 1,
+                PseudoName::First => {
+                    bounded = true;
+                    result.count = 1;
+                }
+                PseudoName::Last if !bounded => break,
                 PseudoName::Last => {
                     result.first = result.last();
                     result.count = 1;
@@ -32,15 +39,21 @@ impl Positions {
                         result.count = 0;
                         break;
                     };
+                    bounded |= a <= 0 && result.count >= b.max(0) as u128;
                     result.nth(a, b);
                 }
                 _ => continue,
             }
         }
-        result
+        if !bounded {
+            return Err(err(
+                "Too many overlapping matches to count. Narrow the selector before :nth-match().",
+            ));
+        }
+        Ok(result)
     }
 
-    fn last(self) -> u64 {
+    fn last(self) -> u128 {
         self.first + (self.count - 1) * self.step
     }
 
@@ -57,34 +70,45 @@ impl Positions {
         let end = if a > 0 {
             self.count
         } else {
-            self.count.min(b.max(0) as u64)
+            self.count.min(b.max(0) as u128)
         };
-        if start < 0 || start as u64 >= end {
+        if start < 0 || start as u128 >= end {
             self.count = 0;
             return;
         }
-        let start = start as u64;
+        let start = start as u128;
         self.first += self.step * start;
-        self.count = (end - start).div_ceil(step as u64);
-        // A composed step can exceed u64 only after the set is a singleton.
+        self.count = (end - start).div_ceil(step as u128);
+        // A composed step can exceed u128 only after the set is a singleton.
         if self.count > 1 {
-            self.step *= step as u64;
+            self.step *= step as u128;
         }
     }
 
-    /// Local half-open slice and stride within a segment of the logical result.
-    pub(super) fn segment(self, base: u64, len: usize) -> Option<(usize, usize, usize)> {
+    /// A run of distinct nodes fits in a slice even when the logical
+    /// stride came from the composition of several very large steps.
+    pub(super) fn indices(self, range: std::ops::Range<usize>) -> impl Iterator<Item = usize> {
+        let start = range.start + self.first as usize;
+        let stride = usize::try_from(self.step).unwrap_or(usize::MAX);
+        (start..range.end).step_by(stride).take(self.count as usize)
+    }
+
+    /// Restrict this progression to a single branch and rebase it to
+    /// that branch. Two visits with the same local selection can share it.
+    pub(super) fn within(self, base: u128, len: u128) -> Option<Self> {
         let skip = base.saturating_sub(self.first).div_ceil(self.step);
         if skip >= self.count {
             return None;
         }
-        let start = self.first + skip * self.step - base;
-        if start >= len as u64 {
+        let first = self.first + skip * self.step - base;
+        if first >= len {
             return None;
         }
-        let end = (self.last() + 1 - base).min(len as u64);
-        // On 32-bit targets an enormous stride still selects the first item.
-        let stride = usize::try_from(self.step).unwrap_or(usize::MAX);
-        Some((start as usize, end as usize, stride))
+        let count = (self.count - skip).min((len - first).div_ceil(self.step));
+        Some(Self {
+            first,
+            count,
+            step: if count == 1 { 1 } else { self.step },
+        })
     }
 }

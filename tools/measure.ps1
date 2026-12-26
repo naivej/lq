@@ -157,6 +157,7 @@ $cases = [ordered]@{
     '20k prose' = 'read', $large, 'layout', '--text-only'
     '20k find' = 'find', $large, 'repeated'
     '3k sibling chain' = 'read', $lists, 'layout[Itemize] ~ layout[Standard] ~ layout:last', '--count'
+    '300 sparse chain' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(300n+1)', '--count'
     '300 chained stride' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(odd):last', '--count'
     '300 sibling ordinal' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(5)', '--count'
     '3k list breaks' = 'preview', $lists
@@ -180,6 +181,9 @@ $cases = [ordered]@{
 # The original CLI would enumerate nearly 36 billion paths. Only use
 # this extra workload with builds that already share sibling ranges.
 if ($LongRanges) {
+    $cases['6k sparse stride'] = 'read', $lists, 'layout ~ layout:nth-match(700n+1)', '--count'
+    $cases['6k chained results'] = 'read', $lists, 'layout ~ layout ~ layout:nth-match(odd)', '--count'
+    $cases['6k filtered anchors'] = 'read', $lists, 'layout ~ layout:nth-match(odd) ~ layout:nth-match(3n+1)', '--count'
     $cases['6k chained stride'] = 'read', $lists, 'layout ~ layout ~ layout:nth-match(odd):last', '--count'
 }
 function Measure-LqProcess($exe, $arguments) {
