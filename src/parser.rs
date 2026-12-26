@@ -1,6 +1,6 @@
 //! Line CST parser (Deno `parser.ts`).
 
-use crate::ast::{Document, Syntax};
+use crate::ast::{Document, NodeId, Syntax};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,19 +108,43 @@ enum Mode {
     Recover,
 }
 
-fn parse_tree(text: &str, mode: Mode) -> Result<RecoveredParse, ParseError> {
-    let mut doc = Document::new();
-    let mut parents = vec![doc.root()];
-    let notes = scan(text, mode, &mut |depth, line, node| {
-        let id = doc.alloc_at(node.into_owned(), line);
-        doc.push_child(parents[depth], id);
+/// Assemble either the full editable document or one selected subtree
+/// from the same scanner events. Depth is relative to the first node.
+pub(crate) struct TreeBuilder {
+    pub doc: Document,
+    parents: Vec<NodeId>,
+}
+
+impl TreeBuilder {
+    pub fn new() -> Self {
+        let doc = Document::new();
+        let parents = vec![doc.root()];
+        Self { doc, parents }
+    }
+
+    pub fn push(&mut self, depth: usize, line: u32, node: Syntax<'_>) -> NodeId {
+        let id = self.doc.alloc_at(node.into_owned(), line);
+        self.doc.push_child(self.parents[depth], id);
         if matches!(node, Syntax::Block { .. }) {
-            parents.truncate(depth + 1);
-            parents.push(id);
+            self.parents.truncate(depth + 1);
+            self.parents.push(id);
         }
+        id
+    }
+
+    pub fn clear(&mut self) {
+        self.doc.clear_parsed_nodes();
+        self.parents.truncate(1);
+    }
+}
+
+fn parse_tree(text: &str, mode: Mode) -> Result<RecoveredParse, ParseError> {
+    let mut tree = TreeBuilder::new();
+    let notes = scan(text, mode, &mut |depth, line, node| {
+        tree.push(depth, line, node);
     })?;
     Ok(RecoveredParse {
-        document: doc,
+        document: tree.doc,
         notes,
     })
 }

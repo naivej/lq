@@ -200,6 +200,15 @@ impl Document {
         self.nodes.len()
     }
 
+    /// A streaming reader can reuse the parser's arena after it has
+    /// consumed all references to the previous subtree.
+    pub(crate) fn clear_parsed_nodes(&mut self) {
+        debug_assert!(self.originals.slots.is_empty());
+        self.nodes.truncate(1);
+        self.nodes[0].children.clear();
+        self.lines.truncate(1);
+    }
+
     pub fn push_child(&mut self, parent: NodeId, child: NodeId) {
         self.node_mut(parent).children.push(child);
     }

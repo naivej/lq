@@ -309,13 +309,13 @@ or create a local .lq directory and run the command from that project.",
         return dump::run_dump(file_path, selector, &parsed, source_lines);
     }
     if command == "read"
-        && !parsed.bool("text-only")
         && let Some(selector) = selector.and_then(crate::query::StructuralSelector::parse)
     {
         return read::read_structural(
             &common::read_lyx_source(file_path)?,
             &selector,
             parsed.bool("count"),
+            parsed.bool("text-only"),
             source_lines,
         );
     }

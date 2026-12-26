@@ -17,10 +17,30 @@ struct Row<'a> {
     end: usize,
 }
 
-struct Frame {
-    row: Option<usize>,
-    inherited: TextRegion,
-    current: TextRegion,
+/// The same flat change state is needed by borrowed JSON and by text
+/// excerpts. Closing a region restores the enclosing block's marker.
+pub(super) fn visit_regions<'a>(
+    text: &'a str,
+    limit: usize,
+    mut visit: impl FnMut(usize, u32, Syntax<'a>, TextRegion),
+) -> Result<(), CliError> {
+    let mut regions = vec![(TextRegion::Current, TextRegion::Current)];
+    visit_document(text, |depth, line, kind| {
+        if depth > limit {
+            return;
+        }
+        regions.truncate(depth + 1);
+        let (inherited, current) = regions[depth];
+        visit(depth, line, kind, current);
+        match kind {
+            Syntax::Block { .. } => regions.push((current, current)),
+            Syntax::Property { key, .. } => {
+                regions[depth].1 = advance_region(current, inherited, key);
+            }
+            _ => {}
+        }
+    })
+    .map_err(|e| CliError::new("PARSE_ERROR", e.message))
 }
 
 pub(super) struct Projection<'a> {
@@ -47,31 +67,24 @@ impl<'a> Projection<'a> {
             collapsed: HashMap::new(),
             depth: 0,
         };
-        let mut stack = vec![Frame {
-            row: selector.is_none().then_some(0),
-            inherited: TextRegion::Current,
-            current: TextRegion::Current,
-        }];
-        visit_document(text, |depth, line, kind| {
-            if depth > limit {
-                return;
-            }
+        let mut stack = vec![selector.is_none().then_some(0)];
+        visit_regions(text, limit, |depth, line, kind, region| {
             data.close(&mut stack, depth + 1);
-            let parent = &mut stack[depth];
+            let parent = stack[depth];
             if depth == limit {
-                if let Some(index) = parent.row {
+                if let Some(index) = parent {
                     data.collapsed.entry(index).or_default().add(kind);
                 }
                 return;
             }
 
             let selected = selector.is_some_and(|query| query.matches(kind));
-            let row = (selected || parent.row.is_some()).then(|| {
+            let row = (selected || parent.is_some()).then(|| {
                 let index = data.rows.len();
                 data.rows.push(Row {
                     kind,
                     line,
-                    region: parent.current,
+                    region,
                     end: index + 1,
                 });
                 if selected {
@@ -79,36 +92,24 @@ impl<'a> Projection<'a> {
                 }
                 index
             });
-            match kind {
-                Syntax::Block { .. } => {
-                    data.depth = data.depth.max(depth + 1);
-                    if depth + 1 == limit
-                        && let Some(index) = row
-                    {
-                        // Even an empty block has a "0 children" summary.
-                        data.collapsed.entry(index).or_default();
-                    }
-                    let inherited = parent.current;
-                    stack.push(Frame {
-                        row,
-                        inherited,
-                        current: inherited,
-                    });
+            if matches!(kind, Syntax::Block { .. }) {
+                data.depth = data.depth.max(depth + 1);
+                if depth + 1 == limit
+                    && let Some(index) = row
+                {
+                    // Even an empty block has a "0 children" summary.
+                    data.collapsed.entry(index).or_default();
                 }
-                Syntax::Property { key, .. } => {
-                    parent.current = advance_region(parent.current, parent.inherited, key);
-                }
-                _ => {}
+                stack.push(row);
             }
-        })
-        .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
+        })?;
         data.close(&mut stack, 0);
         Ok(data)
     }
 
-    fn close(&mut self, stack: &mut Vec<Frame>, keep: usize) {
+    fn close(&mut self, stack: &mut Vec<Option<usize>>, keep: usize) {
         while stack.len() > keep {
-            if let Some(index) = stack.pop().unwrap().row {
+            if let Some(index) = stack.pop().unwrap() {
                 self.rows[index].end = self.rows.len();
             }
         }
