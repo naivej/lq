@@ -3145,11 +3145,15 @@ pub(super) fn with_child_document<R>(
         .current_inset
         .clone()
         .unwrap_or_else(|| token_owner(ctx, block));
-    let parent_file = ctx.foreign.as_ref().map(|f| f.file.clone()).or_else(|| {
-        ctx.file_path
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-    })?;
+    let parent_file = ctx
+        .foreign
+        .as_ref()
+        .map(|f| f.origin.file.clone())
+        .or_else(|| {
+            ctx.file_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+        })?;
     let via = LiveTokenVia {
         file: parent_file,
         selector: include.selector,
@@ -3174,10 +3178,13 @@ pub(super) fn with_child_document<R>(
     let prev_inset = ctx.current_inset.take();
     let prev_layout = ctx.current_layout.take();
     ctx.foreign = Some(super::ForeignInclude {
-        file: child_file.to_string_lossy().into_owned(),
+        origin: std::rc::Rc::new(super::tokens::Origin {
+            file: child_file.to_string_lossy().into_owned(),
+            disk_hash: source.disk_hash.clone(),
+            via,
+        }),
         occurrence,
         master_line,
-        via,
         source: source.clone(),
         numbers,
     });
@@ -3195,7 +3202,7 @@ fn resolve_graphic_path(filename: &str, ctx: &RenderCtx<'_>) -> PathBuf {
         [
             ctx.foreign
                 .as_ref()
-                .and_then(|include| Path::new(&include.file).parent()),
+                .and_then(|include| Path::new(&include.origin.file).parent()),
             ctx.file_path.as_deref().and_then(Path::parent),
             ctx.system_doc_dir.as_deref(),
         ]

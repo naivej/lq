@@ -303,6 +303,85 @@ proptest! {
         prop_assert_eq!(live.html.matches("change-author-0").count(), 2);
         prop_assert_eq!(live.html.matches("change-author-1").count(), repeated);
     }
+
+    // The host can request columns. Expanding them in order must reconstruct
+    // every public token, including nested and repeated Include boundaries.
+    #[test]
+    fn preview_columns_round_trip_every_owner_and_its_immediate_parent(
+        enabled in any::<bool>(),
+        order in prop::collection::vec(0..4u8, 1..10),
+        paragraphs in 1..8usize,
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":enabled}));
+        let parent = "\\begin_layout Standard\nMaster\n\\end_layout\n";
+        let line = "\\begin_layout Itemize\n\\change_inserted 3 7\nEntry\n\\change_unchanged\n\\end_layout\n";
+        let include = |name| {
+            format!(
+                "\\begin_layout Standard\n\\begin_inset CommandInset include\nLatexCommand input\nfilename \"{name}.lyx\"\n\\end_inset\n\\end_layout\n"
+            )
+        };
+        let header = "\\textclass article\n\\author 3 \"Carol\"\n";
+        env.write_lyx("文 é.lyx", &line.repeat(paragraphs), header);
+        env.write_lyx(
+            "chapter.lyx",
+            &(parent.to_owned() + &include("文 é") + line),
+            header,
+        );
+        let pieces = [
+            parent.to_owned(),
+            line.to_owned(),
+            include("chapter"),
+            include("文 é"),
+        ];
+        let body = order
+            .into_iter()
+            .map(|i| pieces[i as usize].as_str())
+            .collect::<String>();
+        let file = env.write_lyx("master.lyx", &body, header);
+        let args = ["preview", path_arg(&file)];
+        let expected = env.run(&args);
+        let directory = path_arg(env.work.path());
+        let requested = ("LQ_PREVIEW_FORMAT", "lyx-preview/columns-1");
+        let output = ("LQ_PREVIEW_ASSET_DIR", directory);
+        // Existing extensions only set the directory. A stray format variable
+        // alone must also leave the public response untouched.
+        prop_assert_eq!(env.run_env(&args, &[output]), expected.clone());
+        prop_assert_eq!(env.run_env(&args, &[requested]), expected.clone());
+        let mut compact = env.run_env(&args, &[output, requested]);
+        prop_assert_eq!(&compact["contract"], requested.1);
+        let columns = &compact["tokens"];
+        let ids = columns["ids"].as_array().unwrap();
+        let selectors = columns["selectors"].as_array().unwrap();
+        prop_assert_eq!(ids.len(), selectors.len());
+        prop_assert_eq!(columns.get("lines").is_some(), enabled);
+        let mut tokens: Vec<_> = ids
+            .iter()
+            .zip(selectors)
+            .enumerate()
+            .map(|(i, (id, selector))| {
+                let mut bundle = json!({"selector":selector});
+                if let Some(line) = columns["lines"][i].as_u64() {
+                    bundle["line"] = line.into();
+                }
+                json!({"id": id, "bundle":bundle})
+            })
+            .collect();
+        let mut previous_end = 0;
+        for range in columns["includes"].as_array().unwrap() {
+            let start = range["start"].as_u64().unwrap() as usize;
+            let end = range["end"].as_u64().unwrap() as usize;
+            prop_assert!(start >= previous_end && start < end);
+            previous_end = end;
+            for row in &mut tokens[start..end] {
+                for key in ["file", "via", "diskHash"] {
+                    row["bundle"][key] = range[key].clone();
+                }
+            }
+        }
+        compact["tokens"] = tokens.into();
+        compact["contract"] = expected["contract"].clone();
+        prop_assert_eq!(compact, expected);
+    }
 }
 
 #[test]

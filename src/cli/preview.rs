@@ -4,8 +4,9 @@ use super::common::{CliError, UserConfig, print_compact_json, print_json, push_w
 use crate::ast::Document;
 use crate::paths::StatePaths;
 use crate::preview::{
-    DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions, PREVIEW_INCOMPLETE_WARNING,
-    PreviewAssetOutput, PreviewSourceOptions, build_live_response_with_options,
+    COLUMN_FORMAT, DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions,
+    PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewSourceOptions, PreviewTokens,
+    build_live_response_with_options,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ pub fn run_preview(
     let asset_dir = env::var_os("LQ_PREVIEW_ASSET_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute() && dir.is_dir());
-    match build_live_response_with_options(
+    match build_live_response_with_options::<PreviewTokens>(
         Path::new(file_path),
         ast,
         text,
@@ -63,6 +64,9 @@ pub fn run_preview(
                 push_warning(warning);
             }
             if asset_dir.is_some() {
+                if env::var("LQ_PREVIEW_FORMAT").as_deref() == Ok(COLUMN_FORMAT) {
+                    result.response.use_columns();
+                }
                 print_compact_json(result.response);
             } else {
                 print_json(result.response);

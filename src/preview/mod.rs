@@ -10,6 +10,8 @@ mod graphics;
 mod index;
 mod insets;
 pub(crate) mod mapping;
+mod tokens;
+pub(crate) use tokens::{COLUMN_FORMAT, PreviewTokens};
 
 use crate::ast::{Document, NodeId};
 use crate::bib::Citation;
@@ -185,7 +187,7 @@ pub struct LiveCapabilities {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LivePreviewResponse {
+pub struct LivePreviewResponse<T = Vec<LiveToken>> {
     pub contract: String,
     pub projection: String,
     pub html: String,
@@ -195,12 +197,12 @@ pub struct LivePreviewResponse {
     pub outline: Vec<LiveOutlineEntry>,
     pub navigate: LiveNavigate,
     pub changes: Vec<LiveChangeEntry>,
-    pub tokens: Vec<LiveToken>,
+    pub tokens: T,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LiveRenderResult {
-    pub response: LivePreviewResponse,
+pub struct LiveRenderResult<T = Vec<LiveToken>> {
+    pub response: LivePreviewResponse<T>,
     pub warnings: Vec<String>,
 }
 
@@ -582,14 +584,14 @@ pub struct LiveRenderOptions {
     pub raster_dir: Option<PathBuf>,
 }
 
-pub struct LiveHtml {
+pub struct LiveHtml<T = Vec<LiveToken>> {
     pub html: String,
     pub warnings: Vec<String>,
     pub diagnostics: Vec<LiveDiagnostic>,
     pub outline: Vec<LiveOutlineEntry>,
     pub navigate: LiveNavigate,
     pub changes: Vec<LiveChangeEntry>,
-    pub tokens: Vec<LiveToken>,
+    pub tokens: T,
 }
 
 pub fn render_live_html(
@@ -616,12 +618,12 @@ pub(crate) enum PreviewAssetOutput<'a> {
     LegacyCache(&'a Path),
 }
 
-fn render_html(
+fn render_html<T: From<PreviewTokens>>(
     ast: &Document,
     options: LiveRenderOptions,
     source: PreviewSourceOptions,
     asset_output: PreviewAssetOutput<'_>,
-) -> Result<LiveHtml, PreviewError> {
+) -> Result<LiveHtml<T>, PreviewError> {
     let (search_paths, system_layouts_dir) = if options.overlay_layouts_dir.is_none()
         && options.system_layouts_dir.is_none()
         && let Some(dir) = options.layouts_dir
@@ -725,7 +727,7 @@ fn render_html(
         changes: Vec::new(),
         change_seq: 0,
         author_slots: HashMap::new(),
-        tokens: Vec::new(),
+        tokens: PreviewTokens::default(),
         source_lines: source.source_lines,
         query_index: crate::address::build_query_index(ast, ast.root()),
         tok_seq: 0,
@@ -764,7 +766,7 @@ fn render_html(
         outline: ctx.outline,
         navigate,
         changes,
-        tokens: ctx.tokens,
+        tokens: ctx.tokens.into(),
     })
 }
 
@@ -791,7 +793,7 @@ pub fn build_live_response(
     )
 }
 
-pub(crate) fn build_live_response_with_options(
+pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>>(
     file_path: &Path,
     ast: &Document,
     text: &str,
@@ -799,7 +801,7 @@ pub(crate) fn build_live_response_with_options(
     mut options: LiveRenderOptions,
     source: PreviewSourceOptions,
     asset_output: PreviewAssetOutput<'_>,
-) -> Result<LiveRenderResult, PreviewError> {
+) -> Result<LiveRenderResult<T>, PreviewError> {
     let resolved = resolve_path(file_path);
     options.file_path = Some(resolved.clone());
     let rendered = render_html(ast, options, source, asset_output)?;
@@ -836,8 +838,7 @@ pub(crate) fn build_live_response_with_options(
 pub(crate) struct ForeignInclude {
     pub occurrence: String,
     pub master_line: Option<i32>,
-    pub file: String,
-    pub via: LiveTokenVia,
+    origin: std::rc::Rc<tokens::Origin>,
     pub source: std::sync::Arc<crate::counters::ChildSource>,
     pub numbers: std::sync::Arc<crate::counters::DocumentNumbers>,
 }
@@ -925,7 +926,7 @@ pub(crate) struct RenderCtx<'a> {
     pub changes: Vec<LiveChangeEntry>,
     pub change_seq: u32,
     pub author_slots: HashMap<(i32, String), u32>,
-    pub tokens: Vec<LiveToken>,
+    pub tokens: PreviewTokens,
     source_lines: bool,
     pub query_index: crate::address::QueryIndex,
     pub tok_seq: u32,

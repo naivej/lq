@@ -1,9 +1,6 @@
 //! Query-order mapping tokens (DL135).
 
-use super::{
-    FlowItem, ForeignInclude, LiveDiagnostic, LiveToken, LiveTokenBundle, RenderCtx,
-    escape_live_html,
-};
+use super::{FlowItem, ForeignInclude, LiveDiagnostic, RenderCtx, escape_live_html};
 use crate::address::{QueryIndex, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::text_utils::special_char_spans;
@@ -99,22 +96,13 @@ pub(crate) fn token_owner(ctx: &RenderCtx<'_>, node: NodeId) -> TokenOwner {
 
 pub(crate) fn emit_token(ctx: &mut RenderCtx<'_>, id: &str, owner: &TokenOwner) {
     ctx.used_token_ids.reserve(id);
-    let mut bundle = LiveTokenBundle {
-        selector: owner.selector.clone(),
-        line: owner.node.and_then(|node| ctx.source_line(node)),
-        file: None,
-        disk_hash: None,
-        via: None,
-    };
-    if let Some(foreign) = &ctx.foreign {
-        bundle.file = Some(foreign.file.clone());
-        bundle.disk_hash = Some(foreign.source.disk_hash.clone());
-        bundle.via = Some(foreign.via.clone());
-    }
-    ctx.tokens.push(LiveToken {
-        id: id.to_string(),
-        bundle,
-    });
+    let line = owner.node.and_then(|node| ctx.source_line(node));
+    ctx.tokens.push(
+        id,
+        &owner.selector,
+        line,
+        ctx.foreign.as_ref().map(|f| f.origin.clone()),
+    );
 }
 
 pub(crate) fn take_owner_id(ctx: &mut RenderCtx<'_>, existing: Option<&str>) -> String {
