@@ -11,24 +11,39 @@ enum Piece {
     Marker(RegionState),
 }
 
+// Retained lines are cheap even in a long wrapped paragraph. Defer
+// allocating new nodes until all edits and marker merges have settled.
 pub(super) struct Plan {
-    pieces: Vec<Piece>,
+    retained: Vec<NodeId>,
+    insertions: Vec<(usize, Piece)>,
     prose: bool,
 }
 
 impl Plan {
+    fn insert(&mut self, piece: Piece) {
+        self.insertions.push((self.retained.len(), piece));
+    }
+
     pub(super) fn apply(self, doc: &mut Document) -> Vec<NodeId> {
-        self.pieces
-            .into_iter()
-            .map(|piece| match piece {
+        if self.insertions.is_empty() {
+            return self.retained;
+        }
+        let mut result = Vec::with_capacity(self.retained.len() + self.insertions.len());
+        let mut start = 0;
+        for (at, piece) in self.insertions {
+            result.extend_from_slice(&self.retained[start..at]);
+            start = at;
+            result.push(match piece {
                 Piece::Saved(node) => node,
                 Piece::Text(text) if self.prose && text == "\\" => {
                     crate::ast::alloc_prop(doc, "backslash", None)
                 }
                 Piece::Text(text) => doc.alloc(NodeKind::Text { text }),
                 Piece::Marker(region) => region.marker(doc),
-            })
-            .collect()
+            });
+        }
+        result.extend_from_slice(&self.retained[start..]);
+        result
     }
 }
 
@@ -45,7 +60,8 @@ impl<'a> Writer<'a> {
         Self {
             doc,
             plan: Plan {
-                pieces: Vec::new(),
+                retained: Vec::new(),
+                insertions: Vec::new(),
                 prose: is_layout(doc, parent),
             },
             current: RegionState::Current,
@@ -82,24 +98,29 @@ impl<'a> Writer<'a> {
             if !js_int_gt(ts, old_ts) {
                 return;
             }
-            self.plan.pieces[self.opener] = self.marker(region);
+            self.plan.insertions[self.opener].1 = self.marker(region);
         } else {
-            self.opener = self.plan.pieces.len();
+            self.opener = self.plan.insertions.len();
             let marker = self.marker(region);
-            self.plan.pieces.push(marker);
+            self.plan.insert(marker);
         }
         self.current.clone_from(region);
     }
 
     pub(super) fn property(&mut self, node: NodeId) {
-        self.plan.pieces.push(Piece::Saved(node));
+        self.plan.retained.push(node);
     }
 
     pub(super) fn cancel_style(&mut self, key: &str) -> bool {
-        if let Some(Piece::Saved(id)) = self.plan.pieces.last()
-            && matches!(self.doc.kind(*id), Syntax::Property {key: prev, ..} if prev == key)
+        if self
+            .plan
+            .insertions
+            .last()
+            .is_none_or(|(at, _)| *at < self.plan.retained.len())
+            && let Some(&id) = self.plan.retained.last()
+            && matches!(self.doc.kind(id), Syntax::Property {key: prev, ..} if prev == key)
         {
-            self.plan.pieces.pop();
+            self.plan.retained.pop();
             return true;
         }
         false
@@ -109,7 +130,7 @@ impl<'a> Writer<'a> {
         if !matches!(self.doc.kind(node), Syntax::Text(text) if text.is_empty()) {
             self.begin(region);
         }
-        self.plan.pieces.push(Piece::Saved(node));
+        self.plan.retained.push(node);
     }
 
     pub(super) fn slice(
@@ -130,7 +151,7 @@ impl<'a> Writer<'a> {
         if !text.is_empty() {
             self.begin(region);
         }
-        self.plan.pieces.push(Piece::Text(text));
+        self.plan.insert(Piece::Text(text));
     }
 
     pub(super) fn replacement(&mut self, text: &str, region: &RegionState) {
@@ -147,7 +168,7 @@ impl<'a> Writer<'a> {
         let end = paragraph_break_change(self.doc, parent).unwrap_or(RegionState::Current);
         if !same_region(&self.current, &end) {
             let marker = self.marker(&end);
-            self.plan.pieces.push(marker);
+            self.plan.insert(marker);
         }
         self.plan
     }
