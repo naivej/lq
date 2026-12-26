@@ -9,6 +9,8 @@ mod dump;
 mod edits;
 #[path = "properties/find.rs"]
 mod find;
+#[path = "properties/format.rs"]
+mod format;
 #[path = "properties/preview.rs"]
 mod preview;
 #[path = "properties/selectors.rs"]

@@ -17,7 +17,8 @@ impl SavedLines {
 
 pub(crate) fn serialize_for_save(doc: &Document, source_lines: bool) -> (String, SavedLines) {
     let mut output = Output {
-        chunks: Vec::new(),
+        text: String::new(),
+        first: true,
         saved_lines: SavedLines(if source_lines {
             vec![0; doc.node_count()]
         } else {
@@ -26,25 +27,36 @@ pub(crate) fn serialize_for_save(doc: &Document, source_lines: bool) -> (String,
         next_line: 1,
     };
     serialize_nodes(doc, &doc.node(doc.root()).children, &mut output);
-    (output.chunks.join("\n"), output.saved_lines)
+    (output.text, output.saved_lines)
 }
 
 struct Output {
-    chunks: Vec<String>,
+    text: String,
+    first: bool,
     saved_lines: SavedLines,
     next_line: usize,
 }
 
 impl Output {
-    fn push(&mut self, node: Option<NodeId>, chunk: String) {
+    fn push(&mut self, node: Option<NodeId>, parts: &[&str]) {
+        // An empty first chunk is a real line, so text.is_empty() alone is
+        // insufficient to decide when the separator is due.
+        if !self.first {
+            self.text.push('\n');
+        }
+        self.first = false;
         if !self.saved_lines.0.is_empty() {
             if let Some(id) = node {
                 self.saved_lines.0[id.index()] = u32::try_from(self.next_line).unwrap_or_default();
             }
-            // Each chunk also has a separator before the next chunk in the joined output.
-            self.next_line += 1 + chunk.bytes().filter(|&byte| byte == b'\n').count();
+            self.next_line += 1;
+            for part in parts {
+                self.next_line += part.bytes().filter(|&byte| byte == b'\n').count();
+            }
         }
-        self.chunks.push(chunk);
+        for part in parts {
+            self.text.push_str(part);
+        }
     }
 }
 
@@ -60,23 +72,19 @@ fn serialize_nodes(doc: &Document, ids: &[NodeId], output: &mut Output) {
                 is_begin_variant,
             } => {
                 let prefix = if *is_begin_variant { "\\begin_" } else { "\\" };
-                let opening = match args {
-                    Some(args) => format!("{prefix}{tag} {args}"),
-                    None => format!("{prefix}{tag}"),
-                };
-                output.push(Some(id), opening);
+                match args {
+                    Some(args) => output.push(Some(id), &[prefix, tag, " ", args]),
+                    None => output.push(Some(id), &[prefix, tag]),
+                }
                 serialize_nodes(doc, &doc.node(id).children, output);
-                output.push(None, format!("\\end_{tag}"));
+                output.push(None, &["\\end_", tag]);
             }
-            NodeKind::Property { key, value } => {
-                let property = match value {
-                    Some(v) => format!("\\{key} {v}"),
-                    None => format!("\\{key}"),
-                };
-                output.push(Some(id), property);
-            }
+            NodeKind::Property { key, value } => match value {
+                Some(value) => output.push(Some(id), &["\\", key, " ", value]),
+                None => output.push(Some(id), &["\\", key]),
+            },
             NodeKind::Text { text } => {
-                output.push(Some(id), text.clone());
+                output.push(Some(id), &[text]);
             }
         }
     }

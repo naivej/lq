@@ -306,6 +306,24 @@ or create a local .lq directory and run the command from that project.",
 
     let loaded = load_lyx_full(file_path, command == "preview")?;
     let mut ast = loaded.ast;
+    if command == "preview" {
+        let max_cache_entries = user_config
+            .max_cache_entries
+            .map_or(50, |value| usize::try_from(value).unwrap_or(usize::MAX));
+        set_max_cache_entries(max_cache_entries);
+        preview::run_preview(
+            file_path,
+            &ast,
+            &loaded.text,
+            &hash_text(&loaded.text),
+            &user_config,
+            &state_paths,
+            loaded.structure_recovered,
+        )?;
+        return Ok(());
+    }
+    // Only Preview needs the original bytes in addition to the parsed document.
+    drop(loaded.text);
 
     match command {
         "dump" => {
@@ -336,22 +354,6 @@ or create a local .lq directory and run the command from that project.",
         }
         "outline" => {
             outline::run_outline(&ast, file_path.as_ref(), selector, &parsed, &user_config)?;
-            return Ok(());
-        }
-        "preview" => {
-            let max_cache_entries = user_config
-                .max_cache_entries
-                .map_or(50, |value| usize::try_from(value).unwrap_or(usize::MAX));
-            set_max_cache_entries(max_cache_entries);
-            preview::run_preview(
-                file_path,
-                &ast,
-                &loaded.text,
-                &hash_text(&loaded.text),
-                &user_config,
-                &state_paths,
-                loaded.structure_recovered,
-            )?;
             return Ok(());
         }
         "table" => {
