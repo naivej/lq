@@ -226,7 +226,7 @@ if ('6MiB pasted revision' -match $Filter -or '6MiB regex sparse' -match $Filter
 $dated = Join-Path $dir 'dated.lyx'
 if ('40k dated changes' -match $Filter -or '40k dated edit' -match $Filter -or
     '40k dated deletion' -match $Filter -or '40k replace paragraph' -match $Filter -or
-    '40k change lists' -match $Filter -or '40k change pick' -match $Filter) {
+    '40k change lists' -match $Filter -or '40k change pick' -match $Filter -or '40k change preview pipe' -match $Filter) {
     $datedRuns = foreach ($i in 1..40000) {
         "\change_inserted 2 $(1712710231 + $i)`nold`n\change_unchanged`n.`n"
     }
@@ -547,6 +547,8 @@ $cases = [ordered]@{
     '24k formatted runs' = 'preview', $styled
     '6MiB pasted revision' = 'preview', $revision
     '20k preview' = 'preview', $large
+    '20k preview pipe' = 'preview', $large
+    '40k change preview pipe' = 'preview', $dated
     'guide odd last' = 'read', $guide, 'layout ~ layout:nth-match(odd):last', '--count'
     'guide section ranges' = 'read', $guide, 'layout[Section] ~ layout:until(layout[Section]):nth-match(3n+1):last', '--count'
     'guide positional' = 'read', $guide, 'layout ~ layout:nth-match(5)', '--count'
@@ -653,7 +655,7 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $large -Destination $edit
         if ($name -eq '20k undo') { $null = Measure-LqProcess $exe $replace }
     }
-    Measure-LqProcess $exe $cases[$name] -Pipe:($name -eq '1k toolbar icons pipe')
+    Measure-LqProcess $exe $cases[$name] -Pipe:($name -like '* pipe')
 }
 function Get-RunMedian([double[]] $Values) {
     [Array]::Sort($Values)

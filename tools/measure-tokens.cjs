@@ -40,7 +40,12 @@ async function measure(build, file) {
     times.push(performance.now() - start);
     await new Promise(setImmediate);
     global.gc();
-    heap.push((process.memoryUsage().heapUsed - base) / 1048576);
+    const used = process.memoryUsage().heapUsed;
+    // Count the token index's typed arrays separately. Process-wide
+    // arrayBuffers includes unrelated, retired child-process pipe buffers.
+    const indexBytes = Array.isArray(render.tokens) ? 0 : Object.values(render.tokens)
+      .reduce((sum, field) => sum + (ArrayBuffer.isView(field) ? field.byteLength : 0), 0);
+    heap.push((used - base + indexBytes) / 1048576);
     count = render.tokens.length;
     const { id } = render.tokens.at(-1);
     const t = performance.now();
