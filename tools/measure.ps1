@@ -5,6 +5,7 @@ param(
     [ValidateRange(1,100)] [int] $Samples = 6,
     [string] $Filter = '.',
     [switch] $LongRanges,
+    [switch] $KeepInputs,
     [Alias('InstalledCitations')]
     [switch] $InstalledLyX
 )
@@ -14,9 +15,17 @@ $executables = @(foreach ($path in $Binary) {
     if ($IsWindows -and !$path.EndsWith('.exe')) { $path += '.exe' }
     Get-Item -LiteralPath $path
 })
-$dir = Join-Path $root "target/measure/run-$([Guid]::NewGuid().ToString('N'))"
-$state = New-Item -ItemType Directory -Path "$dir/.lq" -Force
-Set-Content -LiteralPath "$state/config.json" -Value '{"refresh":"none"}' -Encoding utf8NoBOM
+$measure = New-Item -ItemType Directory -Path (Join-Path $root 'target/measure') -Force
+$run = 'run-' + [Guid]::NewGuid().ToString('N')
+$dir = (New-Item -ItemType Directory -Path (Join-Path $measure $run)).FullName
+# Keep inputs identical but give each build its own cache and undo history.
+# Otherwise one build pays for migrating the previous one's snapshots.
+$workspaces = @{}
+foreach ($exe in $executables) {
+    $cwd = Join-Path $dir "build-$($workspaces.Count)"
+    $null = New-Item -ItemType Directory -Path "$cwd/.lq" -Force
+    $workspaces[$exe.FullName] = $cwd
+}
 $guide = Join-Path $root 'tests/fixtures/Help/UserGuide.lyx'
 $large = Join-Path $dir 'paragraphs.lyx'
 $body = "\begin_layout Standard`nAn ordinary paragraph with a repeated word and more text.`n\end_layout`n" * 20000
@@ -442,16 +451,19 @@ if ('96MiB cached graphic' -match $Filter) {
     $writer = [IO.File]::Create($source)
     try { $writer.SetLength(96MB) } finally { $writer.Dispose() }
     $hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
-    $cache = New-Item -ItemType Directory -Path "$state/cache/raster" -Force
-    Copy-Item -LiteralPath "$root/tests/fixtures/Synthetic/live-figure.png" -Destination "$cache/$hash-d120-p0c.png"
+    foreach ($cwd in $workspaces.Values) {
+        $cache = New-Item -ItemType Directory -Path "$cwd/.lq/cache/raster" -Force
+        Copy-Item -LiteralPath "$root/tests/fixtures/Synthetic/live-figure.png" -Destination "$cache/$hash-d120-p0c.png"
+    }
     $figure = "\begin_layout Standard`n\begin_inset Graphics`n`tfilename large.eps`n\end_inset`n\end_layout`n"
     Set-Content -LiteralPath $graphic -Encoding utf8NoBOM -Value $sample.Replace($body, $figure)
 }
 $edit = Join-Path $dir 'edit.lyx'
 $replace = 'set', $edit, 'layout[Standard]', 'revised', '--find', 'repeated'
-$busy = Join-Path $dir 'shared-state'
-$smallEdit = Join-Path $busy 'doc.lyx'
-if ('1k other snapshots' -match $Filter) {
+foreach ($cwd in $workspaces.Values) {
+    if ('1k other snapshots' -notmatch $Filter) { continue }
+    $busy = Join-Path $cwd 'shared-state'
+    $smallEdit = Join-Path $busy 'doc.lyx'
     $history = New-Item -ItemType Directory -Path "$busy/.lq/undo" -Force
     Set-Content -LiteralPath "$busy/.lq/config.json" -Value '{"refresh":"none","trackChanges":false}' -Encoding utf8NoBOM
     $template = $sample.Replace($body,"\begin_layout Standard`nOther {n}`n\end_layout`n")
@@ -467,7 +479,7 @@ if ('1k other snapshots' -match $Filter) {
     }
 }
 $cases = [ordered]@{
-    '1k other snapshots' = 'set', $smallEdit, 'layout', 'Second'
+    '1k other snapshots' = 'set', 'doc.lyx', 'layout', 'Second'
     'guide dump shallow' = 'dump', $guide, '--depth', '2'
     'guide dump full' = 'dump', $guide
     'guide read' = 'read', $guide, 'layout[Standard]'
@@ -625,7 +637,7 @@ if ($LongRanges) {
     $cases['6k filtered anchors'] = 'read', $lists, 'layout ~ layout:nth-match(odd) ~ layout:nth-match(3n+1)', '--count'
     $cases['6k chained stride'] = 'read', $lists, 'layout ~ layout ~ layout:nth-match(odd):last', '--count'
 }
-function Measure-LqProcess($exe, $arguments, [switch] $pipe, $cwd = $dir) {
+function Measure-LqProcess($exe, $arguments, [switch] $pipe, $cwd = $workspaces[$exe.FullName]) {
     $process = [Diagnostics.Process]::new()
     try {
         $start = $process.StartInfo
@@ -634,7 +646,7 @@ function Measure-LqProcess($exe, $arguments, [switch] $pipe, $cwd = $dir) {
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
         if ($pipe) {
-            $start.Environment['LQ_PREVIEW_ASSET_DIR'] = $dir
+            $start.Environment['LQ_PREVIEW_ASSET_DIR'] = $cwd
             $start.Environment['LQ_PREVIEW_FORMAT'] = 'lyx-preview/columns-1'
         }
         $start.RedirectStandardOutput = $true
@@ -664,6 +676,8 @@ function Measure-LqProcess($exe, $arguments, [switch] $pipe, $cwd = $dir) {
 function Measure-Workload($exe, $name) {
     if ($name -eq '1k other snapshots') {
         # Each edit starts from the previous successful save.
+        $busy = Join-Path $workspaces[$exe.FullName] 'shared-state'
+        $smallEdit = Join-Path $busy 'doc.lyx'
         $cases[$name][3] = if ([IO.File]::ReadAllText($smallEdit).Contains('First')) { 'Second' } else { 'First' }
         return Measure-LqProcess $exe $cases[$name] -Cwd $busy
     }
@@ -708,7 +722,9 @@ function Get-RunMedian([double[]] $Values) {
 foreach ($name in $cases.Keys) {
     if ($name -notmatch $Filter) { continue }
     $config = @{ refresh = 'none'; trackChanges = $name -notlike '* untracked *' }
-    Set-Content -LiteralPath "$state/config.json" -Value (ConvertTo-Json $config) -Encoding utf8NoBOM
+    foreach ($cwd in $workspaces.Values) {
+        Set-Content -LiteralPath "$cwd/.lq/config.json" -Value (ConvertTo-Json $config) -Encoding utf8NoBOM
+    }
     $runs = @{}
     foreach ($exe in $executables) {
         $null = Measure-Workload $exe $name
@@ -732,4 +748,17 @@ foreach ($name in $cases.Keys) {
             PeakMiB = [math]::Round((Get-RunMedian $results.MiB), 2)
         }
     }
+}
+
+# Keep failed runs for inspection. On success remove only the fresh directory
+# we created, after checking its absolute destination and rejecting links.
+if ($KeepInputs) {
+    Write-Verbose "Inputs retained in $dir" -Verbose
+} else {
+    $created = Get-Item -LiteralPath $dir
+    if ($created.Parent.FullName -ne $measure.FullName -or $created.Name -cne $run -or
+        $created.LinkType -or $measure.LinkType -or $measure.Parent.LinkType) {
+        throw "Unexpected benchmark directory. Retained $dir"
+    }
+    Remove-Item -LiteralPath $created.FullName -Recurse -Force
 }
