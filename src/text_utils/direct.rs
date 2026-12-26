@@ -2,7 +2,7 @@
 //! API also supports recursion and returns independently editable snapshots.
 
 use super::{
-    TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
+    ChangeContext, TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
     enter_traversal_state, is_change_marker_key, traversal_region,
 };
 use crate::ast::{Document, NodeId, NodeKind};
@@ -11,6 +11,42 @@ use crate::traversal::TraversalIndex;
 use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
+
+/// Direct value edits do not filter by style. Stream the same physical
+/// runs as a search, without retaining the style history of the paragraph.
+pub(crate) fn prose_runs<'a>(
+    doc: &'a Document,
+    parent: NodeId,
+    inherited: Option<&TraversalState>,
+) -> impl Iterator<Item = (usize, &'a str, TextRegion)> {
+    let mut changes =
+        ChangeContext::within(inherited.map_or(TextRegion::Current, traversal_region));
+    doc.node(parent)
+        .children
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, &child)| {
+            let kind = &doc.node(child).kind;
+            if let NodeKind::Property { key, .. } = kind {
+                changes.advance(key);
+            }
+            Some((index, kind.prose_text()?, changes.region()))
+        })
+}
+
+pub(crate) fn accepted_text<'a>(
+    doc: &'a Document,
+    parent: NodeId,
+    inherited: Option<&TraversalState>,
+) -> Cow<'a, str> {
+    let mut runs = prose_runs(doc, parent, inherited)
+        .filter_map(|(_, text, region)| (region != TextRegion::Deleted).then_some(text));
+    let mut text = Cow::Borrowed(runs.next().unwrap_or(""));
+    for run in runs {
+        text.to_mut().push_str(run);
+    }
+    text
+}
 
 enum Snapshot<'a> {
     Saved(&'a TraversalState),

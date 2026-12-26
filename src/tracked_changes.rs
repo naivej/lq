@@ -3,7 +3,9 @@
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::ScopePredicate;
 use crate::registry::is_inline_style_key;
-use crate::text_utils::direct::{TextRun, direct_text_matches, joined_text, text_runs};
+use crate::text_utils::direct::{
+    TextRun, accepted_text, direct_text_matches, joined_text, prose_runs, text_runs,
+};
 use crate::text_utils::{
     TextRegion, TraversalState, advance_change_depths, advance_traversal_state,
     create_traversal_state, enter_traversal_state, traversal_change, traversal_region,
@@ -1045,7 +1047,7 @@ pub(crate) fn rewrite_layout_text(
     tracking: Option<(i32, &str)>,
     inherited: Option<&TraversalState>,
 ) -> (Vec<NodeId>, usize) {
-    let old_text = joined_text(&text_runs(doc, layout, false, inherited, None));
+    let old_text = accepted_text(doc, layout, inherited);
     if old_text == new_text {
         return (doc.node(layout).children.clone(), 0);
     }
@@ -1198,29 +1200,26 @@ pub(crate) fn rewrite_tracked_text_nodes(
     ts: &str,
     inherited: Option<&TraversalState>,
 ) -> Vec<NodeId> {
-    let segments = text_runs(doc, parent, true, inherited, None);
     let mut next = 0;
-    let mut edits = segments
-        .iter()
-        .filter_map(|segment| {
+    let mut edits = prose_runs(doc, parent, inherited)
+        .filter_map(|(index, text, region)| {
             let offset = next;
-            next += segment.text.len();
-            selected(doc.node(parent).children[segment.child_index]).then(|| {
-                let trimmed = trim_common_affixes(segment.text, new_value);
-                let (start, end, insert) =
-                    if traversal_region(segment.state()) == TextRegion::Deleted {
-                        (offset, next, new_value)
-                    } else {
-                        (
-                            offset + trimmed.prefix_bytes,
-                            next - trimmed.suffix_bytes,
-                            trimmed.new_mid,
-                        )
-                    };
+            next += text.len();
+            selected(doc.node(parent).children[index]).then(|| {
+                let trimmed = trim_common_affixes(text, new_value);
+                let (start, end, insert) = if region == TextRegion::Deleted {
+                    (offset, next, new_value)
+                } else {
+                    (
+                        offset + trimmed.prefix_bytes,
+                        next - trimmed.suffix_bytes,
+                        trimmed.new_mid,
+                    )
+                };
                 EditSpan {
                     start,
                     end,
-                    start_child: segment.child_index,
+                    start_child: index,
                     insert,
                 }
             })
@@ -1237,9 +1236,7 @@ pub(crate) fn rewrite_tracked_text_nodes(
         author: author_id,
         ts: ts.to_string(),
     };
-    let atoms = replace_matched_text(
-        doc, parent, &segments, edits, inherited, &inserted, &deleted,
-    );
+    let atoms = replace_matched_text(doc, parent, None, edits, inherited, &inserted, &deleted);
     write_atoms(doc, parent, atoms)
 }
 
@@ -1346,7 +1343,7 @@ pub(crate) fn apply_cross_node_replace_in_selection(
         let atoms = replace_matched_text(
             doc,
             parent,
-            &segments,
+            (!include_deleted).then_some(segments.as_slice()),
             edits,
             inherited_state,
             &inserted,
@@ -1381,7 +1378,7 @@ fn append_replacement(atoms: &mut Vec<Atom>, text: &str, region: &RegionState, p
 fn replace_matched_text<'a>(
     doc: &Document,
     parent: NodeId,
-    segments: &[TextRun<'_>],
+    searched: Option<&[TextRun<'_>]>,
     mut edits: std::iter::Peekable<impl Iterator<Item = EditSpan<'a>>>,
     inherited: Option<&TraversalState>,
     inserted: &RegionState,
@@ -1405,7 +1402,7 @@ fn replace_matched_text<'a>(
                     .peek()
                     .is_some_and(|e| e.start < offset && offset < e.end);
                 // A property bordering skipped text can still affect its formatting.
-                if !inside_edit || segments[seg_idx].skipped_before {
+                if !inside_edit || searched.is_some_and(|runs| runs[seg_idx].skipped_before) {
                     atoms.push(Atom::Property(child));
                 }
             }
@@ -1413,9 +1410,8 @@ fn replace_matched_text<'a>(
             NodeKind::Text { .. } | NodeKind::Property { .. } => {
                 let text = kind.prose_text().expect("text or a literal backslash");
                 let original = region_state(&state);
-                if !segments
-                    .get(seg_idx)
-                    .is_some_and(|seg| seg.child_index == i)
+                if searched
+                    .is_some_and(|runs| runs.get(seg_idx).is_none_or(|seg| seg.child_index != i))
                 {
                     atoms.push(Atom::Existing(child, original));
                     continue;
