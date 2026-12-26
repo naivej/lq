@@ -50,6 +50,7 @@ impl Snippet {
 struct Change {
     index: usize,
     author_id: i32,
+    slot: u32,
     snippet: Snippet,
 }
 
@@ -99,10 +100,7 @@ pub(super) fn render_children(
     render(parent, state, ctx, None)
 }
 
-pub(super) fn render_tracked_description(
-    layout: NodeId,
-    ctx: &mut RenderCtx<'_>,
-) -> (String, String) {
+pub(super) fn render_description(layout: NodeId, ctx: &mut RenderCtx<'_>) -> (String, String) {
     let mut term = String::new();
     let body = render(
         layout,
@@ -147,24 +145,18 @@ fn render(
                         out.text(&text[cut..]);
                         split = None;
                     }
-                } else if split.is_some()
-                    && let Some(cut) = text.find([' ', '\t'])
+                } else if matches!(split, Some(Split::Description(_)))
+                    && state.deleted_depth == 0
+                    && let Some((cut, skip)) = description_boundary(text)
                     && let Some(Split::Description(term)) = split.take()
                 {
-                    if out.change.is_some() {
-                        // One review run can span both halves. Keep its
-                        // anchor and author filter together in the body.
-                        out.html.push_str("<strong>");
-                        out.text(&text[..cut]);
-                        out.html.push_str("</strong> ");
+                    out.text(&text[..cut]);
+                    out.split_term(term, ctx);
+                    if skip != 0 {
                         out.snippet(" ");
-                    } else {
-                        out.text(&text[..cut]);
-                        out.fonts.close(&mut out.html);
-                        *term = std::mem::take(&mut out.html);
-                        out.fonts.open(&mut out.html);
                     }
-                    out.text(&text[cut + 1..]);
+                    out.fonts.open(&mut out.html);
+                    out.text(&text[cut + skip..]);
                 } else {
                     out.text(text);
                 }
@@ -190,6 +182,17 @@ fn render(
                 }
             }
             NodeKind::Block { tag, args, .. } => {
+                if state.deleted_depth == 0
+                    && tag == "inset"
+                    && matches!(
+                        args.as_deref().and_then(|s| s.split_whitespace().next()),
+                        Some("Newline" | "Separator")
+                    )
+                    && matches!(split, Some(Split::Description(_)))
+                    && let Some(Split::Description(term)) = split.take()
+                {
+                    out.split_term(term, ctx);
+                }
                 out.fonts.open(&mut out.html);
                 out.html.push_str(&render_inset(child, state, ctx));
                 if tag == "inset"
@@ -207,10 +210,47 @@ fn render(
         && crate::tracked_changes::paragraph_break_change(doc, parent).is_some())
     .then_some(parent);
     out.end_change(ctx, paragraph_break);
+    if let Some(Split::Description(term)) = split {
+        *term = out.html;
+        return String::new();
+    }
     out.html
 }
 
+// Paragraph::setBeginOfBody uses the first accepted separator. Spaces
+// inside a LyX directive like "\SpecialChar ldots" are not separators.
+fn description_boundary(text: &str) -> Option<(usize, usize)> {
+    let mut cursor = 0;
+    for (start, end, _) in
+        special_char_spans(text).chain(std::iter::once((text.len(), text.len(), "")))
+    {
+        if let Some(offset) = text[cursor..start].find([' ', '\t', '\u{2028}', '\u{2029}']) {
+            let cut = cursor + offset;
+            let skip = usize::from(text.as_bytes()[cut].is_ascii());
+            return Some((cut, skip));
+        }
+        cursor = end;
+    }
+    None
+}
+
 impl Inline {
+    fn split_term(&mut self, term: &mut String, ctx: &RenderCtx<'_>) {
+        self.fonts.close(&mut self.html);
+        *term = std::mem::take(&mut self.html);
+        if let Some(change) = &self.change {
+            // Only an accepted insertion can span this boundary. Keep a
+            // single token and navigation entry. Both halves share its ref.
+            let entry = &ctx.changes[change.index];
+            debug_assert_eq!(entry.type_, LiveChangeType::Inserted);
+            term.push_str("</ins>");
+            self.html = format!(
+                r#"<ins class="change-inserted change-author-{}" data-ref="{}">"#,
+                change.slot, entry.anchor_id
+            );
+        }
+    }
+
     fn snippet(&mut self, text: &str) {
         if let Some(run) = &mut self.change {
             run.snippet.push(text);
@@ -336,6 +376,7 @@ impl Inline {
         self.change = Some(Change {
             index,
             author_id,
+            slot,
             snippet: Snippet::default(),
         });
     }

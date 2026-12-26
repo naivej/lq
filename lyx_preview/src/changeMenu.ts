@@ -41,6 +41,14 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     // retaining a second copy of every change, paragraph and disclosure in JS.
     const paragraphs = new Set<Element>();
     const chips = new Set<HTMLElement>();
+    function mark(el: HTMLElement, hide: boolean, author: string) {
+      el.classList.toggle("change-unchecked", hide);
+      if (hide) el.dataset.changeAuthor = author;
+      else delete el.dataset.changeAuthor;
+      if (el.firstElementChild) {
+        el.querySelectorAll<HTMLElement>("details.disclose").forEach(chip => chips.add(chip));
+      }
+    }
     for (const box of authors) {
       const hide = !box.checked;
       if (hidden.has(box) === hide) continue;
@@ -50,11 +58,14 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
         const id = typeof anchor === "number" ? "change-" + anchor : anchor;
         const el = document.getElementById(id);
         if (!el?.matches(changeSelector)) continue;
-        el.classList.toggle("change-unchecked", hide);
-        if (hide) el.dataset.changeAuthor = box.value;
-        else delete el.dataset.changeAuthor;
-        if (el.firstElementChild) {
-          el.querySelectorAll<HTMLElement>("details.disclose").forEach(chip => chips.add(chip));
+        mark(el, hide, box.value);
+        // A single inserted run can start in a Description term and
+        // continue in the next definition. The term owns the only ID.
+        if (el.parentElement?.localName === "dt") {
+          const next = el.parentElement.nextElementSibling?.firstElementChild;
+          if (next instanceof HTMLElement && !next.id && next.dataset.ref === id && next.matches("ins.change-inserted")) {
+            mark(next, hide, box.value);
+          }
         }
         if (el.localName !== "del") continue;
         // A deletion can hide paragraphs inside it, or be the last visible mark

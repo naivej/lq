@@ -687,7 +687,7 @@ impl<'a> OpenLists<'a> {
         }
         mapping::with_layout(ctx, item, |ctx, owner| {
             if description {
-                let (label, rest) = split_description(item.node, ctx);
+                let (label, rest) = super::inline::render_description(item.node, ctx);
                 let dt = mapping::take_owner_id(ctx, None);
                 mapping::emit_token(ctx, &dt, owner);
                 let dd = mapping::take_owner_id(ctx, None);
@@ -793,116 +793,6 @@ impl Group {
         }
         write!(html, "</{tag}>").unwrap();
         count
-    }
-}
-
-fn split_description(layout: NodeId, ctx: &mut RenderCtx<'_>) -> (String, String) {
-    if crate::tracked_changes::has_direct_tracked_changes(
-        ctx.doc(),
-        &ctx.doc().node(layout).children,
-    ) {
-        return super::inline::render_tracked_description(layout, ctx);
-    }
-    let mut label = String::new();
-    let mut rest = String::new();
-    let mut in_rest = false;
-    let mut state = create_traversal_state();
-    split_description_walk(layout, ctx, &mut state, &mut label, &mut rest, &mut in_rest);
-    (label.trim().to_string(), rest.trim().to_string())
-}
-
-fn split_description_walk(
-    id: NodeId,
-    ctx: &mut RenderCtx<'_>,
-    state: &mut TraversalState,
-    label: &mut String,
-    rest: &mut String,
-    in_rest: &mut bool,
-) {
-    let children = ctx.doc().node(id).children.clone();
-    for &c in &children {
-        match &ctx.doc().node(c).kind.clone() {
-            NodeKind::Property { key, value } => {
-                if *in_rest && key == "SpecialChar" {
-                    if traversal_region(state) != TextRegion::Deleted {
-                        rest.push_str(&super::escape_live_html(mapping::special_char(
-                            value.as_deref().unwrap_or(""),
-                        )));
-                    }
-                    continue;
-                }
-                if *in_rest && key == "backslash" {
-                    if traversal_region(state) != TextRegion::Deleted {
-                        rest.push('\\');
-                    }
-                    continue;
-                }
-                advance_traversal_state(state, key, value.as_deref());
-            }
-            NodeKind::Text { text } => {
-                if traversal_region(state) == TextRegion::Deleted {
-                    continue;
-                }
-                if *in_rest {
-                    rest.push_str(&super::escape_live_html(&mapping::expand_special_in_text(
-                        text,
-                    )));
-                    continue;
-                }
-                let cut = text.find([' ', '\t']);
-                if let Some(cut) = cut {
-                    label.push_str(&super::escape_live_html(&text[..cut]));
-                    let tail = &text[cut + 1..];
-                    if !tail.is_empty() {
-                        rest.push_str(&super::escape_live_html(&mapping::expand_special_in_text(
-                            tail,
-                        )));
-                    }
-                    *in_rest = true;
-                } else {
-                    label.push_str(&super::escape_live_html(text));
-                }
-            }
-            NodeKind::Block { tag, args, .. } => {
-                let tag = tag.clone();
-                let args = args.clone();
-                if *in_rest {
-                    if traversal_region(state) == TextRegion::Deleted {
-                        continue;
-                    }
-                    rest.push_str(&insets::render_inset(c, state, ctx));
-                    continue;
-                }
-                if traversal_region(state) == TextRegion::Deleted {
-                    continue;
-                }
-                let kind = if tag == "inset" {
-                    args.as_deref().unwrap_or("").trim().to_string()
-                } else {
-                    String::new()
-                };
-                if tag == "inset"
-                    && (mapping::is_omitted_inset_kind(&kind)
-                        || is_non_output_inset(ctx.doc(), c, ctx.branches()))
-                {
-                    if kind == "Index"
-                        || kind.starts_with("Index ")
-                        || kind == "Nomenclature"
-                        || kind.starts_with("Nomenclature ")
-                    {
-                        label.push_str(&insets::render_inset(c, state, ctx));
-                    }
-                    continue;
-                }
-                if tag == "inset" {
-                    label.push_str(&insets::render_inset(c, state, ctx));
-                    continue;
-                }
-                let mut child = enter_traversal_state(state);
-                split_description_walk(c, ctx, &mut child, label, rest, in_rest);
-            }
-            _ => {}
-        }
     }
 }
 

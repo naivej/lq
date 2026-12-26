@@ -32,6 +32,47 @@ describe("Changes menu", () => {
     return { window, doc, $, tick, receive, messages, scrolled, ready };
   }
 
+  it("treats an insertion across a Description term and its definition as one change", async () => {
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.array(fc.boolean(), { minLength: 1, maxLength: 7 }), async (initial, choices) => {
+      const ui = controls('<dl class="description"><dt><ins class="change-inserted" id="change-1" data-ref="change-1">Term</ins></dt>' +
+        '<dd><ins class="change-inserted" data-ref="change-1">Definition<details class="disclose"><summary>Box</summary></details></ins></dd>' +
+        '<dt><ins class="change-inserted" id="change-3" data-ref="change-3">Term</ins></dt>' +
+        '<dd><ins class="change-inserted" id="change-4" data-ref="change-4">Other author</ins></dd></dl>',
+        [changes[0], changes[2], { ...changes[0], ordinal: 4, author: "Bob", anchorId: "change-4" }],
+        initial ? null : ["Bob"]);
+      try {
+        const tail = ui.$("dd ins");
+        tail.tabIndex = -1;
+        const check = (visible: boolean) => {
+          for (const element of [ui.$("#change-1"), tail, ui.$("#change-3")]) {
+            assert.equal(element.classList.contains("change-unchecked"), !visible);
+          }
+          assert.equal(ui.$("#change-4").classList.contains("change-unchecked"), false);
+          assert.equal(ui.$("details").dataset.changeKind, visible ? "ins" : undefined);
+          // Move focus back to the article before selecting. Checkbox
+          // focus intentionally suppresses change messages.
+          tail.focus();
+          ui.messages.length = 0;
+          ui.window.getSelection()!.setBaseAndExtent(tail.firstChild!, 0, tail.firstChild!, 3);
+          ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+          assert.ok(ui.messages.some(m => m.type === "changeFocus" && m.id === (visible ? "change-1" : null)));
+          assert.ok(ui.messages.some(m => m.type === "select" && m.id === "change-1" && m.selectedText === "Def"));
+        };
+        let visible = initial;
+        check(visible);
+        for (const next of choices) {
+          if (visible !== next) {
+            ui.tick("Alice");
+            // The controls restore the document selection in a microtask.
+            await Promise.resolve();
+          }
+          visible = next;
+          check(visible);
+        }
+      } finally { ui.window.close(); }
+    }), { numRuns: 12 });
+  });
+
   it("restores each toolbar icon from the compact page without changing inline icons", () => {
     const png = "data:image/png;base64,aWNvbg==";
     const svg = "data:image/svg+xml;base64,PHN2Zy8+";

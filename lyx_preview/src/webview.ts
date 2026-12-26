@@ -211,7 +211,7 @@ export function renderWebviewHtml(options: {
     }
     var node = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
     var changeEl = node && node.closest ? node.closest("ins.change-inserted, del.change-deleted") : null;
-    postChangeFocus(markedChange(changeEl) ? changeEl.id : null);
+    postChangeFocus(markedChange(changeEl) ? changeEl.id || changeEl.dataset.ref : null);
     var owner = node && node.closest ? node.closest("[data-ref]") : null;
     // Empty selectionchange is focus-collapse and paint(); do not dismiss (DL146 J4 C).
     if (!owner) return;

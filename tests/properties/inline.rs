@@ -252,4 +252,95 @@ proptest! {
             &label.chars().take(80).collect::<String>()
         );
     }
+
+    // Paragraph::setBeginOfBody skips deleted separators. A protected
+    // space is an inset and a Newline ends the term before the line break.
+    #[test]
+    fn description_terms_keep_special_characters_styles_and_protected_spaces(
+        style in 0..STYLES.len(),
+        separator in 0..4u8,
+        deleted in any::<bool>(),
+    ) {
+        let (key, value, tag) = STYLES[style];
+        let protected = inset("space ~", "");
+        let gone = if deleted {
+            "\\change_deleted 1 10\n erased\n\\change_unchanged\n"
+        } else {
+            ""
+        };
+        let between = match separator {
+            0 => " Body more".into(),
+            1 => "\n".to_string() + &inset("Newline newline", "") + "Body more",
+            2 => "\n".to_string() + &inset("Newline linebreak", "") + "Body more",
+            _ => String::new(),
+        };
+        let text = format!(
+            "\\{key} {value}\nLeft\n\\SpecialChar ldots\n\\backslash\nMiddle\n{protected}{gone}Right{between}"
+        );
+        let (doc, r) = render("\\author 1 \"Author\"\n", &layout("Description", &text));
+        let (term, definition) = r.html.split_once("</dt>").unwrap();
+        prop_assert!(
+            term.contains("Left") && term.contains("Right"),
+            "{}",
+            r.html
+        );
+        prop_assert!(term.contains(">…</span>\\Middle"), "{}", term);
+        prop_assert!(term.contains("space-mark protected"), "{}", term);
+        prop_assert_eq!(term.contains("erased"), deleted);
+        prop_assert!(inline_stack(term, "Right").contains(&tag), "{}", term);
+        prop_assert!(!term.contains("Body"));
+        prop_assert_eq!(definition.contains("Body more"), separator != 3);
+        prop_assert_eq!(definition.contains("<br"), matches!(separator, 1 | 2));
+        if separator != 3 {
+            let stack = inline_stack(&r.html, "Body more");
+            prop_assert!(stack.contains(&tag), "{}", definition);
+        }
+        prop_assert_eq!(r.changes.len(), usize::from(deleted));
+        for token in &r.tokens {
+            if token.id.starts_with("tok-") && token.bundle.selector.starts_with("layout") {
+                prop_assert_eq!(
+                    query(&doc, &token.bundle.selector).unwrap(),
+                    query(&doc, "layout[Description]").unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_insertion_across_a_definition_uses_one_change_and_two_visible_parts(
+        prefix in "[A-Z]{0,7}",
+        suffix in "[a-z]{0,6}",
+        author in 1..8i32,
+        label in "[é中a-z]{1,9}",
+        body in "[λ字a-z]{1,9}",
+    ) {
+        let line = format!(
+            "{prefix}\n\\change_inserted {author} 101\n\\emph on\n{label} {body}\n\\emph default\n\\change_unchanged\n{suffix}"
+        );
+        let (doc, r) = render(
+            &format!("\\author {author} \"Alice\"\n"),
+            &layout("Description", &line),
+        );
+        let (term, definition) = r.html.split_once("</dt>").unwrap();
+        prop_assert!(term.contains(&format!("<em>{label}</em>")), "{}", r.html);
+        prop_assert!(
+            definition.contains(&format!("<em>{body}</em>")),
+            "{}",
+            r.html
+        );
+        prop_assert_eq!(r.changes.len(), 1);
+        prop_assert_eq!(&r.changes[0].snippet, &format!("{label} {body}"));
+        let anchor = &r.changes[0].anchor_id;
+        prop_assert_eq!(r.html.matches(&format!(r#"id="{anchor}""#)).count(), 1);
+        prop_assert_eq!(
+            r.html.matches(&format!(r#"data-ref="{anchor}""#)).count(),
+            2
+        );
+        prop_assert_eq!(r.html.matches("change-author-0").count(), 2);
+        let token = r.tokens.iter().find(|t| &t.id == anchor).unwrap();
+        prop_assert_eq!(
+            query(&doc, &token.bundle.selector).unwrap(),
+            query(&doc, "layout[Description]").unwrap()
+        );
+    }
 }
