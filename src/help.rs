@@ -1205,6 +1205,8 @@ include hidden insets in saved-file order."#,
               get a `tag[args]` prefix. Adjacent paragraphs inside a match
               are separated by a newline. Nested collapsible insets (such as
               footnotes, notes, and floats) show a marker such as `inset[Foot]`.
+              Select `inset[ERT]` directly to read its LaTeX, with one line
+              per paragraph and backslashes restored.
               Other insets can show a value such as
               `inset[CommandInset ref] (sec:intro)`. Tracked text keeps its
               `\change_deleted{...}` and `\change_inserted{...}` markers."#,

@@ -523,8 +523,8 @@ fn index_generated_inset(
         return kind == "ERT";
     }
     if kind == "ERT" {
-        let tex = crate::prose::project_ert(ctx.doc(), id);
-        for command in literal_commands(&tex.text).filter(|cmd| cmd.name == "label") {
+        let tex = crate::prose::ert_text(ctx.doc(), id);
+        for command in literal_commands(&tex).filter(|cmd| cmd.name == "label") {
             ctx.page_targets
                 .ert
                 .extend(command.keys().map(str::to_owned));

@@ -110,6 +110,18 @@ fn append_contextual_children(
     }
 }
 
+fn selected_text(doc: &Document, node: NodeId) -> String {
+    // ERT layouts are stored as opaque lines. Decode only a direct match,
+    // leaving the compact inset marker in excerpts of its parent.
+    if crate::text_utils::inset_args(doc, node) == Some("ERT") {
+        let tex = crate::prose::ert_text(doc, node);
+        if !tex.is_empty() {
+            return format!(" inset[ERT] ({tex}) ");
+        }
+    }
+    extract_all_text(doc, node, usize::MAX, false)
+}
+
 fn contextual_text(doc: &Document, node: NodeId, state: Option<&TraversalState>) -> String {
     if matches!(
         doc.node(node).kind,
@@ -118,7 +130,7 @@ fn contextual_text(doc: &Document, node: NodeId, state: Option<&TraversalState>)
         return extract_all_text(doc, node, usize::MAX, false);
     }
     let Some(state) = state.filter(|state| traversal_region(state) != TextRegion::Current) else {
-        return extract_all_text(doc, node, usize::MAX, false);
+        return selected_text(doc, node);
     };
     let mut text = String::new();
     let mut open = TextRegion::Current;
@@ -126,7 +138,7 @@ fn contextual_text(doc: &Document, node: NodeId, state: Option<&TraversalState>)
     if matches!(&doc.node(node).kind, NodeKind::Block { tag, .. } if tag != "inset") {
         append_contextual_children(doc, node, state, &mut text, &mut open);
     } else {
-        text.push_str(&extract_all_text(doc, node, usize::MAX, false));
+        text.push_str(&selected_text(doc, node));
     }
     set_inline_region(&mut text, &mut open, TextRegion::Current);
     text

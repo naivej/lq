@@ -130,4 +130,104 @@ proptest! {
         }
         prop_assert_eq!(fs::read_to_string(&file).unwrap(), src);
     }
+
+    // DL137, DL066. The saved ERT status collapses the parent excerpt.
+    // In a direct read the same words inside the inset are literal TeX.
+    // LyX 2.5.0 batch export of two Plain Layouts produced
+    // "\emph{café}\nstatus open" without LyX's backslash or status lines.
+    #[test]
+    fn direct_ert_reads_decode_the_payload_and_parent_reads_keep_one_marker(
+        words in prop::collection::vec("[a-zA-Zé字🙂]{1,8}", 1..6),
+        open in any::<bool>(),
+        crlf in any::<bool>(),
+        count in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let status = if open { "open" } else { "collapsed" };
+        let mut body =
+            format!("\\begin_layout Standard\nBefore\n\\begin_inset ERT\nstatus {status}\n\n");
+        let mut decoded = Vec::new();
+        for word in &words {
+            body.push_str(&format!(
+                "\\begin_layout Plain Layout\n\n\\backslash\nemph{{{word}}}\n\\end_layout\n\n"
+            ));
+            decoded.push(format!("\\emph{{{word}}}"));
+        }
+        body.push_str(
+            "\\begin_layout Plain Layout\nstatus open\n\\end_layout\n\n\\end_inset\nAfter\n\\end_layout\n"
+        );
+        decoded.push("status open".into());
+        let file = env.write_lyx("ert.lyx", &body, "");
+        let raw = fs::read_to_string(&file).unwrap();
+        if crlf {
+            fs::write(&file, raw.replace('\n', "\r\n")).unwrap();
+        }
+        let before = fs::read(&file).unwrap();
+        let path = path_arg(&file);
+        let parent = env.run(&["read", path, "layout[Standard]", "--text-only"]);
+        prop_assert_eq!(
+            &parent["text"],
+            "layout[Standard] Before inset[ERT] After\n"
+        );
+        let mut args = vec!["read", path, "inset[ERT]", "--text-only"];
+        if count {
+            args.push("--count");
+        }
+        let result = env.run(&args);
+        let expected = format!("inset[ERT] ({})\n", decoded.join("\n"));
+        prop_assert_eq!(result["text"].as_str(), Some(expected.as_str()));
+        let line = raw.lines().position(|s| s == "\\begin_inset ERT").unwrap() + 1;
+        prop_assert_eq!(result["line"].as_u64(), Some(line as u64));
+        if count {
+            prop_assert_eq!(&result["count"], &json!({"inset[ERT]":1}));
+        }
+        let found = env.run(&["find", path, "emph"]);
+        prop_assert_eq!(&found["paragraphs"][0]["text"], &decoded.join("\n"));
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn large_text_warnings_measure_the_formatted_output_in_utf16_units(
+        budget in prop_oneof![
+            Just(10239usize),
+            Just(10240usize),
+            Just(10241usize),
+            9900..14000usize
+        ],
+        count in 1..5usize,
+        wide in any::<bool>(),
+    ) {
+        let env = MutationSession::new();
+        let overhead = "layout[Standard] ".len() * count + 2 * (count - 1) + 1;
+        let units = budget - overhead - count + 1;
+        let mut payload = if wide {
+            "😀".repeat(units / 2)
+        } else {
+            "紙".repeat(units)
+        };
+        if wide && units % 2 == 1 {
+            payload.push('é');
+        }
+        let mut paragraphs = vec!["x"; count];
+        paragraphs[0] = &payload;
+        let body: String = paragraphs
+            .iter()
+            .map(|p| format!("\\begin_layout Standard\n{p}\n\\end_layout\n"))
+            .collect();
+        let expected = format!(
+            "layout[Standard] {}\n",
+            paragraphs.join("\n\nlayout[Standard] ")
+        );
+        prop_assert_eq!(expected.encode_utf16().count(), budget);
+        let file = env.write_lyx("size.lyx", &body, "");
+        let result = env.run(&["read", path_arg(&file), "layout", "--text-only", "--count"]);
+        prop_assert_eq!(&result["text"], &expected);
+        prop_assert_eq!(&result["count"], &json!({"layout[Standard]":count}));
+        let warnings = result["warnings"].as_array().unwrap();
+        prop_assert_eq!(warnings.len(), usize::from(budget > 10240));
+        if let Some(w) = warnings.first() {
+            let part = format!("{}KB across {count} nodes", (budget + 512) / 1024);
+            prop_assert!(w.as_str().unwrap().contains(&part));
+        }
+    }
 }

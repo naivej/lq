@@ -237,6 +237,18 @@ fn quick_find_special_char(name: &str) -> &str {
 
 pub(crate) fn project_ert(doc: &Document, node: NodeId) -> ProseProjection {
     let mut projection = ProseProjection::default();
+    visit_ert(doc, node, |id, text| projection.append_text(id, text));
+    projection
+}
+
+/// Read and Preview need the TeX without search runs or per-line offsets.
+pub(crate) fn ert_text(doc: &Document, node: NodeId) -> String {
+    let mut tex = String::new();
+    visit_ert(doc, node, |_, text| tex.push_str(text));
+    tex
+}
+
+fn visit_ert(doc: &Document, node: NodeId, mut append: impl FnMut(NodeId, &str)) {
     let mut started = false;
     let mut inside_layout = false;
     for &child in &doc.node(node).children {
@@ -245,7 +257,7 @@ pub(crate) fn project_ert(doc: &Document, node: NodeId) -> ProseProjection {
         };
         if text.starts_with("\\begin_layout ") {
             if started {
-                projection.append_text(child, "\n");
+                append(child, "\n");
             }
             started = true;
             inside_layout = true;
@@ -253,10 +265,9 @@ pub(crate) fn project_ert(doc: &Document, node: NodeId) -> ProseProjection {
             inside_layout = false;
         } else if inside_layout {
             let text = if text == "\\backslash" { "\\" } else { text };
-            projection.append_text(child, text);
+            append(child, text);
         }
     }
-    projection
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -1337,8 +1337,7 @@ fn index_macro_summary_label(kind: &str) -> &'static str {
 }
 
 fn ert_plain_text(ast: &Document, block: NodeId) -> String {
-    crate::prose::project_ert(ast, block)
-        .text
+    crate::prose::ert_text(ast, block)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
