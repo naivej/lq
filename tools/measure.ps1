@@ -88,6 +88,20 @@ if ('8k unsupported insets' -match $Filter) {
     $content = "\begin_layout Standard`n" + ($insets -join '') + "\end_layout`n"
     Set-Content -LiteralPath $unknown -Encoding utf8NoBOM -Value $sample.Replace($body, $content)
 }
+# Each style has its own numbering. Advancing a counter should only reset
+# its descendants, even in a file with many independent sequences.
+$counterFile = Join-Path $dir 'sequences.lyx'
+if ('20k numbered layouts' -match $Filter) {
+    $seriesDirectives = foreach ($i in 1..400) {
+        "Counter id$i`n Within section`nEnd`nStyle Series$i`n LatexType Command`n LabelCounter id$i`nEnd`n"
+    }
+    $seriesStyles = "\begin_local_layout`nFormat 111`n" + ($seriesDirectives -join '') + "\end_local_layout`n\end_header"
+    $seriesBody = foreach ($i in 1..400) {
+        "\begin_layout Series$i`nEntry`n\end_layout`n"
+    }
+    $content = "\begin_layout Section`nSeries`n\end_layout`n" + (($seriesBody -join '') * 50)
+    Set-Content -LiteralPath $counterFile -Encoding utf8NoBOM -Value $sample.Replace($body, $content).Replace('\end_header', $seriesStyles)
+}
 # Repeated inline notation and unique numbered display rows exercise
 # different costs. Navigation and labels belong to individual occurrences.
 $notation = Join-Path $dir 'notation.lyx'
@@ -372,6 +386,7 @@ $cases = [ordered]@{
     '12k nested filters' = 'read', $rich, 'layout[Standard]:not(inset[Note]):not(text:property(lang=french)):not(:contains("Unknown"))', '--count'
     '40k change lists' = 'outline', $dated, '--lists'
     '40k change pick' = 'outline', $dated, 'change', '--nth', '20000'
+    '20k numbered layouts' = 'outline', $counterFile, '--lists'
     'guide lists' = 'outline', $guide, '--lists'
     '40k dated changes' = 'read', $dated, 'text:change(inserted)', '--count'
     '40k dated edit' = 'set', $edit, 'text:change(inserted):last', 'new'
