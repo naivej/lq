@@ -159,4 +159,202 @@ proptest! {
         prop_assert_eq!(labels.len(), count, "{}", r.html);
         prop_assert_eq!(&labels[0], if title { "*" } else { "1" });
     }
+
+    // DL131 / DL133. A whole-inset marker wraps the button and all its
+    // contents. It remains one change even if the body has several layouts.
+    #[test]
+    fn whole_inset_changes_keep_disclosures_bodies_and_owners_together(
+        spec in prop::sample::select(vec![
+            ("Foot", "foot", "1"),
+            ("Note Note", "note note-note", "Note"),
+            ("Note Comment", "note note-comment", "Comment"),
+            ("Note Greyedout", "note note-greyedout", "Greyedout"),
+            ("Marginal", "marginal", "Margin"),
+            ("Box Boxed", "box boxed", "Box"),
+            ("Float figure", "float float-figure", "Float: Figure"),
+            ("Float table", "float float-table", "Float: Table"),
+            ("Wrap figure", "wrap wrap-right wrap-figure", "Wrap: Figure"),
+            ("Branch Demo", "branch", "Branch: Demo"),
+            ("ERT", "ert", "ERT"),
+            ("Phantom Phantom", "phantom", "Phantom"),
+            ("Phantom HPhantom", "phantom", "HPhantom"),
+            ("Phantom VPhantom", "phantom", "VPhantom"),
+            ("Index idx", "index-marker", "Idx"),
+            ("Nomenclature", "nomencl", "Nom"),
+            ("Argument 1", "argument short-title", "Short Title"),
+        ]),
+        open in any::<bool>(),
+        count in 1..4usize,
+        word in prop::sample::select(vec!["Éléphant", "木", "R", "🤖"]),
+    ) {
+        let (kind, class, label) = spec;
+        let header = "\\author 17 \"Review\"\n\\branch Demo\n\\selected 1\n\\end_branch\n";
+        let mut body = if open {
+            "status open\n\n"
+        } else {
+            "status collapsed\n\n"
+        }
+        .to_string();
+        for i in 0..count {
+            body.push_str(&layout("Plain Layout", &format!("Inside{word}{i}end")));
+        }
+        for (change, tag) in [("deleted", "del"), ("inserted", "ins")] {
+            let source = layout(
+                "Standard",
+                &format!("Before\n{}After", tracked(change, &inset(kind, &body))),
+            );
+            let (doc, r) = render(header, &source);
+            let html = &r.html;
+            prop_assert_eq!(r.changes.len(), 1, "{}", html);
+            prop_assert_eq!(&r.changes[0].snippet, &format!("[{kind}]"));
+            prop_assert_eq!(&r.changes[0].author, "Review");
+            prop_assert!(has_whole_inset_wrap(html, tag, class), "{}", html);
+            let (before, after) = html.split_once(&format!("</{tag}>")).unwrap();
+            prop_assert!(
+                before.contains("Before")
+                    && before.ends_with("</details>")
+                    && after.contains("After"),
+                "{}",
+                html
+            );
+            prop_assert!(before.contains(&format!(">{label}</summary>")), "{}", html);
+            for i in 0..count {
+                let needle = format!("Inside{word}{i}end");
+                prop_assert_eq!(before.matches(&needle).count(), 1, "{}", html);
+            }
+            let details = before
+                .split_once("<details ")
+                .unwrap()
+                .1
+                .split_once('>')
+                .unwrap()
+                .0;
+            let id = details
+                .split_once("data-ref=\"")
+                .unwrap()
+                .1
+                .split_once('"')
+                .unwrap()
+                .0;
+            let token = r.tokens.iter().find(|t| t.id == id).unwrap();
+            prop_assert_eq!(
+                query(&doc, &token.bundle.selector).unwrap(),
+                query(&doc, &format!("inset[{kind}]")).unwrap()
+            );
+        }
+    }
+
+    // DL048. GraphicBoxes show controls at normal size in the work area.
+    #[test]
+    fn graphic_boxes_expose_named_arguments_without_transforming_the_contents(
+        spec in prop::sample::select(vec![
+            ("Rotatebox", ["Origin", "Angle"]),
+            ("Scalebox", ["H-Factor", "V-Factor"]),
+            ("Resizebox", ["Width", "Height"]),
+            ("Reflectbox", ["", ""]),
+        ]),
+        reverse in any::<bool>(),
+        opened in any::<bool>(),
+        arg in 1..360usize,
+    ) {
+        let (kind, names) = spec;
+        let mut body = String::new();
+        let mut expected = vec![kind];
+        for slot in if reverse { [1, 0] } else { [0, 1] } {
+            if names[slot].is_empty() {
+                continue;
+            }
+            let value = match (kind, slot) {
+                ("Rotatebox", 0) => "origin=c".into(),
+                ("Resizebox", _) => format!("{}pt", arg + slot),
+                _ => (arg + slot).to_string(),
+            };
+            let inset = plain_inset(&format!("Argument {}", slot + 1), &value);
+            expected.push(names[slot]);
+            body.push_str(&inset);
+        }
+        body.push_str("OriginalText");
+        let graphic = plain_inset(&format!("Flex {kind}"), &body);
+        let source = if opened {
+            graphic.replace("status collapsed", "status open")
+        } else {
+            graphic
+        };
+        let (doc, r) = render("", &layout("Standard", &source));
+        let html = r.html.as_str();
+        prop_assert_eq!(marks(html, "disclose-summary"), expected);
+        prop_assert_eq!(html.matches("OriginalText").count(), 1);
+        for excluded in [
+            "transform:",
+            "rotate(",
+            "scale(",
+            "scaleX(",
+            "Short Title",
+            "height:",
+            "width:",
+        ] {
+            prop_assert!(!html.contains(excluded), "{}", html);
+        }
+        for token in &r.tokens {
+            let owners = query(&doc, &token.bundle.selector).unwrap();
+            prop_assert_eq!(owners.len(), 1, "{}", token.bundle.selector);
+        }
+    }
+
+    #[test]
+    fn horizontal_spaces_keep_their_own_lyx_marks_and_normal_spaces_stay_plain(
+        kinds in prop::collection::vec(
+            prop::sample::select(vec![
+                ("~", "space-mark protected latex baseline"),
+                ("\\space{}", "space-mark normal special baseline"),
+                (
+                    "\\textvisiblespace{}",
+                    "space-mark visible foreground baseline",
+                ),
+                ("\\thinspace{}", "space-mark thin latex deep"),
+                ("\\negthinspace{}", "space-mark thin latex deep"),
+                ("\\medspace{}", "space-mark med latex deep"),
+                ("\\negmedspace{}", "space-mark med latex deep"),
+                ("\\thickspace{}", "space-mark thick latex deep"),
+                ("\\negthickspace{}", "space-mark thick latex deep"),
+                ("\\quad{}", "space-mark quad special deep"),
+                ("\\qquad{}", "space-mark qquad special deep"),
+                ("\\enskip{}", "space-mark enskip special deep"),
+                ("\\enspace{}", "space-mark enspace latex deep"),
+                ("\\dotfill{}", "hfill dotfill"),
+                ("\\hrulefill{}", "hfill hrulefill"),
+                ("\\hfill{}", "hfill"),
+                ("\\leftarrowfill{}", "hfill leftarrowfill"),
+                ("\\rightarrowfill{}", "hfill rightarrowfill"),
+                ("\\hspace*{\\fill}", "hfill hfill-protected"),
+            ]),
+            1..25,
+        ),
+        protected in any::<bool>(),
+        negative in any::<bool>(),
+        length in 1..32usize,
+        unit in prop::sample::select(vec!["pt", "em", "mm", "cm"]),
+    ) {
+        let mut text = String::from("Ordinary spaces\n");
+        let mut expected = String::from("Ordinary spaces");
+        for (name, classes) in kinds {
+            text.push_str(&inset(&format!("space {name}"), ""));
+            expected.push_str(&format!(
+                r#"<span class="{classes}" aria-hidden="true"></span>"#
+            ));
+        }
+        let sign = if negative { "-" } else { "" };
+        let name = if protected {
+            "space \\hspace*{}"
+        } else {
+            "space \\hspace{}"
+        };
+        let color = if protected { "latex" } else { "special" };
+        let mark = if negative { "arrow" } else { "deep" };
+        text.push_str(&inset(name, &format!("\\length {sign}{length}{unit}\n")));
+        text.push_str("And more");
+        expected.push_str(&format!(r#"<span class="space-mark custom {color} {mark}" style="width: {length}{unit}" aria-hidden="true"></span>And more"#));
+        let (_, r) = render("", &layout("Standard", &text));
+        prop_assert!(r.html.contains(&expected), "{}", r.html);
+    }
 }
