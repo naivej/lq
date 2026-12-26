@@ -6,6 +6,7 @@ use std::ops::Range;
 
 pub(crate) mod branches;
 pub(crate) mod direct;
+pub(crate) mod literal;
 mod special;
 pub(crate) use special::{push_display, special_char, special_char_spans};
 
