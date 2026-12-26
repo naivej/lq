@@ -1,4 +1,5 @@
 use super::*;
+use crate::common::{json_warnings, path_arg};
 #[path = "counters.rs"]
 mod counters;
 #[path = "equations.rs"]
@@ -490,5 +491,60 @@ proptest! {
         }
         prop_assert!(definitions.next().is_none());
         prop_assert!(unverified.next().is_none());
+    }
+
+    #[test]
+    fn the_include_chain_shares_the_render_and_audit_nesting_limit(
+        outer in 55..78usize,
+        inner in 52..85usize,
+        input in prop::sample::select(vec!["input", "include"]),
+    ) {
+        let env = MutationSession::new();
+        let wrap = |layers: usize, text: String| {
+            layout(
+                "Standard",
+                &format!(
+                    "{}{}{}",
+                    "\\begin_inset Box Frameless\nstatus open\n\n\\begin_layout Plain Layout\n"
+                        .repeat(layers),
+                    text,
+                    "\\end_layout\n\n\\end_inset\n".repeat(layers),
+                ),
+            )
+        };
+        let include = |name: &str| {
+            inset(
+                "CommandInset include",
+                &format!("LatexCommand {input}\nfilename \"{name}\"\n"),
+            )
+        };
+        let header = "\\textclass article\n";
+        env.write_lyx(
+            "nested.lyx",
+            &wrap(inner, "deep target\n".to_owned() + &label("deep")),
+            header,
+        );
+        env.write_lyx("sibling.lyx", &layout("Standard", "after target\n"), header);
+        let body = wrap(outer, include("nested.lyx"))
+            + &layout("Standard", &(include("sibling.lyx") + &reference("deep")));
+        let file = env.write_lyx("parent.lyx", &body, header);
+        let fits = (4 + 2 * outer) + (4 + 2 * inner) <= 256;
+        let report = outline(&env, &file, &["label"]);
+        let gaps = report["coverage"]["unscanned"].as_array().unwrap();
+        prop_assert_eq!(gaps.len(), usize::from(!fits), "{}", report["coverage"]);
+        if !fits {
+            prop_assert_eq!(&gaps[0]["reason"], "nesting_limit");
+            prop_assert_eq!(&gaps[0]["file"], "nested.lyx");
+        }
+        let preview = env.run(&["preview", path_arg(&file)]);
+        let html = preview["html"].as_str().unwrap();
+        prop_assert_eq!(html.contains("deep target"), fits);
+        prop_assert!(html.contains("after target"));
+        prop_assert_eq!(
+            json_warnings(&preview)
+                .iter()
+                .any(|w| w.contains("nested.lyx") && w.contains("nesting")),
+            !fits
+        );
     }
 }

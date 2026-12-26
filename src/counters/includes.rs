@@ -73,6 +73,12 @@ impl ChildSource {
         })
     }
 
+    // Apply the same depth bound in numbering, audits and Preview, even
+    // when each individual file is shallow enough to parse on its own.
+    pub(crate) fn fits_at(&self, depth: usize) -> bool {
+        depth + self.doc.source_depth <= crate::parser::MAX_BLOCK_DEPTH
+    }
+
     pub(crate) fn authors(&self) -> &HashMap<i32, String> {
         self.authors
             .get_or_init(|| crate::tracked_changes::document_authors(&self.doc))

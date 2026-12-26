@@ -13,7 +13,7 @@ pub(crate) fn inset_kind(ast: &Document, block: NodeId) -> String {
         .to_owned()
 }
 
-fn active_query_index<'a>(ctx: &'a RenderCtx<'_>) -> &'a QueryIndex {
+pub(super) fn active_query_index<'a>(ctx: &'a RenderCtx<'_>) -> &'a QueryIndex {
     match &ctx.foreign {
         Some(ForeignInclude { source, .. }) => source.addresses(),
         None => &ctx.query_index,

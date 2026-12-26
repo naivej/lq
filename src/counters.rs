@@ -512,9 +512,20 @@ struct ParentFloat {
 
 #[derive(Clone, Copy, Default)]
 struct ParagraphContext {
+    depth: usize,
     enumeration_depth: usize,
     in_title: bool,
     caption_owner: Option<CaptionOwner>,
+}
+
+impl ParagraphContext {
+    fn body(parent_depth: usize) -> Self {
+        // Each file opens a document and a body before its first paragraph.
+        Self {
+            depth: parent_depth + 2,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -588,7 +599,7 @@ pub(crate) fn number_document(
         body,
         ChangeContext::CURRENT,
         None,
-        ParagraphContext::default(),
+        ParagraphContext::body(0),
     );
     pass.numbers
 }
@@ -619,18 +630,19 @@ impl Pass<'_> {
                 && matches!(inset, Some("CommandInset include" | "CommandInset input"))
                 && !listing_input
             {
-                self.include(node, state, parent.as_deref_mut());
+                self.include(node, state, parent.as_deref_mut(), context.depth + 1);
             }
+            let mut nested = context;
+            nested.depth += 1;
             if self.sources.mode == IncludeMode::References {
                 if !state.deleted()
                     && !data.children.is_empty()
                     && !inset.is_some_and(|s| s == "ERT" || s.starts_with("Formula"))
                 {
-                    self.walk(&data.children, state, None, context);
+                    self.walk(&data.children, state, None, nested);
                 }
                 continue;
             }
-            let mut nested = context;
             if let NodeKind::Block { tag, args, .. } = &data.kind {
                 if tag == "layout" {
                     if starts_appendix(self.doc, node) && !state.deleted() {
@@ -774,6 +786,7 @@ impl Pass<'_> {
         node: NodeId,
         inherited: ChangeContext,
         parent: Option<&mut ParentFloat>,
+        depth: usize,
     ) {
         let Some(filename) = inset_param(self.doc, node, "filename") else {
             return;
@@ -819,6 +832,10 @@ impl Pass<'_> {
                 return;
             }
         };
+        if !source.fits_at(depth) {
+            self.unscanned_include(node, path, "child", "nesting_limit");
+            return;
+        }
         self.state.open_files.push(source.canonical.clone());
         let numbers = {
             let mut child = Pass {
@@ -836,7 +853,12 @@ impl Pass<'_> {
                 sources: self.sources,
                 numbered_captions: HashSet::new(),
             };
-            child.walk(&source.body, inherited, parent, ParagraphContext::default());
+            child.walk(
+                &source.body,
+                inherited,
+                parent,
+                ParagraphContext::body(depth),
+            );
             child.numbers
         };
         self.state.open_files.pop();

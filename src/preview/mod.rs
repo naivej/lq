@@ -874,6 +874,7 @@ pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>, C: From<P
 }
 
 pub(crate) struct ForeignInclude {
+    depth: usize,
     settings: mapping::FileSettings,
     pub occurrence: std::rc::Rc<str>,
     pub master_line: Option<i32>,

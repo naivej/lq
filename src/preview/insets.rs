@@ -1957,6 +1957,14 @@ pub(super) fn with_child_document<R>(
         };
         (resolved, std::sync::Arc::new(source))
     };
+    let depth = ctx.foreign.as_ref().map_or(0, |child| child.depth)
+        + super::mapping::active_query_index(ctx)
+            .ancestors(block)
+            .count();
+    if !source.fits_at(depth) {
+        ctx.warnings.add(format!("Skipped '{filename}' because the combined nesting is too deep. Move the input to a less deeply nested paragraph."));
+        return None;
+    }
     let include = ctx
         .current_inset
         .clone()
@@ -1995,6 +2003,7 @@ pub(super) fn with_child_document<R>(
     let prev_inset = ctx.current_inset.take();
     let prev_layout = ctx.current_layout.take();
     ctx.foreign = Some(super::ForeignInclude {
+        depth,
         settings: super::mapping::FileSettings::read(&source.doc),
         origin: std::rc::Rc::new(super::tokens::Origin {
             file: child_file.to_string_lossy().into_owned(),
