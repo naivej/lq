@@ -1165,7 +1165,11 @@ impl<'a> Parser<'a> {
 
     fn parse_matrix(&mut self, env: &str) -> String {
         self.skip_space();
-        if self.peek() == Some('[') {
+        // Match LyX's MathParser. In a matrix, split or cases the first
+        // bracket or group is already part of the first cell.
+        if matches!(env, "array" | "subarray" | "aligned" | "alignedat" | "gathered")
+            && self.peek() == Some('[')
+        {
             self.i += 1;
             self.parse_expr_until(']');
             if self.peek() == Some(']') {
@@ -1173,7 +1177,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.skip_space();
-        if self.peek() == Some('{') {
+        if matches!(env, "array" | "subarray" | "alignedat") {
             self.read_group_text();
         }
         let mut rows: Vec<Vec<String>> = Vec::new();

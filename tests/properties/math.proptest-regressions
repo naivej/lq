@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 2e3d982b9c3563aec662edf8820b2add4f84cfe0bca44e792926e13527c7d208 # shrinks to ch = "字", prefix = "", depth = 1
+cc f4c0063825f932441e28e2655f1560aae1347c4ceb0b7be9442d32029a409265 # shrinks to env = "pmatrix", count = 2, letter = "a", align = "", bracket = true

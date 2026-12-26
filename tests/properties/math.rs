@@ -325,4 +325,71 @@ proptest! {
         );
         prop_assert!(html.len() < 1024);
     }
+
+    // A matrix starts with its first cell, including a group or square
+    // bracket. LyX 2.5.0 exported {A+B} in pmatrix, [a] in matrix and
+    // {Q+R} in aligned. Only array, subarray and alignedat have a mandatory
+    // group before the first cell (MathParser.cpp).
+    #[test]
+    fn first_matrix_cells_are_content_after_only_the_environment_options(
+        env in prop::sample::select(vec![
+            "pmatrix",
+            "matrix",
+            "bmatrix",
+            "Bmatrix",
+            "smallmatrix",
+            "vmatrix",
+            "Vmatrix",
+            "aligned",
+            "alignedat",
+            "gathered",
+            "cases",
+            "split",
+            "array",
+            "subarray",
+        ]),
+        count in 1..10usize,
+        letter in "[a-z]",
+        align in prop::sample::select(vec!["", "[t]", "[b]"]),
+        bracket in any::<bool>(),
+    ) {
+        let takes_position = matches!(
+            env,
+            "array" | "subarray" | "aligned" | "alignedat" | "gathered"
+        );
+        let columns = match env {
+            "array" => "{cc}",
+            "subarray" => "{c}",
+            "alignedat" => "{1}",
+            _ => "",
+        };
+        let position = if takes_position { align } else { "" };
+        let content = format!("{letter}+β");
+        let cell = if bracket && !takes_position {
+            format!("[{content}]")
+        } else {
+            format!("{{{content}}}")
+        };
+        let line = if matches!(env, "subarray" | "gathered") {
+            cell
+        } else {
+            format!("{cell}&9")
+        };
+        // A bracket immediately after \\ is the optional row spacing,
+        // even for a plain matrix. Fill that slot before the next cell.
+        let body = vec![line; count].join("\\\\[2pt]");
+        let tex = format!("\\begin{{{env}}}{position}{columns}{body}\\end{{{env}}}");
+        let html = latex_to_mathml(&tex, None, 0);
+        prop_assert_eq!(html.matches("<mtr>").count(), count, "{}", tex);
+        prop_assert_eq!(html.matches("<mi>β</mi>").count(), count, "{}", html);
+        prop_assert_eq!(
+            html.matches(&format!("<mi>{letter}</mi>")).count(),
+            count,
+            "{}",
+            html
+        );
+        prop_assert_eq!(html.matches("<mo>+</mo>").count(), count, "{}", html);
+        prop_assert!(!html.contains("<mn>1</mn>"), "{}", html);
+        prop_assert!(!html.contains("<mn>2</mn>"), "{}", html);
+    }
 }
