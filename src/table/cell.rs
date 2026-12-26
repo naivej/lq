@@ -14,6 +14,7 @@ use crate::text_utils::{
 };
 use crate::tracked_changes::RegionState;
 use serde_json::{Map, Value};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 pub(super) const INSET_KEYS: &[&str] = &[
@@ -361,8 +362,13 @@ impl CellSource {
             }
             state = RegionState::Current;
             let atoms = &mut paragraphs.last_mut().unwrap().atoms;
-            for &node in &doc.node(layout).children {
-                scan_child(doc, addresses, layout, node, &mut state, atoms);
+            let leaves = OnceCell::new();
+            for (i, &node) in doc.node(layout).children.iter().enumerate() {
+                scan_child(doc, addresses, node, &mut state, atoms, |target| {
+                    leaves
+                        .get_or_init(|| LeafRanks::new(doc, addresses, layout))
+                        .at(i, target)
+                });
             }
         }
         Self {
@@ -536,10 +542,10 @@ fn collect_layouts(doc: &Document, root: NodeId, out: &mut Vec<NodeId>) {
 fn scan_child(
     doc: &Document,
     addresses: &QueryIndex,
-    layout: NodeId,
     node: NodeId,
     state: &mut RegionState,
     atoms: &mut Vec<SourceAtom>,
+    leaf_selector: impl Fn(&str) -> String,
 ) {
     let mut push = |kind| {
         atoms.push(SourceAtom {
@@ -557,7 +563,7 @@ fn scan_child(
                 });
                 return;
             }
-            let at = leaf_selector(doc, addresses, layout, node, "text");
+            let at = leaf_selector("text");
             let mut cursor = 0;
             for (start, end, value) in spans {
                 if start > cursor {
@@ -597,7 +603,7 @@ fn scan_child(
                     node,
                     inline: Some(Inline::new("inset", &kind)),
                     kind,
-                    at: leaf_selector(doc, addresses, layout, node, "property[SpecialChar]"),
+                    at: leaf_selector("property[SpecialChar]"),
                     fragment: None,
                 }));
             } else {
@@ -619,49 +625,63 @@ fn scan_child(
     }
 }
 
-fn leaf_selector(
-    doc: &Document,
-    addresses: &QueryIndex,
-    layout: NodeId,
-    node: NodeId,
-    target: &str,
-) -> String {
-    fn count(
-        doc: &Document,
-        parent: NodeId,
-        end: NodeId,
-        eligible: &impl Fn(NodeId) -> bool,
-        rank: &mut usize,
-    ) -> bool {
-        for &child in &doc.node(parent).children {
-            if eligible(child) {
-                *rank += 1;
-            }
-            if child == end || count(doc, child, end, eligible, rank) {
-                return true;
+// A pass-through symbol can occupy its own property or sit in a line
+// of prose. Their selectors use different ranks and only the prose
+// rank skips hidden text. Nested insets can affect both ranks.
+struct LeafRanks {
+    selector: String,
+    ranks: Vec<usize>,
+}
+
+impl LeafRanks {
+    fn new(doc: &Document, addresses: &QueryIndex, layout: NodeId) -> Self {
+        fn count(
+            doc: &Document,
+            node: NodeId,
+            visible: &impl Fn(NodeId) -> bool,
+            text: &mut usize,
+            special: &mut usize,
+        ) -> usize {
+            match &doc.node(node).kind {
+                NodeKind::Text { .. } => {
+                    if visible(node) {
+                        *text += 1;
+                    }
+                    *text
+                }
+                NodeKind::Property { key, .. } if key == "SpecialChar" => {
+                    *special += 1;
+                    *special
+                }
+                _ => {
+                    for &child in &doc.node(node).children {
+                        count(doc, child, visible, text, special);
+                    }
+                    0
+                }
             }
         }
-        false
+
+        let selector = node_selector(doc, layout, addresses);
+        let groups = parse_selector(&selector).expect("the address index produces valid selectors");
+        let scope = group_non_output_scope(&groups[0]);
+        let visible = |node| scope.permits(doc, &addresses.visibility, node);
+        let (mut text, mut special) = (0, 0);
+        let ranks = doc
+            .node(layout)
+            .children
+            .iter()
+            .map(|&child| count(doc, child, &visible, &mut text, &mut special))
+            .collect();
+        Self { selector, ranks }
     }
 
-    let selector = node_selector(doc, layout, addresses);
-    let groups = parse_selector(&selector).expect("the address index produces valid selectors");
-    let scope = group_non_output_scope(&groups[0]);
-    let mut rank = 0;
-    count(
-        doc,
-        layout,
-        node,
-        &|child| match &doc.node(child).kind {
-            NodeKind::Text { .. } => {
-                target == "text" && scope.permits(doc, &addresses.visibility, child)
-            }
-            NodeKind::Property { key, .. } => key == "SpecialChar" && target != "text",
-            _ => false,
-        },
-        &mut rank,
-    );
-    format!("{selector} {target}:nth-match({rank})")
+    fn at(&self, index: usize, target: &str) -> String {
+        format!(
+            "{} {target}:nth-match({})",
+            self.selector, self.ranks[index]
+        )
+    }
 }
 
 fn read_inline(doc: &Document, node: NodeId, args: &str) -> Inline {
