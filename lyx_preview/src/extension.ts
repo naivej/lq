@@ -376,6 +376,7 @@ class LivePreviewPanel {
     void this.panel.webview.postMessage({
       type: "refreshText", base, page: String(page),
       ...update,
+      selected: update.reviewers && this.authors,
       edits: update.edits.map(edit => edit.image ? {
         ...edit, src: this.panel.webview.asWebviewUri(vscode.Uri.file(edit.after)).toString(),
       } : edit),

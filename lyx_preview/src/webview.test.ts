@@ -206,6 +206,70 @@ describe("Changes menu", () => {
     }), {numRuns:20});
   });
 
+  it("reconciles tracked edits, reviewer lists and filters with a fresh page in each view mode", () => {
+    const entry = fc.record({
+      who: fc.constantFrom("Alice","Bob","Dana & <co>","'\"字"),
+      deleted: fc.boolean(),
+      emph: fc.boolean(),
+    });
+    const rows = fc.array(entry, {maxLength:6});
+    function saved(items: {who:string; deleted:boolean; emph:boolean}[], revision: number) {
+      const changes: LiveChangeEntry[] = [];
+      const authors = new Map<string,number>();
+      const marks = items.map(({who,deleted,emph},i) => {
+        const tag = deleted ? "del" : "ins";
+        const type = deleted ? "deleted" : "inserted";
+        const id = "change-"+(i+1);
+        const text = revision+" <&> "+i;
+        if (!authors.has(who)) authors.set(who,authors.size);
+        changes.push({ordinal:i+1,ts:"1",author:who,type,anchorId:id,snippet:text});
+        const run = emph ? `<em>${escapeHostText(text)}</em>` : escapeHostText(text);
+        return `<${tag} class="change-${type} change-author-${authors.get(who)}" id="${id}" data-ref="${id}">${run}</${tag}>`;
+      }).join("");
+      const deleted = items.length && items.every(item => item.deleted);
+      const cls = deleted ? "standard change-deleted" : "standard";
+      const html = `<div class="${cls}" id="tok-1" data-ref="tok-1" style="text-align: justify">${marks || "Plain "+revision}</div>`;
+      return {html, changes, diagnostics:[]} as unknown as LiveRender & {changes:LiveChangeEntry[]};
+    }
+
+    fc.assert(fc.property(rows, rows, fc.boolean(), fc.constantFrom("original","tracked","clean") as fc.Arbitrary<ChangeViewMode>,
+      (a,b,all,mode) => {
+        const versions = [saved([],0),saved([...a,{who:"Alice",deleted:true,emph:true}],1),saved(b,2),saved([],3)];
+        const ui = controls(versions[0].html, [], all ? null : [], mode, 10);
+        try {
+          const menu = ui.$("#lyx-change-menu");
+          const selected: AuthorFilter = all ? null : [];
+          for (let i=1; i<versions.length; i++) {
+            const view = versions[i], previous = versions[i-1];
+            const update = pageUpdate(previous, view);
+            assert.ok(update);
+            ui.receive({type:"refreshText", base:String(9+i), page:String(10+i), ...update, selected});
+            assert.deepEqual(ui.messages.at(-1),{type:"ready",page:String(10+i)});
+            assert.equal(ui.$("#lyx-change-menu"),menu);
+            const expected = controls(view.html,view.changes,selected,mode,10+i);
+            try {
+              function snapshot(v:typeof ui) {
+                return {
+                  content:v.$("article").innerHTML, trigger:v.$("#lyx-change-view").textContent,
+                  checklist:v.$("#lyx-authors")?.hidden,
+                  boxes:[...v.doc.querySelectorAll<HTMLInputElement>("#lyx-authors input")].map(box =>
+                    [box.value, box.parentElement!.textContent, box.checked, box.indeterminate, box.dataset.anchors]),
+                };
+              }
+              assert.deepEqual(snapshot(ui), snapshot(expected));
+              if (view.changes.length) {
+                for (let step=0; step<2; step++) {
+                  for (const v of [ui,expected]) v.$<HTMLInputElement>("input[name=author]").click();
+                  assert.deepEqual(snapshot(ui),snapshot(expected));
+                  assert.deepEqual(ui.messages.at(-1),expected.messages.at(-1));
+                }
+              }
+            } finally { expected.window.close(); }
+          }
+        } finally { ui.window.close(); }
+      }), {numRuns:20});
+  });
+
   it("treats an insertion across a Description term and its definition as one change", async () => {
     await fc.assert(fc.asyncProperty(fc.boolean(), fc.array(fc.boolean(), { minLength: 1, maxLength: 7 }), async (initial, choices) => {
       const ui = controls('<dl class="description"><dt><ins class="change-inserted" id="change-1" data-ref="change-1">Term</ins></dt>' +

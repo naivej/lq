@@ -1,12 +1,13 @@
-import type { ChangeViewMode } from "./changeView";
+import type { AuthorRow } from "./previewChanges";
+import type { AuthorFilter, ChangeViewMode } from "./changeView";
 
 /** Embedded in the nonce-protected webview script. Keep browser dependencies inside this function. */
 export function bindChangeMenu(post: (message: unknown) => void, updateFocus: () => void) {
   const controls = document.getElementById("lyx-controls")!;
   const trigger = document.getElementById("lyx-change-view") as HTMLButtonElement;
   const menu = document.getElementById("lyx-change-menu")!;
-  const checklist = document.getElementById("lyx-authors") as HTMLFieldSetElement | null;
-  const all = document.getElementById("lyx-all-authors") as HTMLInputElement | null;
+  let checklist = document.getElementById("lyx-authors") as HTMLFieldSetElement | null;
+  let all = document.getElementById("lyx-all-authors") as HTMLInputElement | null;
   const notice = document.getElementById("lyx-change-notice")!;
   const modes = Array.from(menu.querySelectorAll<HTMLButtonElement>("button[data-mode]"));
   const authors = Array.from(menu.querySelectorAll<HTMLInputElement>("input[name=author]"));
@@ -36,7 +37,7 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     }
   }
 
-  function applyFilter() {
+  function applyFilter(force = false) {
     // Resolve only the authors that changed. Keep their IDs in the menu instead of
     // retaining a second copy of every change, paragraph and disclosure in JS.
     const paragraphs = new Set<Element>();
@@ -51,7 +52,7 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     }
     for (const box of authors) {
       const hide = !box.checked;
-      if (hidden.has(box) === hide) continue;
+      if (!force && hidden.has(box) === hide) continue;
       if (hide) hidden.add(box);
       else hidden.delete(box);
       for (const anchor of JSON.parse(box.dataset.anchors!) as (number | string)[]) {
@@ -88,6 +89,49 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     updateFocus();
   }
 
+  // A saved paragraph can introduce the first reviewer or remove the last.
+  // Keep the existing menu, its mode and its keyboard handlers in place.
+  function refresh(rows?: AuthorRow[], selected?: AuthorFilter) {
+    if (!rows) {
+      if (hidden.size) applyFilter(true);
+      return;
+    }
+    function addBox(label: string, checked: boolean) {
+      const item = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = checked;
+      item.append(box, " " + label);
+      checklist!.append(item);
+      return box;
+    }
+
+    checklist?.remove();
+    checklist = null;
+    all = null;
+    authors.length = 0;
+    hidden.clear();
+    if (rows.length) {
+      const chosen = selected == null ? null : new Set(selected);
+      checklist = document.createElement("fieldset");
+      checklist.id = "lyx-authors";
+      const legend = document.createElement("legend");
+      legend.textContent = "Show changes by";
+      checklist.append(legend);
+      all = addBox("All authors", false);
+      all.id = "lyx-all-authors";
+      for (const {name, anchors} of rows) {
+        const box = addBox(name + " (" + anchors.length + ")", !chosen || chosen.has(name));
+        box.name = "author";
+        box.value = name;
+        box.dataset.anchors = JSON.stringify(anchors);
+        authors.push(box);
+      }
+      modes.find(button => button.dataset.mode === "clean")!.before(checklist);
+    }
+    applyFilter(true);
+  }
+
   function setMode(mode: ChangeViewMode) {
     document.body.dataset.mode = mode;
     notice.textContent = "";
@@ -115,7 +159,8 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
       else close(true);
     });
   }
-  checklist?.addEventListener("change", event => {
+  menu.addEventListener("change", event => {
+    if (!(event.target instanceof HTMLInputElement) || !checklist?.contains(event.target)) return;
     if (event.target === all && all) {
       for (const box of authors) box.checked = all.checked;
     }
@@ -148,7 +193,7 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
   });
   // Native mouse focus can collapse a document text range before the control's click.
   controls.addEventListener("mousedown", event => event.preventDefault());
-  checklist?.addEventListener("click", event => {
+  menu.addEventListener("click", event => {
     if (event.target instanceof HTMLInputElement) event.target.focus();
   });
 
@@ -183,5 +228,5 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     }
   }
   applyFilter();
-  return { setMode, revealTarget };
+  return { setMode, revealTarget, refresh };
 }

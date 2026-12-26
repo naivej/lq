@@ -1,4 +1,4 @@
-// Compare a full page replacement with a text update on actual CLI output.
+// Compare a full page replacement with a local update on actual CLI output.
 // Both samples include running the extension's lq adapter. The DOM is
 // jsdom, without Electron IPC, browser layout or painting.
 const { resolve, join } = require("node:path");
@@ -11,6 +11,8 @@ const { pageUpdate } = require("../lyx_preview/out/previewUpdate");
 
 const binary = resolve(process.argv[2] || "target/release/lq");
 const paragraphs = 5000;
+// Alternate the first tracked replacement with accepting every pending change.
+const review = process.argv.includes("--review");
 const styled = process.argv.includes("--styled");
 const graphic = process.argv.includes("--graphic");
 const median = xs => +xs.sort((a,b) => a-b)[xs.length >> 1].toFixed(2);
@@ -37,12 +39,15 @@ async function measure() {
     if (graphic) copyFileSync(resolve(__dirname,"../tests/fixtures/Synthetic/live-figure.png"),image);
     const figure = graphic ? paragraph("\\begin_inset Graphics\n\tfilename figure & #1.png\n\\end_inset") : "";
     function write(n) {
+      const changed = styled ? "text <\n\\emph on\n\\series bold\n"+n+"\n\\series default\n\\emph default\n> & more"
+        : "text <" + n + "> & more";
+      const deletion = review ? "\\change_deleted 1 1700000000\nold\n\\change_unchanged\n" : "";
+      const edit = review && n%2 ? "accepted" :
+        deletion + "\\change_inserted 1 1700000000\n" + changed + "\n\\change_unchanged";
       writeFileSync(file, "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n" +
         "\\textclass article\n\\author 1 \"Alice\"\n\\end_header\n\\begin_body\n" +
         unchanged.repeat(paragraphs/2-Number(graphic)) + figure +
-        paragraph("Revised\n\\change_inserted 1 1700000000\n" +
-          (styled ? "text <\n\\emph on\n\\series bold\n"+n+"\n\\series default\n\\emph default\n> & more"
-            : "text <" + n + "> & more") + "\n\\change_unchanged") +
+        paragraph("Revised\n" + edit) +
         unchanged.repeat(paragraphs/2-1) + "\\end_body\n\\end_document\n");
     }
     const read = () => runLivePreview(binary, file, 30000, undefined, undefined, undefined, undefined, dir);
@@ -69,19 +74,31 @@ async function measure() {
           current = replacement;
           old.window.close();
         } else {
-          const edits = pageUpdate(previous, next)?.edits.map(edit =>
+          const update = pageUpdate(previous, next);
+          assert.ok(update);
+          assert.equal(!!update.paragraphs, review);
+          const edits = update.edits.map(edit =>
             edit.image ? {...edit, src: require("node:url").pathToFileURL(edit.after).href} : edit);
-          assert.equal(edits?.length, 1 + Number(graphic));
-          const data = {type:"refreshText", base: String(page-1), page: String(page), edits, stale:false};
+          assert.equal(edits.length, Number(!review) + Number(graphic));
+          const data = {type:"refreshText", base: String(page-1), page: String(page), ...update, edits, stale:false};
           bytes = Buffer.byteLength(JSON.stringify(data));
           const {window} = current;
           window.dispatchEvent(new window.MessageEvent("message",{data}));
         }
         const end = performance.now();
         assert.equal(current.ready(), String(page));
-        assert.equal(current.window.document.getElementById("change-1").textContent, "text <" + page + "> & more");
+        const doc = current.window.document;
+        if (review && page%2) {
+          assert.equal(doc.getElementById("lyx-authors"),null);
+          assert.equal(doc.querySelector("ins,del"),null);
+          assert.equal(doc.getElementById("tok-"+(paragraphs/2+1+Number(graphic))).textContent,"Revisedaccepted");
+        } else {
+          assert.equal(doc.querySelector("ins").textContent, "text <" + page + "> & more");
+          if (review) assert.equal(doc.querySelector("del").textContent,"old");
+          if (styled) assert.equal(doc.querySelector("ins em strong").textContent,String(page));
+          assert.equal(doc.querySelector("input[name=author]").value, "Alice");
+        }
         if (graphic) assert.equal(current.window.document.querySelector("img").dataset.filepath, image);
-        if (styled) assert.equal(current.window.document.querySelector("#change-1 em strong").textContent, String(page));
         if (round) rows.push({full, bytes, host:rendered-start, dom:end-rendered, total:end-start});
         previous = next;
       }
@@ -89,7 +106,7 @@ async function measure() {
     console.table([true,false].map(full => {
       const samples = rows.filter(row => row.full === full);
       const mid = k => median(samples.map(row=>row[k]));
-      return {paragraphs, styled, graphic, method:full?"full":"update", pageBytes:mid("bytes"),
+      return {paragraphs, review, styled, graphic, method:full?"full":"update", pageBytes:mid("bytes"),
         cliAndParseMs:mid("host"), pageMs:mid("dom"), combinedMs:mid("total")};
     }));
   } finally {

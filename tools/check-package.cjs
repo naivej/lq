@@ -89,7 +89,7 @@ async function run() {
     copyFileSync(join(__dirname,"../tests/fixtures/Synthetic/live-figure.png"), image);
     let source = [
       "#LyX 2.5", "\\lyxformat 643", "\\begin_document", "\\begin_header",
-      "\\textclass article", "\\author 1 \"Alice\"", "\\end_header",
+      "\\textclass article", "\\author 1 \"Alice\"", "\\author 2 \"Bob & Carol\"", "\\end_header",
       "\\begin_body", "\\begin_layout Section", "Heading", "\\end_layout",
       "\\begin_layout Standard", "Sample words", "\\change_inserted 1 1700000000",
       "Edited", "\\change_unchanged", "\\end_layout",
@@ -155,6 +155,22 @@ async function run() {
     assert.equal(edited.childElementCount, 0);
     assert.equal(doc.querySelector("ins.change-unchecked"), edited);
     assert.equal(doc.getElementById("lyx-banner")?.classList.contains("pending") ?? false, false);
+    // Add a second reviewer to the same paragraph. The panel's explicit
+    // author selection stays in force and the new checkbox must work.
+    const previous = doc.body.dataset.page;
+    source = source.replace("\\change_unchanged", "\\change_deleted 2 1700000001\nRemoved\n\\change_unchanged");
+    writeFileSync(file, source);
+    saved.fire(document);
+    await until(() => doc.body.dataset.page !== previous || webview.html !== first,
+      () => "No response when adding another reviewer.");
+    assert.equal(webview.html === first,true,"replaced the page after a new tracked change");
+    assert.equal(doc.querySelector("img[data-filepath]"),figure);
+    assert.equal(doc.querySelector("del.change-unchecked").textContent,"Removed");
+    const reviewers = [...doc.querySelectorAll('input[name="author"]')];
+    assert.deepEqual(reviewers.map(box => box.value), ["Alice", "Bob & Carol"]);
+    reviewers[1].click();
+    assert.equal(doc.querySelector("del.change-unchecked"),null);
+    assert.ok(doc.querySelector("ins.change-unchecked"));
     // A changed layout requires a new document and a new script nonce.
     source = source.replace("layout Standard", "layout Section");
     writeFileSync(file, source);
@@ -166,7 +182,7 @@ async function run() {
     closed.fire();
     await until(() => !existsSync(path), () => "Selection outlived closed panel.");
     await until(() => !existsSync(assets), () => "Preview files outlived closed panel.");
-    console.log("Verified packaged activation, commands, CLI render, outline, nonce, selection, author filter, text and image updates, full repaint and close.");
+    console.log("Verified packaged activation, commands, CLI render, outline, nonce, selection, author filters, text, paragraph and image updates, full repaint and close.");
   } finally {
     closed.fire();
     await extension?.deactivate();

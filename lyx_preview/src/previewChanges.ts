@@ -114,3 +114,8 @@ export function changeAnchors(changes: LiveChanges, entries: number[]): (number 
     return anchorId === "change-" + ordinal ? ordinal : anchorId;
   });
 }
+
+export interface AuthorRow {
+  name: string;
+  anchors: (string | number)[];
+}

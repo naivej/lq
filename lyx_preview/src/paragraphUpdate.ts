@@ -1,10 +1,12 @@
 // A small set of ordinary LyX paragraphs can change their font runs or
 // split on save. Describe those runs as text and style data. Unrecognized
 // markup (including nested insets) needs a new page.
-type Run = string | { tag: string; children: Run[] };
+interface Tag { tag: string; children: Run[]; mark?: {id: string; slot: string} }
+type Run = string | Tag;
 interface Paragraph {
   id: string;
   align?: string;
+  deleted: boolean;
   children: Run[];
 }
 
@@ -13,11 +15,11 @@ export interface ParagraphUpdate {
   after: Paragraph[];
 }
 
-const opening = /^<div class="standard" id="(tok-[1-9]\d*)" data-ref="\1"(?: style="text-align: (left|center|right|justify)")?>$/;
+const opening = /^<div class="standard( change-deleted)?" id="(tok-[1-9]\d*)" data-ref="\2"(?: style="text-align: (left|center|right|justify)")?>$/;
 
 function readParagraphs(html: string, text: (value: string) => string | undefined): Paragraph[] | undefined {
   const result: Paragraph[] = [];
-  const stack: {tag: string; children: Run[]}[] = [];
+  const stack: Tag[] = [];
   const seen = new Set<string>();
   const parts = html.split(/(<[^<>]*>)/);
   if (parts.length > 1025) return;
@@ -27,11 +29,11 @@ function readParagraphs(html: string, text: (value: string) => string | undefine
     const parent = stack.at(-1);
     if (!parent) {
       const match = opening.exec(part);
-      if (!match || seen.has(match[1])) return;
-      const [, id, align] = match;
+      if (!match || seen.has(match[2])) return;
+      const [, deleted, id, align] = match;
       seen.add(id);
       const children: Run[] = [];
-      result.push({id, align, children});
+      result.push({id, align, children, deleted: !!deleted});
       stack.push({tag:"div", children});
     } else if (i % 2 === 0) {
       const value = text(part);
@@ -41,8 +43,18 @@ function readParagraphs(html: string, text: (value: string) => string | undefine
       stack.pop();
     } else {
       const font = /^<(em|strong|s|u)>$/.exec(part);
-      if (!font || stack.length > 16) return;
-      const child = {tag:font[1], children:[]};
+      if (stack.length > 16) return;
+      let child: Tag;
+      if (font) {
+        child = {tag:font[1], children:[]};
+      } else {
+        const mark = /^<(ins|del) class="change-(inserted|deleted) change-author-([0-7])" id="(change-[1-9]\d*)" data-ref="\4">$/.exec(part);
+        if (!mark || parent.tag !== "div" || seen.has(mark[4]) ||
+            (mark[1] === "ins") !== (mark[2] === "inserted")) return;
+        const [, tag, , slot, id] = mark;
+        seen.add(id);
+        child = {tag, mark:{slot, id}, children:[]};
+      }
       parent.children.push(child);
       stack.push(child);
     }
@@ -85,8 +97,16 @@ export function stageParagraphs(update: ParagraphUpdate): (() => void) | undefin
       if (typeof run === "string") {
         parent.append(run);
       } else {
-        if (!/^(em|strong|s|u)$/.test(run.tag)) return false;
+        const change = run.tag === "ins" || run.tag === "del";
+        if (!change && !/^(em|strong|s|u)$/.test(run.tag)) return false;
         const child = document.createElement(run.tag);
+        if (change) {
+          if (!run.mark || !/^change-[1-9]\d*$/.test(run.mark.id) || !/^[0-7]$/.test(run.mark.slot)) return false;
+          const type = run.tag === "ins" ? "inserted" : "deleted";
+          child.className = "change-" + type + " change-author-" + run.mark.slot;
+          child.id = run.mark.id;
+          child.dataset.ref = child.id;
+        }
         if (!fill(child, run.children)) return false;
         parent.append(child);
       }
@@ -96,7 +116,7 @@ export function stageParagraphs(update: ParagraphUpdate): (() => void) | undefin
   function build(p: Paragraph) {
     if (!/^tok-[1-9]\d*$/.test(p.id)) return;
     const el = document.createElement("div");
-    el.className = "standard";
+    el.className = p.deleted ? "standard change-deleted" : "standard";
     el.id = p.id;
     el.dataset.ref = p.id;
     if (p.align) {
@@ -112,7 +132,17 @@ export function stageParagraphs(update: ParagraphUpdate): (() => void) | undefin
   let current: ChildNode | null = first;
   for (const p of update.before) {
     const expected = build(p);
-    if (!expected || !(current instanceof HTMLElement) || !expected.isEqualNode(current)) return;
+    if (!expected || !(current instanceof HTMLElement)) return;
+    if (!expected.isEqualNode(current)) {
+      // Filters decorate the live page. Ignore only those decorations.
+      const copy = current.cloneNode(true) as HTMLElement;
+      copy.classList.remove("change-hidden-paragraph");
+      copy.querySelectorAll<HTMLElement>("ins.change-unchecked,del.change-unchecked").forEach(mark => {
+        mark.classList.remove("change-unchecked");
+        delete mark.dataset.changeAuthor;
+      });
+      if (!expected.isEqualNode(copy)) return;
+    }
     old.add(current);
     current = current.nextSibling;
   }
@@ -122,6 +152,10 @@ export function stageParagraphs(update: ParagraphUpdate): (() => void) | undefin
     if (existing && !old.has(existing)) return;
     const el = build(p);
     if (!el) return;
+    for (const mark of el.querySelectorAll("ins,del")) {
+      const owner = document.getElementById(mark.id);
+      if (owner && !old.has(owner.closest("div")!)) return;
+    }
     fresh.append(el);
   }
   return () => {

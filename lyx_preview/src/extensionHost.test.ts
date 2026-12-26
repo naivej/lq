@@ -616,6 +616,46 @@ describe("native Preview provider and commands", () => {
     }), {numRuns: 12});
   });
 
+  it("shares a tracked paragraph revision but keeps the surviving authors of each split", async () => {
+    const choice = fc.option(fc.subarray(["Alice","Bob","Renée"]),{nil:null});
+    await fc.assert(fc.asyncProperty(fc.array(choice,{minLength:2,maxLength:5}), async filters => {
+      const doc = document(A);
+      const views = filters.map((_,i) => panel(!i));
+      let names = ["Alice","Bob","Renée"];
+      pending = async file => {
+        const changes = names.map((author,i) => ({
+          type:"inserted" as const, author, ordinal:i+1, ts:"1", anchorId:"change-"+(i+1), snippet:"add "+author,
+        }));
+        const marks = changes.map(({anchorId,snippet},i) =>
+          `<ins class="change-inserted change-author-${i}" id="${anchorId}" data-ref="${anchorId}">${snippet}</ins>`).join("");
+        const html = `<article class="lyx-live"><div class="standard" id="tok-1" data-ref="tok-1">${marks}</div></article>`;
+        return {...render(file), changes, html};
+      };
+      try {
+        for (const [i,view] of views.entries()) {
+          await resolve(doc,view);
+          view.message.fire({type:"ready"});
+          view.message.fire({type:"changeAuthors", authors:filters[i]});
+        }
+        names = ["Renée","Vic","Alice","Vic"];
+        await doc.save();
+        await new Promise<void>(done => setImmediate(done));
+        const first = views[0].webview.messages.at(-1);
+        assert.ok(first.paragraphs);
+        assert.deepEqual(first.reviewers,[
+          {name:"Renée",anchors:[1]}, {name:"Vic",anchors:[2,4]}, {name:"Alice",anchors:[3]},
+        ]);
+        for (const [i,view] of views.entries()) {
+          const update = view.webview.messages.at(-1);
+          assert.equal(update.paragraphs, first.paragraphs);
+          assert.equal(update.reviewers, first.reviewers);
+          assert.deepEqual(update.selected, filters[i]?.filter(n => names.includes(n)) ?? null);
+          view.message.fire({type:"ready",page:update.page});
+        }
+      } finally { views.forEach(view => view.dispose()); }
+    }), {numRuns:10});
+  });
+
   it("repaints when a text update is rejected, undeliverable or superseded", async () => {
     const tick = () => new Promise<void>(done => setImmediate(done));
     for (const failure of ["mismatch", "undeliverable", "rejected", "superseded"]) {

@@ -1,5 +1,5 @@
 import { paragraphUpdate, type ParagraphUpdate } from "./paragraphUpdate";
-import { sameChangeOwners } from "./previewChanges";
+import { changeAnchors, changesByAuthor, sameChangeOwners, type AuthorRow } from "./previewChanges";
 import type { LiveRender } from "./previewSession";
 
 const entities: Record<string, string> = {
@@ -13,6 +13,7 @@ export function decodePreviewText(text: string): string {
 export interface PageUpdate {
   edits: PageEdit[];
   paragraphs?: ParagraphUpdate;
+  reviewers?: AuthorRow[];
 }
 
 interface PageEdit {
@@ -71,8 +72,7 @@ export function pageUpdate(previous: LiveRender, next: LiveRender): PageUpdate |
   let a = previous.html, b = next.html;
   if (previous.diagnostics.length !== next.diagnostics.length ||
       previous.diagnostics.some(({code, message}, i) =>
-        code !== next.diagnostics[i].code || message !== next.diagnostics[i].message) ||
-      !sameChangeOwners(previous.changes, next.changes)) {
+        code !== next.diagnostics[i].code || message !== next.diagnostics[i].message)) {
     return;
   }
 
@@ -91,12 +91,26 @@ export function pageUpdate(previous: LiveRender, next: LiveRender): PageUpdate |
     a = old.body;
     b = fresh.body;
   }
-  if (a === b) return {edits};
-  const leaves = textEdits(a, b, edits.slice(), size);
-  if (leaves) return leaves;
+  const sameOwners = sameChangeOwners(previous.changes, next.changes);
+  if (a === b) return sameOwners ? {edits} : undefined;
+  if (sameOwners) {
+    const leaves = textEdits(a, b, edits.slice(), size);
+    if (leaves) return leaves;
+  }
   const paragraphs = paragraphUpdate(a, b, 65536 - size, t => plain(t) ? decodePreviewText(t) : undefined);
-  if (paragraphs) return {edits, paragraphs};
-  return;
+  if (!paragraphs) return;
+  if (sameOwners) return {edits, paragraphs};
+  // Every split has its own checked names. Share just the new author rows.
+  if (next.changes.length > 4096) return;
+  const reviewers: AuthorRow[] = [];
+  for (const [name, group] of changesByAuthor(next.changes)) {
+    const anchors = changeAnchors(next.changes, group);
+    size += name.length;
+    for (const id of anchors) size += typeof id === "string" ? id.length : 6;
+    if (size > 65536) return;
+    reviewers.push({name, anchors});
+  }
+  return {edits, paragraphs, reviewers};
 }
 
 function textEdits(a: string, b: string, edits: PageEdit[], size: number): PageUpdate | undefined {

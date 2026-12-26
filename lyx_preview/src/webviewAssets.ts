@@ -121,8 +121,13 @@ export const script = `(function () {
           targets[i].setAttribute("src", edits[i].src);
         } else targets[i].textContent = edits[i].after;
       }
-      if (splice) splice();
       document.body.dataset.page = page = msg.page;
+      if (splice) {
+        var focused = focusedChangeId && document.getElementById(focusedChangeId);
+        splice();
+        if (focused && !focused.isConnected) postChangeFocus(null);
+        changeMenu.refresh(msg.reviewers, msg.selected);
+      }
       if (msg.stale) setBanner("stale", "Unsaved edits — save to refresh the preview.");
       else if (msg.warning) setBanner("warning", msg.warning);
       else document.getElementById("lyx-banner")?.remove();
