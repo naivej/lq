@@ -1287,10 +1287,10 @@ fn region_state(state: &TraversalState) -> RegionState {
     }
 }
 
-pub(crate) fn rewrite_tracked_text_node(
+pub(crate) fn rewrite_tracked_text_nodes(
     doc: &mut Document,
     parent: NodeId,
-    child_index: usize,
+    selected: impl Fn(NodeId) -> bool,
     new_value: &str,
     author_id: i32,
     ts: &str,
@@ -1302,28 +1302,33 @@ pub(crate) fn rewrite_tracked_text_node(
         ..ConcatOpts::default()
     };
     let (segments, _) = concatenate_text_nodes(doc, parent, &opts);
-    let (position, segment) = segments
-        .iter()
-        .enumerate()
-        .find(|(_, seg)| seg.child_index == child_index)
-        .expect("direct text is present in its parent's segments");
-    let offset: usize = segments[..position].iter().map(|seg| seg.text.len()).sum();
-    let trimmed = trim_common_affixes(&segment.text, new_value);
-    let (start, end, insert) = if traversal_region(&segment.state) == TextRegion::Deleted {
-        (offset, offset + segment.text.len(), new_value)
-    } else {
-        (
-            offset + trimmed.prefix_bytes,
-            offset + segment.text.len() - trimmed.suffix_bytes,
-            trimmed.new_mid,
-        )
-    };
-    let edit = EditSpan {
-        start,
-        end,
-        start_child: child_index,
-        insert,
-    };
+    let mut edits = Vec::new();
+    let mut offset = 0;
+    for segment in &segments {
+        let next = offset + segment.text.len();
+        if selected(doc.node(parent).children[segment.child_index]) {
+            let trimmed = trim_common_affixes(&segment.text, new_value);
+            let (start, end, insert) = if traversal_region(&segment.state) == TextRegion::Deleted {
+                (offset, next, new_value)
+            } else {
+                (
+                    offset + trimmed.prefix_bytes,
+                    next - trimmed.suffix_bytes,
+                    trimmed.new_mid,
+                )
+            };
+            edits.push(EditSpan {
+                start,
+                end,
+                start_child: segment.child_index,
+                insert,
+            });
+        }
+        offset = next;
+    }
+    if edits.is_empty() {
+        return doc.node(parent).children.clone();
+    }
     let inserted = RegionState::Inserted {
         author: author_id,
         ts: ts.to_string(),
@@ -1336,7 +1341,7 @@ pub(crate) fn rewrite_tracked_text_node(
         doc,
         &doc.node(parent).children,
         &segments,
-        &[edit],
+        &edits,
         inherited,
         &inserted,
         &deleted,

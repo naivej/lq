@@ -14,7 +14,7 @@ use crate::text_utils::{
 use crate::tracked_changes::{
     ChangeKind, apply_cross_node_replace, apply_cross_node_replace_in_selection,
     apply_tracked_delete_to_children, ensure_tracking_changes_in_header, paragraph_break_change,
-    restore_paragraph_break, rewrite_layout_text, rewrite_tracked_text_node, trim_common_affixes,
+    restore_paragraph_break, rewrite_layout_text, rewrite_tracked_text_nodes, trim_common_affixes,
     wrap_in_change_markers,
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
@@ -68,7 +68,8 @@ pub fn run_set(
     let mut find_per_node: Vec<(String, usize)> = Vec::new();
 
     let mut processed_parents: HashSet<NodeId> = HashSet::new();
-    let selected_text: HashSet<_> = if find_str.is_some() {
+    let batches = batchable_paragraphs(nodes, env, text_parents, find_str.is_some());
+    let selected_text: HashSet<_> = if find_str.is_some() || !batches.is_empty() {
         nodes
             .iter()
             .copied()
@@ -85,6 +86,12 @@ pub fn run_set(
     let (tc_aid, tc_ts) = tracking.unwrap_or_default();
 
     for &node in nodes {
+        let batch = text_parents
+            .get(&node)
+            .is_some_and(|(parent, _)| batches.contains(parent));
+        if batch && !processed_parents.insert(text_parents[&node].0) {
+            continue;
+        }
         let scope = scopes.get(&node);
         let include_deleted = scope.is_some_and(ScopePredicate::includes_deleted);
         match &doc.node(node).kind.clone() {
@@ -213,17 +220,15 @@ Use one of:\n  --find <substring>                 surgical replacement of a para
                 }
             }
             NodeKind::Text { text } => {
-                let text = text.clone();
                 let parent_ctx = text_parents.get(&node).copied();
-                let node_state = env.traversal.get(&node);
-                let node_region = if let Some(state) = node_state {
+                let node_region = if let Some(state) = env.traversal.get(&node) {
                     crate::text_utils::traversal_region(state)
                 } else if let Some((parent, index)) = parent_ctx {
                     region_at(doc, parent, index)
                 } else {
                     TextRegion::Current
                 };
-                if let Some(ref find) = find_str {
+                if let Some(find) = find_str.as_deref() {
                     if node_region == TextRegion::Deleted && !include_deleted {
                         rejected_text_match |= text.contains(find);
                         continue;
@@ -231,88 +236,80 @@ Use one of:\n  --find <substring>                 surgical replacement of a para
                     if let Some((parent, _)) = parent_ctx
                         && node_region != TextRegion::Current
                     {
-                        if processed_parents.insert(parent) {
-                            let inherited = parent_ctx.and_then(|(p, _)| env.traversal.get(&p));
-                            let result = apply_cross_node_replace_in_selection(
-                                doc,
-                                parent,
-                                find,
-                                &new_value,
-                                env.track_changes,
-                                tc_aid,
-                                &tc_ts,
-                                scope,
-                                inherited,
-                                Some(&selected_text),
-                            );
-                            total_find_matches += result.match_count;
-                            total_crossed_inset += result.crossed_inset_count;
-                            if result.match_count > 0 {
-                                find_nodes_with_hits += 1;
-                                add_count(&mut find_per_node, "text", result.match_count);
-                                doc.set_children(parent, result.new_children);
-                            } else if !include_deleted {
-                                rejected_text_match |=
-                                    rejected_text_contains(doc, parent, find, inherited);
-                            }
+                        if !processed_parents.insert(parent) {
+                            continue;
                         }
-                    } else {
-                        let count = count_occurrences(&text, find);
-                        if count > 0 {
-                            if env.track_changes
-                                && let Some((parent, _)) = parent_ctx
-                            {
-                                let kids = doc.node(parent).children.clone();
-                                if let Some(idx) = kids.iter().position(|&id| id == node) {
-                                    let replacement = build_tracked_direct_text_replacement(
-                                        doc,
-                                        &text,
-                                        Some(find),
-                                        &new_value,
-                                        tc_aid,
-                                        &tc_ts,
-                                    );
-                                    let mut new_kids = kids;
-                                    new_kids.splice(idx..idx + 1, replacement.nodes);
-                                    total_find_matches += replacement.match_count;
-                                    find_nodes_with_hits += 1;
-                                    add_count(&mut find_per_node, "text", replacement.match_count);
-                                    doc.set_children(parent, new_kids);
-                                }
-                            } else {
-                                set_text(doc, node, &text.replace(find, &new_value));
-                                total_find_matches += count;
-                                find_nodes_with_hits += 1;
-                                add_count(&mut find_per_node, "text", count);
-                            }
-                        }
-                    }
-                } else if env.track_changes
-                    && let Some((parent, _)) = parent_ctx
-                {
-                    let Some(idx) = doc.node(parent).children.iter().position(|&id| id == node)
-                    else {
-                        continue;
-                    };
-                    let children = if node_region == TextRegion::Current {
-                        let replacement = build_tracked_direct_text_replacement(
-                            doc, &text, None, &new_value, tc_aid, &tc_ts,
-                        );
-                        let mut children = doc.node(parent).children.clone();
-                        children.splice(idx..idx + 1, replacement.nodes);
-                        children
-                    } else {
-                        rewrite_tracked_text_node(
+                        let inherited = env.traversal.get(&parent);
+                        let result = apply_cross_node_replace_in_selection(
                             doc,
                             parent,
-                            idx,
+                            find,
+                            &new_value,
+                            env.track_changes,
+                            tc_aid,
+                            &tc_ts,
+                            scope,
+                            inherited,
+                            Some(&selected_text),
+                        );
+                        total_find_matches += result.match_count;
+                        total_crossed_inset += result.crossed_inset_count;
+                        if result.match_count > 0 {
+                            find_nodes_with_hits += 1;
+                            add_count(&mut find_per_node, "text", result.match_count);
+                            doc.set_children(parent, result.new_children);
+                        } else if !include_deleted {
+                            rejected_text_match |=
+                                rejected_text_contains(doc, parent, find, inherited);
+                        }
+                        continue;
+                    }
+                }
+                if env.track_changes
+                    && let Some((parent, _)) = parent_ctx
+                {
+                    let selected = |id| {
+                        if batch {
+                            selected_text.contains(&id)
+                        } else {
+                            id == node
+                        }
+                    };
+                    if node_region == TextRegion::Current {
+                        let (hits, runs) = replace_current_runs(
+                            doc,
+                            parent,
+                            selected,
+                            find_str.as_deref(),
+                            &new_value,
+                            tc_aid,
+                            &tc_ts,
+                        );
+                        if hits > 0 {
+                            total_find_matches += hits;
+                            find_nodes_with_hits += runs;
+                            add_count(&mut find_per_node, "text", hits);
+                        }
+                    } else {
+                        let children = rewrite_tracked_text_nodes(
+                            doc,
+                            parent,
+                            selected,
                             &new_value,
                             tc_aid,
                             &tc_ts,
                             env.traversal.get(&parent),
-                        )
-                    };
-                    doc.set_children(parent, children);
+                        );
+                        doc.set_children(parent, children);
+                    }
+                } else if let Some(find) = find_str.as_deref() {
+                    let count = count_occurrences(text, find);
+                    if count > 0 {
+                        set_text(doc, node, &text.replace(find, &new_value));
+                        total_find_matches += count;
+                        find_nodes_with_hits += 1;
+                        add_count(&mut find_per_node, "text", count);
+                    }
                 } else {
                     set_text(doc, node, &new_value);
                 }
@@ -380,6 +377,73 @@ fn add_count(find_per_node: &mut Vec<(String, usize)>, key: &str, count: usize) 
     } else {
         find_per_node.push((key.to_string(), count));
     }
+}
+
+/// Adjacent current runs use LyX's direct replacement order. Existing changes
+/// use the revision-aware rewrite instead. Keep selector order for a mixture
+/// of the two or for selectors that also edit an enclosing block.
+fn batchable_paragraphs(
+    nodes: &[NodeId],
+    env: &MutationEnv<'_>,
+    parents: &HashMap<NodeId, (NodeId, usize)>,
+    find: bool,
+) -> HashSet<NodeId> {
+    if !env.track_changes || nodes.len() < 2 || parents.is_empty() {
+        return HashSet::new();
+    }
+    let mut counts = HashMap::<NodeId, (usize, usize)>::new();
+    for id in nodes {
+        let Some(&(parent, _)) = parents.get(id) else {
+            return HashSet::new();
+        };
+        let (total, current) = counts.entry(parent).or_default();
+        *total += 1;
+        if env
+            .traversal
+            .get(id)
+            .is_some_and(|state| crate::text_utils::traversal_region(state) == TextRegion::Current)
+        {
+            *current += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter_map(|(parent, (total, current))| {
+            (total > 1 && (current == total || (!find && current == 0))).then_some(parent)
+        })
+        .collect()
+}
+
+fn replace_current_runs(
+    doc: &mut Document,
+    parent: NodeId,
+    selected: impl Fn(NodeId) -> bool,
+    find: Option<&str>,
+    new_value: &str,
+    author: i32,
+    ts: &str,
+) -> (usize, usize) {
+    let children = std::mem::take(&mut doc.node_mut(parent).children);
+    let mut updated = Vec::with_capacity(children.len());
+    let mut hits = 0;
+    let mut runs = 0;
+    for child in children {
+        if selected(child)
+            && let NodeKind::Text { text } = &doc.node(child).kind
+            && find.is_none_or(|find| text.contains(find))
+        {
+            let text = text.clone();
+            let replacement =
+                build_tracked_direct_text_replacement(doc, &text, find, new_value, author, ts);
+            hits += replacement.match_count;
+            runs += 1;
+            updated.extend(replacement.nodes);
+        } else {
+            updated.push(child);
+        }
+    }
+    doc.set_children(parent, updated);
+    (hits, runs)
 }
 
 struct DirectReplace {
