@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cf0939e1bb1efbda9c6587c11af6d559900c61272594b157af62131d918fd251 # shrinks to style = "Code", suffix = "a", symbol = ("\"", "&quot;")
+cc eb89f1bfa2a18878bc307f98d5dac5017120e3f15dfdc7feecb03cff341216a7 # shrinks to before = 1, letter = "字", after = "a", shape = ("slanted", "font-style:oblique"), tag = "mark"

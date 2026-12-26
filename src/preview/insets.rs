@@ -381,21 +381,21 @@ fn render_inset_body(
     if kind == "Flex Code" || kind.starts_with("Flex Code") {
         return format!(
             r#"<code class="{}">{}</code>"#,
-            flex_native_class(kind),
+            escape_live_html(&flex_native_class(kind)),
             render_flex_inline(block, ctx)
         );
     }
     if kind == "Flex Emph" || kind.starts_with("Flex Emph") {
         return format!(
             r#"<em class="{}">{}</em>"#,
-            flex_native_class(kind),
+            escape_live_html(&flex_native_class(kind)),
             render_flex_inline(block, ctx)
         );
     }
     if kind == "Flex Strong" || kind.starts_with("Flex Strong") {
         return format!(
             r#"<strong class="{}">{}</strong>"#,
-            flex_native_class(kind),
+            escape_live_html(&flex_native_class(kind)),
             render_flex_inline(block, ctx)
         );
     }
@@ -409,7 +409,7 @@ fn render_inset_body(
         let body = render_inset_layouts(block, parent_state, ctx);
         let box_html = format!(
             r#"<div class="{}" style="column-count: {}">{body}</div>"#,
-            flex_native_class(kind),
+            escape_live_html(&flex_native_class(kind)),
             escape_live_html(&n)
         );
         return wrap_disclosure(ctx, "flex-container multicol", "Columns", &box_html, None);
@@ -417,7 +417,7 @@ fn render_inset_body(
     if let Some(label) = graphicbox_label(kind) {
         let inner = format!(
             r#"<span class="{}">{}</span>"#,
-            flex_native_class(kind),
+            escape_live_html(&flex_native_class(kind)),
             render_flex_inline(block, ctx)
         );
         return wrap_disclosure(
@@ -443,7 +443,7 @@ fn render_inset_body(
         };
         let box_html = format!(
             r#"<div class="{}"{style}>{}</div>"#,
-            flex_native_class(kind),
+            escape_live_html(&flex_native_class(kind)),
             render_inset_layouts(block, parent_state, ctx)
         );
         let label = if kind == "Flex Minipage (Var. Width)" {
@@ -2569,7 +2569,8 @@ fn is_overlay_flex(name: &str) -> bool {
     if EXACT.iter().any(|e| name.eq_ignore_ascii_case(e)) {
         return true;
     }
-    name.len() >= 7 && name[..7].eq_ignore_ascii_case("Onslide")
+    name.get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("Onslide"))
 }
 
 fn is_field_flex(name: &str) -> bool {
@@ -2603,9 +2604,10 @@ fn is_gloss_flex(name: &str) -> bool {
         "SDRS",
         "DRS",
     ];
-    PREFIXES
-        .iter()
-        .any(|p| name.len() >= p.len() && name[..p.len()].eq_ignore_ascii_case(p))
+    PREFIXES.iter().any(|p| {
+        name.get(..p.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(p))
+    })
 }
 
 fn render_flex_default(
@@ -2733,12 +2735,6 @@ fn render_flex_default(
         );
     }
     if matches!(name, "Flex Alert" | "Alert") || kind.starts_with("Flex Alert ") {
-        return format!(
-            r#"<span class="alert" style="color: #cc0000">{}</span>"#,
-            render_flex_inline(block, ctx)
-        );
-    }
-    if kind == "Flex Alert" || kind.starts_with("Flex Alert ") {
         return format!(
             r#"<span class="alert" style="color: #cc0000">{}</span>"#,
             render_flex_inline(block, ctx)

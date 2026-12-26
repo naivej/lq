@@ -13,6 +13,8 @@ mod citations;
 mod direction;
 #[path = "disclosures.rs"]
 mod disclosures;
+#[path = "flex.rs"]
+mod flex;
 #[path = "floats.rs"]
 mod floats;
 #[path = "flow.rs"]

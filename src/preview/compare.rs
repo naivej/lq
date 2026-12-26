@@ -1019,7 +1019,8 @@ fn parse_tag(raw: &str) -> ParsedTag {
     } else {
         s[..name_end].to_ascii_lowercase()
     };
-    let rest = &s[name.len()..];
+    // A fallback span name has no relationship to the input byte count.
+    let rest = &s[name_end..];
     ParsedTag {
         name,
         attrs: parse_attrs(rest),
