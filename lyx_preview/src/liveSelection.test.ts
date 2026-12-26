@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -396,5 +397,75 @@ describe("JSON / path", () => {
 
   it("names the selection record lqsel.json", () => {
     assert.equal(LQSEL_FILENAME, "lqsel.json");
+  });
+});
+
+describe("Preview selection properties", () => {
+  const line = fc.integer({min:1,max:0xffff_ffff});
+  const alias = (s:string) => (process.platform === "win32" ? s.toUpperCase() : s).replaceAll("/", "\\");
+
+  it("keeps the correct occurrence of a repeated Include and drops obsolete saved lines", () => {
+    fc.assert(fc.property(fc.integer({min:2,max:16}), line, line, line, fc.boolean(), fc.boolean(),
+      (n, old, owner, parent, changed, reverse) => {
+        const file = "/tmp/part.lyx";
+        const selector = "layout[Standard]:nth-match(5)";
+        const via = (i:number, line:number) => ({ file: baseCtx.file, selector: "inset[CommandInset include]:nth-match(" + i + ")", line });
+        const all = Array.from({length: n}, (_, i) => ({
+          id: (changed ? "change-" : "tok-") + i, bundle:{selector, file, diskHash:"before", line:old, via:via(i,old)},
+        }));
+        const selected = all[n-1]!;
+        const record = resolveSelection(all, selected.id, "word", false, {...baseCtx, stale:true})!;
+        assert.equal(record.stale,false);
+        const fresh = { id:selected.id, bundle:{...selected.bundle, file: alias(file), diskHash:"after",
+          line:owner, via:{ ...via(n-1,parent), file:alias(baseCtx.file) }} };
+        const others = all.slice(0,-1);
+        const updated = rematchSelection(record, reverse ? [fresh,...others] : [...others,fresh],baseCtx.file,"master",true);
+        assert.equal(updated.stale,false);
+        assert.equal(updated.diskHash,"after");
+        assert.equal(updated.line,owner);
+        assert.deepEqual(updated.via,fresh.bundle.via);
+        assert.deepEqual(parseLiveSelectionJson(formatLiveSelectionJson(updated)),updated);
+        const other = {...fresh,bundle:{...fresh.bundle, file: "/tmp/replacement.lyx"}};
+        const missing = rematchSelection(updated,[...others,other],baseCtx.file,"next",false);
+        assert.equal(missing.stale,true);
+        assert.equal(missing.file,fresh.bundle.file);
+        assert.ok(!Object.hasOwn(missing,"line"));
+        assert.ok(!Object.hasOwn(missing.via!,"line"));
+        assert.equal(record.line,old);
+      }));
+  });
+
+  it("only publishes source prose and strips retired table coordinates from saved pointers", () => {
+    const commands = fc.constantFrom("citation","href","ref","pageref","vref","vpageref","formatted","eqref","nameref");
+    fc.assert(fc.property(commands, fc.string(),fc.boolean(),line,fc.boolean(),fc.constantFrom("clean","tracked","original"),
+      (command,text,multi,n,stale,mode) => {
+        const cell = "inset[Tabular]:nth-match(1) inset[Text]:nth-match(" + n + ") layout[Plain Layout]";
+        for (const object of [false,true]) {
+          const selector = object ? cell + " inset[CommandInset " + command + "]:nth-match(1)" : cell;
+          const token = { id:"tok", bundle:{selector,line:n} };
+          const store = new LiveSelectionStore();
+          const record = store.applySelect([token], token.id,text,multi,{...baseCtx,mode,stale})!;
+          assert.equal(record.selectedText,object ? "" : text);
+          assert.equal(record.mode,mode);
+          assert.equal(record.multi,multi);
+          assert.equal(record.stale,stale);
+          assert.deepEqual(parseLiveSelectionJson(JSON.stringify({...record,coords:{row:n,column:2}})),record);
+          assert.equal(store.applySelect([token],"unknown","",false,baseCtx),record);
+          assert.equal(store.markStale("/tmp/other.lyx"),record);
+          assert.equal(store.markStale(alias(baseCtx.file))?.stale,true);
+          store.clear();
+          assert.equal(store.get(),undefined);
+        }
+      }));
+  });
+
+  it("accepts deliberate dismissals but ignores unrelated webview messages", () => {
+    fc.assert(fc.property(fc.jsonValue(),fc.string({minLength:1}),fc.string(),fc.boolean(),(extra,id,selectedText,multi) => {
+      assert.equal(parseSelectMessage({type:"focus",id,extra}),undefined);
+      assert.equal(parseSelectMessage({type:"select",id:""}),undefined);
+      assert.deepEqual(parseSelectMessage({type:"select",id:null,selectedText,multi,extra}),{id:null,selectedText:"",multi:false});
+      assert.deepEqual(parseSelectMessage({type:"select",id,selectedText,multi,extra}),{id,selectedText,multi});
+      assert.equal(parseLiveSelectionJson(JSON.stringify({extra})),undefined);
+    }));
   });
 });

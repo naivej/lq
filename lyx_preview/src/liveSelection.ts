@@ -119,13 +119,12 @@ export function rematchSelection(
 ): LiveSelectionRecord {
   const origin = previous.via;
   const match = tokens.find((token) => {
-    const via = token.bundle.via;
-    if (origin && (!via || !sameFsPath(via.file, origin.file) || via.selector !== origin.selector)) {
-      return false;
-    }
-    return previous.changeId
-      ? token.id === previous.changeId
-      : tokenEditFile(token, previewFile) === previous.file && token.bundle.selector === previous.selector;
+    const { selector, via } = token.bundle;
+    if (previous.changeId ? token.id !== previous.changeId : selector !== previous.selector) return false;
+    // Change ordinals can be reused when a different child replaces an Include.
+    // Match the target as well as the Include that exposed it.
+    if (!sameFsPath(tokenEditFile(token, previewFile), previous.file)) return false;
+    return !origin || Boolean(via && via.selector === origin.selector && sameFsPath(via.file, origin.file));
   });
   if (!match) {
     const next = { ...previous, stale: true };

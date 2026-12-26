@@ -1,10 +1,13 @@
+import fc from "fast-check";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { runLivePreview, type SpawnFn } from "./lqRunner";
+import { runLivePreview, type PreviewChild, type SpawnFn } from "./lqRunner";
 import { AdapterError, LIVE_CONTRACT, emptyNavigate } from "./previewSession";
 
 const VALID_PAYLOAD = JSON.stringify({
@@ -180,5 +183,60 @@ describe("runLivePreview", () => {
       runLivePreview(join(tmpdir(), "no-such-lq-binary"), join(tmpdir(), "a.lyx"), 5000),
       adapterMessage("MISSING_BINARY", /lyx-preview\.lqPath/, /unmanagedLqPath/),
     );
+  });
+});
+
+describe("Preview transport properties", () => {
+  // Only the process boundary is simulated. The runner decodes the real Node streams.
+  function pipe() {
+    const child = new EventEmitter() as PreviewChild;
+    const stdout = new PassThrough(), stderr = new PassThrough();
+    let kills = 0;
+    Object.assign(child, { stdout, stderr, kill() { ++kills; return true; } });
+    const spawn: SpawnFn = () => child;
+    return { stdout,stderr, spawn, kills: () => kills,
+      close() { stdout.end(); stderr.end(); child.emit("close",0); } };
+  }
+
+  it("decodes split UTF-8 and enforces exact stdout and stderr byte limits", async () => {
+    const chars = fc.array(fc.constantFrom("a",'"',"\n","😀","É","字","α","\\","𝔸"),{minLength:2,maxLength:40});
+    await fc.assert(fc.asyncProperty(chars, fc.integer({min:1,max:32}), fc.constantFrom("stdout","stderr","ok"),
+      async (symbols, step, overflow) => {
+        const html = symbols.join("") + "𐐀字";
+        const payload = Buffer.from(JSON.stringify({...JSON.parse(VALID_PAYLOAD),html}));
+        const warning = Buffer.from(html);
+        const p = pipe();
+        const result = runLivePreview("lq","sample.lyx",5000,undefined,
+          payload.length - Number(overflow === "stdout"), warning.length - Number(overflow === "stderr"),p.spawn);
+        for (let offset = 0; offset < Math.max(payload.length,warning.length); offset += step) {
+          p.stdout.write(payload.subarray(offset,offset+step));
+          p.stderr.write(warning.subarray(offset,offset+step));
+        }
+        p.close();
+        if (overflow === "ok") assert.equal((await result).html,html);
+        else await assert.rejects(result,adapterMessage("OUTPUT_LIMIT",new RegExp(overflow)));
+        assert.equal(p.kills(),Number(overflow !== "ok"));
+      }));
+  });
+
+  it("waits for the asset writer to close and preserves the first failure through late events", async () => {
+    await fc.assert(fc.asyncProperty(fc.constantFrom("abort","stdout","stderr"),fc.string({minLength:1}),async (event,extra) => {
+      const p = pipe();
+      const abort = new AbortController();
+      const result = runLivePreview("lq","input.lyx",5000,abort.signal,8,8,p.spawn,"preview-assets");
+      let settled = false;
+      const error = assert.rejects(result, isAdapterError(event === "abort" ? "CANCELLED" : "OUTPUT_LIMIT"))
+        .finally(() => {settled = true;});
+      if (event === "abort") abort.abort();
+      else p[event].write("12345678" + extra);
+      abort.abort();
+      p.stderr.write("late error");
+      p.stdout.write(VALID_PAYLOAD);
+      await new Promise<void>(done => setImmediate(done));
+      assert.equal(settled,false);
+      assert.equal(p.kills(),1);
+      p.close();
+      await error;
+    }));
   });
 });
