@@ -366,6 +366,10 @@ proptest! {
         }
         let r = article(&body);
         prop_assert_eq!(r.navigate.tables.len(), copies);
+        prop_assert_eq!(
+            r.html.matches("class=\"float-caption-Unnumbered\"").count(),
+            if repeated && unnumbered { copies } else { 0 }
+        );
         for (i, row) in r.navigate.tables.iter().enumerate() {
             let n = i + 1;
             prop_assert_eq!(row.number.as_str(), n.to_string());
@@ -375,5 +379,101 @@ proptest! {
             );
             prop_assert_eq!(r.html.matches(&format!("id=\"{}\"", row.id)).count(), 1);
         }
+    }
+
+    // d7fc91c and f674794. LyX 2.5.1 uses the same caption label in the
+    // work area and text export. KOMA-Script Book counts a wrapped figure
+    // and a regular figure in the same series, with a separate one for tables.
+    #[test]
+    fn wrapped_and_regular_captions_share_chapter_numbers_and_keep_layout_labels(
+        chapters in 1..5usize,
+        items in prop::collection::vec((any::<bool>(), any::<bool>(), 0..3usize), 0..7),
+        above in prop::sample::select(vec!["above", "top & <before>"]),
+    ) {
+        let work = WorkDir::new();
+        fs::write(work.path().join("scrbook.layout"), format!(
+            "Style Chapter\n LabelType Counter\n LabelCounter chapter\n TocLevel 0\n HTMLTag h1\nEnd\n\
+             InsetLayout Caption:Standard\n LabelString standard\nEnd\n\
+             InsetLayout Caption:Above\n LabelString \"{above}\"\nEnd\n\
+             InsetLayout Caption:Below\n LabelString below\nEnd\n",
+        )).unwrap();
+        let mut body = String::new();
+        let mut expected = Vec::new();
+        for chapter in 1..=chapters {
+            body.push_str(&layout("Chapter", &format!("Part {chapter}")));
+            let mut numbers = [0; 2];
+            for (table, wrap, style) in items.iter().copied().chain([
+                (false, true, 1),
+                (true, false, 2),
+                (false, false, 0),
+                (true, true, 0),
+            ]) {
+                let owner = if wrap { "Wrap" } else { "Float" };
+                let variant = if table { "table" } else { "figure" };
+                let style_name = ["Standard", "Above", "Below"][style];
+                let title = format!("Sample{}.", expected.len());
+                let caption = inset(
+                    &format!("Caption {style_name}"),
+                    &layout("Plain Layout", &title),
+                );
+                let content = figure(
+                    &format!("{owner} {variant}"),
+                    &layout("Plain Layout", &caption),
+                );
+                body.push_str(&layout("Standard", &content));
+                numbers[usize::from(table)] += 1;
+                let number = format!("{chapter}.{}", numbers[usize::from(table)]);
+                expected.push((table, style_name, title, number));
+            }
+        }
+        let source = mini_lyx("\\textclass scrbook\n", &body);
+        let doc = parse(&source, false).unwrap();
+        let response = build_live_response(
+            &work.path().join("book.lyx"),
+            &doc,
+            &source,
+            None,
+            Some(work.path()),
+            None,
+        )
+        .unwrap()
+        .response;
+        let mut figures = response.navigate.figures.iter();
+        let mut tables = response.navigate.tables.iter();
+        let mut rest = response.html.as_str();
+        for (table, style, title, number) in expected {
+            let (row, label) = if table {
+                (tables.next().unwrap(), "Table")
+            } else {
+                (figures.next().unwrap(), "Figure")
+            };
+            prop_assert_eq!(&row.number, &number);
+            prop_assert_eq!(&row.text, &title);
+            let (before, after) = rest.split_once(&title).unwrap();
+            let caption = before.rsplit_once("<figcaption").unwrap().1;
+            let suffix = match style {
+                "Above" => format!(
+                    " ({})",
+                    above
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;")
+                ),
+                "Below" => " (below)".to_owned(),
+                _ => String::new(),
+            };
+            prop_assert!(
+                caption.contains(&format!("class=\"float-caption-{style}\"")),
+                "{}",
+                caption
+            );
+            prop_assert!(
+                caption.contains(&format!(">{label} {number}{suffix}: </span>")),
+                "{}",
+                caption
+            );
+            rest = after;
+        }
+        prop_assert!(figures.next().is_none() && tables.next().is_none());
     }
 }

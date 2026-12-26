@@ -1337,18 +1337,35 @@ pub(crate) fn subfloat_nameref_prefix(variant: &str) -> String {
     }
 }
 
-fn float_caption_prefix(variant: &str, num: Option<&str>) -> String {
+fn float_caption_prefix(
+    ctx: &RenderCtx<'_>,
+    variant: &str,
+    num: Option<&str>,
+    caption_type: &str,
+) -> String {
     let Some(num) = num else {
         return String::new();
     };
-    format!("{} {num}: ", float_nameref_prefix(variant))
+    // InsetCaption::updateBuffer adds the layout label for variations
+    // such as KOMA-Script's Above and Below. Only the number belongs in
+    // references and the list of figures.
+    let name = float_nameref_prefix(variant);
+    let label = ctx
+        .layout_html
+        .as_ref()
+        .and_then(|styles| styles.get(&format!("Caption:{caption_type}")))
+        .and_then(|style| style.label_string.as_deref());
+    match label {
+        None | Some("" | "standard") => format!("{name} {num}: "),
+        Some(value) => format!("{name} {num} ({value}): "),
+    }
 }
 
 fn longtable_caption_prefix_html(ctx: &RenderCtx<'_>, caption_type: &str) -> String {
     if caption_type == "Unnumbered" {
         return String::new();
     }
-    let prefix = float_caption_prefix("table", ctx.longtable_number.as_deref());
+    let prefix = float_caption_prefix(ctx, "table", ctx.longtable_number.as_deref(), caption_type);
     if prefix.is_empty() {
         return String::new();
     }
@@ -1441,7 +1458,8 @@ fn render_captioned_float(
         let prefix = if nested {
             subfloat_caption_prefix(variant, number)
         } else {
-            float_caption_prefix(variant, number)
+            let kind = crate::text_utils::inset_args(ctx.doc(), caption).unwrap_or_default();
+            float_caption_prefix(ctx, variant, number, &caption_type_from_kind(kind))
         };
         prefixes.insert(caption, prefix);
     }
@@ -1746,7 +1764,16 @@ fn render_listings(
                 Some(number) => number.counter.clone(),
                 None => Some(ctx.counters.float("listing", deleted)),
             };
-            float_caption_prefix("listing", number.as_deref())
+            let kind = captions
+                .first()
+                .and_then(|&id| crate::text_utils::inset_args(ctx.doc(), id))
+                .unwrap_or_default();
+            float_caption_prefix(
+                ctx,
+                "listing",
+                number.as_deref(),
+                &caption_type_from_kind(kind),
+            )
         } else {
             String::new()
         };
@@ -1844,7 +1871,7 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         } else {
             String::new()
         };
-        let prefix_raw = float_caption_prefix("listing", num.as_deref());
+        let prefix_raw = float_caption_prefix(ctx, "listing", num.as_deref(), "Standard");
         let prefix = if prefix_raw.is_empty() {
             String::new()
         } else {
