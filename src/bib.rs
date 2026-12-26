@@ -319,8 +319,10 @@ pub(crate) fn for_each_citation(
     mut emit: impl FnMut(Citation),
 ) {
     for_each_record(content, |record| {
-        if wanted(record.key) {
-            emit(record.citation());
+        if wanted(record.key)
+            && let Some(entry) = record.citation(|_| true)
+        {
+            emit(entry);
         }
     });
 }
@@ -341,41 +343,75 @@ pub(crate) fn for_each_record<'a>(content: &'a str, mut emit: impl FnMut(Record<
     });
 }
 
+#[derive(Default)]
+struct Fields<'a> {
+    title: Option<&'a str>,
+    author: Option<&'a str>,
+    year: Option<&'a str>,
+    date: Option<&'a str>,
+    journal: Option<&'a str>,
+    journal_title: Option<&'a str>,
+    volume: Option<&'a str>,
+    number: Option<&'a str>,
+    pages: Option<&'a str>,
+    doi: Option<&'a str>,
+    publisher: Option<&'a str>,
+    booktitle: Option<&'a str>,
+}
+
 impl Record<'_> {
-    pub fn citation(self) -> Citation {
-        let mut entry = Citation {
-            key: self.key.to_owned(),
-            type_: Some(self.kind.to_ascii_lowercase()),
-            ..Citation::default()
-        };
-        let mut date = None;
-        let mut journal_title = None;
+    /// Search the same cleaned key, author, title and year that the user
+    /// sees. Leave all other fields borrowed until a match needs them.
+    pub fn citation(self, include: impl FnOnce([&str; 4]) -> bool) -> Option<Citation> {
+        let mut fields = Fields::default();
         visit_fields(self.body, |name, raw| {
             let slot = match name.to_ascii_lowercase().as_str() {
-                "title" => &mut entry.title,
-                "author" => &mut entry.author,
-                "year" => &mut entry.year,
-                "date" => &mut date,
-                "journal" => &mut entry.journal,
-                "journaltitle" => &mut journal_title,
-                "volume" => &mut entry.volume,
-                "number" => &mut entry.number,
-                "pages" => &mut entry.pages,
-                "doi" => &mut entry.doi,
-                "publisher" => &mut entry.publisher,
-                "booktitle" => &mut entry.booktitle,
+                "title" => &mut fields.title,
+                "author" => &mut fields.author,
+                "year" => &mut fields.year,
+                "date" => &mut fields.date,
+                "journal" => &mut fields.journal,
+                "journaltitle" => &mut fields.journal_title,
+                "volume" => &mut fields.volume,
+                "number" => &mut fields.number,
+                "pages" => &mut fields.pages,
+                "doi" => &mut fields.doi,
+                "publisher" => &mut fields.publisher,
+                "booktitle" => &mut fields.booktitle,
                 _ => return,
             };
-            slot.get_or_insert_with(|| clean_bib_text(raw));
+            slot.get_or_insert(raw);
         });
+
+        let title = fields.title.map(clean_bib_text);
+        let author = fields.author.map(clean_bib_text);
         // LyX BibTeXInfo::getYear prefers a numeric year to a biblatex date.
-        entry.year = entry
-            .year
-            .as_deref()
-            .and_then(first_year)
-            .or_else(|| date.as_deref().and_then(first_year));
-        entry.journal = entry.journal.or(journal_title);
-        entry
+        let year = [fields.year, fields.date]
+            .into_iter()
+            .flatten()
+            .find_map(|value| first_year(&clean_bib_text(value)));
+        if !include([
+            self.key,
+            author.as_deref().unwrap_or_default(),
+            title.as_deref().unwrap_or_default(),
+            year.as_deref().unwrap_or_default(),
+        ]) {
+            return None;
+        }
+        Some(Citation {
+            key: self.key.to_owned(),
+            type_: Some(self.kind.to_ascii_lowercase()),
+            title,
+            author,
+            year,
+            journal: fields.journal.or(fields.journal_title).map(clean_bib_text),
+            volume: fields.volume.map(clean_bib_text),
+            number: fields.number.map(clean_bib_text),
+            pages: fields.pages.map(clean_bib_text),
+            doi: fields.doi.map(clean_bib_text),
+            publisher: fields.publisher.map(clean_bib_text),
+            booktitle: fields.booktitle.map(clean_bib_text),
+        })
     }
 }
 
@@ -441,7 +477,7 @@ fn visit_entries<'a>(
 
 // Visit each top-level field once. Names inside quoted or braced values
 // (especially abstracts, notes and URLs) are never fields of their own.
-fn visit_fields(mut fields: &str, mut emit: impl FnMut(&str, &str)) -> bool {
+fn visit_fields<'a>(mut fields: &'a str, mut emit: impl FnMut(&str, &'a str)) -> bool {
     let mut complete = true;
     fields = fields.trim_start();
     while !fields.is_empty() {

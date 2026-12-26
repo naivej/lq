@@ -2,7 +2,7 @@
 
 use super::common::{CliError, ParsedArgs, Sequence, print_json, read_lyx_source};
 use super::projection::visit_selected;
-use crate::bib::{Citation, bibliography_filenames, for_each_record};
+use crate::bib::{bibliography_filenames, for_each_record};
 use crate::paths::resolve_document_asset;
 use crate::query::FlatSelector;
 use crate::text_utils::inset_param;
@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn search_filter(search: Option<&str>) -> Result<impl Fn(&Citation) -> bool, CliError> {
+fn search_filter(search: Option<&str>) -> Result<impl Fn([&str; 4]) -> bool, CliError> {
     let terms = search
         .filter(|s| !s.trim().is_empty())
         .map(|s| RegexSetBuilder::new(s.split_whitespace().map(regex::escape))
@@ -25,16 +25,10 @@ fn search_filter(search: Option<&str>) -> Result<impl Fn(&Citation) -> bool, Cli
                 format!("Could not prepare the bibliography search ({error}). Try a shorter --search value."),
             )
         })?;
-    Ok(move |c: &Citation| {
-        let Some(terms) = &terms else { return true };
-        let haystack = format!(
-            "{} {} {} {}",
-            c.key,
-            c.author.as_deref().unwrap_or_default(),
-            c.title.as_deref().unwrap_or_default(),
-            c.year.as_deref().unwrap_or_default(),
-        );
-        terms.matches(&haystack).iter().count() == terms.len()
+    Ok(move |fields: [&str; 4]| {
+        terms
+            .as_ref()
+            .is_none_or(|query| query.matches(&fields.join(" ")).iter().count() == query.len())
     })
 }
 
@@ -102,7 +96,7 @@ fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), Cl
         for_each_record(&raw, |record| index.insert(record.key, record));
         let rows = index.into_rows();
         print_json(Bibliography {
-            data: Sequence(|| rows.iter().map(|record| record.citation()).filter(&matches)),
+            data: Sequence(|| rows.iter().filter_map(|record| record.citation(&matches))),
         });
     } else {
         // A later database can replace a matching record with a non-match.
@@ -111,8 +105,7 @@ fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), Cl
         for path in bib_paths {
             let raw = read_database(path)?;
             for_each_record(&raw, |record| {
-                let citation = record.citation();
-                let value = matches(&citation).then(|| Box::new(citation));
+                let value = record.citation(&matches).map(Box::new);
                 index.insert(record.key.to_owned(), value);
             });
         }
