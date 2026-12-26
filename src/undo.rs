@@ -1,11 +1,11 @@
 //! Pre-mutation snapshots (Deno `undo.ts`). CLI `undo` command is S10.
 
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::cache::{hash_text, node_from_json, node_to_json};
-use crate::paths::{StatePaths, read_text_file};
+use crate::cache::hash_text;
+use crate::paths::StatePaths;
 use crate::serializer::{SavedLines, serialize_for_save};
 use crate::tracked_changes::get_header;
-use serde_json::{Value, json};
+mod storage;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -152,50 +152,7 @@ fn resolve_file_path(file_path: &Path) -> String {
         .into_owned()
 }
 
-fn entries_to_json(doc: &Document, entries: &[SnapshotEntry]) -> Value {
-    Value::Array(
-        entries
-            .iter()
-            .map(|e| {
-                json!({
-                    "path": e.path,
-                    "children": e.children.iter().map(|&id| node_to_json(doc, id)).collect::<Vec<_>>(),
-                })
-            })
-            .collect(),
-    )
-}
-
-fn entries_from_json(doc: &mut Document, value: &Value) -> Option<Vec<SnapshotEntry>> {
-    let arr = value.as_array()?;
-    let mut entries = Vec::new();
-    for e in arr {
-        let path_val = e.get("path")?.as_array()?;
-        let mut path = Vec::new();
-        for p in path_val {
-            path.push(p.as_u64()? as usize);
-        }
-        let children_val = e.get("children")?.as_array()?;
-        let mut children = Vec::new();
-        for c in children_val {
-            children.push(node_from_json(doc, c)?);
-        }
-        entries.push(SnapshotEntry { path, children });
-    }
-    Some(entries)
-}
-
 pub fn save_snapshot(
-    doc: &Document,
-    file_path: &Path,
-    entries: &[SnapshotEntry],
-    post_hash: &str,
-    state: &StatePaths,
-) -> std::io::Result<()> {
-    save_snapshot_inner(doc, file_path, entries, post_hash, state)
-}
-
-fn save_snapshot_inner(
     doc: &Document,
     file_path: &Path,
     entries: &[SnapshotEntry],
@@ -204,57 +161,39 @@ fn save_snapshot_inner(
 ) -> std::io::Result<()> {
     fs::create_dir_all(&state.undo)?;
     let resolved = resolve_file_path(file_path);
+    let dest = snapshot_path(post_hash, state);
+    let mut previous = Vec::new();
     for ent in fs::read_dir(&state.undo)? {
         let ent = ent?;
         let path = ent.path();
-        if !ent.file_type()?.is_file() {
-            continue;
-        }
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        match read_text_file(&path) {
-            Ok(json) => match serde_json::from_str::<Value>(&json) {
-                Ok(existing)
-                    if existing
-                        .get("filePath")
-                        .and_then(Value::as_str)
-                        .is_some_and(|owner| same_snapshot_file(owner, &resolved)) =>
-                {
-                    let _ = fs::remove_file(&path);
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    let _ = fs::remove_file(&path);
-                }
-            },
-            Err(_) => {
-                let _ = fs::remove_file(&path);
-            }
+        if path != dest
+            && path.extension().is_some_and(|s| s == "json")
+            && ent.file_type()?.is_file()
+            && storage::owner(&path).is_ok_and(|owner| same_snapshot_file(&owner, &resolved))
+        {
+            previous.push(path);
         }
     }
 
-    let snapshot = json!({
-        "filePath": resolved,
-        "entries": entries_to_json(doc, entries),
-    });
-    let dest = snapshot_path(post_hash, state);
-    // Keep the most recent hash-only lookup while retaining other files' undo.
-    if let Some(existing) = read_snapshot_value(&dest)
-        && let Some(other_path) = existing.get("filePath").and_then(Value::as_str)
-        && !same_snapshot_file(other_path, &resolved)
-    {
-        fs::rename(&dest, colliding_snapshot_path(post_hash, other_path, state))?;
+    // Keep the prior undo until the new file is complete. A different
+    // document can have exactly the same post-edit bytes.
+    let tmp = dest.with_extension(format!("json.{}.tmp", std::process::id()));
+    let result = (|| {
+        storage::write(&tmp, &resolved, doc, entries)?;
+        if let Ok(owner) = storage::owner(&dest)
+            && !same_snapshot_file(&owner, &resolved)
+        {
+            fs::rename(&dest, colliding_snapshot_path(post_hash, &owner, state))?;
+        }
+        fs::rename(&tmp, &dest)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+        return result;
     }
-    let tmp = dest.with_extension("json.tmp");
-    fs::write(
-        &tmp,
-        serde_json::to_string(&snapshot).map_err(std::io::Error::other)?,
-    )?;
-    if dest.exists() {
-        let _ = fs::remove_file(&dest);
+    for path in previous {
+        let _ = fs::remove_file(path);
     }
-    fs::rename(&tmp, &dest)?;
     Ok(())
 }
 
@@ -263,23 +202,7 @@ pub fn load_snapshot(
     file_hash: &str,
     state: &StatePaths,
 ) -> Option<SnapshotFile> {
-    let value = read_snapshot_value(&snapshot_path(file_hash, state))?;
-    snapshot_from_value(doc, &value)
-}
-
-fn read_snapshot_value(path: &Path) -> Option<Value> {
-    let json = read_text_file(path).ok()?;
-    serde_json::from_str(&json).ok()
-}
-
-fn snapshot_from_value(doc: &mut Document, value: &Value) -> Option<SnapshotFile> {
-    let file_path = value.get("filePath")?.as_str()?.to_string();
-    let entries_val = value.get("entries")?;
-    if !entries_val.is_array() {
-        return None;
-    }
-    let entries = entries_from_json(doc, entries_val)?;
-    Some(SnapshotFile { file_path, entries })
+    storage::read(doc, &snapshot_path(file_hash, state), None)
 }
 
 pub(crate) fn load_snapshot_for_file(
@@ -293,15 +216,8 @@ pub(crate) fn load_snapshot_for_file(
         snapshot_path(file_hash, state),
         colliding_snapshot_path(file_hash, &resolved, state),
     ] {
-        let Some(value) = read_snapshot_value(&path) else {
-            continue;
-        };
-        if value
-            .get("filePath")
-            .and_then(Value::as_str)
-            .is_some_and(|owner| same_snapshot_file(owner, &resolved))
-        {
-            return snapshot_from_value(doc, &value);
+        if let Some(snapshot) = storage::read(doc, &path, Some(&resolved)) {
+            return Some(snapshot);
         }
     }
     None
@@ -317,12 +233,7 @@ pub(crate) fn clear_snapshot_for_file(file_path: &Path, file_hash: &str, state: 
         snapshot_path(file_hash, state),
         colliding_snapshot_path(file_hash, &resolved, state),
     ] {
-        if read_snapshot_value(&path).is_some_and(|value| {
-            value
-                .get("filePath")
-                .and_then(Value::as_str)
-                .is_some_and(|owner| same_snapshot_file(owner, &resolved))
-        }) {
+        if storage::owner(&path).is_ok_and(|owner| same_snapshot_file(&owner, &resolved)) {
             let _ = fs::remove_file(path);
         }
     }

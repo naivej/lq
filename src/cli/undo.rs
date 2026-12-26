@@ -5,7 +5,7 @@ use super::mutate::{
     MutationEnv, alloc_prop, block_tag, brief_children_text, commit_and_refresh, warn_refresh_post,
 };
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::cache::{hash_file, node_to_json};
+use crate::cache::hash_file;
 use crate::registry::is_inline_style_key;
 use crate::serializer::serialize_for_save;
 use crate::table::{is_tabular, replay_table_lines};
@@ -447,6 +447,16 @@ fn remove_joined_paragraphs(
     removed
 }
 
+// Arena IDs and saved lines differ after loading an undo file. Compare the
+// reachable CST directly, stopping at the first changed node.
+fn same_children(doc: &Document, a: &[NodeId], b: &[NodeId]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(&a, &b)| {
+            let (left, right) = (doc.node(a), doc.node(b));
+            left.kind == right.kind && same_children(doc, &left.children, &right.children)
+        })
+}
+
 fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliError> {
     let mut snapshot_failure =
         "No snapshot found for this file path and current content.".to_string();
@@ -469,24 +479,14 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
         let mut sorted = snapshot.entries;
         let entries_len = sorted.len();
         sorted.sort_by_key(|e| e.path.len());
-        for entry in &sorted {
+        for entry in sorted {
             let Some(target) = node_at_path(doc, &entry.path) else {
                 missing_count += 1;
                 continue;
             };
-            let before: Vec<_> = doc
-                .node(target)
-                .children
-                .iter()
-                .map(|&id| node_to_json(doc, id))
-                .collect();
-            let after: Vec<_> = entry
-                .children
-                .iter()
-                .map(|&id| node_to_json(doc, id))
-                .collect();
-            doc.set_children(target, entry.children.clone());
-            if before != after {
+            let changed = !same_children(doc, &doc.node(target).children, &entry.children);
+            doc.set_children(target, entry.children);
+            if changed {
                 restored_count += 1;
                 let is_header = header_path.as_ref().is_some_and(|hp| hp == &entry.path);
                 let label = if is_header {
@@ -500,7 +500,7 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
                             .map(|i| i.to_string())
                             .collect::<Vec<_>>()
                             .join("."),
-                        brief_children_text(doc, &entry.children, 60)
+                        brief_children_text(doc, &doc.node(target).children, 60)
                     )
                 };
                 restored.push((target, label));

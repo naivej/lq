@@ -1,7 +1,5 @@
-//! Preview raster cache and shared hashing and undo snapshot helpers.
+//! Preview raster cache and shared hashing helpers.
 
-use crate::ast::{Document, NodeId, NodeKind};
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,99 +54,6 @@ pub(crate) fn prune_raster_dir(dir: &Path, max: usize) {
     let excess = entries.len() - max;
     for (path, _) in entries.into_iter().take(excess) {
         let _ = fs::remove_file(path);
-    }
-}
-
-pub(crate) fn node_to_json(doc: &Document, id: NodeId) -> Value {
-    match &doc.node(id).kind {
-        NodeKind::Document => document_to_json_at(doc, id),
-        NodeKind::Block {
-            tag,
-            args,
-            is_begin_variant,
-        } => {
-            let mut m = Map::new();
-            m.insert("type".into(), json!("block"));
-            m.insert("tag".into(), json!(tag));
-            if let Some(a) = args {
-                m.insert("args".into(), json!(a));
-            }
-            m.insert("isBeginVariant".into(), json!(is_begin_variant));
-            m.insert(
-                "children".into(),
-                Value::Array(
-                    doc.node(id)
-                        .children
-                        .iter()
-                        .map(|&c| node_to_json(doc, c))
-                        .collect(),
-                ),
-            );
-            Value::Object(m)
-        }
-        NodeKind::Property { key, value } => {
-            let mut m = Map::new();
-            m.insert("type".into(), json!("property"));
-            m.insert("key".into(), json!(key));
-            if let Some(v) = value {
-                m.insert("value".into(), json!(v));
-            }
-            Value::Object(m)
-        }
-        NodeKind::Text { text } => json!({ "type": "text", "text": text }),
-    }
-}
-
-fn document_to_json_at(doc: &Document, id: NodeId) -> Value {
-    json!({
-        "type": "document",
-        "children": doc.node(id).children.iter().map(|&c| node_to_json(doc, c)).collect::<Vec<_>>(),
-    })
-}
-
-pub(crate) fn node_from_json(doc: &mut Document, value: &Value) -> Option<NodeId> {
-    match value.get("type")?.as_str()? {
-        "document" => {
-            let id = doc.alloc(NodeKind::Document);
-            for child in value.get("children")?.as_array()? {
-                let c = node_from_json(doc, child)?;
-                doc.push_child(id, c);
-            }
-            Some(id)
-        }
-        "block" => {
-            let tag = value.get("tag")?.as_str()?.to_string();
-            let args = value
-                .get("args")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let is_begin_variant = value.get("isBeginVariant")?.as_bool()?;
-            let id = doc.alloc(NodeKind::Block {
-                tag,
-                args,
-                is_begin_variant,
-            });
-            if let Some(children) = value.get("children").and_then(|v| v.as_array()) {
-                for child in children {
-                    let c = node_from_json(doc, child)?;
-                    doc.push_child(id, c);
-                }
-            }
-            Some(id)
-        }
-        "property" => {
-            let key = value.get("key")?.as_str()?.to_string();
-            let val = value
-                .get("value")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            Some(doc.alloc(NodeKind::Property { key, value: val }))
-        }
-        "text" => {
-            let text = value.get("text")?.as_str()?.to_string();
-            Some(doc.alloc(NodeKind::Text { text }))
-        }
-        _ => None,
     }
 }
 

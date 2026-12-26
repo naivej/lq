@@ -203,3 +203,44 @@ proptest! {
         prop_assert_eq!(fs::read(&file).unwrap(),before);
     }
 }
+
+// Snapshot files from older lq releases have entries before filePath, omit
+// absent optionals and carry no read/dump changeStatus annotations.
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
+    #[test]
+    fn old_and_new_undo_files_round_trip_the_same_unannotated_tree(
+        text in "[a-z\\\"é字🙂]{1,16}", args in any::<bool>(), value in any::<bool>(),
+        count in 1..8usize
+    ) {
+        let env = MutationSession::new();
+        let workspace = env.work.path();
+        let root = workspace.join(".lq");
+        let state = lq::StatePaths {
+            scope: lq::StateScope::Local,
+            config: root.join("config.json"),
+            cache: root.join("cache"),
+            undo: root.join("undo"),
+            root,
+        };
+        let file = env.write_lyx("store.lyx","\\begin_layout Standard\nchanged\n\\end_layout\n","");
+        let mut doc = parse(&fs::read_to_string(&file).unwrap(),false).unwrap();
+        let layout = query(&doc, "layout").unwrap()[0];
+        let path = find_node_path(&doc,layout).unwrap();
+        let mut property = json!({"type":"property","key":"series"});
+        if value { property["value"]=json!("bold"); }
+        let mut block = json!({"type":"block","tag":"layout","isBeginVariant":true,
+            "children":[{"type":"property","key":"change_deleted","value":"2 123"},
+                property,{"type":"text","text":text},{"type":"property","key":"change_unchanged"}]});
+        if args { block["args"]=json!("Plain Layout"); }
+        let entries = json!([{"path":path,"children":vec![block;count]}]);
+        let legacy = json!({"filePath":path_arg(&file),"entries":entries});
+        fs::create_dir_all(&state.undo).unwrap();
+        fs::write(state.undo.join("legacy.json"),legacy.to_string()).unwrap();
+        let saved = lq::load_snapshot(&mut doc,"legacy",&state).unwrap();
+        lq::save_snapshot(&doc,&file,&saved.entries,"fresh",&state).unwrap();
+        prop_assert!(!state.undo.join("legacy.json").exists());
+        let new: serde_json::Value = serde_json::from_slice(&fs::read(state.undo.join("fresh.json")).unwrap()).unwrap();
+        prop_assert_eq!(new,legacy);
+    }
+}

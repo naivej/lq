@@ -1,4 +1,4 @@
-//! Borrow the CST while serializing read/dump results. A depth cutoff needs
+//! Borrow the CST while serializing CLI results and undo records. A depth cutoff needs
 //! only the immediate child kinds. No JSON tree or discarded descendants.
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::text_utils::TextRegion;
@@ -8,7 +8,7 @@ use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 pub(crate) struct Annotated<'a> {
     doc: &'a Document,
     id: NodeId,
-    region: TextRegion,
+    region: Option<TextRegion>,
     depth: usize,
     line: Option<u32>,
     wrap: bool,
@@ -24,10 +24,18 @@ impl<'a> Annotated<'a> {
         Self {
             doc,
             id,
-            region,
+            region: Some(region),
             depth: usize::MAX,
             line,
             wrap: false,
+        }
+    }
+
+    /// Undo files store the original marker properties without view metadata.
+    pub(crate) fn stored(doc: &'a Document, id: NodeId) -> Self {
+        Self {
+            region: None,
+            ..Self::node(doc, id, TextRegion::Current, None)
         }
     }
 
@@ -50,7 +58,7 @@ impl Serialize for Annotated<'_> {
         };
         let label = match kind {
             NodeKind::Text { .. } => {
-                match self.region {
+                match self.region.unwrap_or(TextRegion::Current) {
                     TextRegion::Deleted => map.serialize_entry("changeStatus", "deleted")?,
                     TextRegion::Inserted => map.serialize_entry("changeStatus", "inserted")?,
                     TextRegion::Current => {}
@@ -121,10 +129,12 @@ impl Serialize for Children<'_> {
                 line: None,
                 wrap: false,
             })?;
-            if let NodeKind::Property { key, .. } = &parent.doc.node(id).kind {
+            if region.is_some()
+                && let NodeKind::Property { key, .. } = &parent.doc.node(id).kind
+            {
                 region = match key.as_str() {
-                    "change_inserted" => TextRegion::Inserted,
-                    "change_deleted" => TextRegion::Deleted,
+                    "change_inserted" => Some(TextRegion::Inserted),
+                    "change_deleted" => Some(TextRegion::Deleted),
                     "change_unchanged" => parent.region,
                     _ => region,
                 };
