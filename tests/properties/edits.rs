@@ -1313,4 +1313,83 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(file).unwrap(), before);
     }
+
+    // DL48/53/61/69/87. Presentation follows the first successful
+    // selector arm for each label, even when the edit walks the body in order.
+    #[test]
+    fn replacement_summaries_group_repeated_labels_in_first_hit_order(
+        branches in prop::collection::vec((0..9u8, 0usize..5), 1..28),
+        reverse in any::<bool>(),
+        tracked in any::<bool>(),
+    ) {
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let mut body = String::from(
+            "\\begin_layout Title\nredred\n\\end_layout\n\\begin_layout Section\n\\color red\nred\n\\end_layout\n",
+        );
+        let mut groups = Vec::<(String, usize)>::new();
+        let mut nodes = 3;
+        for (number, hits) in branches {
+            let name = format!("Branch Variant{number}");
+            body.push_str(&format!(
+                "\\begin_layout Standard\n\\begin_inset {name}\nstatus open\n\n\\begin_layout Plain Layout\nx{}\n\\end_layout\n\\end_inset\n\\end_layout\n",
+                "red".repeat(hits)
+            ));
+            if hits > 0 {
+                nodes += 1;
+                let label = format!("inset[{name}]");
+                if let Some((_, total)) = groups.iter_mut().find(|(old, _)| *old == label) {
+                    *total += hits;
+                } else {
+                    groups.push((label, hits));
+                }
+            }
+        }
+        let file = env.write_lyx("summary.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let mut labels = vec![
+            ("property".into(), 1),
+            ("layout[Section]".into(), 1),
+            ("text".into(), 2),
+        ];
+        let selector = if reverse {
+            labels.extend(groups);
+            "property[color], layout[Section], layout[Title] text, inset[Branch], layout[Section] text"
+        } else {
+            groups.append(&mut labels);
+            labels = groups;
+            "inset[Branch], property[color], layout[Section] text, layout[Section], layout[Title] text"
+        };
+        let result = env.run(&["set", path, selector, "blue", "--find", "red"]);
+        let warnings = json_warnings(&result).join("\n");
+        let total = labels.iter().map(|(_, n)| n).sum::<usize>();
+        let summary = labels
+            .into_iter()
+            .map(|(name, n)| {
+                let suffix = if n == 1 { "" } else { "s" };
+                format!("{name} ({n} occurrence{suffix})")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        prop_assert_eq!(
+            result["modified_nodes"].as_u64(),
+            Some(nodes as u64),
+            "{}",
+            result
+        );
+        prop_assert!(
+            warnings.contains(&format!(
+                "matched {total} occurrences of 'red' across {nodes} node(s): {summary}."
+            )),
+            "{}",
+            warnings
+        );
+        prop_assert_eq!(
+            fs::read_to_string(&file).unwrap().matches("blue").count(),
+            total
+        );
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
 }

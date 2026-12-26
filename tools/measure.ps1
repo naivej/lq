@@ -465,6 +465,16 @@ if ('96MiB cached graphic' -match $Filter) {
     $figure = "\begin_layout Standard`n\begin_inset Graphics`n`tfilename large.eps`n\end_inset`n\end_layout`n"
     Set-Content -LiteralPath $graphic -Encoding utf8NoBOM -Value $sample.Replace($body, $figure)
 }
+# A distinct name for every branch stresses grouping in the edit summary.
+$namedBranches = Join-Path $dir 'branches.lyx'
+if ('12k named branches' -match $Filter) {
+    $blocks = [Text.StringBuilder]::new()
+    for ($n=1; $n -le 12000; $n++) {
+        $null = $blocks.Append("\begin_layout Standard`n\begin_inset Branch Variant$n`nstatus open`n`n")
+        $null = $blocks.Append("\begin_layout Plain Layout`nword`n\end_layout`n\end_inset`n\end_layout`n")
+    }
+    Set-Content -LiteralPath $namedBranches -Encoding utf8NoBOM -Value $sample.Replace($body, $blocks.ToString())
+}
 $edit = Join-Path $dir 'edit.lyx'
 $replace = 'set', $edit, 'layout[Standard]', 'revised', '--find', 'repeated'
 foreach ($cwd in $workspaces.Values) {
@@ -598,6 +608,7 @@ $cases = [ordered]@{
     '20 untracked boxes undo' = 'undo', $edit
     '20k untracked delete' = 'delete', $edit, 'layout[Standard]:last'
     '20k tracked replace' = $replace
+    '12k named branches' = 'set', $edit, 'inset[Branch]', 'revised', '--find', 'word'
     '20k undo' = 'undo', $edit
     '80 includes preview' = 'preview', $master
     '80 includes audit' = 'outline', $master, 'brokenrefs'
@@ -696,6 +707,8 @@ function Measure-Workload($exe, $name) {
     }
     if ($name -eq '3k insert after') {
         Copy-Item -LiteralPath $lists -Destination $edit
+    } elseif ($name -eq '12k named branches') {
+        Copy-Item -LiteralPath $namedBranches -Destination $edit
     } elseif ($name -eq '400k untracked hits') {
         Copy-Item -LiteralPath $dense -Destination $edit
     } elseif ($name -eq '120k wrapped lines') {
