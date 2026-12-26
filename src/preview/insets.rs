@@ -22,7 +22,7 @@ use crate::latex_math::{FormulaLinePlan, plan_formula_lines};
 use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
 use crate::text_utils::{
-    TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
+    ChangeContext, TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
     enter_traversal_state, external_references, inset_param, is_non_output_inset, split_keys,
     traversal_region,
 };
@@ -662,43 +662,35 @@ pub(crate) fn walk_subequation_labels(
     nodes: &[NodeId],
     ctx: &mut RenderCtx<'_>,
     parent: &str,
-    inherited: &TraversalState,
+    inherited: ChangeContext,
 ) {
-    let mut state = enter_traversal_state(inherited);
+    let doc = ctx.ast;
+    let mut state = inherited.enter();
     for &id in nodes {
-        if let NodeKind::Property { key, value } = &ctx.doc().node(id).kind {
-            advance_traversal_state(&mut state, key, value.as_deref());
+        let node = doc.node(id);
+        if let NodeKind::Property { key, .. } = &node.kind {
+            state.advance(key);
             continue;
         }
-        if state.outer_deleted_depth > 0
-            || state.deleted_depth > 0
-            || is_non_output_inset(ctx.doc(), id, ctx.branches())
-        {
+        if state.deleted() || is_non_output_inset(doc, id, ctx.branches()) {
             continue;
         }
-        let children = ctx.doc().node(id).children.clone();
-        let is_inset = matches!(
-            &ctx.doc().node(id).kind,
-            NodeKind::Block { tag, .. } if tag == "inset"
-        );
-        let is_block = matches!(&ctx.doc().node(id).kind, NodeKind::Block { .. });
-        if is_inset {
-            let kind = inset_kind(ctx.doc(), id);
+        if let Some(kind) = crate::text_utils::inset_args(doc, id) {
             if kind.starts_with("CommandInset label") {
-                if let Some(name) = find_property(ctx.doc(), id, "name") {
+                if let Some(name) = find_property(doc, id, "name") {
                     ctx.labels
                         .define(id, name, parent.to_string(), LabelKind::Equation, None);
                 }
                 continue;
             }
-            if kind == "Formula" || kind.starts_with("Formula") {
-                let src = formula_source(ctx.doc(), id);
+            if kind.starts_with("Formula") {
+                let src = formula_source(doc, id);
                 index_formula(id, &plan_formula_lines(&src), ctx);
                 continue;
             }
-            walk_subequation_labels(&children, ctx, parent, &state);
-        } else if is_block {
-            walk_subequation_labels(&children, ctx, parent, &state);
+        }
+        if !node.children.is_empty() {
+            walk_subequation_labels(&node.children, ctx, parent, state);
         }
     }
 }
@@ -1931,8 +1923,8 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         ));
         return html;
     }
-    let Some(html) = with_child_document(block, &filename, ctx, |body, ctx| {
-        let items = flatten_flow(ctx.doc(), body, 0);
+    let Some(html) = with_child_document(block, &filename, ctx, |source, ctx| {
+        let items = flatten_flow(&source.doc, &source.body, 0);
         flow::render_flow_items(&items, ctx, None)
     }) else {
         return String::new();
@@ -1952,7 +1944,7 @@ pub(super) fn with_child_document<R>(
     block: NodeId,
     filename: &str,
     ctx: &mut RenderCtx<'_>,
-    visit: impl FnOnce(&[NodeId], &mut RenderCtx<'_>) -> R,
+    visit: impl FnOnce(&ChildSource, &mut RenderCtx<'_>) -> R,
 ) -> Option<R> {
     let base = Path::new(filename)
         .file_name()
@@ -2036,7 +2028,7 @@ pub(super) fn with_child_document<R>(
         source: source.clone(),
         numbers,
     });
-    let result = visit(&source.body, ctx);
+    let result = visit(&source, ctx);
     ctx.foreign = prev_foreign;
     ctx.float_caption = prev_captions;
     ctx.current_inset = prev_inset;

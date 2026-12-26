@@ -9,10 +9,7 @@ use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{bibliography_filenames, for_each_citation};
 use crate::latex_math::{MathMacroMap, literal_commands, parse_newcommands};
 use crate::paths::{TextReadError, read_text_file};
-use crate::text_utils::{
-    TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
-    inset_param, is_non_output_inset,
-};
+use crate::text_utils::{ChangeContext, inset_param, is_non_output_inset};
 use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
@@ -25,21 +22,33 @@ pub(crate) fn extract_math_macros(ast: &Document) -> Option<MathMacroMap> {
     if map.is_empty() { None } else { Some(map) }
 }
 
+/// Headings carry forward beyond their paragraph. Float targets
+/// live only for the duration of their subtree.
+#[derive(Default)]
+struct Heading {
+    number: String,
+    title: Rc<str>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Scope<'a> {
+    body: bool,
+    heading: bool,
+    in_float: bool,
+    number: Option<&'a str>,
+    caption: Option<&'a Rc<str>>,
+}
+
 pub(crate) fn index_document(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
-    let mut current_heading = String::new();
-    let mut current_heading_title = Rc::from("");
-    let mut current_float_caption = Rc::from("");
     walk_index(
         nodes,
         ctx,
-        None,
-        true,
-        false,
-        &create_traversal_state(),
-        false,
-        &mut current_heading,
-        &mut current_heading_title,
-        &mut current_float_caption,
+        &mut Heading::default(),
+        Scope {
+            body: true,
+            ..Scope::default()
+        },
+        ChangeContext::CURRENT,
     );
     ctx.counters = crate::counters::CounterState::default();
     ctx.float_number_stack.clear();
@@ -47,136 +56,84 @@ pub(crate) fn index_document(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
     ctx.longtable_number = None;
 }
 
-#[allow(clippy::too_many_arguments)] // Deno indexDocument extras (headings + float + inherited)
 fn walk_index(
     nodes: &[NodeId],
     ctx: &mut RenderCtx<'_>,
-    float_no: Option<String>,
-    at_body: bool,
-    in_heading_layout: bool,
-    inherited: &TraversalState,
-    in_float: bool,
-    current_heading: &mut String,
-    current_heading_title: &mut Rc<str>,
-    current_float_caption: &mut Rc<str>,
+    current: &mut Heading,
+    scope: Scope<'_>,
+    inherited: ChangeContext,
 ) {
-    let mut state = enter_traversal_state(inherited);
+    // This pass walks the master. Child documents have their own pass
+    // below and borrow the corresponding ChildSource during each include.
+    let doc = ctx.ast;
+    let mut state = inherited.enter();
     for &id in nodes {
-        let kind_tag = match &ctx.doc().node(id).kind {
-            NodeKind::Property { key, value } => {
-                if key == "change_deleted" || key == "change_inserted" || key == "change_unchanged"
-                {
-                    advance_traversal_state(&mut state, key, value.as_deref());
-                }
+        let node = doc.node(id);
+        let (tag, kind) = match &node.kind {
+            NodeKind::Property { key, .. } => {
+                state.advance(key);
                 continue;
             }
-            NodeKind::Block { tag, args, .. } => (tag.clone(), args.clone()),
+            NodeKind::Block { tag, args, .. } => {
+                (tag.as_str(), args.as_deref().unwrap_or("").trim())
+            }
             _ => continue,
         };
-        let (tag, args) = kind_tag;
-        let children = ctx.doc().node(id).children.clone();
-        if tag == "deeper" {
-            walk_index(
-                &children,
-                ctx,
-                float_no.clone(),
-                at_body,
-                in_heading_layout,
-                &state,
-                in_float,
-                current_heading,
-                current_heading_title,
-                current_float_caption,
-            );
-            continue;
-        }
+        let children = node.children.as_slice();
         if tag == "layout" {
-            let layout = args.as_deref().unwrap_or("").trim().to_string();
-            match flow::role(&layout, ctx) {
-                LayoutRole::Omit => {}
+            let mut child = Scope {
+                body: false,
+                heading: false,
+                ..scope
+            };
+            match flow::role(kind, ctx) {
+                LayoutRole::Omit => continue,
                 LayoutRole::Heading { level, .. } => {
-                    let current = ctx
+                    current.number = ctx
                         .number_at(id)
-                        .map_or_else(String::new, |number| number.display.clone());
-                    *current_heading = current;
-                    *current_heading_title = flow::heading_plain_text(ctx, id, &layout).into();
-                    if at_body {
-                        let text = current_heading_title.to_string();
-                        let sid = flow::section_id(current_heading, &text);
+                        .map_or_else(String::new, |n| n.display.clone());
+                    current.title = flow::heading_plain_text(ctx, id, kind).into();
+                    if scope.body {
                         ctx.heading_rows.insert(id, ctx.outline.len());
                         ctx.outline.push(LiveOutlineEntry {
                             line: ctx.master_line(id),
                             level,
-                            number: current_heading.clone(),
-                            text,
-                            id: sid,
+                            number: current.number.clone(),
+                            text: current.title.to_string(),
+                            id: flow::section_id(&current.number, &current.title),
                         });
                     }
-                    walk_index(
-                        &children,
-                        ctx,
-                        float_no.clone(),
-                        false,
-                        true,
-                        &state,
-                        in_float,
-                        current_heading,
-                        current_heading_title,
-                        current_float_caption,
-                    );
+                    child.heading = true;
                 }
-                _ => {
-                    walk_index(
-                        &children,
-                        ctx,
-                        float_no.clone(),
-                        false,
-                        false,
-                        &state,
-                        in_float,
-                        current_heading,
-                        current_heading_title,
-                        current_float_caption,
-                    );
-                }
+                _ => {}
             }
+            walk_index(children, ctx, current, child, state);
             continue;
         }
         if tag != "inset" {
-            walk_index(
-                &children,
-                ctx,
-                float_no.clone(),
-                at_body,
-                in_heading_layout,
-                &state,
-                in_float,
-                current_heading,
-                current_heading_title,
-                current_float_caption,
-            );
+            walk_index(children, ctx, current, scope, state);
             continue;
         }
-        let kind = inset_kind(ctx.doc(), id);
-        if is_non_output_inset(ctx.doc(), id, ctx.branches()) {
+        if is_non_output_inset(doc, id, ctx.branches())
+            || index_generated_inset(ctx, id, kind, state)
+        {
             continue;
         }
-        if index_generated_inset(ctx, id, &kind, &state) {
-            continue;
-        }
-        if let Some(variant) = crate::counters::float_kind(&kind) {
-            let deleted = state.deleted_depth > 0 || state.outer_deleted_depth > 0;
-            let nested = in_float;
-            let taken = if deleted {
-                None
-            } else {
-                ctx.number_at(id).and_then(|number| number.counter.clone())
-            };
-            let caps = insets::float_own_captions(ctx.doc(), id);
-            let listed =
-                !deleted && super::floats::open(ctx, id, variant, taken.as_deref(), nested, &caps);
-            let prev_cap = current_float_caption.clone();
-            *current_float_caption = if let Some(ref taken) = taken {
+        let child = Scope {
+            body: false,
+            heading: false,
+            ..scope
+        };
+        if let Some(variant) = crate::counters::float_kind(kind) {
+            let nested = scope.in_float;
+            let taken = ctx
+                .number_at(id)
+                .filter(|_| !state.deleted())
+                .and_then(|n| n.counter.clone());
+            let caps = insets::float_own_captions(doc, id);
+            let listed = !state.deleted()
+                && super::floats::open(ctx, id, variant, taken.as_deref(), nested, &caps);
+            let caption: Rc<str> = if let Some(ref taken) = taken {
                 let prefix = if nested {
                     insets::subfloat_nameref_prefix(variant)
                 } else {
@@ -193,195 +150,144 @@ fn walk_index(
                     .join(" ")
             }
             .into();
-            let parent_num = ctx.float_number_stack.last().cloned();
-            let id_num = if nested {
-                match (parent_num, taken.as_deref()) {
-                    (Some(p), Some(n)) => Some(format!("{p}-{n}")),
-                    _ => None,
-                }
+            let path = if nested {
+                ctx.float_number_stack
+                    .last()
+                    .zip(taken.as_deref())
+                    .map(|(p, n)| format!("{p}-{n}"))
             } else {
                 taken.clone()
             };
-            if let Some(ref id_num) = id_num {
-                ctx.float_number_stack.push(id_num.clone());
+            let stack_len = ctx.float_number_stack.len();
+            if let Some(path) = path {
+                ctx.float_number_stack.push(path);
             }
-            walk_index(
-                &children,
-                ctx,
-                taken.clone().or_else(|| float_no.clone()),
-                false,
-                false,
-                &enter_traversal_state(&state),
-                true,
-                current_heading,
-                current_heading_title,
-                current_float_caption,
-            );
-            if id_num.is_some() {
-                ctx.float_number_stack.pop();
-            }
+            let inner = Scope {
+                number: taken.as_deref().or(scope.number),
+                caption: Some(&caption),
+                in_float: true,
+                ..child
+            };
+            walk_index(children, ctx, current, inner, state);
+            ctx.float_number_stack.truncate(stack_len);
             if listed {
                 super::floats::close(ctx);
             }
-            *current_float_caption = prev_cap;
             continue;
         }
         if (kind == "Tabular" || kind.starts_with("Tabular "))
-            && insets::tabular_is_longtable(ctx.doc(), id)
+            && insets::tabular_is_longtable(doc, id)
         {
-            let deleted = state.deleted_depth > 0 || state.outer_deleted_depth > 0;
             // LyX steps once per longtable, including tracked-deleted ones.
             let taken = ctx.number_at(id).and_then(|number| number.counter.clone());
-            let caps = insets::float_own_captions(ctx.doc(), id);
-            let listed = !deleted
+            let caps = insets::float_own_captions(doc, id);
+            let listed = !state.deleted()
                 && !caps.is_empty()
                 && super::floats::open(ctx, id, "table", taken.as_deref(), false, &caps);
-            let prev_cap = current_float_caption.clone();
-            if let Some(ref taken) = taken {
-                *current_float_caption =
-                    format!("{} {taken}", insets::float_nameref_prefix("table")).into();
-            }
-            walk_index(
-                &children,
-                ctx,
-                taken.or_else(|| float_no.clone()),
-                false,
-                false,
-                &enter_traversal_state(&state),
-                in_float,
-                current_heading,
-                current_heading_title,
-                current_float_caption,
-            );
+            let caption = taken.as_ref().map(|n| Rc::from(format!("Table {n}")));
+            let inner = Scope {
+                number: taken.as_deref().or(scope.number),
+                caption: caption.as_ref().or(scope.caption),
+                ..child
+            };
+            walk_index(children, ctx, current, inner, state);
             if listed {
                 super::floats::close(ctx);
             }
-            *current_float_caption = prev_cap;
             continue;
         }
-        if kind == "listings" || kind.starts_with("listings ") {
-            let taken = ctx.number_at(id).and_then(|number| number.counter.clone());
-
-            walk_index(
-                &children,
-                ctx,
-                taken.or_else(|| float_no.clone()),
-                false,
-                false,
-                &enter_traversal_state(&state),
-                in_float,
-                current_heading,
-                current_heading_title,
-                current_float_caption,
-            );
-            continue;
-        }
-        if kind.starts_with("CommandInset include") && insets::include_is_listings(ctx.doc(), id) {
-            let taken = ctx.number_at(id).and_then(|number| number.counter.clone());
-            walk_index(
-                &children,
-                ctx,
-                taken.or_else(|| float_no.clone()),
-                false,
-                false,
-                &enter_traversal_state(&state),
-                in_float,
-                current_heading,
-                current_heading_title,
-                current_float_caption,
-            );
+        if kind == "listings"
+            || kind.starts_with("listings ")
+            || (kind.starts_with("CommandInset include") && insets::include_is_listings(doc, id))
+        {
+            let taken = ctx.number_at(id).and_then(|n| n.counter.clone());
+            let inner = Scope {
+                number: taken.as_deref().or(scope.number),
+                ..child
+            };
+            walk_index(children, ctx, current, inner, state);
             continue;
         }
         if let Some(caption) = ctx.extra_captions.get(&id) {
-            let mut title = caption.title.clone();
-            walk_index(
-                &children,
-                ctx,
-                Some(caption.number.clone()),
-                false,
-                false,
-                &state,
-                in_float,
-                current_heading,
-                current_heading_title,
-                &mut title,
-            );
+            let title = caption.title.clone();
+            let number = caption.number.clone();
+            let inner = Scope {
+                number: Some(&number),
+                caption: Some(&title),
+                ..child
+            };
+            walk_index(children, ctx, current, inner, state);
             continue;
         }
         if kind.starts_with("CommandInset label") {
-            let deleted = state.deleted_depth > 0 || state.outer_deleted_depth > 0;
-            if !deleted && let Some(name) = find_property(ctx.doc(), id, "name") {
-                let value = float_no.clone().unwrap_or_else(|| current_heading.clone());
-                let kind_hint = if float_no.is_some() {
+            if !state.deleted()
+                && let Some(name) = find_property(doc, id, "name")
+            {
+                let kind_hint = if scope.number.is_some() {
                     LabelKind::Float
-                } else if in_heading_layout {
+                } else if scope.heading {
                     LabelKind::Heading
                 } else {
                     LabelKind::Other(ctx.master_line(id))
                 };
-                let title = if current_float_caption.is_empty() {
-                    &*current_heading_title
-                } else {
-                    &*current_float_caption
-                };
+                let title = scope
+                    .caption
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&current.title);
                 ctx.labels.define(
                     id,
                     name,
-                    value,
+                    scope.number.unwrap_or(&current.number).to_owned(),
                     kind_hint,
                     (!title.is_empty()).then(|| title.clone()),
                 );
             }
             continue;
         }
-        if kind == "FormulaMacro" || kind.starts_with("FormulaMacro") {
+        if kind.starts_with("FormulaMacro") {
             continue;
         }
         if kind.starts_with("Flex Subequations") {
-            if let Some(parent) = ctx.number_at(id).and_then(|number| number.counter.clone()) {
-                insets::walk_subequation_labels(&children, ctx, &parent, &state);
+            if let Some(parent) = ctx.number_at(id).and_then(|n| n.counter.clone()) {
+                insets::walk_subequation_labels(children, ctx, &parent, state);
             }
             continue;
         }
-        if kind == "Formula" || kind.starts_with("Formula") {
-            let src = insets::formula_source(ctx.doc(), id);
-            if !src.starts_with("\\begin{") && !src.contains("\\label") {
-                continue;
-            }
-            let plan = crate::latex_math::plan_formula_lines(&src);
-            if state.deleted_depth == 0 && state.outer_deleted_depth == 0 {
-                insets::index_formula(id, &plan, ctx);
+        if kind.starts_with("Formula") {
+            if !state.deleted() {
+                let src = insets::formula_source(doc, id);
+                if src.starts_with("\\begin{") || src.contains("\\label") {
+                    insets::index_formula(id, &crate::latex_math::plan_formula_lines(&src), ctx);
+                }
             }
             continue;
         }
-        if kind.starts_with("CommandInset citation") {
-            let key = find_property(ctx.doc(), id, "key").unwrap_or_default();
-            for k in key.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                ctx.cited_keys.insert(k.to_string());
-            }
+        if kind.starts_with("CommandInset citation")
+            && let Some(key) = inset_param(doc, id, "key")
+        {
+            ctx.cited_keys
+                .extend(crate::text_utils::split_keys(key).map(str::to_owned));
         }
         if kind.starts_with("CommandInset bibtex") {
-            if let Some(v) = inset_param(ctx.doc(), id, "bibfiles") {
+            if let Some(v) = inset_param(doc, id, "bibfiles") {
                 ctx.bibfiles = v.to_owned();
             }
-            if let Some(v) = find_property(ctx.doc(), id, "btprint") {
+            if let Some(v) = find_property(doc, id, "btprint") {
                 ctx.btprint = v;
             }
-            if let Some(v) = find_property(ctx.doc(), id, "options") {
+            if let Some(v) = find_property(doc, id, "options") {
                 ctx.biboptions = v;
             }
         }
         walk_index(
-            &children,
+            children,
             ctx,
-            float_no.clone(),
-            false,
-            in_heading_layout,
-            &enter_traversal_state(&state),
-            in_float,
-            current_heading,
-            current_heading_title,
-            current_float_caption,
+            current,
+            Scope {
+                body: false,
+                ..scope
+            },
+            state,
         );
     }
 }
@@ -481,32 +387,29 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
 
 // Printed lists can precede their entries. Visit included files in document order
 // here, before rendering, using the same child context as the reading pane.
-fn index_child_lists(nodes: &[NodeId], ctx: &mut RenderCtx<'_>, inherited: &TraversalState) {
-    let mut state = enter_traversal_state(inherited);
+fn index_child_lists(
+    doc: &Document,
+    nodes: &[NodeId],
+    ctx: &mut RenderCtx<'_>,
+    inherited: ChangeContext,
+) {
+    let mut state = inherited.enter();
     for &id in nodes {
-        match &ctx.doc().node(id).kind {
-            NodeKind::Property { key, value } => {
-                advance_traversal_state(&mut state, key, value.as_deref())
-            }
+        let node = doc.node(id);
+        match &node.kind {
+            NodeKind::Property { key, .. } => state.advance(key),
             NodeKind::Block { tag, args, .. } => {
-                if tag == "layout"
-                    && matches!(
-                        flow::role(args.as_deref().unwrap_or(""), ctx),
-                        LayoutRole::Omit
-                    )
+                let kind = args.as_deref().unwrap_or("").trim();
+                if tag == "layout" && matches!(flow::role(kind, ctx), LayoutRole::Omit) {
+                    continue;
+                }
+                if tag == "inset"
+                    && (is_non_output_inset(doc, id, ctx.branches())
+                        || index_generated_inset(ctx, id, kind, state))
                 {
                     continue;
                 }
-                if tag == "inset" {
-                    let kind = inset_kind(ctx.doc(), id);
-                    if is_non_output_inset(ctx.doc(), id, ctx.branches())
-                        || index_generated_inset(ctx, id, &kind, &state)
-                    {
-                        continue;
-                    }
-                }
-                let children = ctx.doc().node(id).children.clone();
-                index_child_lists(&children, ctx, &state);
+                index_child_lists(doc, &node.children, ctx, state);
             }
             _ => {}
         }
@@ -517,12 +420,12 @@ fn index_generated_inset(
     ctx: &mut RenderCtx<'_>,
     id: NodeId,
     kind: &str,
-    state: &TraversalState,
+    state: ChangeContext,
 ) -> bool {
     if super::catalog::collect(ctx, id, kind) {
         return true;
     }
-    if state.deleted_depth > 0 || state.outer_deleted_depth > 0 {
+    if state.deleted() {
         return kind == "ERT";
     }
     if kind == "ERT" {
@@ -579,8 +482,8 @@ fn index_generated_inset(
             .is_some_and(|c| matches!(c.as_str(), "input" | "include"))
         {
             let filename = find_property(ctx.doc(), id, "filename").unwrap_or_default();
-            if insets::with_child_document(id, &filename, ctx, |body, ctx| {
-                index_child_lists(body, ctx, state)
+            if insets::with_child_document(id, &filename, ctx, |source, ctx| {
+                index_child_lists(&source.doc, &source.body, ctx, state)
             })
             .is_none()
             {
