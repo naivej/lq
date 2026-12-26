@@ -425,8 +425,8 @@ pub struct UnwrappedLatex {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct FormulaLine {
-    pub tex: String,
+pub(crate) struct FormulaLine<'a> {
+    pub tex: &'a str,
     pub offset: usize,
     pub consumes_number: bool,
     pub labels: Vec<String>,
@@ -440,9 +440,9 @@ pub(crate) struct FormulaTag {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct FormulaLinePlan {
+pub(crate) struct FormulaLinePlan<'a> {
     pub display: bool,
-    pub lines: Vec<FormulaLine>,
+    pub lines: Vec<FormulaLine<'a>>,
 }
 
 struct Peeled<'a> {
@@ -739,7 +739,7 @@ fn contains_cmd(tex: &str, name: &str) -> bool {
     tex_controls(tex).any(|(_, command, _)| command == name)
 }
 
-pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan {
+pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan<'_> {
     let peeled = peel_latex_source(source);
     let chunks = if is_multi_line_env(&peeled.env) {
         split_top_level(peeled.raw_body, "\\\\")
@@ -773,7 +773,7 @@ pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan {
             };
             FormulaLine {
                 offset: tex.as_ptr().addr() - source.as_ptr().addr(),
-                tex: tex.to_owned(),
+                tex,
                 consumes_number,
                 labels,
                 tag,
@@ -839,10 +839,9 @@ fn strip_cmd_word(s: &str, name: &str) -> String {
     out
 }
 
-fn line_to_mathml(tex: &str, macros: Option<&MathMacroMap>) -> String {
-    let clean = strip_line_commands(tex);
+fn line_to_mathml(clean: &str, macros: Option<&MathMacroMap>) -> String {
     if clean.contains('&') {
-        let cells: Vec<String> = split_top_level(&clean, "&")
+        let cells: Vec<String> = split_top_level(clean, "&")
             .into_iter()
             .map(|c| {
                 let inner = latex_to_mathml(c, macros, 0);
@@ -856,19 +855,25 @@ fn line_to_mathml(tex: &str, macros: Option<&MathMacroMap>) -> String {
             .collect();
         format!("<mtable><mtr>{}</mtr></mtable>", cells.join(""))
     } else {
-        latex_to_mathml(&clean, macros, 0)
+        latex_to_mathml(clean, macros, 0)
     }
 }
 
-fn math_html(inner: &str, body: &str, display: bool) -> String {
+fn math_html(tex: &str, display: bool, multiline: bool, macros: Option<&MathMacroMap>) -> String {
+    let body = strip_line_commands(tex);
+    let inner = if multiline {
+        line_to_mathml(&body, macros)
+    } else {
+        latex_to_mathml(&body, macros, 0)
+    };
     let display_attr = if display { " display=\"block\"" } else { "" };
     format!(
         "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"{display_attr}><semantics>{inner}<annotation encoding=\"application/x-tex\">{}</annotation></semantics></math>",
-        escape_live_html(body)
+        escape_live_html(&body)
     )
 }
 
-fn line_eqno_html(line: &FormulaLine, no: Option<&str>) -> String {
+fn line_eqno_html(line: &FormulaLine<'_>, no: Option<&str>) -> String {
     if let Some(tag) = &line.tag {
         return if tag.star {
             format!(
@@ -895,38 +900,87 @@ pub fn render_formula_html(
     equation_no: &[Option<&str>],
     macros: Option<&MathMacroMap>,
 ) -> String {
-    let plan = plan_formula_lines(source);
-    if plan.lines.len() > 1 {
-        let rows: Vec<String> = plan
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(i, line)| {
-                let body = strip_line_commands(&line.tex);
-                let math = math_html(&line_to_mathml(&line.tex, macros), &body, true);
-                format!(
-                    "<span class=\"formula-row\">{math}{}</span>",
-                    line_eqno_html(line, equation_no.get(i).copied().flatten())
-                )
-            })
-            .collect();
-        return format!("<span class=\"formula\">{}</span>", rows.join(""));
+    plan_formula_lines(source).render(equation_no, &[], macros, None)
+}
+
+/// Per Preview, and therefore per preamble. Repeated notation reuses only
+/// the MathML and its annotation. Every occurrence gets its own anchors,
+/// equation number, reference targets and selector.
+#[derive(Default)]
+pub(crate) struct MathCache {
+    inline: HashMap<String, String>,
+    display: HashMap<String, String>,
+    bytes: usize,
+}
+
+impl MathCache {
+    fn append(
+        &mut self,
+        out: &mut String,
+        tex: &str,
+        display: bool,
+        macros: Option<&MathMacroMap>,
+    ) {
+        let cache = if display {
+            &mut self.display
+        } else {
+            &mut self.inline
+        };
+        if let Some(html) = cache.get(tex) {
+            out.push_str(html);
+            return;
+        }
+        let html = math_html(tex, display, false, macros);
+        out.push_str(&html);
+        // Limit both entry overhead and payloads on documents full of
+        // unique expressions. Large aligned displays bypass the cache.
+        let size = tex.len() + html.len();
+        if cache.len() < 256 && self.bytes + size <= 256 * 1024 {
+            self.bytes += size;
+            cache.insert(tex.to_owned(), html);
+        }
     }
-    let empty = FormulaLine {
-        tex: String::new(),
-        offset: 0,
-        consumes_number: false,
-        labels: vec![],
-        tag: None,
-    };
-    let line = plan.lines.first().unwrap_or(&empty);
-    let body = strip_line_commands(&line.tex);
-    let inner = latex_to_mathml(&body, macros, 0);
-    format!(
-        "<span class=\"formula\">{}{}</span>",
-        math_html(&inner, &body, plan.display),
-        line_eqno_html(line, equation_no.first().copied().flatten())
-    )
+}
+
+impl FormulaLinePlan<'_> {
+    pub(crate) fn render(
+        &self,
+        equation_no: &[Option<&str>],
+        decorations: &[(String, String)],
+        macros: Option<&MathMacroMap>,
+        mut cache: Option<&mut MathCache>,
+    ) -> String {
+        let multiline = self.lines.len() > 1;
+        let mut out = String::new();
+        if multiline {
+            out.push_str(r#"<span class="formula">"#);
+        }
+        for (i, line) in self.lines.iter().enumerate() {
+            out.push_str(if multiline {
+                r#"<span class="formula-row""#
+            } else {
+                r#"<span class="formula""#
+            });
+            if let Some((attrs, anchors)) = decorations.get(i) {
+                out.push_str(attrs);
+                out.push('>');
+                out.push_str(anchors);
+            } else {
+                out.push('>');
+            }
+            if !multiline && let Some(cache) = cache.as_deref_mut() {
+                cache.append(&mut out, line.tex, self.display, macros);
+            } else {
+                out.push_str(&math_html(line.tex, self.display, multiline, macros));
+            }
+            out.push_str(&line_eqno_html(line, equation_no.get(i).copied().flatten()));
+            out.push_str("</span>");
+        }
+        if multiline {
+            out.push_str("</span>");
+        }
+        out
+    }
 }
 
 pub fn latex_to_mathml(source: &str, macros: Option<&MathMacroMap>, macro_depth: usize) -> String {

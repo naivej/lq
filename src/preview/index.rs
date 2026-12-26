@@ -333,6 +333,9 @@ fn walk_index(
         }
         if kind == "Formula" || kind.starts_with("Formula") {
             let src = insets::formula_source(ctx.doc(), id);
+            if !src.starts_with("\\begin{") && !src.contains("\\label") {
+                continue;
+            }
             let plan = crate::latex_math::plan_formula_lines(&src);
             insets::formula_numbers(id, &plan, ctx, state.deleted_depth > 0);
             continue;
@@ -534,8 +537,8 @@ fn index_generated_inset(
         {
             ctx.page_targets.extra.insert(name);
         } else if kind == "Formula" || kind.starts_with("Formula ") {
-            let plan =
-                crate::latex_math::plan_formula_lines(&insets::formula_source(ctx.doc(), id));
+            let source = insets::formula_source(ctx.doc(), id);
+            let plan = crate::latex_math::plan_formula_lines(&source);
             ctx.page_targets
                 .extra
                 .extend(plan.lines.into_iter().flat_map(|line| line.labels));

@@ -531,7 +531,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                 };
                 target["display"] = json!(display);
                 let target = Arc::new(target);
-                for command in literal_commands(&line.tex)
+                for command in literal_commands(line.tex)
                     .filter(|command| matches!(command.name, "label" | "ref" | "eqref"))
                 {
                     let offset = line.offset + command.offset;

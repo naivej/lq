@@ -453,7 +453,7 @@ impl<'a> Source<'a> {
         &self,
         node: NodeId,
         row: usize,
-        line: &crate::latex_math::FormulaLine,
+        line: &crate::latex_math::FormulaLine<'_>,
     ) -> Value {
         let number = line
             .tag

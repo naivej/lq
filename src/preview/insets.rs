@@ -16,7 +16,7 @@ use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{author_surnames, format_bibliography_entry};
 use crate::bind::lookup_shortcut;
 use crate::counters::{ChildSource, IncludeMode, NumberedInclude};
-use crate::latex_math::{FormulaLinePlan, plan_formula_lines, render_formula_html};
+use crate::latex_math::{FormulaLinePlan, plan_formula_lines};
 use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
 use crate::text_utils::{
@@ -1057,7 +1057,7 @@ pub(crate) use crate::text_utils::formula_source;
 
 pub(crate) fn formula_numbers(
     block: NodeId,
-    plan: &FormulaLinePlan,
+    plan: &FormulaLinePlan<'_>,
     ctx: &mut RenderCtx<'_>,
     deleted: bool,
 ) -> Vec<Option<String>> {
@@ -1134,7 +1134,6 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
     let plan = plan_formula_lines(&source);
     let nos = formula_numbers(block, &plan, ctx, deleted);
     let no_refs: Vec<Option<&str>> = nos.iter().map(|n| n.as_deref()).collect();
-    let html = render_formula_html(&source, &no_refs, ctx.math_macros.as_ref());
     // Keep one slot per rendered row. An unnumbered row can still be the
     // destination of a page reference, without becoming an Outline equation.
     let mut rows = Vec::new();
@@ -1193,26 +1192,12 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
         }
         rows.push((attrs, anchors));
     }
-    let tag = if rows.len() > 1 {
-        r#"<span class="formula-row""#
-    } else {
-        r#"<span class="formula""#
-    };
-    let mut rest = html.as_str();
-    let mut out = String::with_capacity(html.len());
-    for (attrs, anchors) in rows {
-        let Some((before, after)) = rest.split_once(&format!("{tag}>")) else {
-            break;
-        };
-        out.push_str(before);
-        out.push_str(tag);
-        out.push_str(&attrs);
-        out.push('>');
-        out.push_str(&anchors);
-        rest = after;
-    }
-    out.push_str(rest);
-    out
+    plan.render(
+        &no_refs,
+        &rows,
+        ctx.math_macros.as_ref(),
+        Some(&mut ctx.math_cache),
+    )
 }
 
 fn wrap_disclosure(

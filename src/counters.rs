@@ -764,6 +764,10 @@ impl Pass<'_> {
     }
 
     fn formula(&mut self, node: NodeId, src: &str, deleted: bool) {
+        // Only display environments can advance an equation counter.
+        if !src.starts_with("\\begin{") {
+            return;
+        }
         let plan = plan_formula_lines(src);
         let numbers = plan
             .lines
