@@ -109,6 +109,18 @@ Set-Content -LiteralPath $chain -Encoding utf8NoBOM -Value $sample.Replace($body
 $styled = Join-Path $dir 'styled.lyx'
 $runs = "\begin_layout Standard`n" + ("\emph on`nold`n\emph default`n.`n" * 12000) + "\end_layout`n"
 Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($body, $runs)
+$dense = Join-Path $dir 'dense.lyx'
+$manyLines = Join-Path $dir 'lines.lyx'
+if ('400k untracked hits' -match $Filter) {
+    $text = "old " * 400000
+    $paragraph = "\begin_layout Standard`n$text`n\end_layout`n"
+    Set-Content -LiteralPath $dense -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
+}
+if ('120k wrapped lines' -match $Filter) {
+    $text = "Each line in this styled paragraph has words. `n" * 120000
+    $paragraph = "\begin_layout Standard`n\emph on`n${text}once`n\end_layout`n"
+    Set-Content -LiteralPath $manyLines -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
+}
 # In a pasted revision Preview should emit the text once and keep only
 # the short label that accompanies it in the Changes list.
 $revision = Join-Path $dir 'revision.lyx'
@@ -285,6 +297,8 @@ $cases = [ordered]@{
     '16 nested list breaks' = 'preview', $nested
     '4k preamble paragraphs' = 'preview', $preamble
     '3k insert after' = 'insert', $edit, 'layout[Standard]', 'after', '--layout', 'Standard', '--text', 'Inserted'
+    '400k untracked hits' = 'set', $edit, 'layout', 'fresh', '--find', 'old'
+    '120k wrapped lines' = 'set', $edit, 'layout:property(emph)', 'twice', '--find', 'once'
     '12k styled replace' = 'set', $edit, 'layout:property(emph)', 'new', '--find', 'old'
     '12k direct text' = 'set', $edit, 'layout text:property(emph)', 'new'
     '400 table rows replay' = 'undo', $edit, 'inset[Tabular]'
@@ -369,7 +383,11 @@ function Measure-LqProcess($exe, $arguments) {
 function Measure-Workload($exe, $name) {
     if ($name -eq '3k insert after') {
         Copy-Item -LiteralPath $lists -Destination $edit
-    } elseif ($name -like '12k *') {
+    } elseif ($name -eq '400k untracked hits') {
+        Copy-Item -LiteralPath $dense -Destination $edit
+    } elseif ($name -eq '120k wrapped lines') {
+        Copy-Item -LiteralPath $manyLines -Destination $edit
+    } elseif ($name -in '12k styled replace','12k direct text') {
         Copy-Item -LiteralPath $styled -Destination $edit
     } elseif ($name -eq '400 table rows replay') {
         Copy-Item -LiteralPath $table -Destination $edit
@@ -390,7 +408,7 @@ function Get-RunMedian([double[]] $Values) {
 }
 foreach ($name in $cases.Keys) {
     if ($name -notmatch $Filter) { continue }
-    $config = @{ refresh = 'none'; trackChanges = $name -ne '20k untracked delete' }
+    $config = @{ refresh = 'none'; trackChanges = $name -notlike '* untracked *' }
     Set-Content -LiteralPath "$state/config.json" -Value (ConvertTo-Json $config) -Encoding utf8NoBOM
     $runs = @{}
     foreach ($exe in $executables) {
