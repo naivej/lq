@@ -11,6 +11,7 @@ export function decodePreviewText(text: string): string {
 
 export interface TextEdit {
   id: string;
+  path?: number[];
   before: string;
   after: string;
 }
@@ -19,6 +20,27 @@ export interface TextEdit {
 // references in other producers may need a browser to decode correctly.
 function plain(html: string): boolean {
   return !/[<>\r\0]|&(?!(?:amp|lt|gt|quot|#39);)/.test(html);
+}
+
+const mapped = /^<(div|p|li|dt|dd|h[1-6]|ins|del|blockquote)\b[^<>]*? id="([\w-]+)" data-ref="\2"[^<>]*>$/;
+const font = /^<(\/?)(em|strong|s|u|span)(?: [\w-]+="[^"<>]*")*>$/;
+
+// Scan back over LyX font tags only. The prefix through the opening tag
+// must have been identical since the last completed owner.
+function ownerAt(html: string, diff: number) {
+  let cursor = diff;
+  while (cursor > 0 && diff - cursor < 65536) {
+    const start = html.lastIndexOf("<", cursor - 1);
+    if (start < 0 || diff - start > 65536) return;
+    const content = html.indexOf(">", start) + 1;
+    if (!content || content > cursor || content - start > 2048) return;
+    const tag = html.slice(start, content);
+    const owner = mapped.exec(tag);
+    if (owner) return { name: owner[1], id: owner[2], content };
+    if (!font.test(tag)) return;
+    cursor = start;
+  }
+  return;
 }
 
 /** Reuse a loaded page only when its controls, diagnostics and all
@@ -43,24 +65,50 @@ export function textEdits(previous: LiveRender, next: LiveRender): TextEdit[] | 
       right++;
       continue;
     }
-    // Rewind within the shared prefix to the opening tag. Require a
-    // single text node immediately followed by the matching closing tag.
-    const start = a.lastIndexOf(">", left - 1) + 1;
-    const tag = a.lastIndexOf("<", start - 1);
-    if (tag < 0 || start - tag > 2048 || edits.length >= 256) return;
-    const owner = /^<(div|p|li|dt|dd|h[1-6]|ins|del|blockquote)\b[^<>]*? id="([\w-]+)" data-ref="\2"[^<>]*>$/.exec(a.slice(tag, start));
+    const owner = ownerAt(a, left);
     if (!owner) return;
-    const end = a.indexOf("<", left);
-    const nextEnd = b.indexOf("<", right);
-    const close = "</" + owner[1] + ">";
-    if (end < 0 || nextEnd < 0 || !a.startsWith(close, end) || !b.startsWith(close, nextEnd)) return;
-    const before = a.slice(start, end);
-    const after = b.slice(right - (left - start), nextEnd);
-    size += before.length + after.length;
-    if (size > 65536 || !plain(before) || !plain(after)) return;
-    edits.push({id:owner[2], before:decodePreviewText(before), after:decodePreviewText(after)});
-    left = end + close.length;
-    right = nextEnd + close.length;
+    const begin = owner.content;
+    right -= left - begin;
+    left = begin;
+    // Within a styled owner, unchanged tags and text boundaries give
+    // every text node the same child path on both pages. Never accept
+    // markup, new siblings or removed text nodes as font-run edits.
+    const stack = [owner.name];
+    const path = [0];
+    while (stack.length) {
+      const end = a.indexOf("<", left);
+      const nextEnd = b.indexOf("<", right);
+      if (end < 0 || nextEnd < 0 || end - begin > 65536) return;
+      const stop = a.indexOf(">", end) + 1;
+      if (!stop || stop - end > 2048) return;
+      const tag = a.slice(end, stop);
+      if (!b.startsWith(tag, nextEnd)) return;
+      const before = a.slice(left, end);
+      const after = b.slice(right, nextEnd);
+      if (before !== after) {
+        size += before.length + after.length;
+        if (size > 65536 || edits.length >= 256 || !plain(before) || !plain(after)) return;
+        const edit: TextEdit = {id:owner.id, before:decodePreviewText(before), after:decodePreviewText(after)};
+        if (left !== begin || tag !== "</" + owner.name + ">") {
+          if (!before || !after) return;
+          edit.path = path.slice();
+        }
+        edits.push(edit);
+      }
+      left = stop;
+      right = nextEnd + tag.length;
+      if (tag === "</" + stack.at(-1) + ">") {
+        stack.pop();
+        path.pop();
+        if (path.length) path[path.length - 1]++;
+      } else {
+        const open = font.exec(tag);
+        if (!open || open[1] || stack.length > 32) return;
+        if (before) path[path.length - 1]++;
+        path.push(0);
+        stack.push(open[2]);
+      }
+    }
   }
   return left === a.length && right === b.length ? edits : undefined;
 }

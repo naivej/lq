@@ -90,7 +90,16 @@ export const script = `(function () {
         for (var edit of edits) {
           var target = edit && document.getElementById(edit.id);
           if (!target || target.dataset.ref !== edit.id || !target.closest("article.lyx-live") ||
-              target.childElementCount || target.textContent !== edit.before || typeof edit.after !== "string") break;
+              typeof edit.after !== "string") break;
+          if (edit.path !== undefined) {
+            if (!Array.isArray(edit.path) || !edit.path.length || edit.path.length > 33) break;
+            for (var child of edit.path) {
+              target = Number.isInteger(child) && target.childNodes[child];
+              if (!target) break;
+            }
+            if (!target || target.nodeType !== Node.TEXT_NODE) break;
+          } else if (target.childElementCount) break;
+          if (target.textContent !== edit.before) break;
           targets.push(target);
         }
       }

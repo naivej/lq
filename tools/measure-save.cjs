@@ -11,6 +11,7 @@ const { textEdits } = require("../lyx_preview/out/previewUpdate");
 
 const binary = resolve(process.argv[2] || "target/release/lq");
 const paragraphs = 5000;
+const styled = process.argv.includes("--styled");
 const median = xs => +xs.sort((a,b) => a-b)[xs.length >> 1].toFixed(2);
 function open(render, page) {
   const html = renderWebviewHtml({ title:"Saved", render, stale:false, pending:false, page, scriptNonce:"measure" });
@@ -35,7 +36,9 @@ async function measure() {
       writeFileSync(file, "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n" +
         "\\textclass article\n\\author 1 \"Alice\"\n\\end_header\n\\begin_body\n" +
         unchanged.repeat(paragraphs/2) +
-        paragraph("Revised\n\\change_inserted 1 1700000000\ntext <" + n + "> & more\n\\change_unchanged") +
+        paragraph("Revised\n\\change_inserted 1 1700000000\n" +
+          (styled ? "text <\n\\emph on\n\\series bold\n"+n+"\n\\series default\n\\emph default\n> & more"
+            : "text <" + n + "> & more") + "\n\\change_unchanged") +
         unchanged.repeat(paragraphs/2-1) + "\\end_body\n\\end_document\n");
     }
     const read = () => runLivePreview(binary, file, 30000, undefined, undefined, undefined, undefined, dir);
@@ -72,6 +75,7 @@ async function measure() {
         const end = performance.now();
         assert.equal(current.ready(), String(page));
         assert.equal(current.window.document.getElementById("change-1").textContent, "text <" + page + "> & more");
+        if (styled) assert.equal(current.window.document.querySelector("#change-1 em strong").textContent, String(page));
         if (round) rows.push({full, bytes, host:rendered-start, dom:end-rendered, total:end-start});
         previous = next;
       }
@@ -79,7 +83,7 @@ async function measure() {
     console.table([true,false].map(full => {
       const samples = rows.filter(row => row.full === full);
       const mid = k => median(samples.map(row=>row[k]));
-      return {paragraphs, method:full?"full":"text", pageBytes:mid("bytes"),
+      return {paragraphs, styled, method:full?"full":"text", pageBytes:mid("bytes"),
         cliAndParseMs:mid("host"), pageMs:mid("dom"), combinedMs:mid("total")};
     }));
   } finally {

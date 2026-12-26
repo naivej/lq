@@ -2,9 +2,10 @@ import fc from "fast-check";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { JSDOM } from "jsdom";
-import { renderWebviewHtml } from "./webview";
+import { textEdits } from "./previewUpdate";
+import { escapeHostText, renderWebviewHtml } from "./webview";
 import { parseChangeViewMessage, type AuthorFilter, type ChangeViewMode } from "./changeView";
-import type { LiveChangeEntry } from "./previewSession";
+import type { LiveChangeEntry, LiveRender } from "./previewSession";
 import { render, renderPacked } from "./testWebview";
 
 describe("Changes menu", () => {
@@ -72,6 +73,49 @@ describe("Changes menu", () => {
         assert.equal(ui.messages.at(-1).page,"7");
       } finally { ui.window.close(); }
     }), {numRuns: 24});
+  });
+
+  it("patches only changed prose inside the original LyX font runs", () => {
+    const value = fc.array(fc.constantFrom("中", "🙂", "<em>", "é", "x", " ", "&amp;", ">", "$&"), {minLength:1, maxLength:6}).map(xs => xs.join(""));
+    const run = fc.record({
+      tag: fc.constantFrom("strong", "em", "u", "s", "span"),
+      before: value, after: value, nested: fc.boolean(),
+    });
+    fc.assert(fc.property(fc.array(run, {minLength:2, maxLength:12}), fc.boolean(), (runs, tracked) => {
+      const id = tracked ? "change-1" : "tok-1";
+      const root = tracked ? "ins" : "div";
+      const body = (revision: "before"|"after") => {
+        const markup = runs.map((r, i) => {
+          const words = escapeHostText(r[revision]);
+          const styled = r.nested ? `start<span style="color: red">${words}</span>end` : words;
+          return `${i}<${r.tag}>${styled}</${r.tag}>${words}`;
+        });
+        return `<${root} id="${id}" data-ref="${id}">${markup.join("")}</${root}>`;
+      };
+      const before = body("before"), after = body("after");
+      const page = (html: string) => ({html, diagnostics:[], changes:[]} as unknown as LiveRender);
+      const edits = textEdits(page(before),page(after));
+      assert.ok(edits);
+      assert.equal(textEdits(page(before),page(after.replace("</", '<u></u></'))),undefined);
+      const ui = controls(before, [], null, "tracked", 5);
+      try {
+        const original = Array.from(ui.$("#"+id).children);
+        const request = {type:"refreshText", base:"5", page:"6", edits};
+        if (edits.length) {
+          ui.receive({...request, edits:[...edits,{...edits[0],path:[1234]}]});
+          assert.deepEqual(ui.messages.at(-1),{type:"repaint",page:"6"});
+          assert.equal(ui.doc.body.dataset.page,"5");
+        }
+        ui.receive(request);
+        assert.deepEqual(ui.messages.at(-1),{type:"ready",page:"6"});
+        const expected = ui.doc.createElement("template");
+        expected.innerHTML = after;
+        assert.equal(ui.$("#"+id).outerHTML, expected.content.firstElementChild!.outerHTML);
+        assert.ok(original.every((child, i) => child === ui.$("#"+id).children[i]));
+      } finally {
+        ui.window.close();
+      }
+    }), {numRuns:24});
   });
 
   it("treats an insertion across a Description term and its definition as one change", async () => {
