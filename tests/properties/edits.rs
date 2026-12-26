@@ -1219,7 +1219,10 @@ proptest! {
         prop_assert_eq!(saved, lq::serialize(&doc));
         env.run(&["undo", path]);
         // Saved files, including undo, use the serializer's LF convention.
-        prop_assert_eq!(fs::read_to_string(file).unwrap(), source.replace("\r\n", "\n"));
+        prop_assert_eq!(
+            fs::read_to_string(file).unwrap(),
+            source.replace("\r\n", "\n")
+        );
     }
 
     #[test]
@@ -1264,6 +1267,49 @@ proptest! {
             }
         }
         prop_assert_eq!(past, repeat, "{}", saved);
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
+
+    #[test]
+    fn pending_text_does_not_select_literal_backslashes_in_the_same_paragraph(
+        track in any::<bool>(),
+        region in prop::sample::select(vec!["inserted", "deleted"]),
+        copies in 1..5usize,
+        word in "[a-z字é]{2,8}",
+        phrase in 0..5u8,
+    ) {
+        // A backslash is prose for layout searches, but is stored as a
+        // property and never returned by a direct text selector.
+        let env = MutationSession::with_config(json!({"authorName":"Alice","trackChanges":track}));
+        let slashes = "\\backslash\n".repeat(copies);
+        let body = format!(
+            "\\begin_layout Standard\nLeft\n{slashes}\\change_{region} 2 123\n{word}\n\\backslash\nEnd\n\\change_unchanged\nRight\n\\end_layout\n"
+        );
+        let file = env.write_lyx("literal.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let selector = format!("layout text:change({region})");
+        let find = match phrase {
+            0 => "\\".to_owned(),
+            1 => format!("\\{word}"),
+            2 => format!("{word}\\"),
+            3 => format!("{word}\\End"),
+            _ => "\\".repeat(copies),
+        };
+        let result = env.run(&["set", path, &selector, "unsafe", "--find", &find]);
+        prop_assert_eq!(result["code"].as_str(), Some("NO_MATCH"), "{}", result);
+        prop_assert_eq!(fs::read(&file).unwrap(), before.clone());
+
+        let edit = env.run(&["set", path, "layout", "literal", "--find", "\\"]);
+        prop_assert_eq!(edit["modified_nodes"].as_u64(), Some(1), "{}", edit);
+        let count = copies + usize::from(region == "inserted");
+        let report = json_warnings(&edit).join("\n");
+        prop_assert!(
+            report.contains(&format!("layout[Standard] ({count} occurrence")),
+            "{}",
+            report
+        );
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(file).unwrap(), before);
     }

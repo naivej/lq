@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc dfb29c940144b335ebbc2d3b7649f766b38fb3fe7ba503947954606014ee28db # shrinks to leading = 1, trailing = 0, units = 1, word = "🙂", split = 8, gap = 28
+cc d0dfa9844e4518d783defb04d12f0e4ca5bd3f4f26228f020b815b6f464a856a # shrinks to track = false, region = "inserted", copies = 1, word = "éé", phrase = 0

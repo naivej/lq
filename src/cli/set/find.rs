@@ -67,8 +67,9 @@ impl Search<'_> {
             return children[runs[0].child_index..=runs.last()?.child_index]
                 .iter()
                 .all(|id| {
-                    direct.contains(id)
-                        || !matches!(doc.kind(*id), Syntax::Text(text) if !text.is_empty())
+                    // A literal backslash is stored as a property, yet
+                    // contributes its own character to the search offsets.
+                    direct.contains(id) || doc.kind(*id).prose_text().is_none_or(str::is_empty)
                 })
                 .then_some(first);
         }
