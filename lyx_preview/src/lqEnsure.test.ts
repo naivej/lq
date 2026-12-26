@@ -1,6 +1,7 @@
+import fc from "fast-check";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -173,6 +174,40 @@ describe("lqResolve", () => {
     });
   });
 
+  it("resolves configured paths by availability while keeping management independent", () => {
+    fc.assert(fc.property(fc.constantFrom<NodeJS.Platform>("win32", "darwin", "linux"),
+      fc.constantFrom("", "~", "~/tools", "~\\bin", "relative", "目录 x#%"), fc.boolean(), fc.boolean(),
+      fc.boolean(), fc.boolean(), fc.constantFrom("", ".exe", ".EXE"), (platform, prefix, managed, unmanaged, direct, exe, ext) => {
+        const home = resolve("fake home");
+        const base = prefix === "~" ? home : prefix.startsWith("~") ? join(home, prefix.slice(2)) : resolve(prefix);
+        const setting = unmanaged ? (prefix ? prefix + "/" : "") + "local" + ext : "   ";
+        const path = join(base, "local" + ext);
+        const target = managed ? join(home, "managed") : undefined;
+        const available = (file: string) => (direct && file === path) || (exe && file === path + ".exe");
+        const result = resolveLqBinary(managed ? " ~/managed " : "", " " + setting + " ", { home, platform, isFile: available });
+        const local = unmanaged && (direct || (platform === "win32" && !ext && exe));
+        assert.deepEqual(result, local ? { kind: "unmanaged", path: path + (direct ? "" : ".exe") } :
+          target ? { kind: "managed", path: target } : { kind: "unset" });
+        assert.equal(managedEnsureTarget(managed ? " ~/managed " : "", home), target);
+      }));
+  });
+
+  it("recognizes hard links and dot segments independently of executable names and contents", () => {
+    fc.assert(fc.property(fc.constantFrom("θ", "local debug", "用户", "100%#"), fc.integer({ min: 0, max: 9 }),
+      fc.string(), (stem, layers, bytes) => withFakeHome(home => {
+        const local = join(home, stem + ".exe");
+        const alias = join(home, "alias.exe"), other = join(home, "copy.exe");
+        mkdirSync(join(home, "sub"));
+        writeFileSync(local, bytes);
+        linkSync(local, alias);
+        writeFileSync(other, bytes);
+        const prefix = home + "/" + "sub/../".repeat(layers);
+        assert.equal(sameExecutable(prefix + "alias.exe", local), true);
+        assert.equal(sameExecutable(prefix + "copy.exe", local), false);
+        assert.equal(sameExecutable(alias, local), true);
+      })), { numRuns: 12 });
+  });
+
   it("formats unmanaged-loaded toast with ~/ and without .exe", () => {
     assert.equal(
       formatUnmanagedLqLoadedMessage(
@@ -207,6 +242,88 @@ describe("lqEnsure", () => {
       map.get("lq_win64.exe"),
       "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff",
     );
+  });
+
+  it("publishes only verified downloads without buffering the response or replacing unrelated files", async () => {
+    await fc.assert(fc.asyncProperty(fc.uint8Array({ minLength: 2, maxLength: 4000 }),
+      fc.integer({ min: 1, max: 192 }), fc.constantFrom("valid", "invalid", "interrupted"),
+      fc.boolean(), async (payload, size, outcome, caps) => {
+        const dir = mkdtempSync(join(tmpdir(), "lq-stream-"));
+        const managed = join(dir, "lq");
+        const bytes = Buffer.from(payload);
+        const hash = createHashHex(bytes);
+        const expected = outcome === "invalid" ? createHashHex(Buffer.from("wrong hash input")) : hash;
+        let buffered = false;
+        writeFileSync(managed, "previous");
+        writeFileSync(managed + ".old", "unrelated");
+        try {
+          const fetchFn = async (url: string) => {
+            if (url.endsWith("SHA256SUMS")) return new Response("# checksums\r\n" +
+              (caps ? expected.toUpperCase() + " *" : expected + "  ") + "lq_linux64\r\n");
+            let at = 0;
+            const response = new Response(new ReadableStream<Uint8Array>({
+              pull(controller) {
+                if (outcome === "interrupted" && at) return controller.error(new Error("connection closed"));
+                if (at >= bytes.length) return controller.close();
+                controller.enqueue(bytes.subarray(at, at + size));
+                at += size;
+              },
+            }));
+            const arrayBuffer = response.arrayBuffer.bind(response);
+            response.arrayBuffer = () => { buffered = true; return arrayBuffer(); };
+            return response;
+          };
+          const update = ensureManagedLq(managed, { fetchFn, platform: "linux", arch: "x64" });
+          if (outcome === "valid") assert.equal((await update).updated, true);
+          else await assert.rejects(update, (error: unknown) => error instanceof LqEnsureError &&
+            error.code === (outcome === "interrupted" ? "NETWORK" : "HASH_MISMATCH"));
+          assert.deepEqual(readFileSync(managed), outcome === "valid" ? bytes : Buffer.from("previous"));
+          assert.equal(readFileSync(managed + ".old", "utf8"), "unrelated");
+          assert.equal(buffered, false);
+          assert.deepEqual(readdirSync(dir).sort(), ["lq", "lq.old"]);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }), { numRuns: 24 });
+  });
+
+  it("keeps a previous install offline only when fallback is allowed", async () => {
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.boolean(), fc.string({ minLength: 1 }),
+      async (present, allow, saved) => {
+        const dir = mkdtempSync(join(tmpdir(), "lq-offline-"));
+        const path = join(dir, "managed");
+        try {
+          if (present) writeFileSync(path, saved);
+          const update = ensureManagedLq(path, {
+            fetchFn: async () => { throw new Error("offline"); }, allowOfflineFallback: allow, platform: "darwin", arch: "arm64",
+          });
+          if (present && allow) assert.equal((await update).updated, false);
+          else await assert.rejects(update, (err: unknown) => err instanceof LqEnsureError && err.code === "NETWORK");
+          if (present) assert.equal(readFileSync(path, "utf8"), saved);
+          else assert.deepEqual(readdirSync(dir), []);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }), { numRuns: 12 });
+  });
+
+  it("never replaces a configured directory as if it were the managed file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lq-folder-"));
+    const target = join(dir, "tools"), saved = join(target, "keep");
+    mkdirSync(target);
+    writeFileSync(saved, "existing files");
+    const payload = Buffer.from("test download");
+    try {
+      await assert.rejects(ensureManagedLq(target, {
+        platform: "linux", arch: "x64",
+        fetchFn: async url => new Response(url.endsWith("SHA256SUMS")
+          ? createHashHex(payload) + "  lq_linux64" : payload),
+      }), (error: unknown) => error instanceof LqEnsureError && error.code === "NOT_WRITABLE");
+      assert.deepEqual(readdirSync(dir), ["tools"]);
+      assert.equal(readFileSync(saved, "utf8"), "existing files");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("downloads when missing and verifies hash", async () => {

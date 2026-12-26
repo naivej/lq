@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
+import { chmod, mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { latestDownloadUrl, releaseAssetForPlatform, type LqReleaseAsset } from "./lqPlatform";
 
@@ -55,8 +56,49 @@ export function sha256File(path: string): Promise<string> {
   });
 }
 
-function sha256Buffer(data: Uint8Array): string {
-  return createHash("sha256").update(data).digest("hex");
+/** The pipeline consumes this iterable with backpressure, keeping only the active
+ * network chunk in memory. A reader error is separate from a disk failure. */
+async function* download(response: Response, hash: ReturnType<typeof createHash>) {
+  if (!response.body) throw new LqEnsureError("The lq download was empty. Retry the download.", "NETWORK");
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      hash.update(value);
+      yield value;
+    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new LqEnsureError(`Could not finish downloading lq: ${detail}. Retry the download.`, "NETWORK");
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+async function install(tmp: string, target: string): Promise<void> {
+  try {
+    await rename(tmp, target);
+    return;
+  } catch (error) {
+    // On Windows, an executable in use may allow a move but not replacement.
+    // Never move an existing directory or overwrite an unrelated .old file.
+    if (process.platform !== "win32" || !(await stat(target)).isFile()) throw error;
+  }
+  const aside = tmp + ".old";
+  await rename(target, aside);
+  try {
+    await rename(tmp, target);
+  } catch (error) {
+    try {
+      await rename(aside, target);
+    } catch {
+      throw new LqEnsureError(`Could not restore lq. Move ${aside} back to ${target} before retrying.`, "NOT_WRITABLE");
+    }
+    throw error;
+  }
+  await rm(aside, { force: true }).catch(() => undefined);
 }
 
 async function fetchOk(url: string, fetchFn: FetchFn): Promise<Response> {
@@ -131,54 +173,42 @@ export async function ensureManagedLq(
 
   deps.onProgress?.("Updating lq…");
   const binRes = await fetchOk(assetUrl, fetchFn);
-  const body = new Uint8Array(await binRes.arrayBuffer());
-  const got = sha256Buffer(body);
-  if (got !== expected) {
-    throw new LqEnsureError(
-      `Downloaded ${asset} hash mismatch (expected ${expected}, got ${got}). Retry the download, check that lyx-preview.lqPath is writable, or set lyx-preview.unmanagedLqPath to a binary you built.`,
-      "HASH_MISMATCH",
-    );
-  }
-
   const dir = dirname(managedPath);
-  await mkdir(dir, { recursive: true });
-  const tmp = join(dir, `.lq-download-${process.pid}-${Date.now()}.tmp`);
-  const aside = `${managedPath}.old`;
-
+  const tmp = join(dir, `.lq-download-${randomUUID()}.tmp`);
   try {
-    await writeFile(tmp, body);
+    await mkdir(dir, { recursive: true });
+    const hash = createHash("sha256");
+    const file = createWriteStream(tmp, { flags: "wx", mode: 0o600, highWaterMark: 512 * 1024 });
+    // A response may fail before the asynchronous open completes. Wait for
+    // close even on that path so cleanup cannot run before the file exists.
+    const closed = new Promise<void>(resolve => file.once("close", resolve));
     try {
-      await rm(aside, { force: true });
-      await rename(managedPath, aside);
-    } catch {
-      // no existing file
+      await pipeline(download(binRes, hash), file);
+    } finally {
+      await closed;
     }
-    try {
-      await rename(tmp, managedPath);
-    } catch (error) {
-      // try restore aside
-      try {
-        await rename(aside, managedPath);
-      } catch {
-        // ignore
-      }
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new LqEnsureError(`Cannot write ${managedPath}: ${detail}`, "NOT_WRITABLE");
+    const got = hash.digest("hex");
+    if (got !== expected) {
+      throw new LqEnsureError(
+        `Downloaded ${asset} hash mismatch (expected ${expected}, got ${got}). Retry the download, check that lyx-preview.lqPath is writable, or set lyx-preview.unmanagedLqPath to a binary you built.`,
+        "HASH_MISMATCH",
+      );
     }
-    await rm(aside, { force: true }).catch(() => undefined);
-    if (process.platform !== "win32") {
-      await chmod(managedPath, 0o755);
+    // Verify the bytes on disk before making the download executable or visible.
+    if (await sha256File(tmp) !== expected) {
+      throw new LqEnsureError(
+        "Post-write hash mismatch. Retry the download, check that lyx-preview.lqPath is writable, or set lyx-preview.unmanagedLqPath to a binary you built.",
+        "HASH_MISMATCH",
+      );
     }
+    if (process.platform !== "win32") await chmod(tmp, 0o755);
+    await install(tmp, managedPath);
+  } catch (error) {
+    if (error instanceof LqEnsureError) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new LqEnsureError(`Cannot write ${managedPath}: ${detail}. Check that lyx-preview.lqPath names a writable file.`, "NOT_WRITABLE");
   } finally {
     await rm(tmp, { force: true }).catch(() => undefined);
-  }
-
-  const verify = await sha256File(managedPath);
-  if (verify !== expected) {
-    throw new LqEnsureError(
-      "Post-write hash mismatch. Retry the download, check that lyx-preview.lqPath is writable, or set lyx-preview.unmanagedLqPath to a binary you built.",
-      "HASH_MISMATCH",
-    );
   }
 
   deps.onProgress?.("lq is ready to use.");
