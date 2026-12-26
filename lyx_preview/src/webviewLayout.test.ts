@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import fc from "fast-check";
 import { JSDOM } from "jsdom";
 import type { ChangeViewMode } from "./changeView";
-import { render } from "./testWebview";
+import { renderPacked } from "./testWebview";
 
 type Paragraph = {
   direction: string;
@@ -31,7 +31,7 @@ function inspect(
   const styles = `text-align: ${host.alignment}; text-indent: ${host.indent}em; font-size: ${host.size}px;
     font-weight: bold; font-style: italic; font-variant: small-caps; line-height: 2; font-family: monospace`;
   const html = `<div class="standard" dir="${host.direction}" style="${styles}">${body}</div>`;
-  const { window } = new JSDOM(render(host.mode, [], html));
+  const { window } = new JSDOM(renderPacked(host.mode, [], html));
   const article = window.document.querySelector<HTMLElement>("article.lyx-live")!;
   try {
     assert.match(window.getComputedStyle(article).maxWidth, /^(none)?$/);

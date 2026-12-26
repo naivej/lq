@@ -5,7 +5,7 @@ import { JSDOM } from "jsdom";
 import { renderWebviewHtml } from "./webview";
 import { parseChangeViewMessage, type AuthorFilter, type ChangeViewMode } from "./changeView";
 import type { LiveChangeEntry } from "./previewSession";
-import { render } from "./testWebview";
+import { render, renderPacked } from "./testWebview";
 
 describe("Changes menu", () => {
   const changes: LiveChangeEntry[] = [
@@ -17,7 +17,7 @@ describe("Changes menu", () => {
 
   function controls(body = cart, entries = changes, filter: AuthorFilter = null, mode: ChangeViewMode = "tracked", page?: number) {
     const messages: any[] = [], scrolled: string[] = [];
-    const dom = new JSDOM(render(mode, entries, body, filter, page), { runScripts: "outside-only" });
+    const dom = new JSDOM(renderPacked(mode, entries, body, filter, page), { runScripts: "outside-only" });
     const { window } = dom;
     const doc = window.document;
     window.acquireVsCodeApi = () => ({ postMessage: (message: unknown) => messages.push(structuredClone(message)) });

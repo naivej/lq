@@ -1,3 +1,5 @@
+import { packed } from "./bundle";
+import { script, style } from "./webviewAssets";
 import type { AuthorFilter, ChangeViewMode } from "./changeView";
 import type { LiveChangeEntry } from "./previewSession";
 import { renderWebviewHtml } from "./webview";
@@ -47,4 +49,12 @@ export function render(mode?: ChangeViewMode, changes: LiveChangeEntry[] = [], b
     scriptCsp: "'nonce-test123'",
     scriptNonce: "test123",
   });
+}
+
+// Behavior tests run the same JS and CSS as VSCE. Keep render() for the
+// readable-source checks on the development build.
+export function renderPacked(...args: Parameters<typeof render>): string {
+  return render(...args)
+    .replace(style, () => packed.style)
+    .replace(script, () => packed.script);
 }
