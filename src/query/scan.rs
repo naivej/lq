@@ -6,12 +6,13 @@ use super::{
 };
 use crate::ast::Syntax;
 use crate::parser::{ParseError, visit_document};
-use crate::text_utils::{TextRegion, advance_region};
+use crate::text_utils::{TextRegion, advance_region, branches::HiddenInsets};
 use crate::traversal::collects_text;
 
 pub(crate) struct FlatSelector {
     arms: Vec<(SelectorPart, u64)>,
     structural: bool,
+    visible_text: bool,
     properties: Vec<(PropertyArg, u64)>,
     current: u64,
     inserted: u64,
@@ -44,7 +45,7 @@ pub(crate) enum Selection<'a> {
 impl Selection<'_> {
     pub(crate) fn next_matches(&mut self, kind: Syntax<'_>) -> bool {
         match self {
-            Self::Direct(plan) => plan.matches(kind, 0),
+            Self::Direct(plan) => plan.matches(kind, 0, false),
             Self::Recorded(flags) => flags.next().unwrap_or(false),
         }
     }
@@ -55,6 +56,7 @@ impl FlatSelector {
         let mut plan = Self {
             arms: Vec::new(),
             structural: false,
+            visible_text: false,
             properties: Vec::new(),
             current: 0,
             inserted: 0,
@@ -70,12 +72,14 @@ impl FlatSelector {
                 return None;
             };
             let predicates = group_scope(&group).ok()?;
-            // A bare text selector also needs document branch visibility.
-            if part.combinator.is_some()
-                || part.pseudos.len() != predicates.len()
-                || (part.tag.as_deref()? == "text" && (!text_in_order || predicates.is_empty()))
-            {
+            if part.combinator.is_some() || part.pseudos.len() != predicates.len() {
                 return None;
+            }
+            if part.tag.as_deref()? == "text" {
+                if !text_in_order {
+                    return None;
+                }
+                plan.visible_text |= predicates.is_empty();
             }
             let mut required = 0;
             for predicate in predicates {
@@ -92,7 +96,7 @@ impl FlatSelector {
             }
             plan.arms.push((group.into_iter().next()?, required));
         }
-        plan.structural = count == 0;
+        plan.structural = count == 0 && !plan.visible_text;
         (!plan.arms.is_empty()).then_some(plan)
     }
 
@@ -119,10 +123,12 @@ impl FlatSelector {
             }
     }
 
-    fn matches(&self, kind: Syntax<'_>, active: u64) -> bool {
-        self.arms
-            .iter()
-            .any(|(part, needed)| active & needed == *needed && part.matches_syntax(kind))
+    fn matches(&self, kind: Syntax<'_>, active: u64, hidden_text: bool) -> bool {
+        self.arms.iter().any(|(part, needed)| {
+            (!hidden_text || *needed != 0)
+                && active & needed == *needed
+                && part.matches_syntax(kind)
+        })
     }
 
     pub(crate) fn visit<'a>(
@@ -133,12 +139,17 @@ impl FlatSelector {
         let mut next = 0;
         if self.structural {
             return visit_document(text, |_, _, kind| {
-                if self.matches(kind, 0) {
+                if self.matches(kind, 0, false) {
                     emit(next, kind);
                 }
                 next += 1;
             });
         }
+        let hidden = self
+            .visible_text
+            .then(|| HiddenInsets::scan(text))
+            .transpose()?;
+        let mut hidden_depth = None;
         let start = State {
             region: TextRegion::Current,
             styles: 0,
@@ -151,12 +162,22 @@ impl FlatSelector {
             prose: 0,
             collect_text: false,
         }];
-        visit_document(text, |depth, _, kind| {
+        visit_document(text, |depth, line, kind| {
             let position = next;
             next += 1;
             self.close(&mut frames, depth, &mut emit);
             let parent = &mut frames[depth];
-            if let Syntax::Block { tag, .. } = kind {
+            if hidden_depth.is_some_and(|boundary| depth <= boundary) {
+                hidden_depth = None;
+            }
+            if let Syntax::Block { tag, args, .. } = kind {
+                if hidden_depth.is_none()
+                    && hidden
+                        .as_ref()
+                        .is_some_and(|index| index.hidden(line, tag, args))
+                {
+                    hidden_depth = Some(depth);
+                }
                 let entry = parent.cursor;
                 let collect_text = collects_text(tag, parent.collect_text);
                 frames.push(Frame {
@@ -180,7 +201,10 @@ impl FlatSelector {
             } else {
                 0
             };
-            if self.matches(kind, direct) {
+            // Only a bare text arm observes visibility. Explicit change
+            // and style arms in the same count can still select hidden text.
+            let hidden_text = hidden_depth.is_some() && matches!(kind, Syntax::Text(_));
+            if self.matches(kind, direct, hidden_text) {
                 emit(position, kind);
             }
             if let Syntax::Property { key, value } = kind {
@@ -209,7 +233,7 @@ impl FlatSelector {
     ) {
         while frames.len() > depth + 1 {
             let frame = frames.pop().unwrap();
-            if self.matches(frame.kind, self.active(frame.entry) | frame.prose) {
+            if self.matches(frame.kind, self.active(frame.entry) | frame.prose, false) {
                 emit(frame.position, frame.kind);
             }
             // Only prose propagates. An empty styled inset matches its own

@@ -168,7 +168,11 @@ Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($bod
 # to one of two familiar states in each paragraph. The selector asks for
 # two of the styles. Both visible and deleted runs exercise the query plan.
 $rich = Join-Path $dir 'styled-notes.lyx'
-if ('12k styled notes' -match $Filter -or '12k note count' -match $Filter -or '12k note find' -match $Filter -or '12k nested filters' -match $Filter -or '12k filtered text' -match $Filter -or '12k filtered blocks' -match $Filter) {
+$richWorkloads = @(
+    '12k styled notes', '12k text count', '12k raw text', '12k note count', '12k note find',
+    '12k nested filters', '12k filtered text', '12k filtered blocks'
+)
+if ($richWorkloads -match $Filter) {
     $sheet = @'
 \begin_layout Standard
 \family sans
@@ -388,6 +392,8 @@ $cases = [ordered]@{
     '10k bib read' = 'bib', $bib
     '10k bib search' = 'bib', $bib, '--search', 'key8678'
     '20k dump shallow' = 'dump', $large, '--depth', '2'
+    '12k text count' = 'read', $rich, 'text', '--count'
+    '12k raw text' = 'read', $rich, 'text'
     '12k styled notes' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)', '--count'
     '12k filtered text' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)'
     '12k filtered blocks' = 'read', $rich, 'layout[Standard]:property(lang=french), inset[Foot]:change(deleted)', '--text-only'

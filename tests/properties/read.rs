@@ -349,4 +349,66 @@ proptest! {
             prop_assert!(w.as_str().unwrap().contains(&part));
         }
     }
+
+    #[test]
+    fn bare_text_reads_hide_branch_parameters_and_note_text_across_nested_branches(
+        branches in
+            prop::collection::vec((any::<bool>(), 0..6u8, any::<bool>(), any::<bool>()), 1..10),
+        selected in any::<bool>(),
+        crlf in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines": true}));
+        let yes = u8::from(selected);
+        let header = format!(
+            "\\branch Proof copy\n\\selected {}\n\\end_branch\n\\branch Proof copy\n\\selected {yes}\n\\end_branch\n",
+            1 - yes
+        );
+        let mut body = String::new();
+        for (known, param, comment, nested) in branches {
+            let name = if known {
+                "Proof copy"
+            } else {
+                "Undefined branch"
+            };
+            let inverted = [
+                "",
+                "inverted \"true\"\n",
+                "\\inverted 1\n",
+                "   inverted 0\ninverted 1\n",
+                "\\inverted false\n",
+                "\\inverted\ninverted 1\n",
+            ][usize::from(param)];
+            let note = if comment { "Comment" } else { "Greyedout" };
+            let inner = format!(
+                "\\begin_inset Note {note}\nstatus open\n\\begin_layout Plain Layout\ninside\n\\end_layout\n\\end_inset\n"
+            );
+            let nested = if nested {
+                format!(
+                    "\\begin_inset Branch Proof copy\ninverted 0\n\\begin_layout Plain Layout\n{inner}\\end_layout\n\\end_inset\n"
+                )
+            } else {
+                inner
+            };
+            body.push_str(&format!("\\begin_layout Standard\noutside\n\\begin_inset Branch {name}\nstatus collapsed\n{inverted}\\begin_layout Plain Layout\n\\change_deleted 1 90\nremoved\n\\change_unchanged\n{nested}\\end_layout\ninverted 1\n\\end_inset\n\\end_layout\n"));
+        }
+        let path = env.write_lyx("branches.lyx", &body, &header);
+        if crlf {
+            let raw = fs::read_to_string(&path).unwrap();
+            fs::write(&path, raw.replace('\n', "\r\n")).unwrap();
+        }
+        let file = path_arg(&path);
+        for extra in [&[][..], &["--count"], &["--text-only", "--count"]] {
+            let read = |selector| env.run(&[&["read", file, selector][..], extra].concat());
+            prop_assert_eq!(read("text"), read("text:nth-match(n)"));
+        }
+        let full = env.run(&["read", file, "text, property, text:change(deleted)"]);
+        let tally = tally(full["data"].as_array().unwrap());
+        let counts = env.run(&[
+            "read",
+            file,
+            "text, property, text:change(deleted)",
+            "--count",
+        ]);
+        prop_assert_eq!(&counts["count"], &tally);
+    }
 }
