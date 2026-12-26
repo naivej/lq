@@ -95,10 +95,102 @@ proptest! {
         prop_assert_eq!(&count["count"], &tally(data));
         prop_assert!(count.get("data").is_none());
         let mut partial = vec!["read", path_arg(&file), &selector, "--text-only"];
-        if crlf { partial.push("--count"); }
+        if crlf {
+            partial.push("--count");
+        }
         let actual = env.run(&partial);
         partial[2] = &full;
         prop_assert_eq!(actual, env.run(&partial), "{}", selector);
+    }
+
+    // Count the conditions the full selector matched. Different descendants
+    // can satisfy two conditions on a block. A nested block's own state by
+    // itself never counts as text in its parent.
+    #[test]
+    fn counts_of_inherited_styles_and_revisions_match_full_results(
+        rows in prop::collection::vec(
+            (
+                0..3usize,
+                0..3usize,
+                0..4usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..6,
+        ),
+        arms in prop::collection::vec(
+            (
+                prop::sample::select(vec![
+                    "text",
+                    "layout",
+                    "inset",
+                    "layout[Plain]",
+                    "property",
+                    "body",
+                    "inset[Note]",
+                ]),
+                prop::sample::select(vec![
+                    ":change(current)",
+                    ":change(inserted)",
+                    ":change(deleted)",
+                    ":property(emph=default)",
+                    ":property(emph)",
+                    ":property(series=BOLD)",
+                    ":property(family)",
+                    ":property(emph=on):property(series)",
+                    ":property(emph):change(deleted)",
+                    ":change(inserted):change(deleted)",
+                    ":property(family):property(family=roman)",
+                ]),
+            ),
+            1..7,
+        ),
+        crlf in any::<bool>(),
+        structural in any::<bool>(),
+    ) {
+        let markers = [
+            "\\change_unchanged",
+            "\\change_inserted 2 83",
+            "\\change_deleted 1 42",
+        ];
+        let styles = ["\\emph on", "\\emph default", "\\series Bold", "\\emph"];
+        let mut src = String::from(
+            "#LyX\n\\begin_document\n\\begin_header\n\\begin_preamble\n\\emph on\nTeX\n\\end_preamble\n\\end_header\n\\begin_body\n",
+        );
+        for (a, b, style, hidden, empty) in rows {
+            let kind = if hidden { "Note Note" } else { "Foot" };
+            src.push_str(&format!(
+                "\\begin_layout Standard\n\\family roman\n{}\n{}\n\\begin_inset {kind}\nstatus open\n",
+                styles[style], markers[a]
+            ));
+            if !empty {
+                src.push_str(&format!(
+                    "\\begin_layout Plain Layout\nnested\n{}\n\\emph on\n\\backslash\n\
+                     \\change_unchanged\n\\series bold\nafter\n\\end_layout\n",
+                    markers[b]
+                ));
+            }
+            src.push_str("\\end_inset\n\\begin_inset Formula $x$\n\\end_inset\n\\change_unchanged\n\\series default\nend\n\\end_layout\n");
+        }
+        src.push_str("\\end_body\n\\end_document\n");
+        if crlf {
+            src = src.replace('\n', "\r\n");
+        }
+        let mut expr = arms
+            .into_iter()
+            .map(|(tag, filter)| format!("{tag}{filter}"))
+            .collect::<Vec<_>>();
+        if structural {
+            expr.push("property[emph], inset[Note]".into());
+        }
+        let selector = expr.join(", ");
+        let env = MutationSession::new();
+        let file = env.write_file("marked.lyx", &src);
+        let full = env.run(&["read", path_arg(&file), &selector]);
+        let expected = tally(full["data"].as_array().unwrap());
+        let count = env.run(&["read", path_arg(&file), &selector, "--count"]);
+        prop_assert_eq!(&count["count"], &expected, "{}", selector);
+        prop_assert!(count.get("data").is_none());
     }
 
     #[test]
@@ -126,6 +218,12 @@ proptest! {
             vec!["dump", path],
             vec!["read", path, "layout"],
             vec!["read", path, "layout", "--count"],
+            vec![
+                "read",
+                path,
+                "text:property(series):change(current)",
+                "--count",
+            ],
             vec!["read", path, "layout", "--text-only"],
             vec!["read", path, "body, layout", "--count", "--text-only"],
             vec!["dump", path, "--depth", "bad"],
