@@ -88,7 +88,10 @@ impl StateKey<'_> {
 #[derive(Default)]
 struct Cursor<'a> {
     key: StateKey<'a>,
-    // Every node up to the next marker shares the same slot.
+    // Matching a leaf observes only region and style. Retain an
+    // opener's author and timestamp separately until entering a block.
+    value: Option<&'a str>,
+    outer_value: Option<&'a str>,
     slot: Option<u32>,
 }
 
@@ -118,7 +121,7 @@ impl<'a> StateTable<'a> {
 /// snapshot API. Only the way the current state is stored differs.
 trait Recorder<'a> {
     type State;
-    fn record(&mut self, id: NodeId, state: &mut Self::State);
+    fn record(&mut self, id: NodeId, block: bool, state: &mut Self::State);
     fn enter(state: &Self::State) -> Self::State;
     fn advance(&self, state: &mut Self::State, key: &'a str, value: Option<&'a str>);
 }
@@ -126,25 +129,48 @@ trait Recorder<'a> {
 impl<'a> Recorder<'a> for StateTable<'a> {
     type State = Cursor<'a>;
 
-    fn record(&mut self, id: NodeId, state: &mut Cursor<'a>) {
-        let slot = *state.slot.get_or_insert_with(|| self.slot(&state.key));
+    fn record(&mut self, id: NodeId, block: bool, state: &mut Cursor<'a>) {
+        let slot = if block && (state.value.is_some() || state.outer_value.is_some()) {
+            // A rewrite reads local openers from the document, but needs
+            // the original enclosing marker even after a different arm
+            // has edited that containing paragraph.
+            let mut full = state.key.clone();
+            if let Some(current) = &mut full.current {
+                current.1 = state.value;
+            }
+            if let Some(outer) = &mut full.outer {
+                outer.1 = state.outer_value;
+            }
+            self.slot(&full)
+        } else {
+            *state.slot.get_or_insert_with(|| self.slot(&state.key))
+        };
         self.index.slots[id.index()] = slot;
     }
 
     fn enter(state: &Cursor<'a>) -> Cursor<'a> {
-        let mut key = state.key.clone();
-        let mut slot = state.slot;
-        if let Some(current) = key.current.take() {
-            key.outer = Some(current);
-            slot = None;
+        let mut child = Cursor {
+            key: state.key.clone(),
+            value: None,
+            outer_value: state.outer_value,
+            slot: state.slot,
+        };
+        if let Some(current) = child.key.current.take() {
+            child.key.outer = Some(current);
+            child.outer_value = state.value;
+            child.slot = None;
         }
-        Cursor { key, slot }
+        child
     }
 
     fn advance(&self, state: &mut Cursor<'a>, key: &'a str, value: Option<&'a str>) {
         if is_change_marker_key(key) {
-            let value = if self.attribution { value } else { None };
-            state.key.current = (key != "change_unchanged").then_some((key, value));
+            state.key.current = (key != "change_unchanged").then_some((key, None));
+            state.value = if self.attribution && state.key.current.is_some() {
+                value
+            } else {
+                None
+            };
         } else if (self.include_property)(key) {
             // Sorted keys make the order of independent font switches irrelevant.
             let styles = &mut state.key.styles;
@@ -172,7 +198,7 @@ pub fn build_traversal_state_index(
 impl Recorder<'_> for HashMap<NodeId, TraversalState> {
     type State = TraversalState;
 
-    fn record(&mut self, id: NodeId, state: &mut TraversalState) {
+    fn record(&mut self, id: NodeId, _block: bool, state: &mut TraversalState) {
         self.insert(id, state.clone());
     }
 
@@ -203,7 +229,7 @@ fn visit<'a, R: Recorder<'a>>(
     for &id in &doc.node(parent).children {
         let kind = &doc.node(id).kind;
         if collect_text || !matches!(kind, NodeKind::Text { .. }) {
-            recorder.record(id, &mut state);
+            recorder.record(id, matches!(kind, NodeKind::Block { .. }), &mut state);
         }
         match kind {
             NodeKind::Block { tag, .. } => {
@@ -225,6 +251,39 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
+        // Only a block can inherit an author's timestamp when a writer
+        // enters it. Runs themselves are matched by region and style.
+        #[test]
+        fn dated_leaf_runs_share_slots_without_changing_enclosing_authors(
+            runs in 8..130usize,
+            nested in 1..8usize,
+            deleted in any::<bool>(),
+        ) {
+            let marker = if deleted { "change_deleted" } else { "change_inserted" };
+            let mut source = String::from("\\begin_layout Standard\n");
+            for n in 0..runs {
+                source.push_str(&format!("\\{marker} 42 {}\nword\n", 2000 + n));
+                if n < nested {
+                    source.push_str("\\begin_inset Foot\nstatus open\n\\begin_layout Plain Layout\nNested\n\\end_layout\n\\end_inset\n");
+                }
+                source.push_str("\\change_unchanged\n.\n");
+            }
+            source.push_str("\\end_layout\n");
+            let doc = parse(&source, true).unwrap();
+            let index = TraversalIndex::changes(&doc);
+            let owned = build_traversal_state_index(&doc, doc.root());
+            for (id, mut expected) in owned {
+                expected.properties.clear();
+                let actual = index.get(&id).unwrap();
+                prop_assert_eq!(crate::text_utils::traversal_region(actual),
+                    crate::text_utils::traversal_region(&expected));
+                if matches!(doc.node(id).kind, NodeKind::Block { .. }) {
+                    prop_assert_eq!(actual, &expected);
+                }
+            }
+            prop_assert!(index.states.len() <= 3 + 2 * nested, "{} states", index.states.len());
+        }
+
         #[test]
         fn recurring_styles_and_nested_changes_match_independent_owned_snapshots(
             runs in prop::collection::vec((0..4usize, 0..4usize, any::<bool>(), any::<bool>()), 1..15),
@@ -248,6 +307,19 @@ mod tests {
             let only_changes = TraversalIndex::changes(&doc);
             let regions = TraversalIndex::regions(&doc);
             for (id, mut expected) in owned {
+                if !matches!(doc.node(id).kind, NodeKind::Block { .. }) {
+                    for (depth, author, ts) in [
+                        (expected.deleted_depth, &mut expected.deleted_author, &mut expected.deleted_ts),
+                        (expected.inserted_depth, &mut expected.inserted_author, &mut expected.inserted_ts),
+                        (expected.outer_deleted_depth, &mut expected.outer_deleted_author, &mut expected.outer_deleted_ts),
+                        (expected.outer_inserted_depth, &mut expected.outer_inserted_author, &mut expected.outer_inserted_ts),
+                    ] {
+                        if depth > 0 {
+                            *author = 0;
+                            *ts = "0".into();
+                        }
+                    }
+                }
                 prop_assert_eq!(index.get(&id),Some(&expected));
                 prop_assert_eq!(
                     regions.get(&id).map(crate::text_utils::traversal_region),

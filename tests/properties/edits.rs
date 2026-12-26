@@ -1145,4 +1145,80 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read_to_string(&file).unwrap(), source);
     }
+
+    // Use the library's independent, fully attributed map as an oracle
+    // for nested editor scopes. Every run has its own saved timestamp.
+    #[test]
+    fn revising_an_inset_retains_its_parent_and_sibling_authorship(
+        authors in prop::collection::vec((any::<bool>(), any::<bool>()), 1..13),
+        timestamp in 1_000_000_000..1_700_000_000u32,
+        inherited in any::<bool>(),
+        direct in any::<bool>(),
+        crlf in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"authorName":"Alice","trackChanges":false}));
+        let mut body = "\\begin_layout Standard\nBefore\n".to_owned();
+        let outer = if inherited {
+            "change_inserted"
+        } else {
+            "change_deleted"
+        };
+        body.push_str(&format!("\\{outer} 2 {timestamp}\n\\begin_inset Foot\nstatus open\n\n\\begin_layout Plain Layout\nstart\n"));
+        for (i, (deleted, other)) in authors.iter().enumerate() {
+            let region = if *deleted {
+                "change_deleted"
+            } else {
+                "change_inserted"
+            };
+            let author = 1 + usize::from(*other);
+            body.push_str(&format!(
+                "\\{region} {author} {}\nword{i}\n\\change_unchanged\n|\n",
+                timestamp + 1 + i as u32
+            ));
+        }
+        body.push_str(
+            "needle\nend\n\\end_layout\n\\end_inset\n\\change_unchanged\nAfter\n\\end_layout\n",
+        );
+        let file = env.write_lyx("nested.lyx", &body, AUTHORS);
+        if crlf {
+            let source = fs::read_to_string(&file).unwrap();
+            fs::write(&file, source.replace('\n', "\r\n")).unwrap();
+        }
+        let source = fs::read_to_string(&file).unwrap();
+        let mut doc = lq::parse(&source, false).unwrap();
+        let owner = lq::query(&doc, "layout[Plain Layout]").unwrap()[0];
+        let states = lq::build_traversal_state_index(&doc, doc.root());
+        let revision = if inherited { "inserted" } else { "deleted" };
+        let selector = if direct {
+            format!("layout[Plain Layout] text:change({revision})")
+        } else {
+            format!("layout[Plain Layout]:change({revision})")
+        };
+        let scope = lq::build_scope_predicate(&selector).unwrap();
+        let edits = lq::apply_cross_node_replace(
+            &mut doc,
+            owner,
+            "needle",
+            "fresh",
+            false,
+            1,
+            "1",
+            scope.as_ref(),
+            states.get(&owner),
+        );
+        prop_assert_eq!(edits.match_count, 1);
+        doc.set_children(owner, edits.new_children);
+        let path = path_arg(&file);
+        env.run(&["set", path, &selector, "fresh", "--find", "needle"]);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert!(
+            saved.contains(&format!("\\{outer} 2 {timestamp}")),
+            "{}",
+            saved
+        );
+        prop_assert_eq!(saved, lq::serialize(&doc));
+        env.run(&["undo", path]);
+        // Saved files, including undo, use the serializer's LF convention.
+        prop_assert_eq!(fs::read_to_string(file).unwrap(), source.replace("\r\n", "\n"));
+    }
 }
