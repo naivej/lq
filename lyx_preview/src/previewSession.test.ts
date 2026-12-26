@@ -532,7 +532,26 @@ describe("text-only page revisions", () => {
     }), {numRuns: 500});
   });
 
-  it("requires a full paint for changed markup, controls, unmapped images, diagnostics or an oversized update", () => {
+  it("keeps unknown tags, attributes, IDs, malformed runs and large splices off the update channel", () => {
+    fc.assert(fc.property(prose, fc.integer({min:1,max:200}), (text,id) => {
+      const div = (value:string) => paragraph(id,"BODY").replace("BODY",() => value);
+      const before = page(div("old"));
+      const after = escapeHostText(text);
+      for (const value of [
+        `<a href="file:x">${after}</a>`, `<img src="unmapped">${after}`, `<em onclick="x">${after}</em>`,
+        `<script>${after}</script>`, `<em>${after}</s>`, `<s>&#x41;${after}</s>`, `<em>${after}\r</em>`,
+        "<em>".repeat(33)+after+"</em>".repeat(33), "<s>x</s>".repeat(600),
+      ]) assert.equal(pageUpdate(before, page(div(value))),undefined);
+      const valid = div(`<strong>${after}</strong>`);
+      for (const changed of [
+        valid.replace("id=", 'onclick="bad" id='), valid.replace("left","left;background:red"),
+        valid.replace('data-ref="tok-', 'data-ref="tok-0'), valid+valid,
+      ]) assert.equal(pageUpdate(before, page(changed)),undefined);
+      assert.ok(pageUpdate(before, page(valid))?.paragraphs);
+    }));
+  });
+
+  it("requires a full paint for unsupported markup, controls, unmapped images, diagnostics or an oversized update", () => {
     fc.assert(fc.property(prose, prose, fc.integer({min:1,max:30}), (a,b,i) => {
       const prefix = paragraph(0, a);
       const old = page(prefix + paragraph(i, "old"));
@@ -540,8 +559,8 @@ describe("text-only page revisions", () => {
         page(prefix),
         page(paragraph(0,b)+paragraph(i,"new","h2")),
         page(prefix+paragraph(i+1,b)),
-        page(prefix+paragraph(i,b).replace("left","center")),
-        page(prefix+paragraph(i,"old").replace("old<","<em>text</em><")),
+        page(prefix+paragraph(i,b).replace("left","center;color: red")),
+        page(prefix+paragraph(i,"old").replace("old<","<code>text</code><")),
         page(prefix+paragraph(i,b)+"<div>unmapped</div>"),
         page(prefix+paragraph(i,"x".repeat(65537))),
         {...old, diagnostics:[{code:"TEXTCLASS_FALLBACK",message:"changed"}]},

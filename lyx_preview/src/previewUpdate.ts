@@ -1,3 +1,4 @@
+import { paragraphUpdate, type ParagraphUpdate } from "./paragraphUpdate";
 import { sameChangeOwners } from "./previewChanges";
 import type { LiveRender } from "./previewSession";
 
@@ -11,6 +12,7 @@ export function decodePreviewText(text: string): string {
 
 export interface PageUpdate {
   edits: PageEdit[];
+  paragraphs?: ParagraphUpdate;
 }
 
 interface PageEdit {
@@ -63,9 +65,8 @@ function fileImages(html: string) {
   return valid && !body.includes("data-filepath=") ? { body, files } : undefined;
 }
 
-/** Reuse a loaded page only when its controls, diagnostics and markup
- * agree. Send leaf text and file paths as data. Structural changes and
- * larger batches replace the full page. */
+/** Prefer editing existing text leaves. Small structural changes can also
+ * replace a bounded group of adjacent Standard paragraphs. */
 export function pageUpdate(previous: LiveRender, next: LiveRender): PageUpdate | undefined {
   let a = previous.html, b = next.html;
   if (previous.diagnostics.length !== next.diagnostics.length ||
@@ -91,6 +92,14 @@ export function pageUpdate(previous: LiveRender, next: LiveRender): PageUpdate |
     b = fresh.body;
   }
   if (a === b) return {edits};
+  const leaves = textEdits(a, b, edits.slice(), size);
+  if (leaves) return leaves;
+  const paragraphs = paragraphUpdate(a, b, 65536 - size, t => plain(t) ? decodePreviewText(t) : undefined);
+  if (paragraphs) return {edits, paragraphs};
+  return;
+}
+
+function textEdits(a: string, b: string, edits: PageEdit[], size: number): PageUpdate | undefined {
   let left = 0, right = 0;
   while (left < a.length && right < b.length) {
     if (a.charCodeAt(left) === b.charCodeAt(right)) {

@@ -1,3 +1,4 @@
+import { stageParagraphs } from "./paragraphUpdate";
 import { selectionLqText } from "./selectionText";
 import { bindChangeMenu } from "./changeMenu";
 
@@ -109,7 +110,8 @@ export const script = `(function () {
           targets.push(target);
         }
       }
-      if (!Array.isArray(edits) || targets.length !== edits.length) {
+      var splice = msg.paragraphs && (${stageParagraphs.toString()})(msg.paragraphs);
+      if (!Array.isArray(edits) || targets.length !== edits.length || (msg.paragraphs && !splice)) {
         vscode.postMessage({ type: "repaint", page: msg.page });
         return;
       }
@@ -119,6 +121,7 @@ export const script = `(function () {
           targets[i].setAttribute("src", edits[i].src);
         } else targets[i].textContent = edits[i].after;
       }
+      if (splice) splice();
       document.body.dataset.page = page = msg.page;
       if (msg.stale) setBanner("stale", "Unsaved edits — save to refresh the preview.");
       else if (msg.warning) setBanner("warning", msg.warning);

@@ -375,6 +375,7 @@ class LivePreviewPanel {
     this.textTimer = setTimeout(fallback, 1500);
     void this.panel.webview.postMessage({
       type: "refreshText", base, page: String(page),
+      ...update,
       edits: update.edits.map(edit => edit.image ? {
         ...edit, src: this.panel.webview.asWebviewUri(vscode.Uri.file(edit.after)).toString(),
       } : edit),

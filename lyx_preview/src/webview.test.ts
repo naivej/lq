@@ -159,6 +159,53 @@ describe("Changes menu", () => {
     }), {numRuns:24});
   });
 
+  it("updates adjacent Standard paragraphs like a full paint when a save splits, joins or styles prose", () => {
+    const word = fc.array(fc.constantFrom("«", "😄", "字", "é", " ", "#", "$&", "&lt;", "<img src=x>", "</div>"),
+      {minLength:1, maxLength:5}).map(parts => parts.join(""));
+    const words = fc.array(word, {minLength:1, maxLength:5});
+    const div = (n:number, value:string) =>
+      `<div class="standard" id="tok-${n}" data-ref="tok-${n}" style="text-align: justify">${value}</div>`;
+    const page = (html:string) => ({html, diagnostics:[], changes:[]} as unknown as LiveRender);
+    fc.assert(fc.property(words, words, fc.boolean(), (before, after, reverse) => {
+      const prefix = '<details class="disclose"><summary>Note</summary></details>' + div(1,"Start");
+      const suffix = '<h2 id="end">End</h2>';
+      const plain = before.map((word,i) => div(i+2, escapeHostText(word))).join("");
+      const styled = after.map((word,i) => div(i+2, `<em><strong>${escapeHostText(word)}</strong></em>`)).join("");
+      function check(left:string, right:string) {
+        const old = prefix+left+suffix, next = prefix+right+suffix;
+        const update = pageUpdate(page(old),page(next));
+        assert.ok(update && "paragraphs" in update, "a local paragraph edit should not reload the page");
+        const ui = controls(old, [], null, "tracked", 2);
+        try {
+          const disclosure = ui.$<HTMLDetailsElement>("details");
+          disclosure.open = true;
+          const heading = ui.$("#end");
+          const request = {type:"refreshText", base:"2", page:"3", ...update};
+          const target = ui.$("article div.standard:last-of-type");
+          target.dataset.ref = "other";
+          ui.receive(request);
+          assert.deepEqual(ui.messages.at(-1), {type:"repaint",page:"3"});
+          assert.equal(ui.doc.getElementById(target.id), target);
+          target.dataset.ref = target.id;
+          ui.receive(request);
+          assert.deepEqual(ui.messages.at(-1), {type:"ready",page:"3"});
+          assert.ok(disclosure.open);
+          assert.equal(ui.$("#end"), heading);
+          disclosure.open = false;
+          const expected = ui.doc.createElement("template");
+          expected.innerHTML = next;
+          assert.equal(ui.$("article").innerHTML, expected.innerHTML);
+          assert.equal(ui.$("article").querySelector("img"), null);
+        } finally { ui.window.close(); }
+      }
+      if (reverse) check(styled, plain);
+      else check(plain, styled);
+      const longer = plain + div(2+before.length,"tail");
+      if (reverse) check(longer, plain);
+      else check(plain, longer);
+    }), {numRuns:20});
+  });
+
   it("treats an insertion across a Description term and its definition as one change", async () => {
     await fc.assert(fc.asyncProperty(fc.boolean(), fc.array(fc.boolean(), { minLength: 1, maxLength: 7 }), async (initial, choices) => {
       const ui = controls('<dl class="description"><dt><ins class="change-inserted" id="change-1" data-ref="change-1">Term</ins></dt>' +
