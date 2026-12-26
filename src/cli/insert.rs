@@ -821,7 +821,7 @@ fn check_placement(
         )),
         (Some("body"), Some("inset")) => Err(CliError::new(
             code,
-            "Cannot insert inset directly into the document body. Insets must be inside a layout (e.g. Standard).",
+            "Cannot insert inset directly into the document body. Select a layout and use 'prepend' or 'append' to put the inset inside it.",
         )),
         _ => Ok(()),
     }

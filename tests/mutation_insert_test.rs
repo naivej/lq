@@ -412,6 +412,7 @@ fn mutation_engine_reject_inset_in_document_body() {
     ]);
     assert_eq!(code(&result), "INVALID_CONTEXT");
     assert!(message(&result).contains("Cannot insert inset directly into the document body"));
+    assert!(message(&result).contains("'prepend' or 'append'"));
 }
 
 #[test]
