@@ -34,6 +34,32 @@ $lists = Join-Path $dir 'lists.lyx'
 $alternating = "\begin_layout Itemize`nList item`n\end_layout`n\begin_layout Standard`nBody`n\end_layout`n" * 3000
 $sample = Get-Content -LiteralPath $large -Raw
 Set-Content -LiteralPath $lists -Encoding utf8NoBOM -Value $sample.Replace($body, $alternating)
+# Each list ends at a box containing the next list. Rendering even one
+# paragraph twice at a boundary previously doubled work at every level.
+$nested = Join-Path $dir 'nested.lyx'
+$item = "\begin_layout Itemize`nAn item`n\end_layout`n"
+$boxes = @'
+\begin_layout Standard
+\begin_inset Float figure
+status collapsed
+\begin_layout Plain Layout
+\begin_inset Caption Standard
+status collapsed
+\begin_layout Plain Layout
+TestCaption
+\end_layout
+\end_inset
+\end_layout
+\begin_layout Plain Layout
+Body text
+\end_layout
+\end_inset
+\end_layout
+'@
+for ($i = 0; $i -lt 16; $i++) {
+    $boxes = $item + "\begin_layout Standard`n\begin_inset Box Boxed`nstatus collapsed`n`n$boxes`n\end_inset`n\end_layout"
+}
+Set-Content -LiteralPath $nested -Encoding utf8NoBOM -Value $sample.Replace($body, "$item$boxes`n")
 # Repeated inline notation and unique numbered display rows exercise
 # different costs. Navigation and labels belong to individual occurrences.
 $notation = Join-Path $dir 'notation.lyx'
@@ -169,6 +195,7 @@ $cases = [ordered]@{
     '300 chained stride' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(odd):last', '--count'
     '300 sibling ordinal' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(5)', '--count'
     '3k list breaks' = 'preview', $lists
+    '16 nested list breaks' = 'preview', $nested
     '3k insert after' = 'insert', $edit, 'layout[Standard]', 'after', '--layout', 'Standard', '--text', 'Inserted'
     '12k styled replace' = 'set', $edit, 'layout:property(emph)', 'new', '--find', 'old'
     '12k direct text' = 'set', $edit, 'layout text:property(emph)', 'new'
