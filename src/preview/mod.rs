@@ -17,6 +17,7 @@ mod labels;
 pub(crate) mod mapping;
 mod quotes;
 mod references;
+mod resources;
 mod tokens;
 pub(crate) use tokens::{COLUMN_FORMAT, PreviewTokens};
 
@@ -24,7 +25,6 @@ use crate::ast::{Document, NodeId};
 use crate::bib::Citation;
 use crate::bind::{Bindings, bind_dir_from_layouts, images_dir_from_layouts};
 use crate::cache::hash_file;
-use crate::latex_math::MathMacroMap;
 use crate::schema::{
     LayoutAlignment, LayoutHtml, LayoutSearchOptions, extract_document_layout_context,
     find_layout_file, get_layout_render_metadata, get_lyx_user_layouts_dir,
@@ -702,7 +702,7 @@ fn render_html<T: From<PreviewTokens>>(
         file_path: options.file_path.clone(),
         system_doc_dir: system_docs,
         icons: graphics::Icons::new(images_dir_from_layouts(system_ref), source.share_icons),
-        magick_path: graphics::find_magick(system_ref),
+        resources: resources::Resources::new(ast, system_layouts_dir),
         rasters,
         labels: labels::Labels::new(
             source.structure_recovered || crate::counters::requires_master(ast),
@@ -720,7 +720,6 @@ fn render_html<T: From<PreviewTokens>>(
         numbers,
         justify: mapping::document_justified(ast),
         bindings,
-        math_macros: index::extract_math_macros(ast),
         math_cache: Default::default(),
         catalog: catalog::Catalog::default(),
         float_caption: None,
@@ -753,11 +752,8 @@ fn render_html<T: From<PreviewTokens>>(
         crossrefs: references::Package::read(ast),
         quote_style: quotes::document_style(ast),
         par_indent: mapping::document_par_indent(ast),
-        cite_settings: cite::document_cite_settings(ast),
-        cite_engine: None,
         ast,
     };
-    ctx.cite_engine = cite::load_cite_engine(system_ref, &ctx.cite_settings.engine);
     index::index_document(&body, &mut ctx);
     index::load_bibliography(&mut ctx);
     let mut html = format!("<article{}>", article_par_attrs(ast, ctx.par_indent));
@@ -903,7 +899,7 @@ pub(crate) struct RenderCtx<'a> {
     pub file_path: Option<PathBuf>,
     pub system_doc_dir: Option<PathBuf>,
     pub icons: graphics::Icons,
-    pub magick_path: Option<PathBuf>,
+    resources: resources::Resources<'a>,
     pub rasters: graphics::RasterImages,
     labels: labels::Labels,
     pub bib: HashMap<String, Citation>,
@@ -919,7 +915,6 @@ pub(crate) struct RenderCtx<'a> {
     pub numbers: crate::counters::DocumentNumbers,
     pub justify: bool,
     pub bindings: Bindings,
-    pub math_macros: Option<MathMacroMap>,
     pub math_cache: crate::latex_math::MathCache,
     catalog: catalog::Catalog,
     /// Prefixes keyed by the actual caption in the innermost float.
@@ -949,8 +944,6 @@ pub(crate) struct RenderCtx<'a> {
     quote_style: char,
     pub master_branches: HashMap<String, bool>,
     pub par_indent: bool,
-    pub cite_settings: cite::CiteSettings,
-    pub cite_engine: Option<cite::CiteEngine>,
     pub ast: &'a Document,
 }
 

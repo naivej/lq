@@ -768,7 +768,7 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
     plan.render(
         &no_refs,
         &rows,
-        ctx.math_macros.as_ref(),
+        ctx.resources.math_macros(),
         Some(&mut ctx.math_cache),
     )
 }
@@ -1287,7 +1287,7 @@ fn render_info(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         }
         let icon = ctx
             .icons
-            .lookup(&arg, ctx.magick_path.as_deref(), &mut ctx.warnings);
+            .lookup(&arg, ctx.resources.magick(), &mut ctx.warnings);
         let a = escape_live_html(&arg);
         let file = escape_live_html(&icon.file);
         if let Some(src) = &icon.source_attr {
@@ -2206,7 +2206,7 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
             if path.is_file() {
                 pixel_width = graphics::png_pixel_width(&path);
             }
-        } else if let Some(raster) = ctx.rasters.get(&path, ctx.magick_path.as_deref()) {
+        } else if let Some(raster) = ctx.rasters.get(&path, ctx.resources.magick()) {
             pixel_width = Some(raster.pixel_width);
             rasterized = true;
             src_attrs = match &raster.source {
@@ -2315,12 +2315,8 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
             pretextlist,
             posttextlist,
         };
-        let text = cite::format_citation_chip(
-            &chip,
-            &ctx.cite_settings,
-            ctx.cite_engine.as_ref(),
-            &ctx.bib,
-        );
+        let (settings, engine) = ctx.resources.citations();
+        let text = cite::format_citation_chip(&chip, settings, engine, &ctx.bib);
         let href_key = chip.keys.first().map(String::as_str).unwrap_or("");
         return format!(
             r##"<a class="citation"{} href="#LyXCite-{}">{}</a>"##,

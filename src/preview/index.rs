@@ -7,20 +7,12 @@ use super::mapping::{self, find_property, inset_kind};
 use super::{FloatListEntry, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{bibliography_filenames, for_each_citation};
-use crate::latex_math::{MathMacroMap, literal_commands, parse_newcommands};
+use crate::latex_math::literal_commands;
 use crate::paths::{TextReadError, read_text_file};
 use crate::text_utils::{ChangeContext, inset_param, is_non_output_inset};
 use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
-
-pub(crate) fn extract_math_macros(ast: &Document) -> Option<MathMacroMap> {
-    let preamble = find_named_block(ast, ast.root(), "preamble")?;
-    let mut text = String::new();
-    collect_text(ast, preamble, &mut text);
-    let map = parse_newcommands(&text);
-    if map.is_empty() { None } else { Some(map) }
-}
 
 /// Numbered layouts set the destination of following labels. Resolve the
 /// title only if an Outline row or a label needs it. A continuation can
@@ -667,34 +659,5 @@ pub(super) fn build_navigate(
         labels: labels.into_rows(),
         listings,
         algorithms,
-    }
-}
-
-fn find_named_block(ast: &Document, id: NodeId, tag: &str) -> Option<NodeId> {
-    for &c in &ast.node(id).children {
-        if let NodeKind::Block { tag: t, .. } = &ast.node(c).kind
-            && t == tag
-        {
-            return Some(c);
-        }
-        if let Some(found) = find_named_block(ast, c, tag) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn collect_text(ast: &Document, id: NodeId, out: &mut String) {
-    match &ast.node(id).kind {
-        NodeKind::Text { text } => {
-            // The end of a saved preamble line also ends a TeX comment.
-            out.push_str(text);
-            out.push('\n');
-        }
-        _ => {
-            for &c in &ast.node(id).children {
-                collect_text(ast, c, out);
-            }
-        }
     }
 }

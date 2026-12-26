@@ -295,4 +295,67 @@ proptest! {
             vec![format!("[#{} Appendix]", keys.join(", #"))]
         );
     }
+
+    #[test]
+    fn first_use_in_an_input_keeps_the_masters_engine_and_math_preamble(
+        before in any::<bool>(),
+        name in "[a-z]{2,9}",
+        digit in 1..10u8,
+        times in 1..6usize,
+    ) {
+        let work = WorkDir::new();
+        let layouts = work.path().join("layouts");
+        let engines = work.path().join("citeengines");
+        fs::create_dir(&layouts).unwrap();
+        fs::create_dir(&engines).unwrap();
+        fs::write(
+            layouts.join("article.layout"),
+            "Style Standard\n Align Block\nEnd\n",
+        )
+        .unwrap();
+        fs::write(
+            engines.join("local.citeengine"),
+            "CiteFormat default\n cite Cited:%key%\nend\n",
+        )
+        .unwrap();
+        let math = inset("Formula $\\samplemacro$", "");
+        let text = math + &citation("cite", &name, "");
+        let item = layout("Standard", &text);
+        let child = mini_lyx("\\textclass article\n", &item);
+        fs::write(work.path().join("child.lyx"), child).unwrap();
+        let input = inset(
+            "CommandInset include",
+            "LatexCommand input\nfilename \"child.lyx\"\n",
+        );
+        let input = layout("Standard", &input).repeat(times);
+        let body = if before { item + &input } else { input + &item };
+        let source = mini_lyx(
+            &format!(
+                "\\textclass article\n\\cite_engine local\n\\begin_preamble\n\\newcommand{{\\samplemacro}}{{{digit}}}\n\\end_preamble\n"
+            ),
+            &body,
+        );
+        let html = render_live_html(
+            &parse(&source, false).unwrap(),
+            LiveRenderOptions {
+                file_path: Some(work.path().join("root.lyx")),
+                layouts_dir: Some(layouts),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .html;
+        prop_assert_eq!(
+            labels(&html),
+            vec![format!("Cited:{name}"); times + 1],
+            "{}",
+            html
+        );
+        prop_assert_eq!(
+            html.matches(&format!("<mn>{digit}</mn>")).count(),
+            times + 1,
+            "{}",
+            html
+        );
+    }
 }
