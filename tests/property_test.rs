@@ -13,6 +13,8 @@ mod find;
 mod format;
 #[path = "properties/insert.rs"]
 mod insert;
+#[path = "properties/layouts.rs"]
+mod layouts;
 #[path = "properties/preview.rs"]
 mod preview;
 #[path = "properties/read.rs"]
