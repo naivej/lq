@@ -3,6 +3,8 @@ use super::*;
 use proptest::prelude::*;
 use std::collections::HashSet;
 
+#[path = "flow.rs"]
+mod flow;
 #[path = "inline.rs"]
 mod inline;
 #[path = "lists.rs"]
