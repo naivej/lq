@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fc from "fast-check";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -201,6 +202,31 @@ describe("native Preview provider and commands", () => {
     assert.equal(await outlineProvider.getParent!(caption!), group);
     assert.deepEqual(caption!.command?.arguments, ["listing-101", 126]);
   });
+  it("reuses saved editor lines without loading the buffer, including nested figures", async () => {
+    await fc.assert(fc.asyncProperty(fc.uniqueArray(fc.integer({ min: 0, max: 100000 }), { minLength: 2, maxLength: 20 }), async lines => {
+      const doc = document(A), p = panel(true);
+      let reads = 0;
+      doc.getText = () => { reads++; return "Wrong title"; };
+      pending = async file => {
+        const result = render(file);
+        result.outline = lines.map((line, i) => ({ level: 1, id: "s-" + i, number: "", text: "Duplicate", line }));
+        const child = { kind: "figure", number: "a", id: "sub", text: "Same", line: lines[1] };
+        result.navigate.figures = [{ kind: "figure", number: "1", id: "parent", text: "Same", line: lines[0], children: [child] }];
+        return result;
+      };
+      await resolve(doc, p);
+      p.activate();
+      const [toc, figures] = (await outlineProvider.getChildren())!;
+      const rows = (await outlineProvider.getChildren(toc))!;
+      assert.deepEqual(rows.map(row => row.command?.arguments?.[1]), lines);
+      const [figure] = (await outlineProvider.getChildren(figures))!;
+      const [child] = (await outlineProvider.getChildren(figure))!;
+      assert.equal(child!.command?.arguments?.[1], lines[1]);
+      assert.equal(reads, 0);
+      p.dispose();
+    }), { numRuns: 16 });
+  });
+
   it("uses the supplied panel/document and preserves an initial dirty banner", async () => {
     const doc = document(A, true), p = panel(true);
     await resolve(doc, p);

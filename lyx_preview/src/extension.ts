@@ -25,9 +25,7 @@ import { PreviewPanels } from "./previewPanels";
 import { parseAuthorFilterMessage, parseChangeViewMessage, retainAuthors, type AuthorFilter, type ChangeViewMode } from "./changeView";
 import { LyxOpener } from "./lyxOpen";
 import {
-  attachApproxLines,
-  attachNavigateLines,
-  dedupeNavigateLabels,
+  locateOutline,
   scanLyxHeadingLines,
 } from "./outlineNest";
 import { LyxOutlineTreeProvider } from "./outlineTree";
@@ -295,16 +293,13 @@ class LivePreviewPanel {
   }
 
   private publishOutline(
-    entries: { level: number; number: string; text: string; id: string }[],
+    entries: import("./previewSession").LiveOutlineEntry[],
     navigate?: import("./previewSession").LiveNavigate,
     changes?: LiveChangeEntry[],
   ): void {
-    const lines = this.document.getText().split(/\r?\n/);
-    const withLines = attachApproxLines(entries, lines);
-    const rawNav = navigate ?? this.session.lastValid?.navigate;
-    const nav = rawNav
-      ? attachNavigateLines(dedupeNavigateLabels(rawNav), lines)
-      : undefined;
+    const { outline: withLines, navigate: nav } = locateOutline(
+      entries, navigate ?? this.session.lastValid?.navigate, () => this.document.getText().split(/\r?\n/),
+    );
     const cachedChanges = changes ?? this.session.lastValid?.changes;
     rememberOutline(this.filePath, entries, nav, cachedChanges);
     if (roster.showsOutline(this.filePath)) {
@@ -518,15 +513,12 @@ function refreshOutlineForPath(
     sameFsPath(d.uri.fsPath, filePath)
   );
   if (document && document.fileName.toLowerCase().endsWith(".lyx")) {
-    const lines = document.getText().split(/\r?\n/);
+    let buffer: string[] | undefined;
+    const lines = () => buffer ??= document.getText().split(/\r?\n/);
     const live = getCachedOutline(document.uri.fsPath);
-    const outline = live && live.length > 0
-      ? attachApproxLines(live, lines)
-      : scanLyxHeadingLines(lines);
-    const cachedNav = getCachedNavigate(document.uri.fsPath);
-    const navigate = cachedNav
-      ? attachNavigateLines(dedupeNavigateLabels(cachedNav), lines)
-      : undefined;
+    const { outline, navigate } = locateOutline(
+      live?.length ? live : scanLyxHeadingLines(lines()), getCachedNavigate(document.uri.fsPath), lines,
+    );
     outlineTree.refresh(
       document.uri.fsPath,
       outline,

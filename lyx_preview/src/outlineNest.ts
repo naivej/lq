@@ -198,6 +198,7 @@ function attachList(
 export function dedupeNavigateLabels(
   navigate: NavigateLike,
 ): NavigateLike {
+  if (navigate.labels.length === 0) return navigate;
   const eqNames = new Set(
     navigate.equations.map((e) => e.name).filter((n): n is string => !!n),
   );
@@ -294,6 +295,27 @@ export function attachNavigateLines(
   });
 
   return { figures, tables, equations, labels, listings, algorithms };
+}
+
+function located(entry: NavEntryLike): boolean {
+  return entry.line !== undefined && (!entry.children || entry.children.every(located));
+}
+
+/** Modern lq supplies raw-editor locations. Read and split the full document
+ * only for older versions and any entries without a saved location. */
+export function locateOutline(
+  entries: OutlineEntryLike[],
+  navigate: NavigateLike | undefined,
+  readLines: () => string[],
+): { outline: OutlineEntryLike[]; navigate?: NavigateLike } {
+  let buffer: string[] | undefined;
+  const lines = () => buffer ??= readLines();
+  const outline = entries.every(e => e.line !== undefined) ? entries : attachApproxLines(entries, lines());
+  if (!navigate) return { outline };
+  const nav = dedupeNavigateLabels(navigate);
+  const complete = nav.figures.every(located) && nav.tables.every(located) && nav.equations.every(located)
+    && nav.labels.every(located) && nav.listings.every(located) && nav.algorithms.every(located);
+  return { outline, navigate: complete ? nav : attachNavigateLines(nav, lines()) };
 }
 
 /** Explorer "LyX Outline" tree node union (pure part — no vscode import). */

@@ -90,6 +90,9 @@ pub struct LiveToken {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveOutlineEntry {
+    /// Zero-based raw-editor line in the master, like LiveNavEntry::line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<i32>,
     pub level: i32,
     pub number: String,
     pub text: String,
@@ -847,7 +850,7 @@ pub(crate) enum LabelKind {
     Heading,
     Float,
     Equation,
-    Other,
+    Other(Option<i32>),
 }
 
 #[derive(Clone, Debug)]

@@ -58,4 +58,32 @@ proptest! {
         }
         validate_live_response(&serde_json::to_value(&render).unwrap()).unwrap();
     }
+
+    #[test]
+    fn navigation_uses_master_lines_even_for_repeated_or_formatted_titles(
+        gaps in prop::collection::vec(0usize..8, 1..12)
+    ) {
+        let mut body = String::new();
+        for (i, gap) in gaps.iter().enumerate() {
+            body.push_str(&"\\begin_layout Standard\nSame heading\n\\end_layout\n".repeat(*gap));
+            body.push_str("\\begin_layout Section\nSame \n\\series bold\nheading\n\\end_layout\n");
+            body.push_str(&format!("\\begin_layout Standard\n\\begin_inset CommandInset label\nLatexCommand label\nname \"label-{i}\"\n\\end_inset\n\\end_layout\n"));
+        }
+        let (_, response) = preview("", &body);
+        let saved = format!("#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n{body}");
+        let rows: Vec<_> = saved.lines().collect();
+        let value = serde_json::to_value(response).unwrap();
+        let headings = value["outline"].as_array().unwrap();
+        let labels = value["navigate"]["labels"].as_array().unwrap();
+        prop_assert_eq!(headings.len(), gaps.len());
+        prop_assert_eq!(labels.len(), gaps.len());
+        for (heading, (index, _)) in headings.iter().zip(rows.iter().enumerate().filter(|(_, text)| **text == "\\begin_layout Section")) {
+            prop_assert_eq!(&heading["line"], &serde_json::json!(index));
+        }
+        for label in labels {
+            let line = label["line"].as_u64().unwrap() as usize;
+            prop_assert_eq!(rows[line], "\\begin_inset CommandInset label");
+            prop_assert!(rows[line+2].contains(label["name"].as_str().unwrap()));
+        }
+    }
 }

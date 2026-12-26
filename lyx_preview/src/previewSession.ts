@@ -54,6 +54,8 @@ export interface LiveDiagnostic {
 }
 
 export interface LiveOutlineEntry {
+  /** Zero-based raw-editor line in the master document. */
+  line?: number;
   level: number;
   number: string;
   text: string;
@@ -66,7 +68,7 @@ export interface LiveNavEntry {
   text: string;
   id: string;
   name?: string;
-  /** 0-based source line when the extension could locate it in the buffer. */
+  /** Zero-based raw-editor line in the master document. */
   line?: number;
   /** Nested Navigate rows (subfloats under a parent float, DL152 J5-B). */
   children?: LiveNavEntry[];

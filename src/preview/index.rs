@@ -112,6 +112,7 @@ fn walk_index(
                         let text = current_heading_title.clone();
                         let sid = flow::section_id(current_heading, &text);
                         ctx.outline.push(LiveOutlineEntry {
+                            line: ctx.master_line(id),
                             level,
                             number: current_heading.clone(),
                             text,
@@ -307,7 +308,7 @@ fn walk_index(
                 } else if in_heading_layout {
                     LabelKind::Heading
                 } else {
-                    LabelKind::Other
+                    LabelKind::Other(ctx.master_line(id))
                 };
                 ctx.label_kinds.insert(name.clone(), kind_hint);
                 let title = if !current_float_caption.is_empty() {
@@ -584,23 +585,24 @@ pub(crate) fn build_navigate(ctx: &RenderCtx<'_>) -> LiveNavigate {
     let mut labels: Vec<LiveNavEntry> = ctx
         .labels
         .keys()
-        .filter(|name| {
-            matches!(
-                ctx.label_kinds
-                    .get(*name)
-                    .copied()
-                    .unwrap_or(LabelKind::Other),
-                LabelKind::Other
-            )
-        })
-        .map(|name| LiveNavEntry {
-            kind: "label".into(),
-            number: String::new(),
-            text: String::new(),
-            id: xml_id(name),
-            name: Some(name.clone()),
-            line: None,
-            children: None,
+        .filter_map(|name| {
+            let LabelKind::Other(line) = ctx
+                .label_kinds
+                .get(name)
+                .copied()
+                .unwrap_or(LabelKind::Other(None))
+            else {
+                return None;
+            };
+            Some(LiveNavEntry {
+                kind: "label".into(),
+                number: String::new(),
+                text: String::new(),
+                id: xml_id(name),
+                name: Some(name.clone()),
+                line,
+                children: None,
+            })
         })
         .collect();
     labels.sort_by(|a, b| {

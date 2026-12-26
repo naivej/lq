@@ -1176,7 +1176,7 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
                 text: snippet,
                 id,
                 name: lab.cloned(),
-                line: None,
+                line: ctx.master_line(block),
                 children: None,
             });
         }
@@ -2595,7 +2595,7 @@ pub(crate) fn note_float_list_entry(
         number: number.to_string(),
         text,
         id,
-        line: None,
+        line: ctx.master_line(float_block),
         children: None,
     };
     let slot = if nested {
