@@ -1,11 +1,13 @@
 //! Selector parse + match (Deno `query.ts`).
 
 mod paths;
+mod plan;
 mod positions;
 mod relations;
-use self::relations::{is_ordinal, is_relation};
 
+use self::plan::{Part, Plan, Test};
 use self::positions::Positions;
+use self::relations::{is_ordinal, is_relation};
 use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
 use crate::text_utils::direct::TextRun;
@@ -567,32 +569,6 @@ fn node_contains_text(
     span.contains(search)
 }
 
-/// Structural selectors never inspect formatting or change history. Nested
-/// tests can contain arbitrary predicates, so give those full style state.
-fn selector_states(
-    doc: &Document,
-    groups: &Selector,
-    mut changes: bool,
-    editing: bool,
-) -> TraversalIndex {
-    for p in groups.iter().flatten().flat_map(|part| &part.pseudos) {
-        match p.name {
-            PseudoName::Property | PseudoName::Not | PseudoName::Until | PseudoName::Adjacent => {
-                return TraversalIndex::styles(doc);
-            }
-            PseudoName::Change | PseudoName::Contains => changes = true,
-            _ => {}
-        }
-    }
-    if changes && editing {
-        TraversalIndex::changes(doc)
-    } else if changes {
-        TraversalIndex::regions(doc)
-    } else {
-        TraversalIndex::default()
-    }
-}
-
 const INACTIVE_PROPERTY_VALUES: &[&str] = &["default", "off", "no", "inherit"];
 
 #[derive(Clone)]
@@ -971,10 +947,6 @@ fn block_contains_region(
     walk(doc, &doc.node(node).children, want, state_index)
 }
 
-fn region_of(state: &TraversalState) -> TextRegion {
-    traversal_region(state)
-}
-
 struct Matcher<'a> {
     doc: &'a Document,
     states: &'a TraversalIndex,
@@ -983,182 +955,102 @@ struct Matcher<'a> {
 }
 
 impl Matcher<'_> {
-    fn matches(
-        &self,
-        node: NodeId,
-        part: &SelectorPart,
-        scope: &NonOutputScope<'_>,
-    ) -> Result<bool, QueryError> {
-        let doc = self.doc;
-        let visibility = self.visibility;
-        let state_index = self.states;
-        let state = state_index.get(&node).unwrap_or(&self.default_state);
-        let region = region_of(state);
-        let prop_state = &state.properties;
-        if !part.matches_syntax(doc.node(node).kind.syntax()) {
-            return Ok(false);
-        }
-
-        if part.tag.as_deref() == Some("text")
-            && matches!(doc.node(node).kind, NodeKind::Text { .. })
-            && !part
-                .pseudos
-                .iter()
-                .any(|p| matches!(p.name, PseudoName::Change | PseudoName::Property))
-            && !scope.permits(doc, visibility, node)
-        {
-            return Ok(false);
-        }
-
-        for p in &part.pseudos {
-            if p.name == PseudoName::Contains
-                && let Some(ref arg) = p.arg_raw
-            {
-                let val = unquote_once(arg);
-                if val.is_empty() {
-                    return Err(err("Empty string not allowed in :contains()"));
-                }
-                match &doc.node(node).kind {
-                    NodeKind::Text { .. } => return Ok(false),
-                    NodeKind::Block { .. } if scope.permits(doc, visibility, node) => {
-                        if ![TextRegion::Deleted, TextRegion::Inserted].into_iter().any(
-                            |excluded| {
-                                node_contains_text(
-                                    doc, node, &val, visibility, scope, state, excluded,
-                                )
-                            },
-                        ) {
-                            return Ok(false);
-                        }
-                    }
-                    _ => return Ok(false),
-                }
-            }
-
-            if p.name == PseudoName::Not
-                && let Some(ref arg) = p.arg_raw
-            {
-                let inner = parse_selector_part(arg, true)?;
-                if is_block(doc, node) {
-                    let inner_scope = inner_non_output_scope(scope, &inner);
-                    if self.any_descendant(node, &inner, &inner_scope)? {
-                        return Ok(false);
-                    }
-                    let has_contains = inner
-                        .pseudos
-                        .iter()
-                        .any(|pp| pp.name == PseudoName::Contains);
-                    if has_contains && self.matches(node, &inner, &inner_scope)? {
-                        return Ok(false);
-                    }
-                }
-            }
-
-            if p.name == PseudoName::Change
-                && let Some(ref arg) = p.arg_raw
-            {
-                let want = parse_change_arg(arg)?.as_region();
-                match &doc.node(node).kind {
-                    NodeKind::Text { .. } => {
-                        if region != want {
-                            return Ok(false);
-                        }
-                    }
-                    NodeKind::Block { .. } => {
-                        let sits = region == want;
-                        if !sits && !block_contains_region(doc, node, want, state_index) {
-                            return Ok(false);
-                        }
-                    }
-                    _ => return Ok(false),
-                }
-            }
-
-            if p.name == PseudoName::Property
-                && let Some(ref arg) = p.arg_raw
-            {
-                let prop = parse_property_arg(arg)?;
-                match &doc.node(node).kind {
-                    NodeKind::Text { .. } => {
-                        let active = prop_state.get(&prop.key).and_then(|v| v.as_deref());
-                        if !matches_property(active, &prop) {
-                            return Ok(false);
-                        }
-                    }
-                    NodeKind::Block { .. } => {
-                        let sits = matches_property(
-                            prop_state.get(&prop.key).and_then(|v| v.as_deref()),
-                            &prop,
-                        );
-                        if !sits && !block_contains_property(doc, node, &prop, state_index) {
-                            return Ok(false);
-                        }
-                    }
-                    _ => return Ok(false),
-                }
-            }
-
-            if p.name == PseudoName::Note {
-                let note_type = visibility
-                    .enclosing(node)
-                    .find_map(|inset| invisible_inset_type("inset", inset_args(doc, inset)));
-                let Some(note_type) = note_type else {
-                    return Ok(false);
-                };
-                if let Some(ref arg) = p.arg_raw {
-                    let want = unquote_once(arg);
-                    if note_type != want {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-
-        Ok(true)
-    }
-
-    fn eligible(&self, node: NodeId, part: &SelectorPart) -> bool {
+    fn eligible(&self, node: NodeId, part: &Part<'_>) -> bool {
         // Text outside paragraphs has no change or formatting state.
-        !matches!(self.doc.node(node).kind, NodeKind::Text { .. })
+        !part.uses_state
+            || !matches!(self.doc.node(node).kind, NodeKind::Text { .. })
             || self.states.get(&node).is_some()
-            || !part
-                .pseudos
-                .iter()
-                .any(|p| matches!(p.name, PseudoName::Change | PseudoName::Property))
     }
 
-    fn any_descendant(
-        &self,
-        parent: NodeId,
-        part: &SelectorPart,
-        scope: &NonOutputScope<'_>,
-    ) -> Result<bool, QueryError> {
-        for &child in &self.doc.node(parent).children {
-            if self.eligible(child, part) && self.matches(child, part, scope)?
-                || is_block(self.doc, child) && self.any_descendant(child, part, scope)?
-            {
-                return Ok(true);
-            }
+    fn matches(&self, node: NodeId, part: &Part<'_>, scope: &NonOutputScope<'_>) -> bool {
+        let doc = self.doc;
+        let kind = &doc.node(node).kind;
+        if !part.syntax.matches_syntax(kind.syntax()) {
+            return false;
         }
-        Ok(false)
+        if part.syntax.tag.as_deref() == Some("text")
+            && matches!(kind, NodeKind::Text { .. })
+            && !part.uses_state
+            && !scope.permits(doc, self.visibility, node)
+        {
+            return false;
+        }
+
+        let state = self.states.get(&node).unwrap_or(&self.default_state);
+        part.tests.iter().all(|test| match test {
+            Test::Contains(val) => {
+                is_block(doc, node)
+                    && scope.permits(doc, self.visibility, node)
+                    && [TextRegion::Deleted, TextRegion::Inserted]
+                        .into_iter()
+                        .any(|excluded| {
+                            node_contains_text(
+                                doc,
+                                node,
+                                val,
+                                self.visibility,
+                                scope,
+                                state,
+                                excluded,
+                            )
+                        })
+            }
+            Test::Not(inner) => {
+                if !is_block(doc, node) {
+                    return true;
+                }
+                let inner_scope = inner_non_output_scope(scope, &inner.syntax);
+                !self.any_descendant(node, inner, &inner_scope)
+                    && !(inner.contains && self.matches(node, inner, &inner_scope))
+            }
+            Test::Change(want) => match kind {
+                NodeKind::Text { .. } => traversal_region(state) == *want,
+                NodeKind::Block { .. } => {
+                    traversal_region(state) == *want
+                        || block_contains_region(doc, node, *want, self.states)
+                }
+                _ => false,
+            },
+            Test::Property(prop) => {
+                let active = matches_property(prop_from_state(state, &prop.key), prop);
+                match kind {
+                    NodeKind::Text { .. } => active,
+                    NodeKind::Block { .. } => {
+                        active || block_contains_property(doc, node, prop, self.states)
+                    }
+                    _ => false,
+                }
+            }
+            Test::Note(want) => self
+                .visibility
+                .enclosing(node)
+                .find_map(|inset| invisible_inset_type("inset", inset_args(doc, inset)))
+                .is_some_and(|name| want.as_deref().is_none_or(|w| w == name)),
+        })
+    }
+
+    fn any_descendant(&self, parent: NodeId, part: &Part<'_>, scope: &NonOutputScope<'_>) -> bool {
+        self.doc.node(parent).children.iter().any(|&child| {
+            self.eligible(child, part) && self.matches(child, part, scope)
+                || is_block(self.doc, child) && self.any_descendant(child, part, scope)
+        })
     }
 
     fn collect(
         &self,
         nodes: &[NodeId],
-        part: &SelectorPart,
+        part: &Part<'_>,
         scope: &NonOutputScope<'_>,
         results: &mut Vec<NodeId>,
-    ) -> Result<(), QueryError> {
+    ) {
         for &node in nodes {
-            if self.eligible(node, part) && self.matches(node, part, scope)? {
+            if self.eligible(node, part) && self.matches(node, part, scope) {
                 results.push(node);
             }
             if is_block(self.doc, node) {
-                self.collect(&self.doc.node(node).children, part, scope, results)?;
+                self.collect(&self.doc.node(node).children, part, scope, results);
             }
         }
-        Ok(())
     }
 }
 
@@ -1229,10 +1121,11 @@ pub(crate) fn select_edits(
     need_changes: bool,
 ) -> Result<EditSelection, QueryError> {
     let groups = parse_selector(selector_str)?;
-    let traversal = selector_states(doc, &groups, need_changes || prose_targets, true);
+    let plan = Plan::new(&groups)?;
+    let traversal = plan.edit_states(doc, need_changes || prose_targets);
     let matches = match_groups(
         doc,
-        &groups,
+        &plan,
         &NonOutputIndex::new(doc, doc.root()),
         &traversal,
         prose_targets,
@@ -1267,18 +1160,13 @@ pub(crate) fn query_groups(
     groups: &Selector,
     visibility: &NonOutputIndex,
 ) -> Result<Vec<Vec<NodeId>>, QueryError> {
-    match_groups(
-        doc,
-        groups,
-        visibility,
-        &selector_states(doc, groups, false, false),
-        false,
-    )
+    let plan = Plan::new(groups)?;
+    match_groups(doc, &plan, visibility, &plan.read_states(doc), false)
 }
 
 fn match_groups(
     doc: &Document,
-    groups: &Selector,
+    plan: &Plan<'_>,
     visibility: &NonOutputIndex,
     states: &TraversalIndex,
     prose_targets: bool,
@@ -1291,15 +1179,15 @@ fn match_groups(
         default_state: create_traversal_state(),
     };
     let mut results = Vec::new();
-    for group in groups {
-        let scope = &group_non_output_scope(group);
-        let mut current_nodes = if let [part] = &group[..]
-            && !part.pseudos.iter().any(is_relation)
+    for group in &plan.groups {
+        let scope = &group.scope;
+        let mut current_nodes = if let [part] = &group.parts[..]
+            && part.relations.is_empty()
         {
             let mut nodes = Vec::new();
-            matcher.collect(&doc.node(root).children, part, scope, &mut nodes)?;
-            if part.pseudos.iter().any(is_ordinal) {
-                let positions = Positions::select(nodes.len() as u128, &part.pseudos)?;
+            matcher.collect(&doc.node(root).children, part, scope, &mut nodes);
+            if part.syntax.pseudos.iter().any(is_ordinal) {
+                let positions = Positions::select(nodes.len() as u128, &part.syntax.pseudos)?;
                 nodes = positions
                     .indices(0..nodes.len())
                     .map(|i| nodes[i])
@@ -1307,7 +1195,7 @@ fn match_groups(
             }
             nodes
         } else {
-            paths::select(&matcher, group, scope)?
+            paths::select(&matcher, &group.parts, scope)?
         };
 
         if prose_targets {

@@ -2,6 +2,7 @@
 //! unchanged content and a small arena index per node. Text outside paragraphs
 //! deliberately has no entry, which matters for :change(current).
 use crate::ast::{Document, NodeId, NodeKind};
+#[cfg(test)]
 use crate::registry::is_inline_style_key;
 use crate::text_utils::{
     TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
@@ -17,20 +18,29 @@ pub(crate) struct TraversalIndex {
 
 impl TraversalIndex {
     pub(crate) fn changes(doc: &Document) -> Self {
-        Self::build(doc, |_| false, true)
+        Self::build(doc, &|_| false, true)
     }
 
-    pub(crate) fn styles(doc: &Document) -> Self {
-        Self::build(doc, is_inline_style_key, true)
+    pub(crate) fn filtered(doc: &Document, properties: &[String], attribution: bool) -> Self {
+        Self::build(
+            doc,
+            &|key| properties.iter().any(|wanted| wanted == key),
+            attribution,
+        )
+    }
+
+    #[cfg(test)]
+    fn styles(doc: &Document) -> Self {
+        Self::build(doc, &is_inline_style_key, true)
     }
 
     // A reader tests current/inserted/deleted only. Different authors and
     // timestamps must remain distinct when rewriting a tracked paragraph.
     pub(crate) fn regions(doc: &Document) -> Self {
-        Self::build(doc, |_| false, false)
+        Self::build(doc, &|_| false, false)
     }
 
-    fn build(doc: &Document, include_property: fn(&str) -> bool, attribution: bool) -> Self {
+    fn build(doc: &Document, include_property: &dyn Fn(&str) -> bool, attribution: bool) -> Self {
         let mut table = StateTable {
             index: Self {
                 slots: vec![u32::MAX; doc.node_count()],
@@ -84,7 +94,7 @@ struct Cursor<'a> {
 
 struct StateTable<'a> {
     index: TraversalIndex,
-    include_property: fn(&str) -> bool,
+    include_property: &'a dyn Fn(&str) -> bool,
     attribution: bool,
     seen: HashMap<StateKey<'a>, u32>,
 }

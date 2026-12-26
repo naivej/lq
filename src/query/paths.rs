@@ -5,8 +5,8 @@
 //! Stored branches always refer backwards, so substitution is one pass.
 //! Only the CST walk recurses. A document may have many thousands of peers.
 use super::{
-    Combinator, Matcher, NodeId, NonOutputScope, Positions, PseudoClass, PseudoName, QueryError,
-    SelectorPart, is_ordinal, is_relation,
+    Combinator, Matcher, NodeId, NonOutputScope, Part, Positions, PseudoClass, PseudoName,
+    QueryError, is_ordinal, is_relation,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -283,7 +283,7 @@ impl Paths {
 struct Expansion<'a, 'doc> {
     matcher: &'a Matcher<'doc>,
     scope: &'a NonOutputScope<'a>,
-    part: &'a SelectorPart,
+    part: &'a Part<'a>,
     anchors: Vec<bool>,
     replacements: Vec<Hits>,
     paths: Paths,
@@ -293,9 +293,9 @@ impl Expansion<'_, '_> {
     /// For each anchor, remember either the whole sequence of its
     /// descendants or the suffix *after* its subtree. The suffix is
     /// shared by all earlier anchors under the same parent.
-    fn walk(&mut self, parent: NodeId, inherited: bool) -> Result<Hits, QueryError> {
+    fn walk(&mut self, parent: NodeId, inherited: bool) -> Hits {
         let children = &self.matcher.doc.node(parent).children;
-        let sibling = self.part.combinator == Some(Combinator::Sibling);
+        let sibling = self.part.syntax.combinator == Some(Combinator::Sibling);
         let descendants = inherited || !sibling && self.anchors[parent.index()];
         let first = if sibling {
             children.iter().position(|id| self.anchors[id.index()])
@@ -306,7 +306,7 @@ impl Expansion<'_, '_> {
         let mut suffix = Hits::Empty;
         for (i, &node) in children.iter().enumerate().rev() {
             let direct = first.is_some_and(|start| i > start);
-            let inner = self.walk(node, descendants || direct)?;
+            let inner = self.walk(node, descendants || direct);
             if self.anchors[node.index()] {
                 self.replacements[node.index()] = if sibling { suffix } else { inner };
             }
@@ -316,8 +316,7 @@ impl Expansion<'_, '_> {
             // Raw text outside layouts is eligible as a direct sibling
             // but has no change or formatting state as a descendant.
             let eligible = self.matcher.eligible(node, self.part);
-            let matched =
-                (direct || eligible) && self.matcher.matches(node, self.part, self.scope)?;
+            let matched = (direct || eligible) && self.matcher.matches(node, self.part, self.scope);
             if descendants {
                 subtree = self.paths.join(inner, subtree);
                 if eligible && matched {
@@ -331,13 +330,13 @@ impl Expansion<'_, '_> {
                 }
             }
         }
-        Ok(subtree)
+        subtree
     }
 }
 
 pub(super) fn select(
     matcher: &Matcher<'_>,
-    group: &[SelectorPart],
+    group: &[Part<'_>],
     scope: &NonOutputScope<'_>,
 ) -> Result<Vec<NodeId>, QueryError> {
     let doc = matcher.doc;
@@ -362,16 +361,20 @@ pub(super) fn select(
         for node in &nodes {
             expansion.anchors[node.index()] = true;
         }
-        if part.combinator == Some(Combinator::Sibling) {
+        if part.syntax.combinator == Some(Combinator::Sibling) {
             sibling_anchors = nodes;
         }
-        expansion.replacements[doc.root().index()] = expansion.walk(doc.root(), false)?;
+        expansion.replacements[doc.root().index()] = expansion.walk(doc.root(), false);
         paths = paths.replace(expansion.paths, |node| expansion.replacements[node.index()]);
 
-        let mut remaining = &part.pseudos[..];
+        let mut relations = part.relations.iter();
+        let mut remaining = &part.syntax.pseudos[..];
         while let Some((filter, rest)) = remaining.split_first() {
             if is_relation(filter) {
-                let allowed = matcher.relation(filter, &sibling_anchors, scope)?;
+                let inner = relations
+                    .next()
+                    .expect("compiled each relation in source order");
+                let allowed = matcher.relation(filter, inner, &sibling_anchors, scope);
                 paths = paths.replace(Paths::default(), |node| {
                     if allowed[node.index()] {
                         Hits::One(node)

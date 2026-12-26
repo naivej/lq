@@ -10,6 +10,69 @@ fn unique(nodes: impl IntoIterator<Item = NodeId>) -> Vec<NodeId> {
 proptest! {
     #![proptest_config(crate::common::property_cases(256))]
 
+    #[test]
+    fn nested_conditions_and_bounds_use_exactly_the_same_inherited_styles_as_direct_queries(
+        rows in prop::collection::vec(
+            (any::<bool>(), any::<bool>(), 0..3usize, any::<bool>()),
+            2..24,
+        ),
+        key in prop::sample::select(vec![
+            "family", "series", "color", "lang", "shape", "size", "emph",
+        ]),
+    ) {
+        let mut src = String::from("\\begin_layout Standard\nAnchor\n\\end_layout\n");
+        let mut has_match = Vec::new();
+        let mut has_edited = Vec::new();
+        for (outer, inner, region, formatted) in &rows {
+            let setting = |active| if active { "Sans" } else { "default" };
+            let marker = [
+                "\\change_unchanged",
+                "\\change_inserted 1 19",
+                "\\change_deleted 2 88",
+            ][*region];
+            let extra = if *formatted {
+                "\\noun on\n\\bar under\n"
+            } else {
+                ""
+            };
+            src.push_str(&format!(
+                "\\begin_layout Section\n{extra}\\{key} {}\n{marker}\nTitle\n\\begin_inset Foot\nstatus open\n\
+                 \\begin_layout Plain Layout\n\\{key} {}\nDetail\n\\end_layout\n\\end_inset\n\\change_unchanged\n\\end_layout\n",
+                setting(*outer),setting(*inner)));
+            has_match.push(*outer || *inner);
+            has_edited.push((*outer || *inner) && *region == 1);
+        }
+        let doc = parse(&src, true).unwrap();
+        let sections = query(&doc, "layout[Section]").unwrap();
+        let select = |test: &dyn Fn(usize) -> bool| {
+            sections
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| test(*i))
+                .map(|(_, node)| *node)
+                .collect::<Vec<_>>()
+        };
+        let inner = format!("text:property({key}=sANS):change(inserted)");
+        prop_assert_eq!(
+            query(&doc, &format!("layout[Section]:not({inner})")).unwrap(),
+            select(&|i| !has_edited[i])
+        );
+        let heading = format!("layout[Section]:property({key})");
+        prop_assert_eq!(query(&doc, &heading).unwrap(), select(&|i| has_match[i]));
+        prop_assert_eq!(
+            query(&doc, &format!("layout[Section]:adjacent({heading})")).unwrap(),
+            select(&|i| i > 0 && has_match[i - 1])
+        );
+        prop_assert_eq!(
+            query(
+                &doc,
+                &format!("layout[Standard] ~ layout[Section]:until({heading})")
+            )
+            .unwrap(),
+            select(&|i| !has_match[..=i].iter().any(|&active| active))
+        );
+    }
+
     // DL104/105/119 and the repeated-anchor regression. The model enumerates
     // every occurrence before applying positions, then drops duplicate nodes.
     #[test]
