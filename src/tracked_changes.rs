@@ -733,6 +733,10 @@ impl RegionState {
         doc.alloc(self.marker_kind())
     }
 
+    fn saved_marker(&self, doc: &Document, candidate: Option<NodeId>) -> Option<NodeId> {
+        candidate.filter(|id| doc.node(*id).kind == self.marker_kind())
+    }
+
     fn marker_kind(&self) -> NodeKind {
         let (key, value) = match self {
             Self::Current => ("change_unchanged", None),
@@ -816,157 +820,68 @@ pub fn apply_tracked_delete_to_children(
     ts: &str,
     fold_properties: bool,
 ) -> Vec<NodeId> {
-    let children = children.to_vec();
     if !children
         .iter()
         .any(|&n| is_content_node(doc, n) && is_matched(doc, n))
     {
-        return children;
+        return children.to_vec();
     }
 
-    struct Item {
-        state: RegionState,
-        node: NodeId,
-    }
-    let mut items: Vec<Item> = Vec::new();
-    let mut region_state = RegionState::Current;
-    let mut pending_props: Vec<NodeId> = Vec::new();
-    let mut last_state = RegionState::Current;
+    let deletion = RegionState::Deleted {
+        author: deleter_id,
+        ts: ts.to_owned(),
+    };
+    let mut input = RegionState::Current;
+    let mut output = RegionState::Current;
+    let mut marker = None;
+    let mut pending = Vec::new();
+    let mut out = Vec::with_capacity(children.len());
 
-    fn push(items: &mut Vec<Item>, last_state: &mut RegionState, state: RegionState, node: NodeId) {
-        last_state.clone_from(&state);
-        items.push(Item { state, node });
-    }
-    fn flush_pending(
-        items: &mut Vec<Item>,
-        last_state: &mut RegionState,
-        pending: &mut Vec<NodeId>,
-        state: &RegionState,
-    ) {
-        for p in pending.drain(..) {
-            last_state.clone_from(state);
-            items.push(Item {
-                state: state.clone(),
-                node: p,
-            });
-        }
-    }
-
-    for child in children {
+    for &child in children {
         if let NodeKind::Property { key, value } = &doc.node(child).kind {
-            if is_change_opener(key) {
-                let m = parse_change_marker(value.as_deref());
-                region_state = if key == "change_inserted" {
-                    RegionState::Inserted {
-                        author: m.author_id,
-                        ts: m.ts,
-                    }
-                } else {
-                    RegionState::Deleted {
-                        author: m.author_id,
-                        ts: m.ts,
-                    }
-                };
-                continue;
-            }
-            if is_change_closer(key) {
-                region_state = RegionState::Current;
+            if let Some(next) = RegionState::from_marker(key, value.as_deref()) {
+                input = next;
+                marker = Some(child);
                 continue;
             }
             if fold_properties && doc.node(child).kind.prose_text().is_none() {
-                pending_props.push(child);
+                pending.push(child);
                 continue;
             }
         }
-        let is_content = is_content_node(doc, child);
-        if is_content && is_matched(doc, child) {
-            match region_state.clone() {
-                RegionState::Current => {
-                    let st = RegionState::Deleted {
-                        author: deleter_id,
-                        ts: ts.to_string(),
-                    };
-                    flush_pending(&mut items, &mut last_state, &mut pending_props, &st);
-                    push(&mut items, &mut last_state, st, child);
+
+        let next = if is_content_node(doc, child) && is_matched(doc, child) {
+            match &input {
+                RegionState::Inserted { author, .. } if *author == deleter_id => {
+                    // Cancelling our own insertion leaves preceding styles
+                    // attached to the previous surviving run.
+                    out.append(&mut pending);
+                    continue;
                 }
-                RegionState::Inserted { author, .. } if author != deleter_id => {
-                    let st = RegionState::Deleted {
-                        author: deleter_id,
-                        ts: ts.to_string(),
-                    };
-                    flush_pending(&mut items, &mut last_state, &mut pending_props, &st);
-                    push(&mut items, &mut last_state, st, child);
-                }
-                RegionState::Inserted { .. } => {
-                    let st = last_state.clone();
-                    flush_pending(&mut items, &mut last_state, &mut pending_props, &st);
-                }
-                RegionState::Deleted { .. } => {
-                    flush_pending(
-                        &mut items,
-                        &mut last_state,
-                        &mut pending_props,
-                        &region_state,
-                    );
-                    push(&mut items, &mut last_state, region_state.clone(), child);
-                }
+                RegionState::Deleted { .. } => &input,
+                _ => &deletion,
             }
         } else {
-            flush_pending(
-                &mut items,
-                &mut last_state,
-                &mut pending_props,
-                &region_state,
-            );
-            push(&mut items, &mut last_state, region_state.clone(), child);
+            &input
+        };
+        // As in LyX, contiguous deletions by one author form a single run.
+        if !same_region(&output, next) {
+            let opener = next
+                .saved_marker(doc, marker.take())
+                .unwrap_or_else(|| next.marker(doc));
+            out.push(opener);
+            output.clone_from(next);
         }
+        out.append(&mut pending);
+        out.push(child);
     }
-    let trailing = last_state.clone();
-    flush_pending(&mut items, &mut last_state, &mut pending_props, &trailing);
-
-    let mut runs: Vec<(RegionState, Vec<NodeId>)> = Vec::new();
-    for item in items {
-        if let Some(last) = runs.last_mut()
-            && same_region(&last.0, &item.state)
-        {
-            last.1.push(item.node);
-        } else {
-            runs.push((item.state, vec![item.node]));
-        }
-    }
-
-    let mut out = Vec::new();
-    let mut prev = RegionState::Current;
-    for (state, nodes) in runs {
-        match &state {
-            RegionState::Inserted { author, ts } => {
-                out.push(doc.alloc(NodeKind::Property {
-                    key: "change_inserted".into(),
-                    value: Some(format!("{author} {ts}")),
-                }));
-            }
-            RegionState::Deleted { author, ts } => {
-                out.push(doc.alloc(NodeKind::Property {
-                    key: "change_deleted".into(),
-                    value: Some(format!("{author} {ts}")),
-                }));
-            }
-            RegionState::Current if !matches!(prev, RegionState::Current) => {
-                out.push(doc.alloc(NodeKind::Property {
-                    key: "change_unchanged".into(),
-                    value: None,
-                }));
-            }
-            RegionState::Current => {}
-        }
-        out.extend(nodes);
-        prev = state;
-    }
-    if matches!(region_state, RegionState::Current) && !matches!(prev, RegionState::Current) {
-        out.push(doc.alloc(NodeKind::Property {
-            key: "change_unchanged".into(),
-            value: None,
-        }));
+    out.extend(pending);
+    if input == RegionState::Current && output != RegionState::Current {
+        out.push(
+            input
+                .saved_marker(doc, marker)
+                .unwrap_or_else(|| input.marker(doc)),
+        );
     }
     out
 }
@@ -1472,7 +1387,7 @@ mod tests {
         fn one_edit_keeps_unaffected_dated_runs_and_their_source_lines(
             count in 10..100usize,
             position in 0..100usize,
-            method in 0..4u8,
+            method in 0..5u8,
             author in 1..=2i32,
         ) {
             let selected = 1 + position % (count - 2);
@@ -1498,6 +1413,10 @@ mod tests {
                     let text = "word.".repeat(selected) + "replacement." + &"word.".repeat(count - selected - 1);
                     rewrite_layout_text(&mut doc, layout, &text, Some((author, "3000")), None).0
                 }
+                4 => apply_tracked_delete_to_children(
+                    &mut doc, &original, |_, id| id == original[4 * selected + 1],
+                    author, "3000", false,
+                ),
                 _ => apply_cross_node_replace(
                     &mut doc, layout, "needle", "replacement", method == 2, author, "3000", None, None,
                 ).new_children,
@@ -1507,8 +1426,9 @@ mod tests {
             prop_assert_eq!(&changed[changed.len() - untouched..], &original[original.len() - untouched..]);
             prop_assert!(doc.node_count() <= size + 6);
             doc.set_children(layout, changed);
+            let edited = if method == 4 { "." } else { "replacement." };
             prop_assert_eq!(accepted_text(&doc, layout, None),
-                "word.".repeat(selected) + "replacement." + &"word.".repeat(count - selected - 1));
+                "word.".repeat(selected) + edited + &"word.".repeat(count - selected - 1));
         }
     }
 }

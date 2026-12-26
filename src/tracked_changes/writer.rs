@@ -61,12 +61,9 @@ impl<'a> Writer<'a> {
     }
 
     fn marker(&mut self, region: &RegionState) -> Piece {
-        if let Some(id) = self.pending.take()
-            && self.doc.node(id).kind == region.marker_kind()
-        {
-            return Piece::Saved(id);
-        }
-        Piece::Marker(region.clone())
+        region
+            .saved_marker(self.doc, self.pending.take())
+            .map_or_else(|| Piece::Marker(region.clone()), Piece::Saved)
     }
 
     fn begin(&mut self, region: &RegionState) {

@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc c0bb3dd0d5adb061417cf8808540eafd85d1f027590785646f3ca778df4e26c4 # shrinks to count = 10, position = 0, method = 0, author = 1
+cc 108030626f1dd5d67d6f5931ebc37df7a5d940e53e90bfd5cf3a843603b212a7 # shrinks to count = 10, position = 0, method = 4, author = 1
