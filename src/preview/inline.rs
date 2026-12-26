@@ -4,7 +4,8 @@
 use super::fonts::Fonts;
 use super::fragment::Fragment;
 use super::insets::render_inset;
-use super::mapping::{self, AUTHOR_COLOR_COUNT, TokenOwner, emit_token, mapping_attrs};
+use super::mapping::{self, AUTHOR_COLOR_COUNT, TokenOwner};
+use super::tokens::OwnerId;
 use super::{LiveChangeType, RenderCtx};
 use crate::ast::{NodeId, Syntax};
 use crate::html_escape::push_escaped;
@@ -368,14 +369,14 @@ impl Inline<'_> {
         let (index, palette) = ctx.changes.begin(author_id, author, type_.clone(), ts);
         let slot = palette % AUTHOR_COLOR_COUNT;
         let ordinal = index as u32 + 1;
-        let anchor_id = format!("change-{ordinal}");
+        let anchor_id = OwnerId::Change(ordinal);
         let (tag, class) = match type_ {
             LiveChangeType::Inserted => ("ins", "change-inserted"),
             LiveChangeType::Deleted => ("del", "change-deleted"),
         };
         self.html.tail.push_str(&format!(
             r#"<{tag} class="{class} change-author-{slot}"{}>"#,
-            mapping_attrs(&anchor_id)
+            anchor_id.attrs()
         ));
         let owner = ctx
             .current_layout
@@ -383,7 +384,7 @@ impl Inline<'_> {
             .or(ctx.current_inset.as_ref())
             .cloned()
             .unwrap_or_else(|| TokenOwner::fallback("layout:nth-match(1)"));
-        emit_token(ctx, &anchor_id, &owner);
+        owner.record(ctx, &anchor_id);
         self.change = Some(Change {
             index,
             author_id,

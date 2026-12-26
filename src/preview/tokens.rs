@@ -49,13 +49,13 @@ impl LivePreviewResponse<PreviewTokens, PreviewChanges> {
 impl PreviewTokens {
     pub(super) fn push(
         &mut self,
-        id: &str,
+        id: OwnerId,
         selector: Selector,
         line: Option<u32>,
         origin: Option<Rc<Origin>>,
     ) {
         self.rows.push(Row {
-            id: id.into(),
+            id,
             bundle: Owner {
                 selector,
                 line,
@@ -116,29 +116,13 @@ enum Code<'a> {
     Number(i64),
 }
 
-fn ordinal(text: &str) -> Option<u32> {
-    let n = text.parse::<u32>().ok()?;
-    (n > 0 && !text.starts_with(['0', '+'])).then_some(n)
-}
-
 // DOM IDs are already in the HTML. Retain just the ordinal for the
 // generated sequences, including the change IDs also present in Changes.
-enum OwnerId {
+#[derive(Clone)]
+pub(super) enum OwnerId {
     Token(u32),
     Change(u32),
     Named(Box<str>),
-}
-
-impl From<&str> for OwnerId {
-    fn from(id: &str) -> Self {
-        if let Some(n) = id.strip_prefix("tok-").and_then(ordinal) {
-            Self::Token(n)
-        } else if let Some(n) = id.strip_prefix("change-").and_then(ordinal) {
-            Self::Change(n)
-        } else {
-            Self::Named(id.into())
-        }
-    }
 }
 
 impl std::fmt::Display for OwnerId {

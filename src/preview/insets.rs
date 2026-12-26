@@ -11,8 +11,8 @@ use super::graphics;
 use super::inline::{Inline, render_children};
 use super::labels::LabelKind;
 use super::mapping::{
-    self, argument_text, collect_blocks, emit_token, find_property, flex_native_class, inset_kind,
-    layout_slug, mapping_attrs, take_owner_id, token_owner, with_layout, xml_id,
+    self, argument_text, collect_blocks, find_property, flex_native_class, inset_kind, layout_slug,
+    take_owner_id, token_owner, with_layout, xml_id,
 };
 use super::titles::visible as collect_visible_text;
 use super::{FloatListEntry, LiveNavEntry, LiveTokenVia, RenderCtx, escape_live_html};
@@ -285,13 +285,12 @@ fn render_specialized(
                 .iter()
                 .map(|item| {
                     with_layout(ctx, item, |ctx, owner| {
-                        let id = take_owner_id(ctx, None);
-                        emit_token(ctx, &id, owner);
+                        let id = owner.claim(ctx, None);
                         let body = render_layout_inline(item.node, ctx, Some(parent_state));
                         format!(
                             r#"<span class="{}"{}>{body}</span>"#,
                             item.style.class,
-                            mapping_attrs(&id)
+                            id.attrs()
                         )
                     })
                 })
@@ -581,13 +580,12 @@ fn render_foot_inner(block: NodeId, parent_state: &Inline<'_>, ctx: &mut RenderC
         .iter()
         .map(|item| {
             with_layout(ctx, item, |ctx, owner| {
-                let id = take_owner_id(ctx, None);
-                emit_token(ctx, &id, owner);
+                let id = owner.claim(ctx, None);
                 let inner = render_layout_inline(item.node, ctx, Some(parent_state));
                 format!(
                     r#"<div class="{}"{}>{inner}</div>"#,
                     item.style.class,
-                    mapping_attrs(&id)
+                    id.attrs()
                 )
             })
         })
@@ -713,12 +711,10 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
         let (id, attrs) = if i == 0
             && let Some(owner) = ctx.current_inset.clone()
         {
-            let id = take_owner_id(ctx, preferred.as_deref());
-            emit_token(ctx, &id, &owner);
-            let attrs = mapping_attrs(&id);
-            (id, attrs)
+            let id = owner.claim(ctx, preferred.as_deref());
+            (id.to_string(), id.attrs().to_string())
         } else if let Some(id) = preferred {
-            let id = take_owner_id(ctx, Some(&id));
+            let id = take_owner_id(ctx, Some(&id)).to_string();
             let attrs = format!(r#" id="{}""#, escape_live_html(&id));
             (id, attrs)
         } else {
@@ -810,9 +806,8 @@ fn disclosure_open(
     let (sum_cls, body_cls) = opts.unwrap_or(("disclose-summary", "disclose-body"));
     let mut id_attr = String::new();
     if let Some(owner) = ctx.current_inset.clone() {
-        let id = take_owner_id(ctx, None);
-        emit_token(ctx, &id, &owner);
-        id_attr = mapping_attrs(&id);
+        let id = owner.claim(ctx, None);
+        id_attr = id.attrs().to_string();
     }
     format!(
         r#"<details class="disclose {}"{id_attr}{extra_attrs}><summary class="{}">{}</summary><span class="{}">"#,
@@ -872,13 +867,12 @@ fn render_nomencl_argument(
             .iter()
             .map(|item| {
                 with_layout(ctx, item, |ctx, owner| {
-                    let id = take_owner_id(ctx, None);
-                    emit_token(ctx, &id, owner);
+                    let id = owner.claim(ctx, None);
                     let body = render_layout_inline(item.node, ctx, Some(parent_state));
                     format!(
                         r#"<div class="{}"{}>{body}</div>"#,
                         item.style.class,
-                        mapping_attrs(&id)
+                        id.attrs()
                     )
                 })
             })
@@ -1193,13 +1187,8 @@ fn render_inline_layouts(
         .iter()
         .map(|item| {
             with_layout(ctx, item, |ctx, owner| {
-                let id = take_owner_id(ctx, None);
-                emit_token(ctx, &id, owner);
-                format!(
-                    "<span{}>{}</span>",
-                    mapping_attrs(&id),
-                    render(item.node, ctx)
-                )
+                let id = owner.claim(ctx, None);
+                format!("<span{}>{}</span>", id.attrs(), render(item.node, ctx))
             })
         })
         .collect()
@@ -1421,10 +1410,9 @@ fn render_caption_inline(
         .iter()
         .map(|item| {
             with_layout(ctx, item, |ctx, owner| {
-                let id = take_owner_id(ctx, None);
-                emit_token(ctx, &id, owner);
+                let id = owner.claim(ctx, None);
                 let inner = render_layout_inline(item.node, ctx, parent_state);
-                format!("<span{}>{inner}</span>", mapping_attrs(&id))
+                format!("<span{}>{inner}</span>", id.attrs())
             })
         })
         .collect()
@@ -1529,9 +1517,8 @@ fn render_captioned_float(
             });
             with_layout(ctx, item, |ctx, owner| {
                 let attrs = if mixed {
-                    let id = take_owner_id(ctx, None);
-                    emit_token(ctx, &id, owner);
-                    mapping_attrs(&id)
+                    let id = owner.claim(ctx, None);
+                    id.attrs().to_string()
                 } else {
                     String::new()
                 };
@@ -1541,12 +1528,11 @@ fn render_captioned_float(
             continue;
         }
         html.push_str(&with_layout(ctx, item, |ctx, owner| {
-            let body_id = take_owner_id(ctx, None);
-            emit_token(ctx, &body_id, owner);
+            let body_id = owner.claim(ctx, None);
             let inner = render_layout_inline(item.node, ctx, parent_state);
             format!(
                 r#"<div class="float-body"{}>{inner}</div>"#,
-                mapping_attrs(&body_id)
+                body_id.attrs()
             )
         }));
     }
@@ -1743,8 +1729,7 @@ fn render_listings(block: NodeId, parent_state: &Inline<'_>, ctx: &mut RenderCtx
         let line = listing_line_text(ctx.doc(), item.node);
         let show_excerpt = lines.is_empty() && !inline && captions.is_empty();
         lines.push(with_layout(ctx, item, |ctx, owner| {
-            let id = take_owner_id(ctx, None);
-            emit_token(ctx, &id, owner);
+            let id = owner.claim(ctx, None);
             if show_excerpt {
                 let excerpt = listing_excerpt(ctx.doc(), item.node, items.len() > 1);
                 if !excerpt.is_empty() {
@@ -1754,11 +1739,7 @@ fn render_listings(block: NodeId, parent_state: &Inline<'_>, ctx: &mut RenderCtx
                     );
                 }
             }
-            format!(
-                "<span{}>{}</span>",
-                mapping_attrs(&id),
-                escape_live_html(&line)
-            )
+            format!("<span{}>{}</span>", id.attrs(), escape_live_html(&line))
         }));
     }
     let code = format!(r#"<code class="{cls}">{}</code>"#, lines.join("\n"));
@@ -2174,12 +2155,11 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         .to_string();
     let mut src_attrs = String::new();
     let owner = token_owner(ctx, block);
-    let id = take_owner_id(ctx, None);
-    emit_token(ctx, &id, &owner);
+    let id = owner.claim(ctx, None);
     if find_property(ctx.doc(), block, "display").as_deref() == Some("false") {
         return format!(
             r#"<span class="graphic-hidden"{}>{}<small>Not shown.</small></span>"#,
-            mapping_attrs(&id),
+            id.attrs(),
             escape_live_html(&base)
         );
     }
@@ -2207,7 +2187,7 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     format!(
         r#"<img{src_attrs}{}{} data-filename="{}" alt="{}">"#,
         graphic_box_style(block, ctx, pixel_width, rasterized),
-        mapping_attrs(&id),
+        id.attrs(),
         escape_live_html(&base),
         escape_live_html(&base)
     )
@@ -2266,9 +2246,8 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
         let Some(owner) = ctx.current_inset.clone() else {
             return String::new();
         };
-        let id = take_owner_id(ctx, None);
-        emit_token(ctx, &id, &owner);
-        mapping_attrs(&id)
+        let id = owner.claim(ctx, None);
+        id.attrs().to_string()
     };
     if subtype == "citation" {
         let (href_key, text) = cite::label(ctx, block, false);
@@ -2316,9 +2295,8 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
         }
         let preferred = ctx.labels.at(block, &name, ctx.foreign.as_ref());
         if let Some(owner) = ctx.current_inset.clone() {
-            let id = take_owner_id(ctx, preferred.as_deref());
-            emit_token(ctx, &id, &owner);
-            return format!("<a{}></a>", mapping_attrs(&id));
+            let id = owner.claim(ctx, preferred.as_deref());
+            return format!("<a{}></a>", id.attrs());
         }
         return preferred
             .map(|id| format!(r#"<a id="{}"></a>"#, escape_live_html(&id)))

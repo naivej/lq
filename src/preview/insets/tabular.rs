@@ -4,9 +4,7 @@ use super::{collect_visible_text, is_zero_length, render_layout_inline, width_to
 use crate::ast::{Document, NodeId, Syntax};
 use crate::preview::flow::inset_flow;
 use crate::preview::inline::{Inline, render_children};
-use crate::preview::mapping::{
-    self, TokenOwner, emit_token, mapping_attrs, take_owner_id, token_owner, with_layout,
-};
+use crate::preview::mapping::{self, TokenOwner, token_owner, with_layout};
 use crate::preview::{FlowItem, RenderCtx, escape_live_html};
 use crate::table::{attributes, xml_attr};
 use crate::text_utils::inset_args;
@@ -592,8 +590,7 @@ impl Grid<'_> {
                 .clone()
                 .unwrap_or_else(|| TokenOwner::fallback("inset[Tabular]"))
         };
-        let id = take_owner_id(ctx, None);
-        emit_token(ctx, &id, &owner);
+        let id = owner.claim(ctx, None);
         html.push_str("<td");
         if p.across > 1 {
             write!(html, r#" colspan="{}""#, p.across).unwrap();
@@ -602,7 +599,7 @@ impl Grid<'_> {
             write!(html, r#" rowspan="{}""#, p.down).unwrap();
         }
         css.write(html);
-        write!(html, "{}>", mapping_attrs(&id)).unwrap();
+        write!(html, "{}>", id.attrs()).unwrap();
         if let Some(node) = cell.node {
             let inner = render_cell(node, &nested, parent_state, ctx);
             if let Some((plain, pos)) = decimal
@@ -695,15 +692,14 @@ fn render_cell(
         .iter()
         .map(|item| {
             with_layout(ctx, item, |ctx, owner| {
-                let id = take_owner_id(ctx, None);
-                emit_token(ctx, &id, owner);
+                let id = owner.claim(ctx, None);
                 let inner = render_layout_inline(item.node, ctx, Some(parent_state));
                 let extra = if stack {
                     r#" style="display:block""#
                 } else {
                     ""
                 };
-                format!("<span{extra}{}>{inner}</span>", mapping_attrs(&id))
+                format!("<span{extra}{}>{inner}</span>", id.attrs())
             })
         })
         .collect()

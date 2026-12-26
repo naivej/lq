@@ -132,12 +132,11 @@ pub(super) fn write_flow(
                     ("div", item.style.class.as_str())
                 };
                 mapping::with_layout(ctx, item, |ctx, owner| {
-                    let id = mapping::take_owner_id(ctx, None);
-                    mapping::emit_token(ctx, &id, owner);
+                    let id = owner.claim(ctx, None);
                     write!(
                         html,
                         r#"<{tag} class="{class}"{}>{}</{tag}>"#,
-                        mapping::mapping_attrs(&id),
+                        id.attrs(),
                         insets::render_layout_inline(item.node, ctx, outer_state)
                     )
                     .unwrap();
@@ -147,12 +146,11 @@ pub(super) fn write_flow(
             }
             LayoutRole::Initial => {
                 mapping::with_layout(ctx, item, |ctx, owner| {
-                    let id = mapping::take_owner_id(ctx, None);
-                    mapping::emit_token(ctx, &id, owner);
+                    let id = owner.claim(ctx, None);
                     html.push_str(&insets::render_initial(
                         item.node,
                         ctx,
-                        &mapping::mapping_attrs(&id),
+                        &id.attrs().to_string(),
                     ));
                 });
                 i += 1;
@@ -177,14 +175,13 @@ pub(super) fn write_flow(
                         && let Some(row) = ctx.heading_rows.remove(&item.node)
                     {
                         let preferred = std::mem::take(&mut ctx.outline[row].id);
-                        let id = mapping::take_owner_id(ctx, Some(&preferred));
-                        ctx.outline[row].id.clone_from(&id);
+                        let id = owner.claim(ctx, Some(&preferred));
+                        ctx.outline[row].id = id.to_string();
                         id
                     } else {
                         let text = super::titles::heading(ctx, item.node, &item.style.name);
-                        mapping::take_owner_id(ctx, Some(&section_id(&number, &text)))
+                        owner.claim(ctx, Some(&section_id(&number, &text)))
                     };
-                    mapping::emit_token(ctx, &id, owner);
                     let num_html = if number.is_empty() {
                         String::new()
                     } else {
@@ -196,7 +193,7 @@ pub(super) fn write_flow(
                     write!(
                         html,
                         "<section><{tag}{}{}>{num_html}{}</{tag}>",
-                        mapping::mapping_attrs(&id),
+                        id.attrs(),
                         item.style.attributes(ctx, item.node),
                         insets::render_layout_inline(item.node, ctx, outer_state)
                     )
@@ -242,14 +239,13 @@ pub(super) fn write_flow(
                 || items[i - 1].depth != item.depth;
             let label = static_layout_label(item, first_of_run, ctx);
             let deleted_class = if deleted_only { " change-deleted" } else { "" };
-            let id = mapping::take_owner_id(ctx, None);
-            mapping::emit_token(ctx, &id, owner);
+            let id = owner.claim(ctx, None);
             write!(
                 html,
                 "<div class=\"{}{}\"{}{}>{label}",
                 item.style.class,
                 deleted_class,
-                mapping::mapping_attrs(&id),
+                id.attrs(),
                 item.style.attributes(ctx, item.node)
             )
             .unwrap();
@@ -359,26 +355,23 @@ impl<'a> OpenLists<'a> {
         mapping::with_layout(ctx, item, |ctx, owner| {
             if description {
                 let (label, rest) = super::inline::render_description(item.node, ctx);
-                let dt = mapping::take_owner_id(ctx, None);
-                mapping::emit_token(ctx, &dt, owner);
-                let dd = mapping::take_owner_id(ctx, None);
-                mapping::emit_token(ctx, &dd, owner);
+                let dt = owner.claim(ctx, None);
+                let dd = owner.claim(ctx, None);
                 write!(
                     html,
                     "<dt{}>{label}</dt><dd{}{}>{rest}",
-                    mapping::mapping_attrs(&dt),
-                    mapping::mapping_attrs(&dd),
+                    dt.attrs(),
+                    dd.attrs(),
                     item.style.attributes(ctx, item.node)
                 )
                 .unwrap();
             } else {
-                let id = mapping::take_owner_id(ctx, None);
-                mapping::emit_token(ctx, &id, owner);
+                let id = owner.claim(ctx, None);
                 write!(
                     html,
                     "<{}{}{}>{}",
                     self.0.last().unwrap().item,
-                    mapping::mapping_attrs(&id),
+                    id.attrs(),
                     item.style.attributes(ctx, item.node),
                     insets::render_layout_inline(item.node, ctx, None)
                 )
@@ -435,8 +428,7 @@ impl Group {
                 html.push_str("\n");
             }
             mapping::with_layout(ctx, item, |ctx, owner| {
-                let id = mapping::take_owner_id(ctx, None);
-                mapping::emit_token(ctx, &id, owner);
+                let id = owner.claim(ctx, None);
                 let style = if styled {
                     item.style.attributes(ctx, item.node)
                 } else {
@@ -445,7 +437,7 @@ impl Group {
                 write!(
                     html,
                     "<{item_tag}{attrs}{}{style}>{}</{item_tag}>",
-                    mapping::mapping_attrs(&id),
+                    id.attrs(),
                     insets::render_layout_inline(item.node, ctx, None)
                 )
                 .unwrap();

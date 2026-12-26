@@ -1,6 +1,7 @@
 //! Query-order mapping tokens (DL135).
 
 use super::quotes::Language;
+use super::tokens::OwnerId;
 use super::{FlowItem, ForeignInclude, RenderCtx, escape_live_html};
 use crate::address::{QueryIndex, Selector, address};
 use crate::ast::{Document, NodeId, Syntax};
@@ -53,6 +54,24 @@ impl TokenOwner {
             node: None,
         }
     }
+
+    /// Assign the DOM identity and publish its saved location together.
+    /// An occupied heading slug falls back to the ordinary token sequence.
+    pub(super) fn claim(&self, ctx: &mut RenderCtx<'_>, preferred: Option<&str>) -> OwnerId {
+        let id = take_owner_id(ctx, preferred);
+        self.record(ctx, &id);
+        id
+    }
+
+    pub(super) fn record(&self, ctx: &mut RenderCtx<'_>, id: &OwnerId) {
+        let line = self.node.and_then(|node| ctx.source_line(node));
+        ctx.tokens.push(
+            id.clone(),
+            self.selector.clone(),
+            line,
+            ctx.foreign.as_ref().map(|f| f.origin.clone()),
+        );
+    }
 }
 
 pub(crate) fn token_owner(ctx: &RenderCtx<'_>, node: NodeId) -> TokenOwner {
@@ -62,34 +81,36 @@ pub(crate) fn token_owner(ctx: &RenderCtx<'_>, node: NodeId) -> TokenOwner {
     }
 }
 
-pub(crate) fn emit_token(ctx: &mut RenderCtx<'_>, id: &str, owner: &TokenOwner) {
-    let line = owner.node.and_then(|node| ctx.source_line(node));
-    ctx.tokens.push(
-        id,
-        owner.selector.clone(),
-        line,
-        ctx.foreign.as_ref().map(|f| f.origin.clone()),
-    );
-}
-
-pub(crate) fn take_owner_id(ctx: &mut RenderCtx<'_>, existing: Option<&str>) -> String {
+pub(super) fn take_owner_id(ctx: &mut RenderCtx<'_>, existing: Option<&str>) -> OwnerId {
     // Explicit IDs come from xml_id (no hyphens), sec-* or eq-*.
     // Monotone tok-* and change-* sequences cannot collide with them.
     if let Some(existing) = existing
         && ctx.named_ids.insert(existing.to_owned())
     {
-        return existing.to_owned();
+        return OwnerId::Named(existing.into());
     }
     ctx.tok_seq += 1;
-    format!("tok-{}", ctx.tok_seq)
+    OwnerId::Token(ctx.tok_seq)
 }
 
-pub(crate) fn mapping_attrs(id: &str) -> String {
-    format!(
-        " id=\"{}\" data-ref=\"{}\"",
-        escape_live_html(id),
-        escape_live_html(id)
-    )
+impl OwnerId {
+    pub(super) fn attrs(&self) -> impl std::fmt::Display + '_ {
+        Attributes(self)
+    }
+}
+
+struct Attributes<'a>(&'a OwnerId);
+
+impl std::fmt::Display for Attributes<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            OwnerId::Named(name) => {
+                let escaped = escape_live_html(name);
+                write!(out, r#" id="{escaped}" data-ref="{escaped}""#)
+            }
+            id => write!(out, r#" id="{id}" data-ref="{id}""#),
+        }
+    }
 }
 
 pub(crate) fn with_layout<T>(
