@@ -11,11 +11,11 @@ use crate::ast::{Document, NodeId, NodeKind};
 use crate::counters::{DocumentNumbers, IncludeMode, float_kind, heading_levels, number_document};
 use crate::traversal::TraversalIndex;
 
+use crate::excerpt::extract_all_text;
 use crate::schema::{
     OutlineLayout, OutlineStyle, extract_document_layout_context, get_outline_layout,
 };
 use crate::text_utils::{NonOutputIndex, document_branches, find_body, inset_args, inset_param};
-use crate::tracked_changes::extract_all_text;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;

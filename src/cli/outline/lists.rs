@@ -1,14 +1,15 @@
 use super::{BROKEN_REFS, Entry, LABEL, Source, TOC, add_labels};
 use crate::ast::{NodeId, NodeKind};
 use crate::counters::{float_kind, include_is_listings, is_longtable};
+use crate::excerpt::extract_children_text;
 use crate::latex_math::plan_formula_lines;
 use crate::text_utils::{
     document_branches, formula_source, formula_source_node_at, formula_source_parts, inset_args,
     inset_param, is_non_output_inset, listing_param, lyx_bool, split_keys,
 };
 use crate::tracked_changes::{
-    document_authors, extract_children_text, get_header, is_change_opener, paragraph_break_marker,
-    parse_change_marker, scan_region_end,
+    document_authors, get_header, is_change_opener, paragraph_break_marker, parse_change_marker,
+    scan_region_end,
 };
 use serde_json::{Value, json};
 use std::borrow::Cow;

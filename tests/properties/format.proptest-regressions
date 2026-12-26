@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e6563b4dcbcb3e8d47b33aa29965c0c1c83fef3e3dbcf8800ff908c388cdbe79 # shrinks to paragraphs = [["字", "字", "字", "字", "字", "字", "字"], ["字", "字", "字", "字", "                        "], ["字"]], open = false, limit = 0
+cc b3ef8fe4148259f9f7d8c9d5075f05061368e36ac2fc9e499da005f70fa1c142 # shrinks to paragraphs = [["\\begin_inset Foot\n\\begin_layout Plain Layout\n    🙂       x\n\\end_layout\n\\end_inset"], ["é"]], open = false, limit = 0

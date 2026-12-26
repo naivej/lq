@@ -2,11 +2,11 @@
 
 use super::common::{CliError, push_warning};
 use super::mutate::{
-    MutationEnv, alloc_prop, block_tag, brief_children_text, commit_and_refresh, report_undo,
-    warn_refresh_post,
+    MutationEnv, alloc_prop, block_tag, commit_and_refresh, report_undo, warn_refresh_post,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::cache::hash_file;
+use crate::excerpt::brief_children_text;
 use crate::registry::is_inline_style_key;
 use crate::serializer::serialize_for_save;
 use crate::table::{is_tabular, replay_table_lines};

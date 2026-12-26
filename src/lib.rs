@@ -9,6 +9,7 @@ mod bind;
 mod cache;
 mod cli;
 mod counters;
+mod excerpt;
 mod help;
 mod help_render;
 mod html_escape;
@@ -34,6 +35,7 @@ pub use ast::{Document, NodeData, NodeId, NodeKind};
 pub use bib::{Citation, format_bibliography_entry, parse_bibtex};
 pub use bind::{ShortcutMap, format_bind_sequence, lookup_shortcut};
 pub use cache::{hash_text, set_max_cache_entries};
+pub use excerpt::extract_all_text;
 pub use help::{
     FurtherReading, HELP_PAGES, HelpPage, HelpSection, PageGroup, alias_of, find_by_alias,
     find_by_reach, find_page, group_of, grouped_pages, home_page, reach_of,
@@ -91,10 +93,10 @@ pub use text_utils::{
 pub use tracked_changes::{
     AuthorError, ChangeKind, ChangeMarker, CrossNodeReplace, RegionEnd, annotate_changes,
     annotate_changes_in_place, annotate_changes_many, apply_cross_node_replace,
-    apply_tracked_delete_to_children, ensure_tracking_changes_in_header, extract_all_text,
-    flatten_nested_changes, get_header, has_direct_tracked_changes, has_layout_ancestor,
-    has_tracked_changes, is_change_closer, is_change_opener, is_content_node, parse_change_marker,
-    resolve_author_id, scan_region_end, wrap_with_tracking,
+    apply_tracked_delete_to_children, ensure_tracking_changes_in_header, flatten_nested_changes,
+    get_header, has_direct_tracked_changes, has_layout_ancestor, has_tracked_changes,
+    is_change_closer, is_change_opener, is_content_node, parse_change_marker, resolve_author_id,
+    scan_region_end, wrap_with_tracking,
 };
 pub use traversal::build_traversal_state_index;
 pub use undo::{

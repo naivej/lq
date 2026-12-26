@@ -2,6 +2,7 @@
 
 use super::common::{CliError, ParsedArgs, Sequence, print_json, push_warning};
 use crate::ast::{Document, NodeId, NodeKind};
+use crate::excerpt::brief_text;
 use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::{StatePaths, StateScope};
 use crate::query::{group_non_output_scope, parse_selector, query};
@@ -10,7 +11,7 @@ use crate::text_utils::{
     ConcatOpts, NonOutputIndex, NonOutputScope, TraversalState, args_match_selector,
     concatenate_text_nodes, direct_text_matches, inset_args,
 };
-use crate::tracked_changes::{self, AuthorError, extract_all_text, extract_children_text};
+use crate::tracked_changes::{self, AuthorError};
 use crate::traversal::TraversalIndex;
 use crate::undo::{SnapshotEntry, commit_mutation_with_lines};
 use std::collections::HashMap;
@@ -109,39 +110,6 @@ pub fn now_ts() -> String {
 
 pub fn node_label(doc: &Document, node: NodeId) -> String {
     doc.node(node).kind.syntax().label()
-}
-
-/// Extra bytes read past `max_len` so trimming leading/trailing spaces (e.g.
-/// inline inset markers) and checking UTF-8 truncation still detect overflow.
-const EXCERPT_OVERREAD_BYTES: usize = 4;
-
-pub fn brief_text(doc: &Document, node: NodeId, max_len: usize) -> String {
-    truncate_excerpt(
-        &extract_all_text(doc, node, max_len + EXCERPT_OVERREAD_BYTES, false),
-        max_len,
-    )
-}
-
-pub fn brief_children_text(doc: &Document, children: &[NodeId], max_len: usize) -> String {
-    truncate_excerpt(
-        &extract_children_text(
-            doc,
-            children.iter().copied(),
-            max_len + EXCERPT_OVERREAD_BYTES,
-            false,
-        ),
-        max_len,
-    )
-}
-
-fn truncate_excerpt(raw: &str, max_len: usize) -> String {
-    let text = raw.trim();
-    if text.len() <= max_len {
-        text.to_string()
-    } else {
-        let end = text.floor_char_boundary(max_len);
-        format!("{}...", &text[..end])
-    }
 }
 
 const HIDDEN_INSET_PATH_HINT: &str = " Name each enclosing hidden inset in the selector. Use 'inset[Branch <name>]' for inactive branches and ':note' for private notes.";

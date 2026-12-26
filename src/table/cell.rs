@@ -3,15 +3,16 @@
 use super::TableError;
 use crate::address::{QueryIndex, node_selector};
 use crate::ast::{Document, NodeId, NodeKind, alloc_block, alloc_text};
+use crate::excerpt::{extract_all_text, inset_excerpt};
 use crate::inline_inset::{
     CITE_CMDS, DEFAULT_CITE_CMD, DEFAULT_REF_CMD, REF_CMDS, build_citation, build_formula,
     build_label, build_ref, prose_nodes, unescape_param, valid_inset_key, validate_formula,
 };
 use crate::query::{group_non_output_scope, parse_selector};
 use crate::text_utils::{
-    formula_source, has_status_param, inset_args, inset_excerpt, inset_param, special_char_spans,
+    formula_source, has_status_param, inset_args, inset_param, special_char_spans,
 };
-use crate::tracked_changes::{RegionState, extract_all_text};
+use crate::tracked_changes::RegionState;
 use serde_json::{Map, Value};
 
 pub(super) const INSET_KEYS: &[&str] = &[

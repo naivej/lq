@@ -1,10 +1,10 @@
 //! Accepted text with searchable spans and their source nodes.
 
 use crate::ast::{Document, NodeId, NodeKind};
+use crate::excerpt::inset_excerpt;
 use crate::text_utils::{
     TextRegion, TraversalState, advance_traversal_state, document_branches, enter_traversal_state,
-    inset_args, inset_excerpt, is_change_marker_key, is_non_output_inset, special_char_spans,
-    traversal_region,
+    inset_args, is_change_marker_key, is_non_output_inset, special_char_spans, traversal_region,
 };
 use std::collections::HashMap;
 use std::ops::Range;

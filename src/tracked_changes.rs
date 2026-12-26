@@ -6,8 +6,7 @@ use crate::registry::is_inline_style_key;
 use crate::text_utils::{
     ConcatOpts, TextRegion, TextSegment, TraversalState, advance_change_depths,
     advance_traversal_state, concatenate_text_nodes, create_traversal_state, direct_text_matches,
-    enter_traversal_state, inset_args, inset_excerpt, is_paragraph_block, separate_paragraph,
-    traversal_change, traversal_region,
+    enter_traversal_state, traversal_change, traversal_region,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -419,103 +418,6 @@ pub fn annotate_changes_in_place(
         }
         _ => {}
     }
-}
-
-fn take_prefix(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
-        s.to_string()
-    } else {
-        let mut end = max_len;
-        while end > 0 && !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        s[..end].to_string()
-    }
-}
-
-pub fn extract_all_text(doc: &Document, node: NodeId, max_len: usize, in_marker: bool) -> String {
-    if max_len == 0 {
-        return String::new();
-    }
-    match &doc.node(node).kind {
-        NodeKind::Text { text } => take_prefix(text, max_len),
-        NodeKind::Property { key, .. } => {
-            if is_change_opener(key) {
-                let close = if in_marker { "}" } else { "" };
-                let open = format!("\\{key}{{");
-                take_prefix(&(close.to_string() + &open), max_len)
-            } else if is_change_closer(key) {
-                if in_marker {
-                    take_prefix("}", max_len)
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            }
-        }
-        NodeKind::Block { .. } => match inset_args(doc, node) {
-            Some(args) => inset_excerpt(doc, node, args, max_len, inset_prose),
-            None => extract_children_text(
-                doc,
-                doc.node(node).children.iter().copied(),
-                max_len,
-                in_marker,
-            ),
-        },
-        NodeKind::Document => String::new(),
-    }
-}
-
-pub(crate) fn extract_children_text(
-    doc: &Document,
-    children: impl IntoIterator<Item = NodeId>,
-    max_len: usize,
-    in_marker: bool,
-) -> String {
-    let mut result = String::new();
-    let mut after_paragraph = false;
-    let mut marker_open = in_marker;
-    for child in children {
-        let remaining = max_len.saturating_sub(result.len());
-        if remaining == 0 {
-            break;
-        }
-        let start = result.len();
-        let text = extract_all_text(doc, child, remaining, marker_open);
-        let end = text.floor_char_boundary(text.len().min(remaining));
-        result.push_str(&text[..end]);
-        separate_paragraph(
-            &mut result,
-            start,
-            is_paragraph_block(doc, child),
-            &mut after_paragraph,
-        );
-        if result.len() > max_len {
-            result.truncate(result.floor_char_boundary(max_len));
-        }
-        if let NodeKind::Property { key, .. } = &doc.node(child).kind {
-            if is_change_opener(key) {
-                marker_open = true;
-            } else if is_change_closer(key) {
-                marker_open = false;
-            }
-        }
-    }
-    if !in_marker && marker_open && result.len() < max_len {
-        result.push('}');
-    }
-    result
-}
-
-fn inset_prose(doc: &Document, node: NodeId, max_len: usize) -> String {
-    let layouts = doc
-        .node(node)
-        .children
-        .iter()
-        .copied()
-        .filter(|&child| is_paragraph_block(doc, child));
-    extract_children_text(doc, layouts, max_len, false)
 }
 
 /// True when a text node is a Tabular `<row>` / `<column>` line with `change=`.

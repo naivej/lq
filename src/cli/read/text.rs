@@ -5,10 +5,10 @@ use crate::annotated::advance_region;
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::cli::common::{CliError, print_json, push_warning};
 use crate::cli::projection::visit_regions;
+use crate::excerpt::extract_all_text;
 use crate::parser::TreeBuilder;
 use crate::query::StructuralSelector;
 use crate::text_utils::{TextRegion, is_change_marker_key, is_paragraph_block, separate_paragraph};
-use crate::tracked_changes::extract_all_text;
 use serde_json::{Map, Value, json};
 
 pub(super) struct TextOutput {

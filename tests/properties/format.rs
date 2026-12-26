@@ -128,6 +128,71 @@ proptest! {
         prop_assert!(parse(&stray, false).is_err());
         prop_assert!(parse_recovering(&stray).unwrap().structure_recovered());
     }
+
+    // A clipped excerpt is a prefix even when a multi-byte character or a
+    // paragraph boundary falls exactly across the budget.
+    #[test]
+    fn prefix_extraction_never_skips_a_character_to_fit_later_text(
+        paragraphs in prop::collection::vec(
+            prop::collection::vec(
+                prop::sample::select(vec![
+                    "字",
+                    "🙂",
+                    "x",
+                    "é",
+                    "                        ",
+                    "a  ",
+                    "\\change_inserted 1 100",
+                    "\\change_deleted 2 111",
+                    "\\change_unchanged",
+                    "\\emph on",
+                    "\\begin_inset Formula $é🙂$\n\\end_inset",
+                    "\\begin_inset Foot\n\\begin_layout Plain Layout\n    🙂       x\n\\end_layout\n\\end_inset",
+                    "\\begin_inset CommandInset ref\nreference \"é                 🙂\"\n\\end_inset",
+                ]),
+                1..9,
+            ),
+            1..5,
+        ),
+        open in any::<bool>(),
+        limit in 0..140usize,
+    ) {
+        let mut source = String::from("\\begin_body\n");
+        for paragraph in paragraphs {
+            source.push_str("\\begin_layout Standard\n");
+            for item in paragraph {
+                source.push_str(item);
+                source.push('\n');
+            }
+            source.push_str("\\end_layout\n");
+        }
+        source.push_str("\\end_body\n");
+        let doc = parse(&source, true).unwrap();
+        let body = query(&doc, "body").unwrap()[0];
+        let full = lq::extract_all_text(&doc, body, usize::MAX, open);
+        for budget in [
+            limit,
+            full.len() / 2,
+            full.len(),
+            full.len().saturating_sub(1),
+        ] {
+            let expected: String = full
+                .chars()
+                .scan(budget, |left, c| {
+                    *left = left.checked_sub(c.len_utf8())?;
+                    Some(c)
+                })
+                .collect();
+            prop_assert_eq!(
+                lq::extract_all_text(&doc, body, budget, open),
+                expected,
+                "{} @{} in {:?}",
+                source,
+                budget,
+                full
+            );
+        }
+    }
 }
 
 proptest! {

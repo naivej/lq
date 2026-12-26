@@ -525,4 +525,106 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
+
+    // DL59–61. Whitespace at either end does not consume the visible
+    // excerpt budget. Clipping may not skip an incomplete Unicode scalar.
+    #[test]
+    fn edit_and_snapshot_summaries_only_clip_trimmed_complete_characters(
+        leading in 0..170usize,
+        trailing in 0..90usize,
+        units in 1..100usize,
+        word in prop::sample::select(vec!["A", "é", "字", "🙂", "A 🙂"]),
+        split in 0..75usize,
+        gap in 0..90usize,
+    ) {
+        let env = MutationSession::new();
+        let left = format!("{}{}", " ".repeat(leading), word.repeat(split));
+        let right = format!(
+            "{}{}{}",
+            " ".repeat(gap),
+            word.repeat(units),
+            " ".repeat(trailing)
+        );
+        let body = format!(
+            "\\begin_layout Standard\n{left}\n\\emph on\n{right}\n\\emph default\n\\end_layout\n"
+        );
+        let file = env.write_lyx("spaces.lyx", &body, "");
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let source = format!("{left}{right}");
+        let expected = |limit| {
+            let mut text = source.trim().to_owned();
+            if text.len() > limit {
+                while text.len() > limit {
+                    text.pop();
+                }
+                text.push_str("...");
+            }
+            text
+        };
+        let edit = env.run(&["delete", path, "layout"]);
+        prop_assert_eq!(&edit["changes"][0]["text"], &expected(80), "{}", edit);
+        let undo = env.run(&["undo", path]);
+        let label = undo["changes"][0]["label"].as_str().unwrap();
+        prop_assert!(
+            label.ends_with(&format!("\"{}\"", expected(60))),
+            "{}",
+            undo
+        );
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
+
+    // DL48/53/61/69/87. A selector can match more nodes than actually
+    // contain the needle. Count text and property hits separately.
+    #[test]
+    fn property_edits_name_the_key_and_report_the_actual_match_count(
+        count in 1..7usize,
+        repeated in 1..6usize,
+        missed in 1..5usize,
+        tracked in any::<bool>(),
+        key in prop::sample::select(vec!["family", "series", "shape", "color"]),
+    ) {
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let matching = format!(
+            "\\begin_layout Standard\n\\{key} {}\nword\n\\end_layout\n",
+            "OLD".repeat(repeated)
+        );
+        let other = format!("\\begin_layout Standard\n\\{key} unchanged\nword\n\\end_layout\n");
+        let file = env.write_lyx(
+            "properties.lyx",
+            &(matching.repeat(count) + &other.repeat(missed)),
+            AUTHORS,
+        );
+        let path = path_arg(&file);
+        let expected = fs::read_to_string(&file).unwrap();
+        let selector = format!("property[{key}]");
+        let result = env.run(&["set", path, &selector, "new", "--find", "OLD"]);
+        prop_assert_eq!(
+            result["modified_nodes"].as_u64(),
+            Some(count as u64),
+            "{}",
+            result
+        );
+        let warnings = json_warnings(&result).join("\n");
+        prop_assert!(
+            warnings.contains(&format!("property ({} occurrence", count * repeated)),
+            "{}",
+            warnings
+        );
+        prop_assert!(
+            warnings.contains(&format!("matches {} nodes", count + missed)),
+            "{}",
+            warnings
+        );
+        for row in result["changes"].as_array().unwrap() {
+            prop_assert_eq!(&row["label"], &selector);
+        }
+        prop_assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            expected.replace("OLD", "new")
+        );
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read_to_string(file).unwrap(), expected);
+    }
 }
