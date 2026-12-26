@@ -124,7 +124,7 @@ if ('120k wrapped lines' -match $Filter) {
 # In a pasted revision Preview should emit the text once and keep only
 # the short label that accompanies it in the Changes list.
 $revision = Join-Path $dir 'revision.lyx'
-if ('6MiB pasted revision' -match $Filter) {
+if ('6MiB pasted revision' -match $Filter -or '6MiB regex sparse' -match $Filter -or '6MiB regex phrases' -match $Filter) {
     $paste = "An edited paragraph in a draft. " * 196608
     $inputBody = "\begin_layout Standard`n\change_inserted 2 123`n$paste`n\change_unchanged`n\end_layout`n"
     Set-Content -LiteralPath $revision -Encoding utf8NoBOM -Value $sample.Replace($body, $inputBody)
@@ -287,6 +287,12 @@ $cases = [ordered]@{
     '20k read' = 'read', $large, 'layout'
     '20k prose' = 'read', $large, 'layout', '--text-only'
     '20k find' = 'find', $large, 'repeated'
+    '6MiB regex sparse' = 'find', $revision, '--regex', '--count', 'references?\s+\d+'
+    '6MiB regex phrases' = 'find', $revision, '--regex', '--count', '(edited|missing) (reference|word)'
+    '20k regex literal' = 'find', $large, '--regex', '--count', 'repeated'
+    '20k regex captures' = 'find', $large, '--regex', '--count', '(\p{L}+)\s+(word|text)\b'
+    '20k regex alternatives' = 'find', $large, '--regex', '--count', 'table|figure|no-match|repeated|new|example|note|theorem'
+    '20k folded literal' = 'find', $large, '--ignore-case', '--count', 'REPEATED'
     '3k sibling chain' = 'read', $lists, 'layout[Itemize] ~ layout[Standard] ~ layout:last', '--count'
     '300 sparse chain' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(300n+1)', '--count'
     '300 chained stride' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(odd):last', '--count'
