@@ -26,7 +26,7 @@ import {
 } from "./outlineNest";
 import { LyxOutlineTreeProvider } from "./outlineTree";
 import { escapeHostText, recoveryWarning, renderWebviewHtml } from "./webview";
-import { decodePreviewText, type TextEdit } from "./previewUpdate";
+import { decodePreviewText, type PageEdit } from "./previewUpdate";
 import {
   LiveSelectionPersister,
   LiveSelectionStore,
@@ -218,7 +218,7 @@ class LivePreviewPanel {
       } else if (first && event === "failed") {
         this.syncOutline();
       }
-      if (edits && this.webviewReady && this.panel.visible !== false) this.updateText(edits);
+      if (edits && this.webviewReady && this.panel.visible !== false) this.updatePage(edits);
       else this.paint();
     }));
   }
@@ -357,7 +357,7 @@ class LivePreviewPanel {
     this.host.persistSelection(record, this.filePath);
   }
 
-  private updateText(edits: TextEdit[]): void {
+  private updatePage(edits: PageEdit[]): void {
     const base = String(this.page);
     const page = ++this.page;
     this.webviewReady = false;
@@ -368,7 +368,10 @@ class LivePreviewPanel {
     };
     this.textTimer = setTimeout(fallback, 1500);
     void this.panel.webview.postMessage({
-      type: "refreshText", base, page: String(page), edits,
+      type: "refreshText", base, page: String(page),
+      edits: edits.map(edit => edit.image ? {
+        ...edit, src: this.panel.webview.asWebviewUri(vscode.Uri.file(edit.after)).toString(),
+      } : edit),
       stale: this.session.stale, warning: recoveryWarning(this.session.lastValid),
     }).then(delivered => { if (!delivered) fallback(); }, fallback);
   }

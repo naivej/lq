@@ -386,6 +386,45 @@ describe("native Preview provider and commands", () => {
     await waitUntilRemoved(dirs[1]);
   });
 
+  it("remaps graphics through each split's own webview URI before retiring old rasters", async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({min:1,max:3}), fc.boolean(), async (count,converted) => {
+      const doc = document(A);
+      const paths:string[] = [], dirs:string[] = [];
+      const views = Array.from({length:count}, (_, i) => panel(!i));
+      pending = async (file,dir) => {
+        assert.ok(dir);
+        dirs.push(dir);
+        const path = join(converted ? dir : tmpdir(),"art %26 # &quot; é.png");
+        if (converted) writeFileSync(path, "fixture");
+        paths.push(path);
+        return {...render(file), html:`<article class="lyx-live"><img src="file://render" data-filepath="${path.replace("&","&amp;")}" id="tok-1" data-ref="tok-1" alt="art"><div id="tok-2" data-ref="tok-2">Save ${dirs.length}</div></article>`};
+      };
+      try {
+        for (const [i,view] of views.entries()) {
+          view.webview.asWebviewUri = (uri:Uri) => new Uri("https","local-"+i+"/"+encodeURIComponent(uri.fsPath));
+          await resolve(doc,view);
+          view.message.fire({type:"ready"});
+        }
+        await doc.save();
+        await new Promise<void>(done=>setImmediate(done));
+        assert.equal(dirs.length,2);
+        for (const [i,view] of views.entries()) {
+          const message = view.webview.messages.at(-1);
+          assert.equal(message.type,"refreshText");
+          const image = message.edits.find((edit:any)=>edit.image);
+          assert.equal(image.id,"tok-1");
+          assert.equal(image.before,paths[0]);
+          assert.equal(image.after,paths[1]);
+          assert.equal(image.src,"https://local-"+i+"/"+encodeURIComponent(paths[1]));
+          assert.ok(view.webview.options.localResourceRoots.some((root:Uri)=>root.fsPath===dirs[1]));
+          view.message.fire({type:"ready",page:message.page});
+        }
+        await waitUntilRemoved(dirs[0]);
+        if (converted) assert.ok(existsSync(paths[1]));
+      } finally { for (const view of views) view.dispose(); }
+    }),{numRuns:8});
+  });
+
   it("keeps the current page and matching outline when a refresh fails, and marks the saved selection stale", async () => {
     const tick = () => new Promise<void>(done => setImmediate(done));
     await fc.assert(fc.asyncProperty(fc.integer({min:1, max:5}), fc.integer({min:1, max:4}), async (splits, failures) => {

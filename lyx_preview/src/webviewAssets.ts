@@ -91,6 +91,12 @@ export const script = `(function () {
           var target = edit && document.getElementById(edit.id);
           if (!target || target.dataset.ref !== edit.id || !target.closest("article.lyx-live") ||
               typeof edit.after !== "string") break;
+          if (edit.image) {
+            if (target.tagName !== "IMG" || target.dataset.filepath !== edit.before ||
+                typeof edit.src !== "string" || !edit.src || edit.path !== undefined) break;
+            targets.push(target);
+            continue;
+          }
           if (edit.path !== undefined) {
             if (!Array.isArray(edit.path) || !edit.path.length || edit.path.length > 33) break;
             for (var child of edit.path) {
@@ -107,7 +113,12 @@ export const script = `(function () {
         vscode.postMessage({ type: "repaint", page: msg.page });
         return;
       }
-      for (var i = 0; i < targets.length; i++) targets[i].textContent = edits[i].after;
+      for (var i = 0; i < targets.length; i++) {
+        if (edits[i].image) {
+          targets[i].dataset.filepath = edits[i].after;
+          targets[i].setAttribute("src", edits[i].src);
+        } else targets[i].textContent = edits[i].after;
+      }
       document.body.dataset.page = page = msg.page;
       if (msg.stale) setBanner("stale", "Unsaved edits — save to refresh the preview.");
       else if (msg.warning) setBanner("warning", msg.warning);

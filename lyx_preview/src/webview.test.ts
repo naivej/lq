@@ -2,7 +2,7 @@ import fc from "fast-check";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { JSDOM } from "jsdom";
-import { textEdits } from "./previewUpdate";
+import { pageEdits } from "./previewUpdate";
 import { escapeHostText, renderWebviewHtml } from "./webview";
 import { parseChangeViewMessage, type AuthorFilter, type ChangeViewMode } from "./changeView";
 import type { LiveChangeEntry, LiveRender } from "./previewSession";
@@ -75,6 +75,47 @@ describe("Changes menu", () => {
     }), {numRuns: 24});
   });
 
+  it("refreshes mapped graphics and nearby prose atomically without replacing a disclosure", () => {
+    const file = fc.array(fc.constantFrom(" ", "é", "字", "'", "&quot;", "#", "%26", "&", "🙂"), {maxLength:8})
+      .map(chars => "/art/" + chars.join("") + ".png");
+    fc.assert(fc.property(file, file, fc.boolean(), (a, b, same) => {
+      const before = a, after = same ? a : b;
+      function body(path: string, text: string) {
+        return `<details><summary>Figure</summary><div id="tok-1" data-ref="tok-1">${text}<img src="file://render" data-filepath="${escapeHostText(path)}" style="width: 32px" id="tok-2" data-ref="tok-2" data-filename="art" alt="art"> end</div></details>`;
+      }
+      const page = (html:string) => ({html, diagnostics:[], changes:[]} as unknown as LiveRender);
+      const left = body(before, "Old"), right = body(after, "New");
+      const edits = pageEdits(page(left),page(right));
+      assert.ok(edits);
+      assert.equal(edits.length, 2);
+      for (const changed of [right.replace("32px","33px"), right.replace('alt="art"', 'alt="bad"'), right.replace("tok-2","tok-4")]) {
+        assert.equal(pageEdits(page(left), page(changed)), undefined);
+      }
+      const src = "https://mapped.example/" + encodeURIComponent(after);
+      const mapped = edits.map(edit => "image" in edit ? {...edit,src} : edit);
+      const ui = controls(left, [], null, "tracked", 3);
+      try {
+        const img = ui.$<HTMLImageElement>("#tok-2");
+        const details = ui.$<HTMLDetailsElement>("details");
+        details.open = true;
+        const request = {type:"refreshText",base:"3",page:"4",edits:mapped};
+        img.dataset.filepath = "stale";
+        ui.receive(request);
+        assert.deepEqual(ui.messages.at(-1),{type:"repaint",page:"4"});
+        assert.equal(ui.$("#tok-1").textContent,"Old end");
+        assert.equal(img.getAttribute("src"),"file://render");
+        img.dataset.filepath = before;
+        ui.receive(request);
+        assert.deepEqual(ui.messages.at(-1),{type:"ready",page:"4"});
+        assert.equal(ui.$("#tok-1").textContent,"New end");
+        assert.equal(img.getAttribute("src"),src);
+        assert.equal(img.dataset.filepath,after);
+        assert.equal(ui.$("#tok-2"),img);
+        assert.equal(details.open,true);
+      } finally { ui.window.close(); }
+    }),{numRuns:30});
+  });
+
   it("patches only changed prose inside the original LyX font runs", () => {
     const value = fc.array(fc.constantFrom("中", "🙂", "<em>", "é", "x", " ", "&amp;", ">", "$&"), {minLength:1, maxLength:6}).map(xs => xs.join(""));
     const run = fc.record({
@@ -94,9 +135,9 @@ describe("Changes menu", () => {
       };
       const before = body("before"), after = body("after");
       const page = (html: string) => ({html, diagnostics:[], changes:[]} as unknown as LiveRender);
-      const edits = textEdits(page(before),page(after));
+      const edits = pageEdits(page(before),page(after));
       assert.ok(edits);
-      assert.equal(textEdits(page(before),page(after.replace("</", '<u></u></'))),undefined);
+      assert.equal(pageEdits(page(before),page(after.replace("</", '<u></u></'))),undefined);
       const ui = controls(before, [], null, "tracked", 5);
       try {
         const original = Array.from(ui.$("#"+id).children);

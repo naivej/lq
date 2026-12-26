@@ -9,7 +9,8 @@ export function decodePreviewText(text: string): string {
   return text.replace(/&(?:amp|lt|gt|quot|#39);/g, entity => entities[entity]);
 }
 
-export interface TextEdit {
+export interface PageEdit {
+  image?: true;
   id: string;
   path?: number[];
   before: string;
@@ -25,7 +26,7 @@ function plain(html: string): boolean {
 const mapped = /^<(div|p|li|dt|dd|h[1-6]|ins|del|blockquote)\b[^<>]*? id="([\w-]+)" data-ref="\2"[^<>]*>$/;
 const font = /^<(\/?)(em|strong|s|u|span)(?: [\w-]+="[^"<>]*")*>$/;
 
-// Scan back over LyX font tags only. The prefix through the opening tag
+// Scan back over LyX font tags and inline graphics. The prefix through the opening tag
 // must have been identical since the last completed owner.
 function ownerAt(html: string, diff: number) {
   let cursor = diff;
@@ -37,28 +38,56 @@ function ownerAt(html: string, diff: number) {
     const tag = html.slice(start, content);
     const owner = mapped.exec(tag);
     if (owner) return { name: owner[1], id: owner[2], content };
-    if (!font.test(tag)) return;
+    if (!font.test(tag) && !tag.startsWith("<img ")) return;
     cursor = start;
   }
   return;
 }
 
-/** Reuse a loaded page only when its controls, diagnostics and all
- * markup are unchanged. Changed leaf text is sent as data, never HTML.
- * Larger rewrites and images use the normal complete page replacement. */
-export function textEdits(previous: LiveRender, next: LiveRender): TextEdit[] | undefined {
-  const a = previous.html, b = next.html;
-  if (a.includes("data-filepath=") ||
-      previous.diagnostics.length !== next.diagnostics.length ||
+// File graphics have a per-render source URL and a per-panel webview URI.
+// Compare their stable markup, including dimensions and accessible names.
+// Refresh every file, even when new bytes were saved at the same path.
+function fileImages(html: string) {
+  const files = new Map<string, string>();
+  let valid = true;
+  const source = /<img src="[^"<>]*" data-filepath="([^"<>]+)"((?: style="[^"<>]*")? id="([\w-]+)" data-ref="\3"[^<>]*)>/g;
+  const body = html.replace(source, (_tag, path: string, attrs: string, id: string) => {
+    if (files.size >= 256 || files.has(id) || !plain(path)) valid = false;
+    else files.set(id, decodePreviewText(path));
+    return "<img" + attrs + ">";
+  });
+  return valid && !body.includes("data-filepath=") ? { body, files } : undefined;
+}
+
+/** Reuse a loaded page only when its controls, diagnostics and markup
+ * agree. Send leaf text and file paths as data. Structural changes and
+ * larger batches replace the full page. */
+export function pageEdits(previous: LiveRender, next: LiveRender): PageEdit[] | undefined {
+  let a = previous.html, b = next.html;
+  if (previous.diagnostics.length !== next.diagnostics.length ||
       previous.diagnostics.some(({code, message}, i) =>
         code !== next.diagnostics[i].code || message !== next.diagnostics[i].message) ||
       !sameChangeOwners(previous.changes, next.changes)) {
     return;
   }
 
-  const edits: TextEdit[] = [];
+  const edits: PageEdit[] = [];
+  let size = 0;
+  if (a.includes("data-filepath=") || b.includes("data-filepath=")) {
+    const old = fileImages(a), fresh = fileImages(b);
+    if (!old || !fresh || old.files.size !== fresh.files.size) return;
+    for (const [id, before] of old.files) {
+      const after = fresh.files.get(id);
+      if (!after) return;
+      size += before.length + after.length;
+      if (size > 65536) return;
+      edits.push({id, before, after, image:true});
+    }
+    a = old.body;
+    b = fresh.body;
+  }
   if (a === b) return edits;
-  let left = 0, right = 0, size = 0;
+  let left = 0, right = 0;
   while (left < a.length && right < b.length) {
     if (a.charCodeAt(left) === b.charCodeAt(right)) {
       left++;
@@ -88,7 +117,7 @@ export function textEdits(previous: LiveRender, next: LiveRender): TextEdit[] | 
       if (before !== after) {
         size += before.length + after.length;
         if (size > 65536 || edits.length >= 256 || !plain(before) || !plain(after)) return;
-        const edit: TextEdit = {id:owner.id, before:decodePreviewText(before), after:decodePreviewText(after)};
+        const edit: PageEdit = {id:owner.id, before:decodePreviewText(before), after:decodePreviewText(after)};
         if (left !== begin || tag !== "</" + owner.name + ">") {
           if (!before || !after) return;
           edit.path = path.slice();
@@ -101,6 +130,8 @@ export function textEdits(previous: LiveRender, next: LiveRender): TextEdit[] | 
         stack.pop();
         path.pop();
         if (path.length) path[path.length - 1]++;
+      } else if (tag.startsWith("<img ")) {
+        path[path.length - 1] += before ? 2 : 1;
       } else {
         const open = font.exec(tag);
         if (!open || open[1] || stack.length > 32) return;
