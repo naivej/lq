@@ -210,4 +210,89 @@ proptest! {
         let label = format!("See: {} today", expected.join("; "));
         prop_assert_eq!(labels(&html), vec![label]);
     }
+
+    // The previous pass can leave several independent continuations in the
+    // string, followed by a suffix belonging to the very first key.
+    #[test]
+    fn deferred_clauses_can_branch_and_reenter_macros_without_losing_suffixes(
+        ids in prop::collection::vec(0..20usize, 1..14),
+        symbol in prop::sample::select(vec!["文", "é", "☼"]),
+    ) {
+        let keys: Vec<_> = ids.iter().map(|k| format!("x{k}")).collect();
+        let first = &keys[0];
+        let style = "CiteFormat default\n\
+            !left %key%{%next%[[ %!left%]]}\n\
+            !right {%second%[[②]]}#%key%{%next%[[・%!right%]]}\n\
+            cite {%key%[[%textbefore%%!left%]]} x %!right% {%next%[[second %key%]][[only]]} end %key%\nend\n";
+        let body = citation("cite", &keys.join(","), &format!("before \"{symbol}\"\n"));
+        let html = chips(style, "default", &body, "");
+        let right = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| format!("{}#{k}", if i == 1 { "②" } else { "" }))
+            .collect::<Vec<_>>()
+            .join("・");
+        let second = keys
+            .get(1)
+            .map_or_else(|| "only".to_owned(), |k| format!("second {k}"));
+        let label = format!("{symbol}{} x {right} {second} end {first}", keys.join(" "));
+        prop_assert_eq!(labels(&html), vec![label]);
+    }
+
+    #[test]
+    fn invalid_templates_are_local_to_their_chip(
+        bad in prop::sample::select(vec![
+            "%broken",
+            "{%key%[[missing]]",
+            "{!unfinished",
+            "%{bad}%",
+            "%!loop%",
+        ]),
+        key in "[a-z]{1,12}",
+    ) {
+        let style = format!("CiteFormat default\n!loop %!loop%\nbad {bad}\ncite #%key%\nend\n");
+        let body = citation("bad", &key, "") + &citation("cite", &key, "");
+        let html = chips(&style, "default", &body, "");
+        prop_assert_eq!(labels(&html), vec!["ERROR!".to_owned(), format!("#{key}")]);
+    }
+
+    #[test]
+    fn cycles_inside_options_and_excessive_nesting_leave_the_next_chip_usable(
+        depth in 70usize..120,
+        key in "[a-z]{1,9}",
+        repeated in 1..5usize,
+    ) {
+        let nested = "{%key%[[".repeat(depth) + "x" + &"]]}".repeat(depth);
+        let style = format!(
+            "CiteFormat default\n!loop {{%key%[[%!loop%]]}}\ncycle %!loop%\ndeep {nested}\ncite #%key%\nend\n"
+        );
+        let body = citation("cycle", &key, "")
+            + &citation("deep", &key, "")
+            + &citation("cite", &key, "").repeat(repeated);
+        let html = chips(&style, "default", &body, "");
+        let mut expected = vec![String::from("ERROR!"); 2];
+        expected.extend(vec![format!("#{key}"); repeated]);
+        prop_assert_eq!(labels(&html), expected);
+    }
+
+    #[test]
+    fn large_citations_preserve_every_key_and_the_last_suffix(
+        size in 350..720usize,
+        period in 3..50usize,
+    ) {
+        let style = "CiteFormat default\n\
+            !entry {!<span data-key='%clean:key%'>!}#%key%{!</span>!}{%next%[[, %!entry%]]}\n\
+            cite [%!entry% %textafter%]\nend\n";
+        let keys: Vec<_> = (0..size).map(|i| format!("k{}", i % period)).collect();
+        let html = chips(
+            style,
+            "default",
+            &citation("cite", &keys.join(","), "after \"Appendix\"\n"),
+            "",
+        );
+        prop_assert_eq!(
+            labels(&html),
+            vec![format!("[#{} Appendix]", keys.join(", #"))]
+        );
+    }
 }

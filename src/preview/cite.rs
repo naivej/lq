@@ -317,12 +317,7 @@ pub(crate) fn format_citation_chip(
     };
     let maps = engine.maps(settings.engine_type);
     let (style, force_upper, starred) = resolve_style(&chip.command, engine, &maps);
-    let Some(format) = maps
-        .styles
-        .get(&style)
-        .cloned()
-        .or_else(|| maps.styles.get("cite").cloned())
-    else {
+    let Some(format) = maps.styles.get(&style).or_else(|| maps.styles.get("cite")) else {
         return fallback_author_year(&chip.command, &chip.keys, bib);
     };
     if chip.keys.is_empty() {
@@ -342,23 +337,33 @@ pub(crate) fn format_citation_chip(
         max_cite_names: engine.max_cite_names,
         macros: maps.macros,
     };
-    let mut ret = format;
-    let ken = chip.keys.len();
+    // LyX defers a "next" clause by returning a fragment of CiteFormat
+    // for the following key. Keep the completed part of the chip out of
+    // later passes, including the often much longer rich-text markup.
+    let mut pending = std::borrow::Cow::Borrowed(format.as_str());
+    let mut output = String::new();
     for (i, key) in chip.keys.iter().enumerate() {
         let ctx = KeyCtx {
             key,
             pretext: pretexts.take(key),
             posttext: posttexts.take(key),
             citation: bib.get(key),
-            next: i + 1 != ken,
+            next: i + 1 != chip.keys.len(),
             second: i == 1,
         };
-        ret = expand_format(&ret, &ctx, &item, 0);
-        if !ctx.next && !ret.is_empty() {
-            ret = process_richtext(&ret);
+        let Some(mut expanded) = expand_format(&pending, &ctx, &item) else {
+            return "ERROR!".into();
+        };
+        if !ctx.next || !expanded.contains('%') {
+            output.push_str(&expanded);
+            break;
         }
+        let split = stable_prefix(&expanded);
+        output.push_str(&expanded[..split]);
+        expanded.drain(..split);
+        pending = std::borrow::Cow::Owned(expanded);
     }
-    ret
+    process_richtext(&output)
 }
 
 struct CiteItem<'a> {
@@ -427,124 +432,124 @@ impl<'a> Notes<'a> {
     }
 }
 
-fn expand_format(format: &str, ctx: &KeyCtx<'_>, item: &CiteItem<'_>, mut counter: i32) -> String {
-    let mut fmt: Vec<char> = format.chars().collect();
-    let mut ret = String::new();
-    let mut key = String::new();
-    let mut scanning_key = false;
-    let mut scanning_rich = false;
-    while !fmt.is_empty() {
-        if counter > MAX_EXPAND_PASSES {
-            return "ERROR!".into();
-        }
-        let thischar = fmt[0];
-        if thischar == '%' {
-            if scanning_key {
-                scanning_key = false;
+// A leading brace belongs to an option. A rich-text region that spans
+// a substitution must be read as a whole on the next pass.
+fn stable_prefix(text: &str) -> usize {
+    let first = text.find('%').unwrap_or(text.len());
+    let prefix = &text[..first];
+    if let Some(start) = prefix.rfind("{!")
+        && !prefix[start..].contains("!}")
+    {
+        return start;
+    }
+    first - usize::from(prefix.ends_with('{'))
+}
+
+// Macros and selected option branches are borrowed slices of the engine.
+// Save the current tail when entering a definition instead of copying it
+// onto the end of that definition. A cycle through a conditional shares
+// the same work limit as any other cycle.
+fn expand_format(format: &str, ctx: &KeyCtx<'_>, item: &CiteItem<'_>) -> Option<String> {
+    let mut pending = vec![format];
+    let mut out = String::new();
+    let mut rich = false;
+    let mut macros = 0;
+    while let Some(mut text) = pending.pop() {
+        while !text.is_empty() {
+            if let Some(after) = text.strip_prefix('%') {
+                let (key, rest) = after.split_once('%')?;
+                if key.contains('{') {
+                    return None;
+                }
+                text = rest;
                 if key.starts_with('!') {
-                    let val = item.macros.get(&key).cloned().unwrap_or_default();
-                    fmt.remove(0);
-                    let mut prefix: Vec<char> = val.chars().collect();
-                    prefix.append(&mut fmt);
-                    fmt = prefix;
-                    counter += 1;
-                    continue;
-                } else if key.starts_with("B_") || key.starts_with('_') {
-                    let val = item.macros.get(&key).cloned().unwrap_or_default();
-                    ret.push_str(&strip_qt_context(&val));
-                } else {
-                    ret.push_str(&get_value_for_key(&key, ctx, item));
-                }
-            } else {
-                key.clear();
-                scanning_key = true;
-            }
-        } else if thischar == '{' {
-            if scanning_key {
-                return "ERROR!".into();
-            }
-            if fmt.len() > 1 && fmt[1] == '%' {
-                let s: String = fmt.iter().collect();
-                let Some((optkey, ifpart, elsepart, rest)) = parse_options(&s) else {
-                    return "ERROR!".into();
-                };
-                fmt = rest.chars().collect();
-                if optkey == "next" && ctx.next {
-                    ret.push_str(&ifpart);
-                } else if optkey == "second" && ctx.second {
-                    ret.push_str(&expand_format(&ifpart, ctx, item, 0));
-                } else {
-                    let val = get_value_for_key(&optkey, ctx, item);
-                    if !val.is_empty() {
-                        ret.push_str(&expand_format(&ifpart, ctx, item, 0));
-                    } else if !elsepart.is_empty() {
-                        ret.push_str(&expand_format(&elsepart, ctx, item, 0));
+                    macros += 1;
+                    if macros > MAX_EXPAND_PASSES {
+                        return None;
                     }
+                    if let Some(definition) = item.macros.get(key) {
+                        if !text.is_empty() {
+                            pending.push(text);
+                        }
+                        text = definition;
+                    }
+                } else if key.starts_with("B_") || key.starts_with('_') {
+                    if let Some(value) = item.macros.get(key) {
+                        out.push_str(&strip_qt_context(value));
+                    }
+                } else {
+                    out.push_str(&get_value_for_key(key, ctx, item));
                 }
-                continue;
+            } else if text.starts_with("{%") {
+                let option = parse_options(text, 0)?;
+                text = option.rest;
+                if option.key == "next" && ctx.next {
+                    out.push_str(option.yes);
+                    continue;
+                }
+                let selected = (option.key == "second" && ctx.second)
+                    || !get_value_for_key(option.key, ctx, item).is_empty();
+                if !text.is_empty() {
+                    pending.push(text);
+                }
+                text = if selected { option.yes } else { option.no };
+            } else if let Some(rest) = text.strip_prefix("{!") {
+                rich = true;
+                out.push_str("{!");
+                text = rest;
+            } else if rich && text.starts_with("!}") {
+                rich = false;
+                out.push_str("!}");
+                text = &text[2..];
+            } else {
+                let ch = text.chars().next()?;
+                out.push(ch);
+                text = &text[ch.len_utf8()..];
             }
-            if fmt.len() > 1 && fmt[1] == '!' {
-                scanning_rich = true;
-                fmt.drain(..2);
-                ret.push_str("{!");
-                continue;
-            }
-            ret.push(thischar);
-        } else if scanning_rich && thischar == '!' && fmt.len() > 1 && fmt[1] == '}' {
-            scanning_rich = false;
-            fmt.drain(..2);
-            ret.push_str("!}");
-            continue;
-        } else if scanning_key {
-            key.push(thischar);
-        } else {
-            ret.push(thischar);
         }
-        fmt.remove(0);
     }
-    if scanning_key || scanning_rich {
-        return "ERROR!".into();
-    }
-    ret
+    (!rich).then_some(out)
 }
 
-fn parse_options(format: &str) -> Option<(String, String, String, String)> {
-    let rest = format.strip_prefix("{%")?;
-    let pct = rest.find('%')?;
-    let optkey = rest[..pct].to_string();
-    let after_key = &rest[pct + 1..];
-    if !after_key.starts_with("[[") {
-        return None;
-    }
-    let (ifpart, after_if) = get_clause(after_key)?;
-    if let Some(rest) = after_if.strip_prefix('}') {
-        return Some((optkey, ifpart, String::new(), rest.to_string()));
-    }
-    if !after_if.starts_with("[[") {
-        return None;
-    }
-    let (elsepart, after_else) = get_clause(after_if)?;
-    let rest = after_else.strip_prefix('}')?;
-    Some((optkey, ifpart, elsepart, rest.to_string()))
+struct Conditional<'a> {
+    key: &'a str,
+    yes: &'a str,
+    no: &'a str,
+    rest: &'a str,
 }
 
-fn get_clause(format: &str) -> Option<(String, &str)> {
-    let mut fmt = format.strip_prefix("[[")?;
-    let mut clause = String::new();
-    while !fmt.is_empty() {
-        if let Some(rest) = fmt.strip_prefix("]]") {
-            return Some((clause, rest));
+fn parse_options(format: &str, depth: usize) -> Option<Conditional<'_>> {
+    // Bound malformed nested templates independently of how many keys
+    // there are. Repeated "next" clauses need no parser recursion.
+    if depth >= 64 {
+        return None;
+    }
+    let (key, tail) = format.strip_prefix("{%")?.split_once('%')?;
+    let (yes, tail) = get_clause(tail, depth)?;
+    let (no, tail) = if tail.starts_with("[[") {
+        get_clause(tail, depth)?
+    } else {
+        ("", tail)
+    };
+    Some(Conditional {
+        key,
+        yes,
+        no,
+        rest: tail.strip_prefix('}')?,
+    })
+}
+
+fn get_clause(format: &str, depth: usize) -> Option<(&str, &str)> {
+    let body = format.strip_prefix("[[")?;
+    let mut text = body;
+    while !text.is_empty() {
+        if let Some(rest) = text.strip_prefix("]]") {
+            return Some((&body[..body.len() - text.len()], rest));
         }
-        if fmt.starts_with("{%") {
-            let orig_len = fmt.len();
-            let (_, _, _, rest) = parse_options(fmt)?;
-            let consumed = orig_len - rest.len();
-            clause.push_str(&fmt[..consumed]);
-            fmt = &fmt[consumed..];
+        if text.starts_with("{%") {
+            text = parse_options(text, depth + 1)?.rest;
         } else {
-            let ch = fmt.chars().next()?;
-            clause.push(ch);
-            fmt = &fmt[ch.len_utf8()..];
+            text = &text[text.chars().next()?.len_utf8()..];
         }
     }
     None
