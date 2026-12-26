@@ -17,6 +17,8 @@ mod inline;
 mod lists;
 #[path = "mapping.rs"]
 mod mapping;
+#[path = "navigation.rs"]
+mod navigation;
 #[path = "tabular.rs"]
 mod tabular;
 

@@ -398,8 +398,20 @@ pub(super) fn write_flow(
                         .and_then(|entry| entry.counter.as_deref())
                         .map_or_else(String::new, |value| format!("{value} "));
                     note_chapter_heading(ctx, level, &number);
-                    let text = heading_plain_text(ctx.doc(), item.node);
-                    let id = mapping::take_owner_id(ctx, Some(&section_id(&number, &text)));
+                    // The raw heading slug may have been claimed by another
+                    // heading, including one from an input file. Publish the
+                    // actual rendered ID in the corresponding master row.
+                    let id = if ctx.foreign.is_none()
+                        && let Some(row) = ctx.heading_rows.remove(&item.node)
+                    {
+                        let preferred = std::mem::take(&mut ctx.outline[row].id);
+                        let id = mapping::take_owner_id(ctx, Some(&preferred));
+                        ctx.outline[row].id.clone_from(&id);
+                        id
+                    } else {
+                        let text = heading_plain_text(ctx.doc(), item.node);
+                        mapping::take_owner_id(ctx, Some(&section_id(&number, &text)))
+                    };
                     mapping::emit_token(ctx, &id, owner);
                     let num_html = if number.is_empty() {
                         String::new()

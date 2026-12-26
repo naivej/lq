@@ -12,6 +12,7 @@ mod graphics;
 mod index;
 mod inline;
 mod insets;
+mod labels;
 pub(crate) mod mapping;
 mod tokens;
 pub(crate) use tokens::{COLUMN_FORMAT, PreviewTokens};
@@ -692,19 +693,16 @@ fn render_html<T: From<PreviewTokens>>(
         rasters,
         icon_uri_memo: HashMap::new(),
         icon_aliases: None,
-        labels: HashMap::new(),
-        page_targets: index::PageTargets {
-            incomplete: source.structure_recovered || crate::counters::requires_master(ast),
-            ..Default::default()
-        },
-        label_kinds: HashMap::new(),
-        label_titles: HashMap::new(),
+        labels: labels::Labels::new(
+            source.structure_recovered || crate::counters::requires_master(ast),
+        ),
         bib: HashMap::new(),
         cited_keys: HashSet::new(),
         bibfiles: String::new(),
         btprint: String::new(),
         biboptions: String::new(),
         outline: Vec::new(),
+        heading_rows: HashMap::new(),
         layout_html: Some(loaded_layouts.map),
         layout_alignments: loaded_layouts.alignments,
         numbering: loaded_layouts.numbering,
@@ -759,7 +757,7 @@ fn render_html<T: From<PreviewTokens>>(
     );
     let mut html = ctx.rasters.finish(html, body_start);
     html.push_str("</article>");
-    let navigate = index::build_navigate(&ctx);
+    let navigate = index::build_navigate(ctx.float_list_entries, ctx.nav_equations, ctx.labels);
     Ok(LiveHtml {
         html,
         warnings: ctx.warnings,
@@ -842,19 +840,11 @@ pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>>(
 
 pub(crate) struct ForeignInclude {
     settings: mapping::FileSettings,
-    pub occurrence: String,
+    pub occurrence: std::rc::Rc<str>,
     pub master_line: Option<i32>,
     origin: std::rc::Rc<tokens::Origin>,
     pub source: std::sync::Arc<crate::counters::ChildSource>,
     pub numbers: std::sync::Arc<crate::counters::DocumentNumbers>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LabelKind {
-    Heading,
-    Float,
-    Equation,
-    Other(Option<i32>),
 }
 
 #[derive(Clone, Debug)]
@@ -883,16 +873,14 @@ pub(crate) struct RenderCtx<'a> {
     pub rasters: graphics::RasterImages,
     pub icon_uri_memo: HashMap<String, Option<String>>,
     pub icon_aliases: Option<Vec<(String, String)>>,
-    pub labels: HashMap<String, String>,
-    page_targets: index::PageTargets,
-    pub label_kinds: HashMap<String, LabelKind>,
-    pub label_titles: HashMap<String, String>,
+    labels: labels::Labels,
     pub bib: HashMap<String, Citation>,
     pub cited_keys: HashSet<String>,
     pub bibfiles: String,
     pub btprint: String,
     pub biboptions: String,
     pub outline: Vec<LiveOutlineEntry>,
+    heading_rows: HashMap<NodeId, usize>,
     pub layout_html: Option<HashMap<String, LayoutHtml>>,
     pub layout_alignments: HashMap<String, LayoutAlignment>,
     pub numbering: crate::schema::OutlineLayout,

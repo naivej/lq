@@ -2,8 +2,9 @@
 
 use super::flow::{self, LayoutRole};
 use super::insets;
-use super::mapping::{self, find_property, inset_kind, xml_id};
-use super::{FloatListEntry, LabelKind, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
+use super::labels::{LabelKind, Labels};
+use super::mapping::{self, find_property, inset_kind};
+use super::{FloatListEntry, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{bibliography_filenames, for_each_citation};
 use crate::latex_math::{MathMacroMap, literal_commands, parse_newcommands};
@@ -14,15 +15,7 @@ use crate::text_utils::{
 };
 use std::collections::HashSet;
 use std::path::Path;
-
-/// Page references also reach labels without a displayed number, including
-/// forward references into child documents. A raw TeX label is only a hint.
-#[derive(Default)]
-pub(super) struct PageTargets {
-    pub extra: HashSet<String>,
-    pub ert: HashSet<String>,
-    pub incomplete: bool,
-}
+use std::rc::Rc;
 
 pub(crate) fn extract_math_macros(ast: &Document) -> Option<MathMacroMap> {
     let preamble = find_named_block(ast, ast.root(), "preamble")?;
@@ -34,8 +27,8 @@ pub(crate) fn extract_math_macros(ast: &Document) -> Option<MathMacroMap> {
 
 pub(crate) fn index_document(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
     let mut current_heading = String::new();
-    let mut current_heading_title = String::new();
-    let mut current_float_caption = String::new();
+    let mut current_heading_title = Rc::from("");
+    let mut current_float_caption = Rc::from("");
     walk_index(
         nodes,
         ctx,
@@ -65,8 +58,8 @@ fn walk_index(
     inherited: &TraversalState,
     in_float: bool,
     current_heading: &mut String,
-    current_heading_title: &mut String,
-    current_float_caption: &mut String,
+    current_heading_title: &mut Rc<str>,
+    current_float_caption: &mut Rc<str>,
 ) {
     let mut state = enter_traversal_state(inherited);
     for &id in nodes {
@@ -107,10 +100,11 @@ fn walk_index(
                         .number_at(id)
                         .map_or_else(String::new, |number| number.display.clone());
                     *current_heading = current;
-                    *current_heading_title = flow::heading_plain_text(ctx.doc(), id);
+                    *current_heading_title = flow::heading_plain_text(ctx.doc(), id).into();
                     if at_body {
-                        let text = current_heading_title.clone();
+                        let text = current_heading_title.to_string();
                         let sid = flow::section_id(current_heading, &text);
+                        ctx.heading_rows.insert(id, ctx.outline.len());
                         ctx.outline.push(LiveOutlineEntry {
                             line: ctx.master_line(id),
                             level,
@@ -198,7 +192,8 @@ fn walk_index(
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ")
-            };
+            }
+            .into();
             let parent_num = ctx.float_number_stack.last().cloned();
             let id_num = if nested {
                 match (parent_num, taken.as_deref()) {
@@ -245,7 +240,7 @@ fn walk_index(
             let prev_cap = current_float_caption.clone();
             if let Some(ref taken) = taken {
                 *current_float_caption =
-                    format!("{} {taken}", insets::float_nameref_prefix("table"));
+                    format!("{} {taken}", insets::float_nameref_prefix("table")).into();
             }
             walk_index(
                 &children,
@@ -302,7 +297,6 @@ fn walk_index(
             let deleted = state.deleted_depth > 0 || state.outer_deleted_depth > 0;
             if !deleted && let Some(name) = find_property(ctx.doc(), id, "name") {
                 let value = float_no.clone().unwrap_or_else(|| current_heading.clone());
-                ctx.labels.insert(name.clone(), value);
                 let kind_hint = if float_no.is_some() {
                     LabelKind::Float
                 } else if in_heading_layout {
@@ -310,15 +304,18 @@ fn walk_index(
                 } else {
                     LabelKind::Other(ctx.master_line(id))
                 };
-                ctx.label_kinds.insert(name.clone(), kind_hint);
-                let title = if !current_float_caption.is_empty() {
-                    current_float_caption.trim().to_string()
+                let title = if current_float_caption.is_empty() {
+                    &*current_heading_title
                 } else {
-                    current_heading_title.trim().to_string()
+                    &*current_float_caption
                 };
-                if !title.is_empty() {
-                    ctx.label_titles.insert(name, title);
-                }
+                ctx.labels.define(
+                    id,
+                    name,
+                    value,
+                    kind_hint,
+                    (!title.is_empty()).then(|| title.clone()),
+                );
             }
             continue;
         }
@@ -337,7 +334,9 @@ fn walk_index(
                 continue;
             }
             let plan = crate::latex_math::plan_formula_lines(&src);
-            insets::formula_numbers(id, &plan, ctx, state.deleted_depth > 0);
+            if state.deleted_depth == 0 && state.outer_deleted_depth == 0 {
+                insets::index_formula(id, &plan, ctx);
+            }
             continue;
         }
         if kind.starts_with("CommandInset citation") {
@@ -514,9 +513,7 @@ fn index_generated_inset(
     if kind == "ERT" {
         let tex = crate::prose::ert_text(ctx.doc(), id);
         for command in literal_commands(&tex).filter(|cmd| cmd.name == "label") {
-            ctx.page_targets
-                .ert
-                .extend(command.keys().map(str::to_owned));
+            ctx.labels.ert.extend(command.keys().map(str::to_owned));
         }
         return true;
     }
@@ -524,13 +521,13 @@ fn index_generated_inset(
         if kind == "CommandInset label"
             && let Some(name) = find_property(ctx.doc(), id, "name")
         {
-            ctx.page_targets.extra.insert(name);
+            ctx.labels.page(id, name, ctx.foreign.as_ref());
         } else if kind == "Formula" || kind.starts_with("Formula ") {
             let source = insets::formula_source(ctx.doc(), id);
             let plan = crate::latex_math::plan_formula_lines(&source);
-            ctx.page_targets
-                .extra
-                .extend(plan.lines.into_iter().flat_map(|line| line.labels));
+            for name in plan.lines.into_iter().flat_map(|line| line.labels) {
+                ctx.labels.page(id, name, ctx.foreign.as_ref());
+            }
         }
     }
     if kind == "listings" || kind.starts_with("listings ") {
@@ -551,10 +548,10 @@ fn index_generated_inset(
                 if ctx.foreign.is_none()
                     && let Some(number) = &number
                 {
-                    ctx.labels.insert(label.clone(), number.clone());
-                    ctx.label_kinds.insert(label, LabelKind::Float);
+                    ctx.labels
+                        .define(id, label, number.clone(), LabelKind::Float, None);
                 } else {
-                    ctx.page_targets.extra.insert(label);
+                    ctx.labels.page(id, label, ctx.foreign.as_ref());
                 }
             }
             let caption = insets::listing_param(&params, "caption");
@@ -572,7 +569,7 @@ fn index_generated_inset(
             })
             .is_none()
             {
-                ctx.page_targets.incomplete = true;
+                ctx.labels.incomplete = true;
             }
         }
     }
@@ -590,26 +587,31 @@ fn note_listing(ctx: &mut RenderCtx<'_>, block: NodeId, number: &str, caption: &
     });
 }
 
-pub(crate) fn build_navigate(ctx: &RenderCtx<'_>) -> LiveNavigate {
-    fn to_nav(e: &FloatListEntry) -> LiveNavEntry {
+pub(super) fn build_navigate(
+    floats: Vec<FloatListEntry>,
+    equations: Vec<LiveNavEntry>,
+    labels: Labels,
+) -> LiveNavigate {
+    fn to_nav(e: FloatListEntry) -> LiveNavEntry {
         LiveNavEntry {
-            kind: float_nav_kind(&e.type_),
-            number: e.number.clone(),
-            text: e.text.clone(),
-            id: e.id.clone(),
+            kind: if e.type_.is_empty() {
+                "float".into()
+            } else {
+                e.type_
+            },
+            number: e.number,
+            text: e.text,
+            id: e.id,
             name: None,
             line: e.line,
-            children: e
-                .children
-                .as_ref()
-                .map(|ch| ch.iter().map(to_nav).collect()),
+            children: e.children.map(|ch| ch.into_iter().map(to_nav).collect()),
         }
     }
     let mut figures = Vec::new();
     let mut tables = Vec::new();
     let mut listings = Vec::new();
     let mut algorithms = Vec::new();
-    for e in &ctx.float_list_entries {
+    for e in floats {
         match e.type_.as_str() {
             "figure" => figures.push(to_nav(e)),
             "table" => tables.push(to_nav(e)),
@@ -618,56 +620,13 @@ pub(crate) fn build_navigate(ctx: &RenderCtx<'_>) -> LiveNavigate {
             _ => {}
         }
     }
-    let mut labels: Vec<LiveNavEntry> = ctx
-        .labels
-        .keys()
-        .filter_map(|name| {
-            let LabelKind::Other(line) = ctx
-                .label_kinds
-                .get(name)
-                .copied()
-                .unwrap_or(LabelKind::Other(None))
-            else {
-                return None;
-            };
-            Some(LiveNavEntry {
-                kind: "label".into(),
-                number: String::new(),
-                text: String::new(),
-                id: xml_id(name),
-                name: Some(name.clone()),
-                line,
-                children: None,
-            })
-        })
-        .collect();
-    labels.sort_by(|a, b| {
-        a.name
-            .as_deref()
-            .unwrap_or("")
-            .to_lowercase()
-            .cmp(&b.name.as_deref().unwrap_or("").to_lowercase())
-    });
     LiveNavigate {
         figures,
         tables,
-        equations: ctx.nav_equations.clone(),
-        labels,
+        equations,
+        labels: labels.into_rows(),
         listings,
         algorithms,
-    }
-}
-
-fn float_nav_kind(type_: &str) -> String {
-    match type_ {
-        "figure" | "table" | "listing" | "algorithm" => type_.to_string(),
-        _ => {
-            if type_.is_empty() {
-                "float".into()
-            } else {
-                type_.to_string()
-            }
-        }
     }
 }
 

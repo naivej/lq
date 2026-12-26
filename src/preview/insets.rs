@@ -8,11 +8,12 @@ use super::cite::{self, CiteChip};
 use super::flow::{self, flatten_flow};
 use super::graphics;
 use super::inline::render_children;
+use super::labels::LabelKind;
 use super::mapping::{
     self, TITLE_MARKS, argument_text, collect_blocks, emit_token, find_property, flex_native_class,
     inset_kind, layout_slug, mapping_attrs, take_owner_id, token_owner, with_layout, xml_id,
 };
-use super::{FloatListEntry, LabelKind, LiveNavEntry, LiveTokenVia, RenderCtx, escape_live_html};
+use super::{FloatListEntry, LiveNavEntry, LiveTokenVia, RenderCtx, escape_live_html};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{author_surnames, format_bibliography_entry};
 use crate::bind::lookup_shortcut;
@@ -576,33 +577,39 @@ fn render_inset_layouts(
 
 pub(crate) use crate::text_utils::formula_source;
 
-pub(crate) fn formula_numbers(
+fn formula_numbers(
     block: NodeId,
     plan: &FormulaLinePlan<'_>,
     ctx: &mut RenderCtx<'_>,
     deleted: bool,
 ) -> Vec<Option<String>> {
-    let numbers = if !deleted && let Some(numbers) = ctx.document_numbers().formula(block) {
+    if !deleted && let Some(numbers) = ctx.document_numbers().formula(block) {
         numbers.to_vec()
     } else {
         plan.lines
             .iter()
             .map(|line| line.consumes_number.then(|| ctx.counters.equation(deleted)))
             .collect()
-    };
-    if !deleted {
-        for (line, number) in plan.lines.iter().zip(&numbers) {
+    }
+}
+
+pub(super) fn index_formula(block: NodeId, plan: &FormulaLinePlan<'_>, ctx: &mut RenderCtx<'_>) {
+    let numbers = formula_numbers(block, plan, ctx, false);
+    for (line, number) in plan.lines.iter().zip(&numbers) {
+        for label in &line.labels {
             if let Some(number) = number {
-                for label in &line.labels {
-                    ctx.labels.insert(label.clone(), number.clone());
-                    ctx.label_kinds.insert(label.clone(), LabelKind::Equation);
-                }
+                ctx.labels.define(
+                    block,
+                    label.clone(),
+                    number.clone(),
+                    LabelKind::Equation,
+                    None,
+                );
             } else {
-                ctx.page_targets.extra.extend(line.labels.iter().cloned());
+                ctx.labels.page(block, label.clone(), ctx.foreign.as_ref());
             }
         }
     }
-    numbers
 }
 
 pub(crate) fn walk_subequation_labels(
@@ -633,14 +640,14 @@ pub(crate) fn walk_subequation_labels(
             let kind = inset_kind(ctx.doc(), id);
             if kind.starts_with("CommandInset label") {
                 if let Some(name) = find_property(ctx.doc(), id, "name") {
-                    ctx.labels.insert(name.clone(), parent.to_string());
-                    ctx.label_kinds.insert(name, LabelKind::Equation);
+                    ctx.labels
+                        .define(id, name, parent.to_string(), LabelKind::Equation, None);
                 }
                 continue;
             }
             if kind == "Formula" || kind.starts_with("Formula") {
                 let src = formula_source(ctx.doc(), id);
-                formula_numbers(id, &plan_formula_lines(&src), ctx, false);
+                index_formula(id, &plan_formula_lines(&src), ctx);
                 continue;
             }
             walk_subequation_labels(&children, ctx, parent, &state);
@@ -666,7 +673,7 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
             .filter(|n| !deleted && !n.is_empty());
         let lab = line.labels.first().filter(|_| !deleted);
         let preferred = lab
-            .map(|s| xml_id(s))
+            .and_then(|key| ctx.labels.at(block, key, ctx.foreign.as_ref()))
             .or_else(|| number.map(|no| format!("eq-{}", no.replace('.', "-"))));
         let (id, attrs) = if i == 0
             && let Some(owner) = ctx.current_inset.clone()
@@ -705,8 +712,9 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
         let mut anchors = String::new();
         if !deleted {
             for alias in line.labels.iter().skip(1) {
-                let id = xml_id(alias);
-                if ctx.named_ids.insert(id.clone()) {
+                if let Some(id) = ctx.labels.at(block, alias, ctx.foreign.as_ref())
+                    && ctx.named_ids.insert(id.clone())
+                {
                     anchors.push_str(&format!(r#"<span id="{}"></span>"#, escape_live_html(&id)));
                 }
             }
@@ -1885,10 +1893,10 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         } else {
             format!("listings {}", escape_live_html(&lang))
         };
-        let id = if label.is_empty() {
-            String::new()
+        let id = if let Some(id) = ctx.labels.at(block, &label, ctx.foreign.as_ref()) {
+            format!(r#" id="{}""#, escape_live_html(&id))
         } else {
-            format!(r#" id="{}""#, escape_live_html(&xml_id(&label)))
+            String::new()
         };
         let prefix_raw = float_caption_prefix("listing", num.as_deref());
         let prefix = if prefix_raw.is_empty() {
@@ -2013,7 +2021,7 @@ pub(super) fn with_child_document<R>(
             disk_hash: source.disk_hash.clone(),
             via,
         }),
-        occurrence,
+        occurrence: occurrence.into(),
         master_line,
         source: source.clone(),
         numbers,
@@ -2281,16 +2289,12 @@ fn page_reference<'a>(
     let external: std::collections::HashSet<_> = split_keys(&files)
         .filter_map(|pair| pair.split_once('@').map(|(label, _)| label))
         .collect();
-    let known = |key: &str| {
-        !external.contains(key)
-            && (ctx.labels.contains_key(key) || ctx.page_targets.extra.contains(key))
-    };
+    let known = |key: &str| !external.contains(key) && ctx.labels.contains(key);
     let resolved = split_keys(target).find(|key| known(key));
     let (class, status) = if resolved.is_some() {
         ("ref pageref", "")
-    } else if ctx.page_targets.incomplete
-        || split_keys(target)
-            .any(|key| external.contains(key) || ctx.page_targets.ert.contains(key))
+    } else if ctx.labels.incomplete
+        || split_keys(target).any(|key| external.contains(key) || ctx.labels.ert.contains(key))
     {
         ("ref pageref unverified", "UNVERIFIED: ")
     } else {
@@ -2392,27 +2396,26 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
             return format!(
                 r##"<a class="{class}"{} href="#{}" title="{} — Page number available in the typeset document">{}</a>"##,
                 map_cmd(ctx),
-                escape_live_html(&xml_id(destination)),
+                escape_live_html(&ctx.labels.href(destination)),
                 escape_live_html(&target),
                 escape_live_html(&text)
             );
         }
-        let id = xml_id(&target);
-        let mut text = ctx
+        let id = ctx.labels.href(&target);
+        let attrs = map_cmd(ctx);
+        let text = ctx
             .labels
-            .get(&target)
-            .cloned()
-            .unwrap_or_else(|| target.clone());
-        if command == "eqref" || subtype == "eqref" {
-            text = format!("({text})");
-        } else if command == "nameref" || subtype == "nameref" {
-            text = ctx.label_titles.get(&target).cloned().unwrap_or(text);
-        }
+            .text(&target, command == "nameref" || subtype == "nameref");
+        let shown = if command == "eqref" || subtype == "eqref" {
+            format!("({})", escape_live_html(text))
+        } else {
+            escape_live_html(text)
+        };
         return format!(
             r##"<a class="ref"{} href="#{}">{}</a>"##,
-            map_cmd(ctx),
+            attrs,
             escape_live_html(&id),
-            escape_live_html(&text)
+            shown
         );
     }
     if subtype == "bibtex" {
@@ -2429,13 +2432,15 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
         if name.is_empty() {
             return String::new();
         }
-        let preferred = xml_id(&name);
+        let preferred = ctx.labels.at(block, &name, ctx.foreign.as_ref());
         if let Some(owner) = ctx.current_inset.clone() {
-            let id = take_owner_id(ctx, Some(&preferred));
+            let id = take_owner_id(ctx, preferred.as_deref());
             emit_token(ctx, &id, &owner);
             return format!("<a{}></a>", mapping_attrs(&id));
         }
-        return format!(r#"<a id="{}"></a>"#, escape_live_html(&preferred));
+        return preferred
+            .map(|id| format!(r#"<a id="{}"></a>"#, escape_live_html(&id)))
+            .unwrap_or_default();
     }
     if subtype == "index_print" {
         return ctx.catalog.index(&name);
