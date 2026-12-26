@@ -4,7 +4,8 @@ param(
     [string[]] $Binary = @("target/release/lq"),
     [ValidateRange(1,100)] [int] $Samples = 6,
     [string] $Filter = '.',
-    [switch] $LongRanges
+    [switch] $LongRanges,
+    [switch] $InstalledCitations
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -225,6 +226,27 @@ $cases = [ordered]@{
     'guide odd last' = 'read', $guide, 'layout ~ layout:nth-match(odd):last', '--count'
     'guide section ranges' = 'read', $guide, 'layout[Section] ~ layout:until(layout[Section]):nth-match(3n+1):last', '--count'
     'guide positional' = 'read', $guide, 'layout ~ layout:nth-match(5)', '--count'
+}
+# These workloads exercise the installed LyX template engine. Fail if a
+# machine only has the simpler author-year fallback.
+if ($InstalledCitations) {
+    $single = Join-Path $dir 'citations.lyx'
+    $many = Join-Path $dir 'many-keys.lyx'
+    $one = "\begin_inset CommandInset citation`nLatexCommand cite`nkey `"ref0`"`n\end_inset`n"
+    $keys = @(0..499 | ForEach-Object { "ref$($_ % 140)" })
+    $long = $one.Replace('ref0', ($keys -join ','))
+    $doc = $sample.Replace('\end_header', "\cite_engine basic`n\end_header")
+    $paragraph = "\begin_layout Standard`n$($one * 3000)\end_layout`n"
+    Set-Content -LiteralPath $single -Encoding utf8NoBOM -Value $doc.Replace($body, $paragraph)
+    Set-Content -LiteralPath $many -Encoding utf8NoBOM -Value $doc.Replace($body, "\begin_layout Standard`n$($long)\end_layout`n")
+    foreach ($exe in $executables) {
+        $preview = & $exe.FullName preview $many | ConvertFrom-Json
+        if (!$preview.html.Contains(">$('[#' + ($keys -join ', #') + ']')</a>")) {
+            throw 'Expected all keys rendered with the installed basic.citeengine'
+        }
+    }
+    $cases['3k citations'] = 'preview', $single
+    $cases['500 citation keys'] = 'preview', $many
 }
 # The original CLI would enumerate nearly 36 billion paths. Only use
 # this extra workload with builds that already share sibling ranges.
