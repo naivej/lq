@@ -109,6 +109,38 @@ Set-Content -LiteralPath $chain -Encoding utf8NoBOM -Value $sample.Replace($body
 $styled = Join-Path $dir 'styled.lyx'
 $runs = "\begin_layout Standard`n" + ("\emph on`nold`n\emph default`n.`n" * 12000) + "\end_layout`n"
 Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($body, $runs)
+# Deep inline formatting continues through a footnote and toggles back
+# to one of two familiar states in each paragraph. The selector asks for
+# two of the styles. Both visible and deleted runs exercise the query plan.
+$rich = Join-Path $dir 'styled-notes.lyx'
+if ('12k styled notes' -match $Filter -or '12k nested filters' -match $Filter) {
+    $sheet = @'
+\begin_layout Standard
+\family sans
+\lang english
+\size large
+\series bold
+\shape italic
+\emph on
+\color blue
+Important
+\begin_inset Foot
+status collapsed
+
+\begin_layout Plain Layout
+\change_deleted 2 1712710231
+Removed
+\change_unchanged
+Detail
+\end_layout
+
+\end_inset
+\emph default
+Body
+\end_layout
+'@
+    Set-Content -LiteralPath $rich -Encoding utf8NoBOM -Value $sample.Replace($body, (($sheet + [char]10) * 12000))
+}
 $dense = Join-Path $dir 'dense.lyx'
 $manyLines = Join-Path $dir 'lines.lyx'
 if ('400k untracked hits' -match $Filter) {
@@ -283,6 +315,9 @@ $cases = [ordered]@{
     '10k bib read' = 'bib', $bib
     '10k bib search' = 'bib', $bib, '--search', 'key8678'
     '20k dump shallow' = 'dump', $large, '--depth', '2'
+    '12k styled notes' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)', '--count'
+    '12k nested filters' = 'read', $rich, 'layout[Standard]:not(inset[Note]):not(text:property(lang=french)):not(:contains("Unknown"))', '--count'
+    '20k exclusions' = 'read', $large, 'layout:not(inset[Foot]):not(layout[Section]):not(:contains("missing"))', '--count'
     '20k count' = 'read', $large, 'layout[Standard]', '--count'
     '20k read' = 'read', $large, 'layout'
     '20k prose' = 'read', $large, 'layout', '--text-only'
