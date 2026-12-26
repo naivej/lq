@@ -3,7 +3,7 @@
 use crate::ast::Document;
 use crate::bib::{Citation, author_surnames};
 use crate::text_utils::header_value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 const MAX_EXPAND_PASSES: i32 = 5000;
@@ -61,23 +61,49 @@ pub(crate) struct CiteEngine {
     notes: FormatMaps,
 }
 
-impl CiteEngine {
-    fn maps(&self, ty: CiteEngineType) -> FormatMaps {
-        match ty {
-            CiteEngineType::Default => self.default.clone(),
-            CiteEngineType::Authoryear => merge_maps(&self.default, &self.authoryear),
-            CiteEngineType::Numerical => merge_maps(&self.default, &self.numerical),
-            CiteEngineType::Notes => merge_maps(&self.default, &self.notes),
-        }
+/// A format lookup is shared across a render. The document's selected type
+/// overrides individual defaults and inherits every other definition.
+struct Formats<'a> {
+    macros: Definitions<'a>,
+    styles: Definitions<'a>,
+}
+
+struct Definitions<'a> {
+    base: &'a HashMap<String, String>,
+    overrides: Option<&'a HashMap<String, String>>,
+}
+
+impl<'a> Definitions<'a> {
+    fn get(&self, key: &str) -> Option<&'a String> {
+        self.overrides
+            .and_then(|m| m.get(key))
+            .or_else(|| self.base.get(key))
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
     }
 }
 
-fn merge_maps(base: &FormatMaps, over: &FormatMaps) -> FormatMaps {
-    let mut macros = base.macros.clone();
-    macros.extend(over.macros.iter().map(|(k, v)| (k.clone(), v.clone())));
-    let mut styles = base.styles.clone();
-    styles.extend(over.styles.iter().map(|(k, v)| (k.clone(), v.clone())));
-    FormatMaps { macros, styles }
+impl CiteEngine {
+    fn maps(&self, ty: CiteEngineType) -> Formats<'_> {
+        let overrides = match ty {
+            CiteEngineType::Default => None,
+            CiteEngineType::Authoryear => Some(&self.authoryear),
+            CiteEngineType::Numerical => Some(&self.numerical),
+            CiteEngineType::Notes => Some(&self.notes),
+        };
+        Formats {
+            macros: Definitions {
+                base: &self.default.macros,
+                overrides: overrides.map(|m| &m.macros),
+            },
+            styles: Definitions {
+                base: &self.default.styles,
+                overrides: overrides.map(|m| &m.styles),
+            },
+        }
+    }
 }
 
 pub(crate) fn document_cite_settings(ast: &Document) -> CiteSettings {
@@ -304,25 +330,25 @@ pub(crate) fn format_citation_chip(
     }
     let qualified = engine.qualified.contains(&style)
         && (chip.keys.len() > 1 || !chip.pretextlist.is_empty() || !chip.posttextlist.is_empty());
+    let mut pretexts = Notes::parse(&chip.pretextlist);
+    let mut posttexts = Notes::parse(&chip.posttextlist);
     let item = CiteItem {
-        text_before: chip.before.clone(),
-        text_after: chip.after.clone(),
+        text_before: &chip.before,
+        text_after: &chip.after,
         force_upper,
         starred,
         is_qualified: qualified,
-        pretexts: parse_qualified_list(&chip.pretextlist),
-        posttexts: parse_qualified_list(&chip.posttextlist),
-        biblatex_citestyle: settings.biblatex_citestyle.clone(),
+        biblatex_citestyle: &settings.biblatex_citestyle,
         max_cite_names: engine.max_cite_names,
         macros: maps.macros,
     };
     let mut ret = format;
     let ken = chip.keys.len();
     for (i, key) in chip.keys.iter().enumerate() {
-        let n = chip.keys[..=i].iter().filter(|k| *k == key).count() as i32;
         let ctx = KeyCtx {
             key,
-            num_key: n,
+            pretext: pretexts.take(key),
+            posttext: posttexts.take(key),
             citation: bib.get(key),
             next: i + 1 != ken,
             second: i == 1,
@@ -335,28 +361,27 @@ pub(crate) fn format_citation_chip(
     ret
 }
 
-struct CiteItem {
-    text_before: String,
-    text_after: String,
+struct CiteItem<'a> {
+    text_before: &'a str,
+    text_after: &'a str,
     force_upper: bool,
     starred: bool,
     is_qualified: bool,
-    pretexts: Vec<(String, String)>,
-    posttexts: Vec<(String, String)>,
-    biblatex_citestyle: String,
+    biblatex_citestyle: &'a str,
     max_cite_names: usize,
-    macros: HashMap<String, String>,
+    macros: Definitions<'a>,
 }
 
 struct KeyCtx<'a> {
     key: &'a str,
-    num_key: i32,
+    pretext: &'a str,
+    posttext: &'a str,
     citation: Option<&'a Citation>,
     next: bool,
     second: bool,
 }
 
-fn resolve_style(command: &str, engine: &CiteEngine, maps: &FormatMaps) -> (String, bool, bool) {
+fn resolve_style(command: &str, engine: &CiteEngine, maps: &Formats<'_>) -> (String, bool, bool) {
     let mut style = command.trim().to_string();
     let mut force_upper = false;
     let mut starred = false;
@@ -379,20 +404,30 @@ fn resolve_style(command: &str, engine: &CiteEngine, maps: &FormatMaps) -> (Stri
     (style, force_upper, starred)
 }
 
-fn parse_qualified_list(p: &str) -> Vec<(String, String)> {
-    if p.is_empty() {
-        return Vec::new();
+// A qualified list can contain the same key several times, interleaved
+// with other citations. Consume the notes in occurrence order for each key.
+#[derive(Default)]
+struct Notes<'a>(HashMap<&'a str, VecDeque<&'a str>>);
+
+impl<'a> Notes<'a> {
+    fn parse(text: &'a str) -> Self {
+        let mut notes = Self::default();
+        for pair in text.split('\t').filter(|p| !p.is_empty()) {
+            let (key, note) = pair.split_once(' ').unwrap_or((pair, ""));
+            notes.0.entry(key).or_default().push_back(note);
+        }
+        notes
     }
-    p.split('\t')
-        .filter(|s| !s.is_empty())
-        .map(|s| match s.split_once(' ') {
-            Some((k, v)) => (k.to_string(), v.to_string()),
-            None => (s.to_string(), String::new()),
-        })
-        .collect()
+
+    fn take(&mut self, key: &str) -> &'a str {
+        self.0
+            .get_mut(key)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_default()
+    }
 }
 
-fn expand_format(format: &str, ctx: &KeyCtx<'_>, item: &CiteItem, mut counter: i32) -> String {
+fn expand_format(format: &str, ctx: &KeyCtx<'_>, item: &CiteItem<'_>, mut counter: i32) -> String {
     let mut fmt: Vec<char> = format.chars().collect();
     let mut ret = String::new();
     let mut key = String::new();
@@ -544,7 +579,7 @@ fn strip_qt_context(s: &str) -> String {
     }
 }
 
-fn get_value_for_key(oldkey: &str, ctx: &KeyCtx<'_>, item: &CiteItem) -> String {
+fn get_value_for_key(oldkey: &str, ctx: &KeyCtx<'_>, item: &CiteItem<'_>) -> String {
     let mut key = oldkey;
     if let Some(rest) = key.strip_prefix("clean:") {
         key = rest;
@@ -569,7 +604,7 @@ fn get_value_for_key(oldkey: &str, ctx: &KeyCtx<'_>, item: &CiteItem) -> String 
         return String::new();
     }
     if let Some(styles) = key.strip_prefix("ifstyle:") {
-        let cs = item.biblatex_citestyle.as_str();
+        let cs = item.biblatex_citestyle;
         if styles.split(',').any(|s| s.trim() == cs) {
             return "x".into();
         }
@@ -585,16 +620,16 @@ fn get_value_for_key(oldkey: &str, ctx: &KeyCtx<'_>, item: &CiteItem) -> String 
         return cite_authors(ctx, item, false, true, key.ends_with('&'));
     }
     if key == "textbefore" {
-        return item.text_before.clone();
+        return item.text_before.into();
     }
     if key == "textafter" {
-        return item.text_after.clone();
+        return item.text_after.into();
     }
     if key == "curpretext" {
-        return cur_qualified(&item.pretexts, ctx.key, ctx.num_key);
+        return ctx.pretext.into();
     }
     if key == "curposttext" {
-        return cur_qualified(&item.posttexts, ctx.key, ctx.num_key);
+        return ctx.posttext.into();
     }
     if key == "year" {
         return ctx
@@ -630,22 +665,9 @@ fn bib_field(c: Option<&Citation>, key: &str) -> String {
     }
 }
 
-fn cur_qualified(list: &[(String, String)], key: &str, num_key: i32) -> String {
-    let mut n = 1;
-    for (k, v) in list {
-        if k == key {
-            if n == num_key {
-                return v.clone();
-            }
-            n += 1;
-        }
-    }
-    String::new()
-}
-
 fn cite_authors(
     ctx: &KeyCtx<'_>,
-    item: &CiteItem,
+    item: &CiteItem<'_>,
     full: bool,
     forceshort: bool,
     amp: bool,

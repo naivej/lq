@@ -3043,20 +3043,21 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
         let after = find_property(ctx.doc(), block, "after").unwrap_or_default();
         let pretextlist = find_property(ctx.doc(), block, "pretextlist").unwrap_or_default();
         let posttextlist = find_property(ctx.doc(), block, "posttextlist").unwrap_or_default();
+        let chip = CiteChip {
+            command,
+            keys,
+            before,
+            after,
+            pretextlist,
+            posttextlist,
+        };
         let text = cite::format_citation_chip(
-            &CiteChip {
-                command: command.clone(),
-                keys: keys.clone(),
-                before,
-                after,
-                pretextlist,
-                posttextlist,
-            },
+            &chip,
             &ctx.cite_settings,
             ctx.cite_engine.as_ref(),
             &ctx.bib,
         );
-        let href_key = keys.first().map(String::as_str).unwrap_or("");
+        let href_key = chip.keys.first().map(String::as_str).unwrap_or("");
         return format!(
             r##"<a class="citation"{} href="#LyXCite-{}">{}</a>"##,
             map_cmd(ctx),
