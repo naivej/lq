@@ -594,7 +594,7 @@ fn allows_multi_par(open: &str) -> bool {
 }
 
 fn col_span(open: &str) -> ColSpan {
-    match xml_attr(open, "multicolumn").as_deref() {
+    match xml_attr(open, "multicolumn") {
         Some("1") => ColSpan::Begin,
         Some("2") => ColSpan::Part,
         _ => ColSpan::Normal,
@@ -602,43 +602,52 @@ fn col_span(open: &str) -> ColSpan {
 }
 
 fn row_span(open: &str) -> RowSpan {
-    match xml_attr(open, "multirow").as_deref() {
+    match xml_attr(open, "multirow") {
         Some("3") => RowSpan::Begin,
         Some("4") => RowSpan::Part,
         _ => RowSpan::Normal,
     }
 }
 
-pub(crate) fn xml_attr(tag: &str, key: &str) -> Option<String> {
-    let pat = format!("{key}=\"");
-    let start = tag.find(&pat)? + pat.len();
-    let rest = &tag[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+/// The table CST stores a tag on a text line. Attributes may be ordered
+/// arbitrarily. In particular, "alignment" also occurs in "valignment".
+pub(crate) struct Attribute<'a> {
+    pub key: &'a str,
+    pub value: &'a str,
+    start: usize,
+}
+
+pub(crate) fn attributes(tag: &str) -> impl Iterator<Item = Attribute<'_>> {
+    let mut rest = tag;
+    std::iter::from_fn(move || {
+        let (before, after) = rest.split_once("=\"")?;
+        let (value, tail) = after.split_once('"')?;
+        let key = before.split_ascii_whitespace().next_back()?;
+        let start = tag.len() - after.len() - 2 - key.len();
+        rest = tail;
+        Some(Attribute { key, value, start })
+    })
+}
+
+pub(crate) fn xml_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    attributes(tag).find(|a| a.key == key).map(|a| a.value)
 }
 
 fn set_xml_attr(tag: &str, key: &str, value: Option<&str>) -> String {
-    let pat = format!("{key}=\"");
-    if let Some(i) = tag.find(&pat) {
-        let val_start = i + pat.len();
-        if let Some(rel) = tag[val_start..].find('"') {
-            let val_end = val_start + rel;
-            if let Some(v) = value {
-                let mut out = String::new();
-                out.push_str(&tag[..val_start]);
-                out.push_str(v);
-                out.push_str(&tag[val_end..]);
-                return out;
-            }
-            let mut from = i;
+    if let Some(attr) = attributes(tag).find(|a| a.key == key) {
+        let val_start = attr.start + key.len() + 2;
+        let val_end = val_start + attr.value.len();
+        let mut out = tag.to_owned();
+        if let Some(v) = value {
+            out.replace_range(val_start..val_end, v);
+        } else {
+            let mut from = attr.start;
             if from > 0 && tag.as_bytes()[from - 1] == b' ' {
                 from -= 1;
             }
-            let mut out = String::new();
-            out.push_str(&tag[..from]);
-            out.push_str(&tag[val_end + 1..]);
-            return out;
+            out.replace_range(from..val_end + 1, "");
         }
+        return out;
     }
     if let Some(v) = value
         && let Some(gt) = tag.rfind('>')
@@ -663,17 +672,17 @@ fn default_cell_open() -> String {
 }
 
 fn copy_true_attr(from: &str, to: &mut String, key: &str) {
-    if xml_attr(from, key).as_deref() == Some("true") {
+    if xml_attr(from, key) == Some("true") {
         *to = set_xml_attr(to, key, Some("true"));
     }
 }
 
 fn inherit_cell_alignment(from: &str, mut open: String) -> String {
     if let Some(a) = xml_attr(from, "alignment") {
-        open = set_xml_attr(&open, "alignment", Some(&a));
+        open = set_xml_attr(&open, "alignment", Some(a));
     }
     if let Some(a) = xml_attr(from, "valignment") {
-        open = set_xml_attr(&open, "valignment", Some(&a));
+        open = set_xml_attr(&open, "valignment", Some(a));
     }
     open
 }
@@ -691,8 +700,8 @@ fn new_row_cell_open(above: &str, insert_after: bool) -> (String, bool, bool) {
             copy_true_attr(above, &mut open, "leftline");
             copy_true_attr(above, &mut open, "rightline");
             copy_true_attr(above, &mut open, "topline");
-            let top = xml_attr(above, "topline").as_deref() == Some("true");
-            let bottom = xml_attr(above, "bottomline").as_deref() == Some("true");
+            let top = xml_attr(above, "topline") == Some("true");
+            let bottom = xml_attr(above, "bottomline") == Some("true");
             if top && bottom {
                 open = set_xml_attr(&open, "bottomline", Some("true"));
                 move_bottom = true;
@@ -702,7 +711,7 @@ fn new_row_cell_open(above: &str, insert_after: bool) -> (String, bool, bool) {
         copy_true_attr(above, &mut open, "leftline");
         copy_true_attr(above, &mut open, "rightline");
         copy_true_attr(above, &mut open, "topline");
-        if xml_attr(above, "topline").as_deref() == Some("true") {
+        if xml_attr(above, "topline") == Some("true") {
             move_top = true;
         }
     }
@@ -1022,7 +1031,7 @@ pub(crate) fn add_column(
     }
     for (row, (open, runs)) in grid.rows.iter_mut().zip(prepared) {
         if insert_at > 0
-            && xml_attr(&open, "leftline").as_deref() == Some("true")
+            && xml_attr(&open, "leftline") == Some("true")
             && col_span(&open) == ColSpan::Normal
         {
             row.cells[left].open = set_xml_attr(&row.cells[left].open, "rightline", None);

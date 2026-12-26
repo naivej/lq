@@ -538,4 +538,75 @@ proptest! {
         prop_assert_eq!(&read["rows"], if vertical { remaining } else { rows });
         prop_assert_eq!(&read["columns"], if vertical { cols } else { remaining });
     }
+
+    // LyX 2.5.0 XHTML shows both cells aligned right/top when those
+    // are the column settings. Never copy "top" into horizontal alignment
+    // when the cell's vertical attribute happens to be written first.
+    #[test]
+    fn new_cells_keep_horizontal_and_vertical_alignment_independent(
+        horizontal in prop::sample::select(vec!["left", "center", "right"]),
+        vertical in prop::sample::select(vec!["top", "middle", "bottom"]),
+        reversed in any::<bool>(),
+        row in any::<bool>(),
+        tracked in any::<bool>(),
+    ) {
+        let env = if tracked {
+            MutationSession::tracked("Alice")
+        } else {
+            MutationSession::new()
+        };
+        let (source, _) = grid(1, 1, 1);
+        let ordered = format!("alignment=\"{horizontal}\" valignment=\"{vertical}\"");
+        let attrs = if reversed {
+            format!("valignment=\"{vertical}\" alignment=\"{horizontal}\"")
+        } else {
+            ordered.clone()
+        };
+        let body = source
+            .replace(
+                "<column alignment=\"left\" valignment=\"top\"",
+                &format!("<column {ordered}"),
+            )
+            .replace(
+                "<cell alignment=\"left\" valignment=\"top\"",
+                &format!("<cell {attrs}"),
+            );
+        let path = env.write_lyx("align.lyx", &body, AUTHOR_ALICE);
+        let op = if row { "add-row" } else { "add-column" };
+        let result = env.run(&[
+            "table",
+            path_arg(&path),
+            op,
+            "--data",
+            r#"["Another cell"]"#,
+        ]);
+        prop_assert_eq!(&result["op"], op, "{}", result);
+        let after = fs::read_to_string(&path).unwrap();
+        let cells: Vec<_> = after
+            .lines()
+            .filter(|line| line.starts_with("<cell "))
+            .collect();
+        prop_assert_eq!(cells.len(), 2);
+        prop_assert!(cells[0].contains(&attrs));
+        prop_assert!(cells[1].contains(&ordered), "{:?}", cells);
+        let preview = env.run(&["preview", path_arg(&path)]);
+        let html = preview["html"].as_str().unwrap();
+        let tag = html
+            .split("<td ")
+            .nth(2)
+            .unwrap()
+            .split_once('>')
+            .unwrap()
+            .0;
+        prop_assert!(
+            tag.contains(&format!("text-align: {horizontal}")),
+            "{}",
+            tag
+        );
+        prop_assert!(
+            tag.contains(&format!("vertical-align: {vertical}")),
+            "{}",
+            tag
+        );
+    }
 }
