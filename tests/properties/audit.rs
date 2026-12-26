@@ -1,6 +1,8 @@
 use super::*;
 #[path = "outline.rs"]
 mod outline_lists;
+#[path = "picks.rs"]
+mod picks;
 use lq::{ProseProjection, extract_sentence_excerpt, parse, query};
 use proptest::prelude::*;
 

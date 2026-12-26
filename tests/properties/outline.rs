@@ -28,7 +28,7 @@ fn table_change(n: usize) -> String {
     )
 }
 
-const HEADER: &str = r#"\textclass article
+pub(super) const HEADER: &str = r#"\textclass article
 \author 1 "Alice"
 \author 2 "Bob"
 \branch draft
