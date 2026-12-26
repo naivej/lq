@@ -3,7 +3,8 @@
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::text_utils::{
     TextRegion, TraversalState, advance_traversal_state, document_branches, enter_traversal_state,
-    inset_args, inset_excerpt, is_non_output_inset, special_char_spans, traversal_region,
+    inset_args, inset_excerpt, is_change_marker_key, is_non_output_inset, special_char_spans,
+    traversal_region,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -130,7 +131,9 @@ impl<'a> Prose<'a> {
                             _ => {}
                         }
                     }
-                    advance_traversal_state(&mut state, key, value.as_deref());
+                    if is_change_marker_key(key) {
+                        advance_traversal_state(&mut state, key, value.as_deref());
+                    }
                 }
                 NodeKind::Block { tag, .. } if tag == "inset" => {
                     let kind = inset_args(self.doc, child).unwrap_or("");
@@ -177,7 +180,9 @@ impl<'a> Prose<'a> {
             }
             let layout = match &self.doc.node(child).kind {
                 NodeKind::Property { key, value } => {
-                    advance_traversal_state(&mut state, key, value.as_deref());
+                    if is_change_marker_key(key) {
+                        advance_traversal_state(&mut state, key, value.as_deref());
+                    }
                     continue;
                 }
                 NodeKind::Block { tag, .. } if tag == "layout" || tag == "deeper" => {
