@@ -57,7 +57,7 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 | Apply multi-block payloads in order, once per original target, even for prepend, split and nested sibling anchors. Count the anchors and the inserted blocks separately. | [insert][s-insert] | D33, D59–65, D120<br>`00bd496` `6464c89` `3559b8e` `8903402` `435e7bf` `cbdfdc7` `db7c3d1` `d1722fd` `8a16368` |
 | Split inside pending changes or at a run boundary without reauthoring neighboring prose or insets. Check missing and ambiguous targets before writing. | [insert][s-insert], [insets][s-insets] | D69, D85, D87, D108, D121–122, D124<br>`e753a8d` `d38c47a` `fd08313` `be2f012` `e26b4ff` `a7be804` `ebcb3c6` `da3d51e` |
 | Never write review markers into headers, preambles or command parameters. Preserve blank lines and LyX escaping. Literal arguments cannot turn into commands. | [insets][s-insets], [insert][s-insert] | D11, D74, D81, D111, D124, R066–067<br>`65061ac` `cefb6d9` `b789880` `a7be804` `bbcf713` `1ae01e8` `ac94505` |
-| Find and replace once at original offsets. Respect selected text, revisions, other authors and styles across wrapped runs without swallowing an adjacent inset. | [edits][s-edits], [insets][s-insets] | D37, D53, D77, D91, D93–94, D98, D106<br>`f028c62` `97bb9e7` `eddde9b` `657a0ea` `4b53331` `4bbde6d` `5efcb19` `5774a43` `6a83dac` |
+| Find and replace once at original offsets. Respect selected text, revisions, other authors and styles across wrapped runs without swallowing an adjacent inset. | [direct search][s-direct], [edits][s-edits], [insets][s-insets] | D37, D53, D77, D91, D93–94, D98, D106<br>`f028c62` `97bb9e7` `eddde9b` `657a0ea` `4b53331` `4bbde6d` `5efcb19` `5774a43` `6a83dac` |
 | Only suggest opening hidden scopes for a miss when no visible occurrence exists. Generic prose edits stay outside private text. | [insets][s-insets], [find][s-find] | D99, R066, R068<br>`6fe95f8` `d046a51` `bbcf713` `5f46d79` |
 | Plain set retains embedded content, warns on ambiguous placement and changes the intended span. Overlapping arms and repeated edits preserve the reviewer and saved order. | [edits][s-edits], [insets][s-insets] | D27, D31, D51, D84–90, R067<br>`7c06487` `dbb32e2` `1cd6339` `87cfbf6` `4c738ca` `062f053` `e5a8f98` `e77afb4` `1ae01e8` `406dbef` |
 | Combine repeated insertions by one reviewer using the latest date. Preserve adjacent deletions, other authors and shared closers, including nested ownership. | [flatten][s-flatten], [traversal][s-traversal], [text_utils][s-text_utils], [tracked_changes][s-tracked_changes] | D78, D85, D120–122<br>`c040f54` `3bf3c49` `d38c47a` `e26b4ff` `d1722fd` `be2f012` |
@@ -190,6 +190,7 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 [s-state]: properties/state.rs
 [s-tables]: properties/tables.rs
 [s-tabular]: properties/tabular.rs
+[s-direct]: ../src/text_utils/direct/tests.rs
 [s-text_utils]: ../src/text_utils.rs
 [s-titles]: properties/titles.rs
 [s-tracked_changes]: ../src/tracked_changes.rs

@@ -1,6 +1,9 @@
 //! A paragraph search uses the saved runs directly. The public concatenation
 //! API also supports recursion and returns independently editable snapshots.
 
+#[cfg(test)]
+mod tests;
+
 use super::{
     ChangeContext, TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
     enter_traversal_state, is_change_marker_key, traversal_region,
