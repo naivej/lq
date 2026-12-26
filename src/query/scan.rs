@@ -19,7 +19,7 @@ pub(crate) struct FlatSelector {
     filters: Vec<Filter>,
     results: u64,
     structural: bool,
-    ordered: bool,
+    ordered: u64,
     needs_visibility: bool,
     with_contains: u64,
     phrases: Vec<Phrase>,
@@ -47,51 +47,104 @@ struct Frame<'a> {
     hits: Hits,
 }
 
+/// A bit marks the opening event of a match. Descendant predicates decide
+/// matches in closing order, but ordinals and output both use opening order.
+#[derive(Default)]
+pub(crate) struct Matches {
+    words: Vec<u64>,
+}
+
+impl Matches {
+    fn insert(&mut self, position: usize) {
+        let word = position / 64;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] |= 1 << (position % 64);
+    }
+
+    fn contains(&self, position: usize) -> bool {
+        self.words
+            .get(position / 64)
+            .is_some_and(|bits| bits & (1 << (position % 64)) != 0)
+    }
+
+    fn count(&self) -> usize {
+        self.words.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    fn positions(&self) -> impl Iterator<Item = usize> {
+        self.words
+            .iter()
+            .copied()
+            .enumerate()
+            .flat_map(|(word, mut bits)| {
+                std::iter::from_fn(move || {
+                    if bits == 0 {
+                        return None;
+                    }
+                    let index = word * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    Some(index)
+                })
+            })
+    }
+}
+
 /// Structural tests can decide on entry. A block's style predicates may
 /// first be satisfied by its last descendant. In that case replay the
 /// same scanner events using the matches recorded on the first pass.
 pub(crate) enum Selection<'a> {
     Direct(&'a FlatSelector),
-    Recorded(std::vec::IntoIter<bool>),
+    Recorded { matches: Matches, next: usize },
 }
 
 impl Selection<'_> {
     pub(crate) fn next_matches(&mut self, kind: Syntax<'_>) -> bool {
         match self {
             Self::Direct(plan) => plan.structural_match(kind),
-            Self::Recorded(flags) => flags.next().unwrap_or(false),
+            Self::Recorded { matches, next } => {
+                let found = matches.contains(*next);
+                *next += 1;
+                found
+            }
         }
     }
 }
 
 impl FlatSelector {
     pub(crate) fn select(&self, text: &str) -> Result<Selection<'_>, ParseError> {
-        if self.ordered {
-            // A block's tests may first be satisfied by its last descendant.
-            // Record in opening order, preserving each matching union arm
-            // until it has had its own position filters applied.
-            let mut hits = Vec::new();
-            self.scan(text, |index, _, mask| {
-                if index >= hits.len() {
-                    hits.resize(index + 1, 0);
-                }
-                hits[index] = mask & self.results;
-            })?;
-            self.apply_positions(&mut hits);
-            let flags: Vec<_> = hits.into_iter().map(|mask| mask != 0).collect();
-            return Ok(Selection::Recorded(flags.into_iter()));
-        }
-        if self.structural {
+        if self.structural && self.ordered == 0 {
             return Ok(Selection::Direct(self));
         }
-        let mut flags = Vec::new();
-        self.scan(text, |index, _, _| {
-            if index >= flags.len() {
-                flags.resize(index + 1, false);
+        Ok(Selection::Recorded {
+            matches: self.record(text)?,
+            next: 0,
+        })
+    }
+
+    fn record(&self, text: &str) -> Result<Matches, ParseError> {
+        let mut matches = Matches::default();
+        // Only positional arms need independent ranks. All other arms
+        // can contribute directly to the final set, even when they overlap.
+        let mut candidates = Vec::new();
+        if self.ordered != 0 {
+            candidates.resize_with(self.filters.len(), Matches::default);
+        }
+        self.scan(text, |index, _, mask| {
+            if mask & self.results & !self.ordered != 0 {
+                matches.insert(index);
             }
-            flags[index] = true;
+            let mut arms = mask & self.ordered;
+            while arms != 0 {
+                candidates[arms.trailing_zeros() as usize].insert(index);
+                arms &= arms - 1;
+            }
         })?;
-        Ok(Selection::Recorded(flags.into_iter()))
+        for (filter, hits) in self.filters.iter().zip(candidates) {
+            filter.apply_positions(hits, &mut matches);
+        }
+        Ok(matches)
     }
 
     pub(crate) fn visit<'a>(
@@ -99,7 +152,7 @@ impl FlatSelector {
         text: &'a str,
         mut emit: impl FnMut(usize, Syntax<'a>),
     ) -> Result<(), ParseError> {
-        if !self.ordered {
+        if self.ordered == 0 {
             return self.scan(text, |index, kind, _| emit(index, kind));
         }
         let mut selection = self.select(text)?;

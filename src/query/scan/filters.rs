@@ -1,7 +1,7 @@
 //! Compile each single-part selector and its exclusions into tests at
 //! block close. A bit records whether any descendant satisfied that test.
 //! The general matcher handles relations and larger expressions.
-use super::{FlatSelector, phrases::Phrase};
+use super::{FlatSelector, Matches, phrases::Phrase};
 use crate::ast::Syntax;
 use crate::query::{
     Part, Plan, Positions, SelectorPart, Test, is_ordinal, parse_selector, part_non_output_insets,
@@ -56,6 +56,26 @@ impl Visibility {
     }
 }
 
+impl Filter {
+    pub(super) fn apply_positions(&self, hits: Matches, matches: &mut Matches) {
+        let count = hits.count();
+        if count == 0 {
+            return;
+        }
+        let selected = Positions::select(count as u128, &self.syntax.pseudos)
+            .expect("a flat arm has at most one hit per source node");
+        let mut keep = selected.indices(0..count).peekable();
+        for (rank, position) in hits.positions().enumerate() {
+            if keep.peek().is_none() {
+                break;
+            }
+            if keep.next_if_eq(&rank).is_some() {
+                matches.insert(position);
+            }
+        }
+    }
+}
+
 impl FlatSelector {
     pub(crate) fn parse(raw: &str, count_only: bool) -> Option<Self> {
         let groups = parse_selector(raw).ok()?;
@@ -75,8 +95,12 @@ impl FlatSelector {
             if !count_only && groups.len() > 1 && part.syntax.tag.as_deref() == Some("text") {
                 return None;
             }
-            plan.ordered |= part.syntax.pseudos.iter().any(is_ordinal);
-            plan.results |= plan.add_filter(part, &[], &mut next_test)?;
+            let ordered = part.syntax.pseudos.iter().any(is_ordinal);
+            let bit = plan.add_filter(part, &[], &mut next_test)?;
+            plan.results |= bit;
+            if ordered {
+                plan.ordered |= bit;
+            }
         }
         (plan.results != 0).then_some(plan)
     }
@@ -147,24 +171,6 @@ impl FlatSelector {
             scope,
         });
         Some(bit)
-    }
-
-    pub(super) fn apply_positions(&self, hits: &mut [u64]) {
-        for filter in &self.filters {
-            let bit = filter.bit;
-            if self.results & bit == 0 || !filter.syntax.pseudos.iter().any(is_ordinal) {
-                continue;
-            }
-            let count = hits.iter().filter(|&&mask| mask & bit != 0).count();
-            let selected = Positions::select(count as u128, &filter.syntax.pseudos)
-                .expect("a flat arm has at most one hit per source node");
-            let mut keep = selected.indices(0..count).peekable();
-            for (rank, mask) in hits.iter_mut().filter(|m| **m & bit != 0).enumerate() {
-                if keep.next_if_eq(&rank).is_none() {
-                    *mask &= !bit;
-                }
-            }
-        }
     }
 
     pub(super) fn structural_hits(&self, kind: Syntax<'_>) -> u64 {
