@@ -1,0 +1,100 @@
+# Run from the crate with PowerShell 7 after cargo build --release.
+# Pass two executables to interleave their runs on exactly the same inputs.
+param(
+    [string[]] $Binary = @("target/release/lq"),
+    [ValidateRange(1,100)] [int] $Samples = 5,
+    [string] $Filter = '.'
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$executables = foreach ($path in $Binary) {
+    if ($IsWindows -and !$path.EndsWith('.exe')) { $path += '.exe' }
+    Get-Item -LiteralPath $path
+}
+$dir = Join-Path $root "target/measure/run-$PID"
+$state = New-Item -ItemType Directory -Path "$dir/.lq" -Force
+Set-Content -LiteralPath "$state/config.json" -Value '{"refresh":"none"}' -Encoding utf8NoBOM
+$guide = Join-Path $root 'tests/fixtures/Help/UserGuide.lyx'
+$large = Join-Path $dir 'paragraphs.lyx'
+$body = "\begin_layout Standard`nAn ordinary paragraph with a repeated word and more text.`n\end_layout`n" * 20000
+Set-Content -LiteralPath $large -Encoding utf8NoBOM -Value @"
+#LyX
+\lyxformat 643
+\begin_document
+\begin_header
+\textclass article
+\end_header
+\begin_body
+$($body)\end_body
+\end_document
+"@
+$cases = [ordered]@{
+    'guide dump shallow' = 'dump', $guide, '--depth', '2'
+    'guide dump full' = 'dump', $guide
+    'guide read' = 'read', $guide, 'layout[Standard]'
+    'guide count' = 'read', $guide, 'layout[Standard]', '--count'
+    'guide prose' = 'read', $guide, 'layout', '--text-only'
+    'guide siblings' = 'read', $guide, 'layout ~ layout[Standard]:last', '--count'
+    'guide find count' = 'find', $guide, 'the', '--count'
+    'guide find' = 'find', $guide, 'the'
+    'guide outline' = 'outline', $guide
+    'guide audit' = 'outline', $guide, 'brokenrefs'
+    'guide preview' = 'preview', $guide
+    '20k read' = 'read', $large, 'layout'
+    '20k find' = 'find', $large, 'repeated'
+    '20k preview' = 'preview', $large
+    'guide positional' = 'read', $guide, 'layout ~ layout:nth-match(5)', '--count'
+}
+function Measure-LqProcess($exe, $arguments) {
+    $process = [Diagnostics.Process]::new()
+    try {
+        $start = $process.StartInfo
+        $start.FileName = $exe.FullName
+        $start.WorkingDirectory = $dir
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        foreach ($arg in $arguments) { $start.ArgumentList.Add($arg) }
+        $null = $process.Start()
+        $drain = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $peak = 0L
+        while (!$process.WaitForExit(1)) {
+            $process.Refresh()
+            try { $peak = [Math]::Max($peak, $process.PeakWorkingSet64) }
+            catch [InvalidOperationException] { break }
+        }
+        $process.WaitForExit()
+        $drain.Wait()
+        if ($process.ExitCode) { throw "lq $arguments exited $($process.ExitCode)" }
+        [pscustomobject]@{
+            MS = ($process.ExitTime - $process.StartTime).TotalMilliseconds
+            MiB = $peak / 1MB
+        }
+    } finally {
+        $process.Dispose()
+    }
+}
+foreach ($name in $cases.Keys) {
+    if ($name -notmatch $Filter) { continue }
+    $runs = @{}
+    foreach ($exe in $executables) {
+        $null = Measure-LqProcess $exe $cases[$name]
+        $runs[$exe.FullName] = @()
+    }
+    for ($i = 0; $i -lt $Samples; $i++) {
+        foreach ($exe in $executables) {
+            $runs[$exe.FullName] += Measure-LqProcess $exe $cases[$name]
+        }
+    }
+    foreach ($exe in $executables) {
+        $results = $runs[$exe.FullName]
+        $middle = [math]::Floor($Samples / 2)
+        [pscustomobject]@{
+            Workload = $name
+            Binary = $exe.Name
+            Bytes = $exe.Length
+            MS = [math]::Round(@($results.MS | Sort-Object)[$middle], 2)
+            PeakMiB = [math]::Round(@($results.MiB | Sort-Object)[$middle], 2)
+        }
+    }
+}
