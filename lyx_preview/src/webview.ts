@@ -16,6 +16,12 @@ export function escapeHostText(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
+export function recoveryWarning(render?: LiveRender): string | undefined {
+  return render?.diagnostics?.find(
+    (d) => d.code === "PREVIEW_RECOVERED" || d.code === "TEXTCLASS_FALLBACK",
+  )?.message;
+}
+
 export function renderWebviewHtml(options: {
   title: string;
   stale: boolean;
@@ -32,9 +38,7 @@ export function renderWebviewHtml(options: {
   /** Tag each message with the page that created it. */
   page?: number;
 }): string {
-  const recovery = (options.render?.diagnostics ?? []).find(
-    (d) => d.code === "PREVIEW_RECOVERED" || d.code === "TEXTCLASS_FALLBACK",
-  );
+  const recovery = recoveryWarning(options.render);
   const status = options.error
     ? `<div id="lyx-banner" class="banner error">${escapeHostText(options.error)}</div>`
     : options.pending
@@ -42,7 +46,7 @@ export function renderWebviewHtml(options: {
       : options.stale
         ? `<div id="lyx-banner" class="banner stale">Unsaved edits — save to refresh the preview.</div>`
         : recovery
-          ? `<div id="lyx-banner" class="banner warning">${escapeHostText(recovery.message)}</div>`
+          ? `<div id="lyx-banner" class="banner warning">${escapeHostText(recovery)}</div>`
           : "";
   const diagnostics = (options.render?.diagnostics ?? [])
     .map((d) => `<li><code>${escapeHostText(d.code)}</code> ${escapeHostText(d.message)}</li>`)

@@ -517,6 +517,91 @@ describe("native Preview provider and commands", () => {
     }), { numRuns: 6 });
   });
 
+  it("updates mapped prose once per ready split and fences late messages across text-only saves", async () => {
+    const tick = () => new Promise<void>(done => setImmediate(done));
+    await fc.assert(fc.asyncProperty(fc.integer({min:1,max:5}), fc.integer({min:1,max:5}), async (count, saves) => {
+      const doc = document(A);
+      let revision = 1;
+      const views = Array.from({length:count}, (_, i) => panel(!i));
+      pending = async file => ({
+        ...render(file),
+        html: `<article class="lyx-live"><div class="standard" id="tok-1" data-ref="tok-1">Rev &amp; ${revision}</div></article>`,
+        tokens:[{id:"tok-1",bundle:{selector:"layout:nth-match("+revision+")"}}],
+      });
+      try {
+        for (const view of views) {
+          await resolve(doc, view);
+          view.message.fire({type:"ready"});
+        }
+        const original = views.map(view => view.webview.html);
+        const pages = views.map(view => view.page());
+        for (let i = 0; i < saves; ++i) {
+          revision++;
+          await doc.save();
+          await tick();
+          for (const [index, view] of views.entries()) {
+            const message = view.webview.messages.at(-1);
+            assert.equal(message.type, "refreshText");
+            assert.equal(message.base, pages[index]);
+            assert.notEqual(message.page, message.base);
+            assert.deepEqual(message.edits, [{id:"tok-1", before:"Rev & " + (revision-1), after:"Rev & " + revision}]);
+            assert.equal(view.webview.html, original[index]);
+            const before = selectionWrites.length;
+            view.message.fire({page: message.base, type:"select", id:"tok-1", selectedText:"old"});
+            assert.equal(selectionWrites.length, before);
+            pages[index] = message.page;
+            view.message.fire({page: message.page, type:"ready"});
+            view.message.fire({page: message.page, type:"select", id:"tok-1", selectedText:"current"});
+            assert.equal(selectionWrites.at(-1)?.record?.selector, "layout:nth-match("+revision+")");
+          }
+        }
+        // A reloaded webview starts with the last full HTML. It must be
+        // brought up to date before it can select a recycled token ID.
+        views[0].message.fire({type:"ready"});
+        assert.match(views[0].webview.html, new RegExp("Rev &amp; " + revision + "<"));
+        assert.notEqual(views[0].page(), pages[0]);
+      } finally { for (const view of views) view.dispose(); }
+    }), {numRuns: 12});
+  });
+
+  it("repaints when a text update is rejected, undeliverable or superseded", async () => {
+    const tick = () => new Promise<void>(done => setImmediate(done));
+    for (const failure of ["mismatch", "undeliverable", "rejected", "superseded"]) {
+      const doc = document(A), view = panel(true);
+      let revision = 1;
+      pending = async file => ({
+        ...render(file), tokens:[{id:"tok-1",bundle:{selector:"layout"}}],
+        html: `<article class="lyx-live"><div id="tok-1" data-ref="tok-1">Text ${revision}</div></article>`,
+      });
+      try {
+        await resolve(doc,view);
+        view.message.fire({type:"ready"});
+        const messages = view.webview.messages;
+        view.webview.postMessage = async (msg: {type:string}) => {
+          messages.push(msg);
+          if (msg.type !== "refreshText") return true;
+          if (failure === "rejected") throw new Error("closed");
+          return failure !== "undeliverable";
+        };
+        revision++;
+        await doc.save();
+        await tick();
+        const update = messages.at(-1);
+        assert.equal(update.type, "refreshText");
+        if (failure === "mismatch") view.message.fire({page:update.page,type:"repaint"});
+        if (failure === "superseded") {
+          revision++;
+          await doc.save();
+          await tick();
+        }
+        assert.ok(view.webview.html.includes("Text " + revision + "<"));
+        const current = view.page();
+        view.message.fire({page:update.page,type:"repaint"});
+        assert.equal(view.page(), current);
+      } finally { view.dispose(); }
+    }
+  });
+
   it("ignores late selections, dismissals and readiness from a replaced page with reused token IDs", async () => {
     await fc.assert(fc.asyncProperty(fc.integer({min: 1, max: 4}), fc.boolean(), async (saves, dismiss) => {
       const doc = document(A), p = panel(true);

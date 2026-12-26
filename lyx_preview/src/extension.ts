@@ -24,7 +24,8 @@ import {
   scanLyxHeadingLines,
 } from "./outlineNest";
 import { LyxOutlineTreeProvider } from "./outlineTree";
-import { escapeHostText, renderWebviewHtml } from "./webview";
+import { escapeHostText, recoveryWarning, renderWebviewHtml } from "./webview";
+import { decodePreviewText, type TextEdit } from "./previewUpdate";
 import {
   LiveSelectionPersister,
   LiveSelectionStore,
@@ -55,6 +56,8 @@ class LivePreviewPanel {
   private disposed = false;
   private webviewReady = false;
   private page = 0;
+  private htmlPage = 0;
+  private textTimer?: ReturnType<typeof setTimeout>;
   private pendingScroll?: string;
   /** DL133 per-session view mode: default Tracked, reset when the panel closes. */
   private mode: ChangeViewMode = "tracked";
@@ -93,8 +96,17 @@ class LivePreviewPanel {
     this.panel.webview.onDidReceiveMessage(async (msg: unknown) => {
       // The previous webview can still post after repaint. Token IDs and
       // change ordinals describe the page that created them.
-      if (this.disposed || !msg || typeof msg !== "object" || !("page" in msg) ||
-          msg.page !== String(this.page) || !("type" in msg)) return;
+      if (this.disposed || !msg || typeof msg !== "object" || !("page" in msg) || !("type" in msg)) return;
+      if (msg.page !== String(this.page)) {
+        // A reload starts with the last complete webview.html, before
+        // subsequent text updates. Repaint with the latest saved page.
+        if (msg.type === "ready" && msg.page === String(this.htmlPage)) this.paint();
+        return;
+      }
+      if (msg.type === "repaint" && this.textTimer) {
+        this.paint();
+        return;
+      }
       if (msg.type === "openOutlineGroup"
         && "group" in msg && typeof msg.group === "string") {
         if (!roster.showsOutline(this.filePath)) {
@@ -119,6 +131,7 @@ class LivePreviewPanel {
         return;
       }
       if (msg.type === "ready") {
+        this.stopTextUpdate();
         this.webviewReady = true;
         if (this.pendingScroll && this.session.lastValid) {
           this.postScrollToId(this.pendingScroll);
@@ -165,7 +178,7 @@ class LivePreviewPanel {
       }
     }, null, this.disposables);
 
-    this.disposables.push(this.preview.attach((event, first) => {
+    this.disposables.push(this.preview.attach((event, first, edits) => {
       if (this.disposed) return;
       const render = this.session.lastValid;
       if (event === "pending" && render) {
@@ -205,7 +218,8 @@ class LivePreviewPanel {
       } else if (first && event === "failed") {
         this.syncOutline();
       }
-      this.paint();
+      if (edits && this.webviewReady && this.panel.visible !== false) this.updateText(edits);
+      else this.paint();
     }));
   }
 
@@ -343,7 +357,30 @@ class LivePreviewPanel {
     this.host.persistSelection(record, this.filePath);
   }
 
+  private updateText(edits: TextEdit[]): void {
+    const base = String(this.page);
+    const page = ++this.page;
+    this.webviewReady = false;
+    // A successful post only confirms delivery to VS Code. Wait for
+    // acknowledgement from the actual page before sending more updates.
+    const fallback = () => {
+      if (!this.disposed && this.page === page && !this.webviewReady) this.paint();
+    };
+    this.textTimer = setTimeout(fallback, 1500);
+    void this.panel.webview.postMessage({
+      type: "refreshText", base, page: String(page), edits,
+      stale: this.session.stale, warning: recoveryWarning(this.session.lastValid),
+    }).then(delivered => { if (!delivered) fallback(); }, fallback);
+  }
+
+  private stopTextUpdate(): void {
+    clearTimeout(this.textTimer);
+    this.textTimer = undefined;
+  }
+
   private paint(): void {
+    this.stopTextUpdate();
+    this.htmlPage = ++this.page;
     this.webviewReady = false;
     this.panel.title = titleFor(this.document);
     const html = this.session.lastValid
@@ -363,7 +400,7 @@ class LivePreviewPanel {
       render,
       imgCsp: `${this.panel.webview.cspSource} data:`,
       scriptNonce: nonce,
-      page: ++this.page,
+      page: this.page,
       scriptCsp: `'nonce-${nonce}'`,
     });
   }
@@ -382,6 +419,7 @@ class LivePreviewPanel {
   private dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopTextUpdate();
     const wasActive = LivePreviewPanel.active() === this;
     const ownedOutline = roster.showsOutline(this.filePath);
     const lastPanel = LivePreviewPanel.panels.remove(this);
@@ -419,15 +457,11 @@ function addLqCacheRoot(roots: Map<string, vscode.Uri>, dir: string): void {
   roots.set(lq, vscode.Uri.file(lq));
 }
 
-const ESCAPED_IMAGE_PATH_CHARACTERS: Record<string, string> = {
-  "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'",
-};
-
 function rewriteLocalImages(html: string, webview: vscode.Webview): string {
   return html.replace(/<img\b[^>]*>/gi, (tag) => {
     const fp = /data-filepath="([^"]*)"/.exec(tag)?.[1];
     if (!fp) return tag;
-    const decoded = fp.replace(/&(?:amp|lt|gt|quot|#39);/g, entity => ESCAPED_IMAGE_PATH_CHARACTERS[entity]);
+    const decoded = decodePreviewText(fp);
     const uri = webview.asWebviewUri(vscode.Uri.file(decoded)).toString();
     const src = ` src="${escapeHostText(uri)}"`;
     if (/\ssrc="/.test(tag)) return tag.replace(/\ssrc="[^"]*"/, () => src);

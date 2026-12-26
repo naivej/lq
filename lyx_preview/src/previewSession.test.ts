@@ -1,3 +1,5 @@
+import { textEdits } from "./previewUpdate";
+import { escapeHostText } from "./webview";
 import { resolveSelection, rematchSelection } from "./liveSelection";
 import fc from "fast-check";
 import assert from "node:assert/strict";
@@ -383,6 +385,46 @@ describe("Preview column transport", () => {
         {file:null}, {diskHash:""}, {via:undefined}, {via:{...source.via, line:0}},
       ]) bad({includes:[{...first, ...invalid}]});
       assert.throws(() => parseLiveStdout(validRender({tokens:{ids,selectors,includes:[]}})), {code:"CONTRACT"});
+    }));
+  });
+});
+
+describe("text-only page revisions", () => {
+  const paragraph = (id: number, text: string, tag = "div") =>
+    `<${tag} class="standard" id="tok-${id}" data-ref="tok-${id}" style="text-align: left">${escapeHostText(text)}</${tag}>`;
+  const page = (body: string) => parseLiveStdout(validRender({html: `<article class="lyx-live">${body}</article>`}));
+  const prose = fc.array(fc.constantFrom(" ", "\n", "α", "🐈", "é", "<", ">", '"', "'", "&", "&amp;", "$&", "</div>")).map(xs => xs.join(""));
+
+  it("maps every changed text leaf to its original ID across insertions, removals and escapes", () => {
+    fc.assert(fc.property(fc.array(fc.tuple(prose, prose, fc.constantFrom("p","h1","h6","div","li","dt","dd","blockquote","ins","del")), {minLength:1,maxLength:32}), rows => {
+      const before = page(rows.map(([text,,tag], i) => paragraph(i,text,tag)).join(""));
+      const after = page(rows.map(([,text,tag], i) => paragraph(i,text,tag)).join(""));
+      const expected = rows.flatMap(([a,b], i) => a === b ? [] : [{id:"tok-"+i,before:a,after:b}]);
+      assert.deepEqual(textEdits(before,after), expected);
+    }), {numRuns: 500});
+  });
+
+  it("requires a full paint for changed markup, controls, images, diagnostics or an oversized update", () => {
+    fc.assert(fc.property(prose, prose, fc.integer({min:1,max:30}), (a,b,i) => {
+      const prefix = paragraph(0, a);
+      const old = page(prefix + paragraph(i, "old"));
+      for (const candidate of [
+        page(prefix),
+        page(paragraph(0,b)+paragraph(i,"new","h2")),
+        page(prefix+paragraph(i+1,b)),
+        page(prefix+paragraph(i,b).replace("left","center")),
+        page(prefix+paragraph(i,"old").replace("old<","<em>text</em><")),
+        page(prefix+paragraph(i,b)+"<div>unmapped</div>"),
+        page(prefix+paragraph(i,"x".repeat(65537))),
+        {...old, diagnostics:[{code:"TEXTCLASS_FALLBACK",message:"changed"}]},
+      ]) assert.equal(textEdits(old, candidate), undefined);
+      const img = '<img data-filepath="changed.png">';
+      assert.equal(textEdits(page(prefix+img),page(paragraph(0,b)+img)), undefined);
+      const change = {anchorId:"change-1",ordinal:1,author:"Alice",ts:"1",snippet:a,type:"inserted" as const};
+      const tracked = {...old, changes:[change]};
+      assert.equal(textEdits(tracked, {...old, changes:[{...change, author:"Bob"}]}), undefined);
+      assert.equal(textEdits(tracked, {...old, changes:[{...change, anchorId:"other"}]}), undefined);
+      assert.deepEqual(textEdits(tracked, {...old, changes:[{...change, snippet:b}]}), []);
     }));
   });
 });

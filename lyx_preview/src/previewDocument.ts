@@ -9,9 +9,10 @@ import type { LiveSelectionStore } from "./liveSelection";
 import { discoverLqBinary, ensureCompanionLq } from "./lqClient";
 import { runLivePreview } from "./lqRunner";
 import { PreviewSession } from "./previewSession";
+import { textEdits, type TextEdit } from "./previewUpdate";
 
 type Update = "attached" | "pending" | "stale" | "rendered" | "failed";
-type Listener = (event: Update, first: boolean) => void;
+type Listener = (event: Update, first: boolean, edits?: TextEdit[]) => void;
 
 const DISK_DEBOUNCE_MS = 150;
 
@@ -111,11 +112,11 @@ export class PreviewDocument {
     } };
   }
 
-  private notify(event: Update): void {
+  private notify(event: Update, edits?: TextEdit[]): void {
     // Exactly one panel updates the shared outline and persisted selection.
     let first = true;
     for (const listener of this.listeners) {
-      listener(event, first);
+      listener(event, first, edits);
       first = false;
     }
   }
@@ -168,6 +169,7 @@ export class PreviewDocument {
       const render = await runLivePreview(
         path, this.filePath, timeoutMs, abort.signal, undefined, undefined, undefined, directory,
       );
+      const prior = this.session.lastValid;
       if (abort.signal.aborted || !this.session.applySuccess(generation, render)) return;
       // Retire the old directory only after every split has installed its replacement.
       const previous = this.assetDir;
@@ -176,7 +178,7 @@ export class PreviewDocument {
       directory = previous;
       this.session.stale = this.document.isDirty;
       this.abort = undefined;
-      this.notify("rendered");
+      this.notify("rendered", prior && textEdits(prior, render));
     } catch (error) {
       if (abort.signal.aborted || !this.session.applyFailure(generation)) return;
       this.abort = undefined;
