@@ -27,7 +27,7 @@ async function measure(build, file) {
   const refresh = () => runLivePreview(path.resolve(binary), file, 30000,
     undefined, undefined, undefined, spawnFn, cwd);
   await refresh();
-  const times = [], lookups = [], heap = [];
+  const times = [], lookups = [], focus = [], heap = [];
   let count;
   for (let n = 0; n < 7; n++) {
     // Let the previous child streams and completed promise leave the turn.
@@ -53,10 +53,19 @@ async function measure(build, file) {
     for (let i = 0; i < 100; i++) record = resolveSelection(render.tokens, id, "end", false, ctx);
     lookups.push(performance.now() - t);
     assert.ok(record?.selector);
+    if (render.changes.length) {
+      const anchor = "change-" + render.changes.length;
+      const started = performance.now();
+      let change;
+      for (let i = 0; i < 100; i++) change = Array.isArray(render.changes)
+        ? render.changes.find(c => c.anchorId === anchor) : render.changes.get(anchor);
+      focus.push(performance.now() - started);
+      assert.equal(change.anchorId, anchor);
+    }
     render = undefined;
   }
   return {build, file: path.basename(file), count, bytes, refreshMs: median(times),
-    retainedMiB: median(heap), last100Ms: median(lookups)};
+    retainedMiB: median(heap), last100Ms: median(lookups), focus100Ms: focus.length ? median(focus) : undefined};
 }
 
 async function main() {
@@ -74,8 +83,12 @@ async function main() {
     const include = "\\begin_layout Standard\n\\begin_inset CommandInset include\n" +
       "LatexCommand input\nfilename \"shared.lyx\"\n\\end_inset\n\\end_layout\n";
     create("shared.lyx", paragraph.repeat(150));
+    const tracked = "\\begin_layout Standard\n" + Array.from({length:20000}, (_, i) =>
+      "\\change_" + (i % 3 ? "inserted" : "deleted") + " " + (i % 40) + " " + (1700000000+i) +
+      "\nold\n\\change_unchanged\n.\n").join("") + "\\end_layout\n";
     const rows = [];
-    for (const file of [create("paragraphs.lyx", paragraph.repeat(20000)), create("master.lyx", include.repeat(80))]) {
+    for (const file of [create("paragraphs.lyx", paragraph.repeat(20000)), create("master.lyx", include.repeat(80)),
+      create("changes.lyx", tracked)]) {
       for (const build of builds) rows.push(await measure(build, file));
     }
     console.table(rows);
