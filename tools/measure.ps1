@@ -287,6 +287,18 @@ reference "sample:10"
 '@)
     Set-Content -LiteralPath $anchors -Encoding utf8NoBOM -Value $sample.Replace($body, $labels.ToString())
 }
+# TeX commands inside a single ERT need byte offsets mapped back to
+# LyX source lines. Distinguish many small commands from a large paste.
+$ert = Join-Path $dir 'references-in-ert.lyx'
+$paste = Join-Path $dir 'pasted-ert.lyx'
+if ('20k ERT references' -match $Filter -or '6MiB ERT paste' -match $Filter) {
+    $tex = "\begin_layout Standard`n\begin_inset ERT`nstatus open`n\begin_layout Plain Layout`n"
+    $end = "\end_layout`n\end_inset`n\end_layout`n"
+    $refs = "Some text. `n\backslash`nref{sec:missing}`n" * 20000
+    Set-Content -LiteralPath $ert -Encoding utf8NoBOM -Value $sample.Replace($body, "$tex$refs$end")
+    $comment = '% ' + ('0' * (6MB)) + "`n"
+    Set-Content -LiteralPath $paste -Encoding utf8NoBOM -Value $sample.Replace($body, "$tex$comment$end")
+}
 $index = Join-Path $dir 'index.lyx'
 if ('12k index entries' -match $Filter) {
     # Mostly distinct entries, with repeated terms needing several links.
@@ -385,6 +397,8 @@ $cases = [ordered]@{
     '192k math atoms' = 'preview', $longSum
     '64k matrix cells' = 'preview', $matrix
     '8k unsupported insets' = 'preview', $unknown
+    '20k ERT references' = 'outline', $ert, '--lists'
+    '6MiB ERT paste' = 'outline', $paste, '--lists'
     '3k equation lists' = 'outline', $rows, '--lists'
     '3k equation pick' = 'outline', $rows, 'equation', '--nth', '2000'
     '96MiB cached graphic' = 'preview', $graphic

@@ -426,4 +426,69 @@ proptest! {
         );
         prop_assert_eq!(&report["coverage"]["scanned_files"], &json!(["home.lyx"]));
     }
+
+    #[test]
+    fn ert_commands_after_unicode_and_comments_keep_their_backslash_line_and_rank(
+        rows in prop::collection::vec(("[a-z🙂é字]{0,40}", 0..5u8), 1..18),
+        crlf in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let mut raw = String::from("status collapsed\n");
+        let mut expected = Vec::new();
+        let mut nth = 0;
+        for (i, (prefix, kind)) in rows.iter().enumerate() {
+            let key = format!("k:{i}");
+            let command = match kind {
+                0 => format!("ref{{{key}}}"),
+                1 => format!("cref{{{key},#1,{key}b}}"),
+                2 => format!(
+                    "eqref% {{ignored}}\n\\end_layout\n\\begin_layout Plain Layout\n{{{key}}}"
+                ),
+                3 => format!("label{{{key}}}"),
+                _ => format!("ref{{{key}}}"),
+            };
+            raw.push_str(&format!("\\begin_layout Plain Layout\n{prefix}\n"));
+            if *kind == 4 {
+                raw.push_str("%\n");
+            }
+            let offset = raw.lines().count();
+            raw.push_str(&format!("\\backslash\n{command}\n\\end_layout\n"));
+            if *kind != 4 {
+                nth += 1;
+                expected.push((*kind == 3, key.clone(), nth, offset));
+                if *kind == 1 {
+                    nth += 1;
+                    expected.push((false, format!("{key}b"), nth, offset));
+                }
+            }
+        }
+        let body = layout("Standard", &inset("ERT", &raw));
+        let file = env.write_lyx("tex.lyx", &body, "\\textclass article\n");
+        let source = std::fs::read_to_string(&file).unwrap();
+        let base = source
+            .lines()
+            .position(|line| line == "status collapsed")
+            .unwrap()
+            + 1;
+        if crlf {
+            std::fs::write(&file, source.replace('\n', "\r\n")).unwrap();
+        }
+        let report = outline(&env, &file, &["label"]);
+        let mut definitions = report["labels"].as_array().unwrap().iter();
+        let mut unverified = report["unverified"].as_array().unwrap().iter();
+        for (definition, key, nth, offset) in expected {
+            let row = if definition {
+                definitions.next()
+            } else {
+                unverified.next()
+            }
+            .unwrap();
+            prop_assert_eq!(&row["source"], "ert");
+            prop_assert_eq!(&row["key"], &key);
+            prop_assert_eq!(&row["nth"], nth);
+            prop_assert_eq!(&row["line"], base + offset);
+        }
+        prop_assert!(definitions.next().is_none());
+        prop_assert!(unverified.next().is_none());
+    }
 }
