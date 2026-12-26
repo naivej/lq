@@ -1,0 +1,278 @@
+//! Outline discovery uses the same saved positions as individual lists,
+//! including hidden records, custom list names and multi-row entries.
+use super::*;
+use std::collections::BTreeMap;
+
+fn summary(report: &Value) -> BTreeMap<&str, usize> {
+    let rows = report["lists"].as_array().unwrap();
+    let counts: BTreeMap<_, _> = rows
+        .iter()
+        .map(|r| {
+            assert!(!r["name"].as_str().unwrap().is_empty());
+            (
+                r["key"].as_str().unwrap(),
+                r["count"].as_u64().unwrap() as usize,
+            )
+        })
+        .collect();
+    assert_eq!(rows.len(), counts.len());
+    counts
+}
+
+fn table_change(n: usize) -> String {
+    inset(
+        "Tabular",
+        &format!(
+            "<lyxtabular version=\"3\" rows=\"1\" columns=\"1\">\n<features>\n<column change=\"inserted 1 {n}\">\n<row change=\"deleted 2 {n}\">\n<cell>\n</cell>\n</row>\n</lyxtabular>\n"
+        ),
+    )
+}
+
+const HEADER: &str = r#"\textclass article
+\author 1 "Alice"
+\author 2 "Bob"
+\branch draft
+\selected 0
+\end_branch
+\begin_local_layout
+Format 111
+OutlinerName cases "Case Studies"
+Style Case
+  AddToToc cases
+End
+InsetLayout Flex:Example
+  AddToToc cases
+End
+InsetLayout Foot
+  AddToToc footnote
+End
+Float
+  Type algorithm
+  GuiName Algorithm
+  ListName Algorithms
+End
+\end_local_layout
+"#;
+
+proptest! {
+    #![proptest_config(crate::common::property_cases(12))]
+
+    // DL v0.9.6. A display with more than one row has a parent and
+    // one entry per row. An Index entry belongs to two separate lists.
+    #[test]
+    fn discovery_counts_exactly_the_generated_members_of_each_list(
+        choices in prop::collection::vec((0..18usize, 1..5usize, 0..3usize), 3..42),
+        hidden_only in any::<bool>(),
+        selected in any::<bool>(),
+    ) {
+        let session = MutationSession::new();
+        let mut counts = BTreeMap::<&str, usize>::new();
+        let mut body = String::new();
+        for (i, (which, n, where_)) in choices.into_iter().enumerate() {
+            let name = format!("Entry{i}");
+            let text = layout("Plain Layout", &format!("{name}\n"));
+            let mut keys = Vec::new();
+            let value = match which {
+                0 => {
+                    keys.push("footnote");
+                    inset("Foot", &text)
+                }
+                1 => {
+                    keys.push("note");
+                    inset("Note Greyedout", &text)
+                }
+                2 => {
+                    keys.push("marginalnote");
+                    inset("Marginal", &text)
+                }
+                3 => {
+                    keys.extend(["index", "index:subject"]);
+                    inset("Index subject", &text)
+                }
+                4 => {
+                    keys.extend(["index", "index:idx"]);
+                    inset("Index idx", &text)
+                }
+                5 => {
+                    keys.push("cases");
+                    inset("Flex Example", &text)
+                }
+                6 => {
+                    keys.extend(["change", "change", "table"]);
+                    table_change(i + 111)
+                }
+                7 => {
+                    keys.extend(["figure", "figure"]);
+                    float("figure", &(graphics("file.png") + &caption(&name)))
+                }
+                8 => {
+                    keys.push("algorithm");
+                    float("algorithm", &caption(&name))
+                }
+                9 => {
+                    keys.push("listing");
+                    inset("listings", &text)
+                }
+                10 => {
+                    keys.push("external");
+                    inset("External", "filename data.csv\n")
+                }
+                11 => {
+                    keys.push("nomencl");
+                    inset(
+                        "CommandInset nomencl",
+                        "LatexCommand nomenclature\nsymbol \"A\"\ndescription \"B\"\n",
+                    )
+                }
+                12 => {
+                    keys.push("math-macro");
+                    inset("FormulaMacro \\newcommand{\\x}{1}", "")
+                }
+                13 => {
+                    keys.extend(std::iter::repeat_n("equation", n + usize::from(n > 1)));
+                    let rows = vec!["a&=b"; n].join("\\\\\n");
+                    inset(
+                        "Formula",
+                        &format!("\\begin{{align}}\n{rows}\n\\end{{align}}\n"),
+                    )
+                }
+                14 => inset("Formula $x$", ""),
+                15 => {
+                    keys.push("change");
+                    format!("\\change_inserted 1 {i}\n{name}\n\\change_unchanged\n")
+                }
+                16 => {
+                    keys.push("cases");
+                    format!("{name}\n")
+                }
+                _ => {
+                    keys.push("tableofcontents");
+                    format!("{name}\n")
+                }
+            };
+            let paragraph = layout(
+                match which {
+                    16 => "Case",
+                    17 => "Section",
+                    _ => "Standard",
+                },
+                &value,
+            );
+            let container = where_ != 0;
+            let inverted = where_ == 2;
+            let included = if hidden_only {
+                container
+            } else {
+                !container || selected != inverted
+            };
+            if included {
+                for key in keys {
+                    *counts.entry(key).or_default() += 1;
+                }
+            }
+            if container {
+                *counts.entry("branch").or_default() += 1;
+                let branch = inset(
+                    "Branch draft",
+                    &format!(
+                        "inverted {}\nstatus open\n{paragraph}",
+                        usize::from(inverted)
+                    ),
+                );
+                body.push_str(&layout("Standard", &branch));
+            } else {
+                body.push_str(&paragraph);
+            }
+        }
+        let header = HEADER.replace(
+            "\\selected 0",
+            &format!("\\selected {}", usize::from(selected)),
+        );
+        let file = session.write_lyx("lists.lyx", &body, &header);
+        let report = if hidden_only {
+            outline(
+                &session,
+                &file,
+                &["--lists", "--scope", "inset[Branch draft]"],
+            )
+        } else {
+            outline(&session, &file, &["--lists"])
+        };
+        prop_assert_eq!(summary(&report), counts, "{} in {}", report, body);
+        if let Some(custom) = report["lists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["key"] == "cases")
+        {
+            prop_assert_eq!(&custom["name"], "Case Studies");
+        }
+    }
+
+    #[test]
+    fn change_positions_include_table_axes_and_hidden_drafts_without_renumbering(
+        choices in prop::collection::vec((any::<bool>(), any::<bool>(), any::<bool>()), 1..16),
+        scope in any::<bool>(),
+        nth in 1..24usize,
+        enabled in any::<bool>(),
+    ) {
+        let session = MutationSession::with_config(json!({"sourceLines":enabled}));
+        let mut body = String::new();
+        let mut expected = Vec::new();
+        let mut ordinal = 0;
+        for (i, (table, hidden, del)) in choices.into_iter().enumerate() {
+            let time = 1700000000 + i;
+            let kind = if del { "deleted" } else { "inserted" };
+            let name = if del { "Bob" } else { "Alice" };
+            let id = if del { 2 } else { 1 };
+            let content = if table {
+                table_change(time)
+            } else {
+                format!("\\change_{kind} {id} {time}\nWord{i}\n\\change_unchanged\n")
+            };
+            let mut record = |kind: &'static str, name: &'static str, text: String| {
+                ordinal += 1;
+                if scope == hidden {
+                    expected.push((ordinal, kind, name, time.to_string(), text));
+                }
+            };
+            if table {
+                record("inserted", "Alice", "Table column 1".into());
+                record("deleted", "Bob", "Table row 1".into());
+            } else {
+                record(kind, name, format!("Word{i}"));
+            }
+            let item = if hidden {
+                inset("Branch draft", &layout("Plain Layout", &content))
+            } else {
+                content
+            };
+            body.push_str(&layout("Standard", &item));
+        }
+        let file = session.write_lyx("changes.lyx", &body, HEADER);
+        let mut args = vec!["change"];
+        if scope {
+            args.extend(["--scope", "inset[Branch draft]"]);
+        }
+        let all = outline(&session, &file, &args);
+        let entries = all["items"].as_array().unwrap();
+        prop_assert_eq!(entries.len(), expected.len(), "{}", all);
+        for (row, (pos, k, name, ts, snippet)) in entries.iter().zip(expected) {
+            prop_assert_eq!(&row["nth"], pos);
+            prop_assert_eq!(&row["kind"], k);
+            prop_assert_eq!(&row["author_name"], name);
+            prop_assert_eq!(&row["ts"], &ts);
+            prop_assert_eq!(&row["snippet"], &snippet);
+            prop_assert_eq!(row.get("line").is_some(), enabled);
+            prop_assert!(row["at"].is_string());
+        }
+        let pick = nth.to_string();
+        args.extend(["--nth", &pick]);
+        let single = outline(&session, &file, &args);
+        let wanted = entries
+            .iter()
+            .filter(|v| v["nth"] == nth)
+            .collect::<Vec<_>>();
+        prop_assert_eq!(&single["items"], &json!(wanted));
+    }
+}

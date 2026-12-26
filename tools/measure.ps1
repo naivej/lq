@@ -107,7 +107,7 @@ For every
 \end_layout
 '@
 Set-Content -LiteralPath $notation -Encoding utf8NoBOM -Value $sample.Replace($body, (($symbols + [char]10) * 3000))
-if ('3k aligned rows' -match $Filter) {
+if ('3k aligned rows' -match $Filter -or '3k equation lists' -match $Filter -or '3k equation pick' -match $Filter) {
     $lines = foreach ($i in 1..3000) { "x_{$i}&=\frac{1}{$i}\label{eq:$i}" }
     $aligned = "\begin_layout Standard`n\begin_inset Formula`n\begin{align}`n" +
         ($lines -join "\\`n") + "`n\end{align}`n\end_inset`n\end_layout`n"
@@ -199,7 +199,8 @@ if ('6MiB pasted revision' -match $Filter -or '6MiB regex sparse' -match $Filter
 # Every change has a different timestamp. Read filters only need the
 # regions, whereas a write must retain original authors and timestamps.
 $dated = Join-Path $dir 'dated.lyx'
-if ('40k dated changes' -match $Filter -or '40k dated edit' -match $Filter) {
+if ('40k dated changes' -match $Filter -or '40k dated edit' -match $Filter -or
+    '40k change lists' -match $Filter -or '40k change pick' -match $Filter) {
     $datedRuns = foreach ($i in 1..40000) {
         "\change_inserted 2 $(1712710231 + $i)`nold`n\change_unchanged`n.`n"
     }
@@ -357,6 +358,8 @@ $cases = [ordered]@{
     '192k math atoms' = 'preview', $longSum
     '64k matrix cells' = 'preview', $matrix
     '8k unsupported insets' = 'preview', $unknown
+    '3k equation lists' = 'outline', $rows, '--lists'
+    '3k equation pick' = 'outline', $rows, 'equation', '--nth', '2000'
     '96MiB cached graphic' = 'preview', $graphic
     '10k bib audit' = 'outline', $paper, 'brokenrefs'
     '10k bib preview' = 'preview', $paper
@@ -367,6 +370,9 @@ $cases = [ordered]@{
     '12k filtered text' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)'
     '12k filtered blocks' = 'read', $rich, 'layout[Standard]:property(lang=french), inset[Foot]:change(deleted)', '--text-only'
     '12k nested filters' = 'read', $rich, 'layout[Standard]:not(inset[Note]):not(text:property(lang=french)):not(:contains("Unknown"))', '--count'
+    '40k change lists' = 'outline', $dated, '--lists'
+    '40k change pick' = 'outline', $dated, 'change', '--nth', '20000'
+    'guide lists' = 'outline', $guide, '--lists'
     '40k dated changes' = 'read', $dated, 'text:change(inserted)', '--count'
     '40k dated edit' = 'set', $edit, 'text:change(inserted):last', 'new'
     '16 nested exclusions' = 'read', $nestedText, 'layout:not(:contains("missing"))', '--count'
