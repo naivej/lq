@@ -21,6 +21,10 @@ impl Contains {
         }
     }
 
+    pub(super) fn into_needle(self) -> String {
+        self.needle
+    }
+
     pub fn matches(
         &self,
         matcher: &Matcher<'_>,

@@ -74,4 +74,62 @@ proptest! {
         let (expected, actual) = positions(&text, &query);
         prop_assert_eq!(actual, expected, "{}", query);
     }
+
+    #[test]
+    fn phrases_respect_revision_boundaries_and_each_arms_own_visibility(
+        rows in prop::collection::vec((0..5usize, 0..3usize, 0..3usize, any::<bool>(), any::<bool>()), 1..7),
+        selected in any::<bool>(),
+        filters in prop::collection::vec(
+            (
+                prop::sample::select(vec![
+                    "layout", "layout[Plain]", "inset[Note]", "body", "inset[Branch bar]",
+                    "inset[Note Comment]", "inset", "property", "layout:note",
+                ]),
+                prop::sample::select(vec![
+                    "AΩ", "AZ", "ΩZ", "Z.", "word", "prefixword", "prefix\\text",
+                    "word\\text", "textsuffix", "status open", "prefix", "inverted",
+                ]),
+                0..6u8,
+            ), 1..5),
+    ) {
+        let text = source(rows, selected);
+        let query = filters.into_iter().map(|(tag, phrase, test)| {
+            let contains = format!(":contains('{phrase}')");
+            match test {
+                0 => format!("{tag}{contains}"),
+                1 => format!("{tag}:not({contains})"),
+                2 => format!("{tag}:not(inset[Note]{contains})"),
+                3 => format!("{tag}:not(layout{contains}):not(inset[Foot])"),
+                4 => format!("{tag}{contains}:contains('prefix'):property(emph)"),
+                _ => format!("{tag}:change(inserted):not({contains}):not(text:property(emph))"),
+            }
+        }).collect::<Vec<_>>().join(", ");
+        let (expected, actual) = positions(&text, &query);
+        prop_assert_eq!(actual, expected, "{}", query);
+    }
+
+    #[test]
+    fn fragmented_search_handles_overlapping_prefixes_and_multibyte_breaks(
+        parts in prop::collection::vec(("[abΩ字🙂]{1,6}", 0..3usize), 1..16),
+        needle in "[abΩ字🙂]{1,7}",
+    ) {
+        let mut text = String::from("#LyX\n\\begin_layout Standard\n");
+        let mut accepted = String::new();
+        let mut original = String::new();
+        for (piece, kind) in parts {
+            let marker = ["unchanged", "inserted 2 200", "deleted 1 100"][kind];
+            text.push_str(&format!("\\change_{marker}\n{piece}\n"));
+            if kind != 2 {
+                accepted.push_str(&piece);
+            }
+            if kind != 1 {
+                original.push_str(&piece);
+            }
+        }
+        text.push_str("\\end_layout\n");
+        let query = format!("layout:contains('{needle}')");
+        let (expected, actual) = positions(&text, &query);
+        prop_assert_eq!(actual.len(), usize::from(accepted.contains(&needle) || original.contains(&needle)));
+        prop_assert_eq!(actual, expected, "{}", query);
+    }
 }

@@ -1,7 +1,7 @@
 //! Compile each single-part selector and its exclusions into tests at
 //! block close. A bit records whether any descendant satisfied that test.
 //! The general matcher handles relations, positions and larger expressions.
-use super::FlatSelector;
+use super::{FlatSelector, phrases::Phrase};
 use crate::ast::Syntax;
 use crate::query::{Part, Plan, SelectorPart, Test, parse_selector, part_non_output_insets};
 use crate::text_utils::{TextRegion, args_match_selector, invisible_inset_type};
@@ -27,6 +27,10 @@ impl Visibility {
         permitted: u64::MAX,
         note: None,
     };
+
+    pub(super) fn permits(self, filter: u64) -> bool {
+        self.permitted & filter != 0
+    }
 
     pub fn enter(self, plan: &FlatSelector, tag: &str, args: Option<&str>, hidden: bool) -> Self {
         let mut permitted = self.permitted;
@@ -84,33 +88,52 @@ impl FlatSelector {
             return None;
         }
         let bare_text = part.syntax.tag.as_deref() == Some("text") && !part.uses_state;
-        self.visible_text |= bare_text;
+        if part.contains && part.syntax.tag.as_deref() == Some("text") {
+            // Let the CLI explain why a text node cannot be searched.
+            return None;
+        }
+        self.needs_visibility |= bare_text || part.contains;
         self.structural &= !bare_text && part.tests.is_empty();
         let mut scope = enclosing.to_vec();
         scope.extend(part_non_output_insets(&part.syntax).map(str::to_owned));
         let mut required = 0;
         let mut excluded = 0;
         let mut notes = Vec::new();
+        let mut phrases = Vec::new();
+        fn require(next: &mut u32, required: &mut u64) -> Option<u64> {
+            let bit = 1u64.checked_shl(*next)?;
+            *next += 1;
+            *required |= bit;
+            Some(bit)
+        }
+
         for test in part.tests {
             match test {
                 Test::Not(inner) => excluded |= self.add_filter(*inner, &scope, next_test)?,
                 Test::Note(note) => notes.push(note),
-                Test::Contains(_) => return None,
-                Test::Change(_) | Test::Property(_) => {
-                    let bit = 1u64.checked_shl(*next_test)?;
-                    *next_test += 1;
-                    required |= bit;
-                    match test {
-                        Test::Change(TextRegion::Current) => self.current |= bit,
-                        Test::Change(TextRegion::Inserted) => self.inserted |= bit,
-                        Test::Change(TextRegion::Deleted) => self.deleted |= bit,
-                        Test::Property(property) => self.properties.push((property, bit)),
-                        _ => unreachable!(),
+                Test::Contains(search) => {
+                    phrases.push((search.into_needle(), require(next_test, &mut required)?))
+                }
+                Test::Change(want) => {
+                    let bit = require(next_test, &mut required)?;
+                    match want {
+                        TextRegion::Current => self.current |= bit,
+                        TextRegion::Inserted => self.inserted |= bit,
+                        TextRegion::Deleted => self.deleted |= bit,
                     }
                 }
+                Test::Property(property) => self
+                    .properties
+                    .push((property, require(next_test, &mut required)?)),
             }
         }
         let bit = 1u64.checked_shl(self.filters.len() as u32)?;
+        if !phrases.is_empty() {
+            self.with_contains |= bit;
+            for (needle, test) in phrases {
+                self.phrases.push(Phrase::new(needle, bit, test));
+            }
+        }
         self.filters.push(Filter {
             syntax: part.syntax.into_owned(),
             bit,
@@ -139,11 +162,13 @@ impl FlatSelector {
         let mut found = 0;
         for filter in &self.filters {
             if active & filter.required == filter.required
-                && descendants & filter.excluded == 0
+                // An exclusion containing a phrase can also reject the
+                // current block. Its inner filter was compiled first.
+                && (descendants | (found & self.with_contains)) & filter.excluded == 0
                 && filter.syntax.matches_syntax(kind)
                 && !(filter.bare_text
                     && matches!(kind, Syntax::Text(_))
-                    && visibility.permitted & filter.bit == 0)
+                    && !visibility.permits(filter.bit))
                 && filter.notes.iter().all(|want| {
                     visibility
                         .note

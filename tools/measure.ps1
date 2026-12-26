@@ -208,7 +208,7 @@ if ('400k untracked hits' -match $Filter) {
     $paragraph = "\begin_layout Standard`n$text`n\end_layout`n"
     Set-Content -LiteralPath $dense -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
 }
-if ('120k wrapped lines' -match $Filter -or '120k wrapped count' -match $Filter) {
+if ('120k wrapped lines' -match $Filter -or '120k wrapped count' -match $Filter -or '120k wrapped phrase' -match $Filter) {
     $text = "Each line in this styled paragraph has words. `n" * 120000
     $paragraph = "\begin_layout Standard`n\emph on`n${text}once`n\end_layout`n"
     Set-Content -LiteralPath $manyLines -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
@@ -427,6 +427,7 @@ $cases = [ordered]@{
     '12k styled notes' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)', '--count'
     '12k filtered text' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)'
     '12k filtered blocks' = 'read', $rich, 'layout[Standard]:property(lang=french), inset[Foot]:change(deleted)', '--text-only'
+    '120k wrapped phrase' = 'read', $manyLines, 'layout:contains("words. once")', '--count'
     '12k nested filters' = 'read', $rich, 'layout[Standard]:not(inset[Note]):not(text:property(lang=french)):not(:contains("Unknown"))', '--count'
     '40k change lists' = 'outline', $dated, '--lists'
     '40k change pick' = 'outline', $dated, 'change', '--nth', '20000'

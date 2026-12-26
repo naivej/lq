@@ -2,6 +2,7 @@
 //! Track which tests hold at the current cursor. At block close combine
 //! the state on entry with the tests witnessed on actual descendant prose.
 mod filters;
+mod phrases;
 #[cfg(test)]
 mod tests;
 
@@ -11,13 +12,16 @@ use crate::parser::{ParseError, visit_document};
 use crate::text_utils::{TextRegion, advance_region, branches::HiddenInsets};
 use crate::traversal::collects_text;
 use filters::{Filter, Visibility};
+use phrases::{Hits, Phrase};
 
 #[derive(Default)]
 pub(crate) struct FlatSelector {
     filters: Vec<Filter>,
     results: u64,
     structural: bool,
-    visible_text: bool,
+    needs_visibility: bool,
+    with_contains: u64,
+    phrases: Vec<Phrase>,
     properties: Vec<(PropertyArg, u64)>,
     current: u64,
     inserted: u64,
@@ -39,6 +43,7 @@ struct Frame<'a> {
     collect_text: bool,
     descendants: u64,
     visibility: Visibility,
+    hits: Hits,
 }
 
 /// Structural tests can decide on entry. A block's style predicates may
@@ -97,13 +102,14 @@ impl FlatSelector {
             });
         }
         let hidden = self
-            .visible_text
+            .needs_visibility
             .then(|| HiddenInsets::scan(text))
             .transpose()?;
         let start = State {
             region: TextRegion::Current,
             styles: 0,
         };
+        let mut cursors = vec![[0, 0]; self.phrases.len()];
         let mut frames = vec![Frame {
             kind: Syntax::Document,
             position: 0,
@@ -113,10 +119,14 @@ impl FlatSelector {
             collect_text: false,
             descendants: 0,
             visibility: Visibility::ROOT,
+            hits: Hits::default(),
         }];
         visit_document(text, |depth, line, kind| {
             let position = next;
             next += 1;
+            if frames.len() > depth + 1 || matches!(kind, Syntax::Block { .. }) {
+                cursors.fill([0, 0]);
+            }
             self.close(&mut frames, depth, &mut emit);
             let parent = &mut frames[depth];
             if let Syntax::Block { tag, args, .. } = kind {
@@ -135,13 +145,19 @@ impl FlatSelector {
                     collect_text,
                     descendants: 0,
                     visibility,
+                    hits: Hits::default(),
                 });
                 return;
             }
             let active = self.active(parent.cursor);
             let eligible = parent.collect_text || !matches!(kind, Syntax::Text(_));
-            if eligible && kind.prose_text().is_some() {
-                parent.prose |= active;
+            if let Some(text) = kind.prose_text() {
+                if eligible {
+                    parent.prose |= active;
+                }
+                for (phrase, cursor) in self.phrases.iter().zip(&mut cursors) {
+                    phrase.append(parent, text, cursor);
+                }
             }
             // A directive can match a structural arm but never a state test.
             let direct = if parent.collect_text && matches!(kind, Syntax::Text(_)) {
@@ -179,10 +195,11 @@ impl FlatSelector {
         emit: &mut impl FnMut(usize, Syntax<'a>),
     ) {
         while frames.len() > depth + 1 {
-            let frame = frames.pop().unwrap();
+            let mut frame = frames.pop().unwrap();
+            let contains = frame.hits.finish(frame.entry.region);
             let found = self.matches(
                 frame.kind,
-                self.active(frame.entry) | frame.prose,
+                self.active(frame.entry) | frame.prose | contains,
                 frame.descendants,
                 frame.visibility,
             );
@@ -192,6 +209,7 @@ impl FlatSelector {
             // Only prose propagates. An empty styled inset matches its own
             // property filter but supplies no matching text to its parent.
             let parent = frames.last_mut().unwrap();
+            parent.hits.include(frame.hits);
             parent.prose |= frame.prose;
             parent.descendants |= frame.descendants | found;
         }
