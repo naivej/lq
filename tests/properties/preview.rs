@@ -9,6 +9,8 @@ mod arguments;
 mod catalog;
 #[path = "citations.rs"]
 mod citations;
+#[path = "diagnostics.rs"]
+mod diagnostics;
 #[path = "direction.rs"]
 mod direction;
 #[path = "disclosures.rs"]

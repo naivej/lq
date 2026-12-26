@@ -78,6 +78,16 @@ $header = "\begin_preamble`n$($lines)\end_preamble`n\language english`n\end_head
 $paragraphs = "\begin_layout Standard`nResearch notes.`n\end_layout`n" * 4000
 $paperText = $sample.Replace($body, $paragraphs).Replace('\end_header', $header)
 Set-Content -LiteralPath $preamble -Encoding utf8NoBOM -Value $paperText
+# An imported document may use unsupported insets. Repeated occurrences
+# of the same kind share a warning and a navigation diagnostic.
+$unknown = Join-Path $dir 'unknown.lyx'
+if ('8k unsupported insets' -match $Filter) {
+    $insets = foreach ($i in 0..7999) {
+        "\begin_inset Custom $i`n\begin_layout Plain Layout`nText$i`n\end_layout`n\end_inset`n"
+    }
+    $content = "\begin_layout Standard`n" + ($insets -join '') + "\end_layout`n"
+    Set-Content -LiteralPath $unknown -Encoding utf8NoBOM -Value $sample.Replace($body, $content)
+}
 # Repeated inline notation and unique numbered display rows exercise
 # different costs. Navigation and labels belong to individual occurrences.
 $notation = Join-Path $dir 'notation.lyx'
@@ -346,6 +356,7 @@ $cases = [ordered]@{
     '3k aligned rows' = 'preview', $rows
     '192k math atoms' = 'preview', $longSum
     '64k matrix cells' = 'preview', $matrix
+    '8k unsupported insets' = 'preview', $unknown
     '96MiB cached graphic' = 'preview', $graphic
     '10k bib audit' = 'outline', $paper, 'brokenrefs'
     '10k bib preview' = 'preview', $paper
