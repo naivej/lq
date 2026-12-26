@@ -802,6 +802,8 @@ mod tests {
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use proptest::prelude::*;
+
     const PNG_FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/Synthetic/live-figure.png");
 
     fn temp_dir(prefix: &str) -> PathBuf {
@@ -830,6 +832,88 @@ mod tests {
         }
         let _clear = Clear;
         f()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
+        // Cached data is never a partial frame. A corrupt entry or failed
+        // publication must leave an already materialized asset intact.
+        #[test]
+        fn only_complete_png_data_can_survive_cache_eviction(
+            width in 1..96u32, height in 1..110u32, cut in any::<usize>(),
+            byte in any::<u8>(), suffix in any::<bool>(),
+            source_len in prop::sample::select(vec![0usize,1,8191,8192,65535,65536,65537,210000])
+        ) {
+            let dir = temp_dir("cache-prop");
+            let cache = dir.join("raster");
+            let assets = dir.join("assets #1");
+            fs::create_dir(&cache).unwrap();
+            fs::create_dir(&assets).unwrap();
+            let source = dir.join("résumé %+.eps");
+            let bytes = vec![byte;source_len];
+            fs::write(&source,&bytes).unwrap();
+            let name = format!("{}-{RASTER_RECIPE}.png",hash_bytes(&bytes));
+            prop_assert_eq!(raster_name(&source),Some(name.clone()));
+            let cached = cache.join(&name);
+            let asset = assets.join(&name);
+            let mut png = Vec::new();
+            let mut encoder = png::Encoder::new(&mut png,width,height);
+            encoder.set_compression(png::Compression::NoCompression);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&vec![byte; (width*height) as usize]).unwrap();
+            writer.finish().unwrap();
+            let corrupt = if suffix {
+                let mut extra = png.clone();
+                extra.push(byte);
+                extra
+            } else {
+                png[..cut % png.len()].to_vec()
+            };
+            fs::write(&cached, &corrupt).unwrap();
+            prop_assert!(open_cached_raster(&cached).is_none());
+            let mut invalid = RasterImages::new(Some(cache.clone()),Some(&assets));
+            prop_assert!(invalid.get(&source,None).is_none());
+            prop_assert!(!asset.exists());
+            fs::write(&asset,&corrupt).unwrap();
+            publish_raster(&cached,&png).unwrap();
+            let mut images = RasterImages::new(Some(cache.clone()),Some(&assets));
+            let image = images.get(&source,None).unwrap();
+            prop_assert_eq!(image.pixel_width,width);
+            prop_assert!(matches!(&image.source,RasterSource::File(p) if p == &asset));
+            prop_assert_eq!(fs::read(&asset).unwrap(),png.clone());
+            prune_raster_dir(&cache,0);
+            prop_assert!(!cached.exists());
+            let mut next = RasterImages::new(Some(cache), Some(&assets));
+            prop_assert_eq!(next.get(&source,None).unwrap().pixel_width,width);
+            prop_assert_eq!(fs::read(&asset).unwrap(),png);
+            prop_assert_eq!(fs::read_dir(&assets).unwrap().count(),1);
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn unrelated_files_survive_pruning_and_newer_sources_do_not_reuse_the_old_image(
+            n in 1..10usize, keep in 0..7usize, bytes in prop::collection::vec(any::<u8>(),0..300)
+        ) {
+            let dir = temp_dir("prune-prop");
+            let raster = dir.join("cache");
+            fs::create_dir(&raster).unwrap();
+            let source = dir.join("figure.pdf");
+            fs::write(&source,&bytes).unwrap();
+            let cached = raster.join(raster_name(&source).unwrap());
+            publish_raster(&cached,PNG_FIXTURE).unwrap();
+            for i in 1..n { publish_raster(&raster.join(format!("file{i}.png")),PNG_FIXTURE).unwrap(); }
+            let pending = raster.join("other.png.123.tmp");
+            fs::write(&pending,&bytes).unwrap();
+            let mut updated = bytes.clone();
+            updated.push(0);
+            fs::write(&source,&updated).unwrap();
+            let mut next = RasterImages::new(Some(raster.clone()),None);
+            prop_assert!(next.get(&source,None).is_none());
+            prune_raster_dir(&raster,keep);
+            prop_assert_eq!(fs::read_dir(&raster).unwrap().count(),n.min(keep)+1);
+            prop_assert_eq!(fs::read(pending).unwrap(),bytes);
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

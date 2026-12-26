@@ -39,6 +39,18 @@ Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($bod
 $review = Join-Path $dir 'review.lyx'
 $pending = "\begin_layout Standard`n" + ("\change_inserted 2 123`nold`n\change_unchanged`n.`n" * 800) + "\end_layout`n"
 Set-Content -LiteralPath $review -Encoding utf8NoBOM -Value $sample.Replace($body, $pending)
+# A warm vector-image cache hit must validate the source and reuse its PNG.
+$graphic = Join-Path $dir 'graphic.lyx'
+if ('96MiB cached graphic' -match $Filter) {
+    $source = Join-Path $dir 'large.eps'
+    $writer = [IO.File]::Create($source)
+    try { $writer.SetLength(96MB) } finally { $writer.Dispose() }
+    $hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+    $cache = New-Item -ItemType Directory -Path "$state/cache/raster" -Force
+    Copy-Item -LiteralPath "$root/tests/fixtures/Synthetic/live-figure.png" -Destination "$cache/$hash-d120-p0c.png"
+    $figure = "\begin_layout Standard`n\begin_inset Graphics`n`tfilename large.eps`n\end_inset`n\end_layout`n"
+    Set-Content -LiteralPath $graphic -Encoding utf8NoBOM -Value $sample.Replace($body, $figure)
+}
 $edit = Join-Path $dir 'edit.lyx'
 $replace = 'set', $edit, 'layout[Standard]', 'revised', '--find', 'repeated'
 $cases = [ordered]@{
@@ -53,6 +65,7 @@ $cases = [ordered]@{
     'guide outline' = 'outline', $guide
     'guide audit' = 'outline', $guide, 'brokenrefs'
     'guide preview' = 'preview', $guide
+    '96MiB cached graphic' = 'preview', $graphic
     '20k dump shallow' = 'dump', $large, '--depth', '2'
     '20k count' = 'read', $large, 'layout[Standard]', '--count'
     '20k read' = 'read', $large, 'layout'
