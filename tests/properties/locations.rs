@@ -428,6 +428,56 @@ proptest! {
         compact["contract"] = expected["contract"].clone();
         prop_assert_eq!(compact, expected);
     }
+
+    #[test]
+    fn streamed_body_and_metadata_reassemble_exactly_across_open_lists_and_child_files(
+        rows in 10..420usize,
+        section in 1..22usize,
+        text in prop::collection::vec(
+            prop::sample::select(vec!["\0", "æ", "𝔸", "<&'\"", " ", "typography", "{json}"]),
+            1..9,
+        ),
+        locations in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":locations}));
+        let word = text.concat().repeat(5);
+        let mut body = String::new();
+        for i in 0..rows {
+            if i.is_multiple_of(section) {
+                body.push_str(&format!(
+                    "\\begin_layout Section\nHeading {i}\n\\end_layout\n"
+                ));
+            }
+            body.push_str(&format!("\\begin_layout Itemize\nLabel {i}\n\\change_inserted 1 42\nA{word}B\n\\change_unchanged\n\\end_layout\n"));
+        }
+        let header = "\\textclass article\n\\author 1 \"Alice\"\n";
+        env.write_lyx("end.lyx", PARAGRAPHS, header);
+        body.push_str("\\begin_layout Standard\n\\begin_inset CommandInset include\nLatexCommand input\nfilename \"end.lyx\"\n\\end_inset\n\\end_layout\n");
+        let master = env.write_lyx("mixed.lyx", &body, header);
+        let args = ["preview", path_arg(&master)];
+        let columns = ("LQ_PREVIEW_FORMAT", "lyx-preview/columns-1");
+        let assets = ("LQ_PREVIEW_ASSET_DIR", path_arg(env.work.path()));
+        let stream = ("LQ_PREVIEW_HTML", "raw-1");
+        let expected = env.run_env(&args, &[assets, columns]);
+        let transfer = crate::common::run_cli_with_env(
+            &args,
+            &env.home,
+            env.work.path(),
+            &[assets, columns, stream],
+        );
+        prop_assert_eq!(transfer.code, 0);
+        let (html, trailer) = transfer.stdout.rsplit_once('\0').unwrap();
+        let mut decoded: serde_json::Value = serde_json::from_str(trailer).unwrap();
+        prop_assert_eq!(decoded["html"].as_str(), Some(""));
+        let length = decoded.as_object_mut().unwrap().remove("htmlBytes");
+        prop_assert_eq!(length, Some(json!(html.len())));
+        decoded["html"] = html.into();
+        prop_assert_eq!(decoded, expected);
+
+        // A stray request must never change the normal or older extension contracts.
+        let old = env.run_env(&args, &[assets, stream]);
+        prop_assert_eq!(old, env.run_env(&args, &[columns, stream]));
+    }
 }
 
 #[test]

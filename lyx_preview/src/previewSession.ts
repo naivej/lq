@@ -236,7 +236,7 @@ function indexColumns(tokens: unknown): TokenIndex {
   return new TokenIndex(tokens as unknown as TokenColumns, contract);
 }
 
-export function parseLiveStdout(stdout: string): LiveRender {
+export function parseLiveStdout(stdout: string, article?: string): LiveRender {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
@@ -254,6 +254,14 @@ export function parseLiveStdout(stdout: string): LiveRender {
   const compact = obj.contract === COLUMN_FORMAT;
   if ((!compact && obj.contract !== LIVE_CONTRACT) || obj.projection !== "live" || typeof obj.html !== "string") {
     contract("lq preview returned an incompatible preview contract.");
+  }
+  if (article !== undefined || "htmlBytes" in obj) {
+    if (!compact || obj.html !== "" || !article?.startsWith("<article ") ||
+        !article.endsWith("</article>") || Buffer.byteLength(article) !== obj.htmlBytes) {
+      contract("The saved preview page is incomplete or does not match its metadata.");
+    }
+    obj.html = article;
+    delete obj.htmlBytes;
   }
   for (const field of DEFERRED) {
     if (field in obj) {

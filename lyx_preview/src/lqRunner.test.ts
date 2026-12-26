@@ -103,6 +103,7 @@ describe("runLivePreview", () => {
       const spawnWithAssets: SpawnFn = (command, args, options) => {
         assert.equal(options.env?.LQ_PREVIEW_ASSET_DIR, dir);
         assert.equal(options.env?.LQ_PREVIEW_FORMAT, "lyx-preview/columns-1");
+        assert.equal(options.env?.LQ_PREVIEW_HTML, "raw-1");
         const child = base(command, args, options);
         child.once("close", () => { closed = true; });
         return child;
@@ -218,6 +219,40 @@ describe("Preview transport properties", () => {
         else await assert.rejects(result,adapterMessage("OUTPUT_LIMIT",new RegExp(overflow)));
         assert.equal(p.kills(),Number(overflow !== "ok"));
       }));
+  });
+
+  it("assembles streamed pages with arbitrary UTF-8 cuts, embedded delimiters and exact byte limits", async () => {
+    const values = fc.array(fc.constantFrom("\0","字","🦜","é","\n","&lt;"," ","{}","'"), {maxLength:24});
+    await fc.assert(fc.asyncProperty(values, fc.integer({min:1,max:51}),
+      fc.constantFrom("ok","limit","legacy","short","long","truncated","extra","missing","mixed"),
+      async (symbols, step, variant) => {
+        const html = `<article class="lyx-live">\0${symbols.join("")}</article>`;
+        const data = {
+          ...JSON.parse(VALID_PAYLOAD),
+          contract:"lyx-preview/columns-1", tokens:{ids:[],selectors:[],includes:[]},
+          html:variant === "mixed" ? "second page" : "",
+          htmlBytes:Buffer.byteLength(html) + Number(variant === "long") - Number(variant === "short"),
+        };
+        const metadata = JSON.stringify(data);
+        const body = variant === "missing" ? "" : html + "\0";
+        const payload = Buffer.from(variant === "legacy" ? VALID_PAYLOAD :
+          body + (variant === "truncated" ? metadata.slice(0,-1) : metadata) + (variant === "extra" ? "\0" : "") + "\n");
+        const p = pipe();
+        const result = runLivePreview("lq","sample.lyx",5000,undefined,
+          payload.length - Number(variant === "limit"), 256, p.spawn, "assets");
+        for (let i=0; i<payload.length; i+=step) p.stdout.write(payload.subarray(i,i+step));
+        p.close();
+        if (variant === "ok") {
+          const response = await result;
+          assert.equal(response.html,html);
+          assert.equal(response.contract,LIVE_CONTRACT);
+          assert.ok(!("htmlBytes" in response));
+        } else if (variant === "legacy") assert.deepEqual(await result,JSON.parse(VALID_PAYLOAD));
+        else if (variant === "limit") await assert.rejects(result,isAdapterError("OUTPUT_LIMIT"));
+        else await assert.rejects(result,(err:unknown) => err instanceof AdapterError &&
+          (err.code === "CONTRACT" || err.code === "MALFORMED_JSON"));
+        assert.equal(p.kills(),Number(variant === "limit"));
+      }), {numRuns:250});
   });
 
   it("waits for the asset writer to close and preserves the first failure through late events", async () => {

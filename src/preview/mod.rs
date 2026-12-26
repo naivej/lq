@@ -645,6 +645,7 @@ pub(crate) struct PreviewSourceOptions {
 pub(crate) enum PreviewAssetOutput<'a> {
     Embedded,
     Directory(&'a Path),
+    Stream(&'a Path, &'a mut dyn FnMut(&str)),
     LegacyCache(&'a Path),
 }
 
@@ -652,7 +653,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     ast: &Document,
     options: LiveRenderOptions,
     source: PreviewSourceOptions,
-    asset_output: PreviewAssetOutput<'_>,
+    mut asset_output: PreviewAssetOutput<'_>,
 ) -> Result<LiveHtml<T, C>, PreviewError> {
     let (search_paths, system_layouts_dir) = if options.overlay_layouts_dir.is_none()
         && options.system_layouts_dir.is_none()
@@ -711,7 +712,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     let mut rasters = graphics::RasterImages::new(
         raster_dir,
         match asset_output {
-            PreviewAssetOutput::Directory(dir) => Some(dir),
+            PreviewAssetOutput::Directory(dir) | PreviewAssetOutput::Stream(dir, _) => Some(dir),
             _ => None,
         },
     );
@@ -781,10 +782,24 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     index::index_document(&body, &mut ctx);
     let mut html = format!("<article{}>", article_par_attrs(ast, ctx.par_indent));
     let body_start = html.len();
-    flow::write_flow(&flow::flatten_flow(&ctx, &body), &mut ctx, None, &mut html);
+    let send = match &mut asset_output {
+        PreviewAssetOutput::Stream(_, send) => Some(&mut **send),
+        _ => None,
+    };
+    flow::write_flow(
+        &flow::flatten_flow(&ctx, &body),
+        &mut ctx,
+        None,
+        &mut html,
+        send,
+    );
     let mut html = ctx.rasters.finish(html, body_start);
     ctx.icons.finish(&mut html);
     html.push_str("</article>");
+    if let PreviewAssetOutput::Stream(_, send) = asset_output {
+        send(&html);
+        html = String::new();
+    }
     let navigate = index::build_navigate(ctx.float_list_entries, ctx.nav_equations, ctx.labels);
     Ok(LiveHtml {
         html,

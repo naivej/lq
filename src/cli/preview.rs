@@ -2,6 +2,7 @@
 
 use super::common::{
     CliError, LoadedLyx, UserConfig, print_compact_json, print_json, push_warning,
+    write_preview_chunk,
 };
 use crate::cache::hash_text;
 use crate::paths::StatePaths;
@@ -10,8 +11,20 @@ use crate::preview::{
     PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewChanges, PreviewSourceOptions,
     PreviewTokens, build_live_response_with_options, with_render_stack,
 };
+use serde::Serialize;
 use std::env;
 use std::path::{Path, PathBuf};
+
+// The extension can read completed HTML without JSON unescaping it.
+// The final NUL separates the body from the one JSON trailer. JSON
+// strings escape NUL, so document text can contain this byte too.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Trailer<T> {
+    #[serde(flatten)]
+    metadata: T,
+    html_bytes: usize,
+}
 
 pub fn run_preview(
     file_path: &str,
@@ -30,7 +43,18 @@ pub fn run_preview(
         .filter(|dir| dir.is_absolute() && dir.is_dir());
     let columns =
         asset_dir.is_some() && env::var("LQ_PREVIEW_FORMAT").as_deref() == Ok(COLUMN_FORMAT);
+    let stream = columns && env::var("LQ_PREVIEW_HTML").as_deref() == Ok("raw-1");
     let rendered = with_render_stack(&ast, || {
+        let mut html_bytes = 0;
+        let mut send = |html: &str| {
+            write_preview_chunk(html.as_bytes());
+            html_bytes += html.len();
+        };
+        let assets = match asset_dir.as_deref() {
+            Some(dir) if stream => PreviewAssetOutput::Stream(dir, &mut send),
+            Some(dir) => PreviewAssetOutput::Directory(dir),
+            None => PreviewAssetOutput::LegacyCache(&state.cache),
+        };
         let mut result = build_live_response_with_options::<PreviewTokens, PreviewChanges>(
             Path::new(file_path),
             &ast,
@@ -46,10 +70,7 @@ pub fn run_preview(
                 source_lines: config.source_lines.unwrap_or_default(),
                 structure_recovered,
             },
-            asset_dir.as_deref().map_or(
-                PreviewAssetOutput::LegacyCache(&state.cache),
-                PreviewAssetOutput::Directory,
-            ),
+            assets,
         )?;
         if structure_recovered {
             push_warning(PREVIEW_INCOMPLETE_WARNING);
@@ -75,7 +96,15 @@ pub fn run_preview(
             if columns {
                 result.response.use_columns();
             }
-            print_compact_json(result.response);
+            if stream {
+                write_preview_chunk(&[0]);
+                print_compact_json(Trailer {
+                    metadata: result.response,
+                    html_bytes,
+                });
+            } else {
+                print_compact_json(result.response);
+            }
         } else {
             print_json(result.response);
         }

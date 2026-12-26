@@ -40,6 +40,7 @@ export function runLivePreview(
       return;
     }
     let stdout = "";
+    let html: string | undefined;
     let stderr = "";
     let stdoutBytes = 0;
     let stderrBytes = 0;
@@ -50,7 +51,7 @@ export function runLivePreview(
         cwd: dirname(filePath),
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
-        ...(assetDir ? { env: { ...process.env, LQ_PREVIEW_ASSET_DIR: assetDir, LQ_PREVIEW_FORMAT: COLUMN_FORMAT } } : {}),
+        ...(assetDir ? { env: { ...process.env, LQ_PREVIEW_ASSET_DIR: assetDir, LQ_PREVIEW_FORMAT: COLUMN_FORMAT, LQ_PREVIEW_HTML: "raw-1" } } : {}),
       });
     } catch (error) {
       reject(new AdapterError("MISSING_BINARY", missingBinaryMessage(lqPath, error)));
@@ -80,6 +81,7 @@ export function runLivePreview(
       settled = true;
       cleanup();
       stdout = "";
+      html = undefined;
       const extra = stderr.trim();
       stderr = "";
       if (extra && !error.message.includes(extra.slice(0, 80))) {
@@ -106,7 +108,15 @@ export function runLivePreview(
         ));
         return;
       }
-      stdout += chunk;
+      // JSON cannot contain a literal NUL. Only the last NUL separates
+      // the UTF-8 article from its metadata. Legacy output is all JSON.
+      const cut = assetDir ? chunk.lastIndexOf("\0") : -1;
+      if (cut < 0) {
+        stdout += chunk;
+      } else {
+        html = (html === undefined ? "" : html + "\0") + stdout + chunk.slice(0, cut);
+        stdout = chunk.slice(cut + 1);
+      }
     });
     child.stderr.on("data", (chunk: string) => {
       if (settled) return;
@@ -125,11 +135,12 @@ export function runLivePreview(
       if (settled) return;
       settled = true;
       cleanup();
-      const payload = stdout;
+      const payload = stdout, article = html;
       // Release the wire text even if the process and listeners outlive close.
       stdout = stderr = "";
+      html = undefined;
       try {
-        resolve(parseLiveStdout(payload));
+        resolve(parseLiveStdout(payload, article));
       } catch (error) {
         reject(error instanceof Error ? error : new AdapterError("PROCESS_ERROR", String(error)));
       }

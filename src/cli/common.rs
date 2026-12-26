@@ -550,6 +550,14 @@ fn write_response(
         .map_err(io::Error::from)
         .and_then(|()| out.write_all(b"\n"))
         .and_then(|()| out.flush());
+    check_output(result);
+}
+
+pub(super) fn write_preview_chunk(bytes: &[u8]) {
+    check_output(io::stdout().lock().write_all(bytes));
+}
+
+fn check_output(result: io::Result<()>) {
     if let Err(error) = result {
         if error.kind() != io::ErrorKind::BrokenPipe {
             eprintln!(

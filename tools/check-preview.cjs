@@ -58,11 +58,11 @@ for (const binary of process.argv.slice(2)) {
     fs.mkdirSync(path.join(cwd, ".lq"));
     fs.writeFileSync(path.join(cwd, ".lq/config.json"), JSON.stringify({ sourceLines: true }));
     const env = { ...process.env, HOME: cwd, USERPROFILE: cwd, LQ_PREVIEW_ASSET_DIR: assets };
-    let rendered = 0, errors = 0, scanned = 0, indexed = 0;
+    let rendered = 0, errors = 0, scanned = 0, indexed = 0, streamed = 0;
     for (const fixture of inputs) {
       const file = path.join(root, fixture);
-      const run = format => spawnSync(path.resolve(binary), ["preview", file], {
-        cwd, env: { ...env, LQ_PREVIEW_FORMAT: format }, encoding: "utf8",
+      const run = (format, html = "") => spawnSync(path.resolve(binary), ["preview", file], {
+        cwd, env: { ...env, LQ_PREVIEW_FORMAT: format, LQ_PREVIEW_HTML: html }, encoding: "utf8",
         maxBuffer: 64 << 20, windowsHide: true, timeout: 60000,
       });
       const result = run(COLUMN_FORMAT);
@@ -79,6 +79,16 @@ for (const binary of process.argv.slice(2)) {
         const render = parseLiveStdout(result.stdout);
         assert.equal(render.source.diskHash, createHash("sha256").update(data).digest("hex"));
         if (!Array.isArray(render.tokens)) {
+          const raw = run(COLUMN_FORMAT, "raw-1");
+          if (raw.error) throw raw.error;
+          assert.equal(raw.status, 0, "Streamed Preview failed");
+          const split = raw.stdout.lastIndexOf("\0");
+          if (split >= 0) {
+            const page = parseLiveStdout(raw.stdout.slice(split+1), raw.stdout.slice(0,split));
+            assert.ok(render.html === page.html, "raw and JSON articles differ");
+            assert.deepEqual({...page, html:""}, {...render, html:""});
+            streamed++;
+          }
           const standard = run("");
           if (standard.error) throw standard.error;
           const legacy = parseLiveStdout(standard.stdout);
@@ -109,7 +119,7 @@ for (const binary of process.argv.slice(2)) {
         throw new Error("Preview rejected " + file, {cause: error});
       }
     }
-    console.log({binary, rendered, errors, scanned, indexed});
+    console.log({binary, rendered, errors, scanned, indexed, streamed});
     assert.ok(rendered > 0);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });

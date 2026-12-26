@@ -82,7 +82,7 @@ pub(crate) fn render_flow_items(
     outer_state: Option<&Inline<'_>>,
 ) -> String {
     let mut html = String::new();
-    write_flow(items, ctx, outer_state, &mut html);
+    write_flow(items, ctx, outer_state, &mut html, None);
     html
 }
 
@@ -91,6 +91,7 @@ pub(super) fn write_flow(
     ctx: &mut RenderCtx<'_>,
     outer_state: Option<&Inline<'_>>,
     html: &mut String,
+    mut send: Option<&mut (dyn FnMut(&str) + '_)>,
 ) {
     let mut i = 0;
     let mut lists = OpenLists::default();
@@ -105,6 +106,14 @@ pub(super) fn write_flow(
     };
 
     while i < items.len() {
+        // Only top-level output is final. An enclosing inset can still
+        // inspect, wrap or discard a nested layout's contents.
+        if html.len() >= 64 * 1024
+            && let Some(send) = &mut send
+        {
+            send(html);
+            html.clear();
+        }
         let item = &items[i];
         lists.close_from(item.depth + 1, html);
         if crate::counters::starts_appendix(ctx.doc(), item.node) && !appendix_open {
