@@ -16,7 +16,7 @@ use crate::parser::parse;
 use crate::query::ScopePredicate;
 use crate::registry::validate_inset_type;
 use crate::schema::{LyxSchema, extract_document_layout_context, get_schema_for_class};
-use crate::text_utils::direct::{direct_text_matches, joined_text, text_runs};
+use crate::text_utils::direct::{direct_text_matches, text_runs};
 use crate::text_utils::{
     REJECTED_TEXT_HINT, document_branches, is_change_marker_key, rejected_text_contains,
     visit_prose_owners,
@@ -705,22 +705,19 @@ fn find_split_matches(
     visit_prose_owners(doc, target, branches, |owner| {
         let inherited = env.traversal.get(&owner);
         let segments = text_runs(doc, owner, include_deleted, inherited, Some(env.traversal));
-        let text = joined_text(&segments);
-        for hit in direct_text_matches(&segments, &text, needle, |runs| {
-            scope.is_none_or(|scope| scope.matches_span(runs))
-        }) {
-            if hit.crossed_block {
-                continue;
+        for point in direct_text_matches(segments, needle, |hit| {
+            if hit.crossed_block || scope.is_some_and(|scope| !scope.matches_span(hit.runs)) {
+                return None;
             }
+            let (segment, offset) = hit.locate(hit.bytes.end - 1);
+            Some(SplitPoint {
+                owner,
+                child_index: segment.child_index,
+                offset: offset + 1,
+            })
+        }) {
             matches.count += 1;
-            matches.first.get_or_insert_with(|| {
-                let (segment, offset) = hit.locate(hit.bytes.end - 1);
-                SplitPoint {
-                    owner,
-                    child_index: segment.child_index,
-                    offset: offset + 1,
-                }
-            });
+            matches.first.get_or_insert(point);
         }
         if matches.count == 0 && !include_deleted {
             matches.rejected_text_match |= rejected_text_contains(doc, owner, needle, inherited);

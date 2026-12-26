@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod tests;
 
+use super::literal::Literal;
 use super::{
     ChangeContext, TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
     enter_traversal_state, is_change_marker_key, traversal_region,
@@ -12,6 +13,7 @@ use crate::ast::{Document, NodeId, Syntax};
 use crate::registry::is_inline_style_key;
 use crate::traversal::TraversalIndex;
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -61,7 +63,6 @@ pub(crate) struct TextRun<'a> {
     snapshot: Snapshot<'a>,
     // Text on opposite sides of a block cannot form a single phrase.
     section: usize,
-    pub skipped_before: bool,
 }
 
 impl TextRun<'_> {
@@ -79,7 +80,7 @@ pub(crate) fn text_runs<'a>(
     include_deleted: bool,
     inherited: Option<&TraversalState>,
     traversal: Option<&'a TraversalIndex>,
-) -> Vec<TextRun<'a>> {
+) -> impl Iterator<Item = TextRun<'a>> + 'a {
     let children = doc.children(parent);
     // Non-paragraph text (such as inset parameters) has no index. A second
     // edit in the same paragraph may also have introduced new children.
@@ -90,56 +91,42 @@ pub(crate) fn text_runs<'a>(
     let mut local = saved
         .is_none()
         .then(|| Rc::new(inherited.map_or_else(create_traversal_state, enter_traversal_state)));
-    let mut runs = Vec::new();
     let mut section = 0;
-    let mut skipped_before = false;
-    for (child_index, id) in children.iter().enumerate() {
-        match doc.kind(*id) {
-            kind if let Some(text) = kind.prose_text() => {
-                let snapshot = match &local {
-                    Some(state) => Snapshot::Local(Rc::clone(state)),
-                    None => Snapshot::Saved(
-                        saved
-                            .and_then(|index| index.get(id))
-                            .expect("verified saved children"),
-                    ),
-                };
-                let run = TextRun {
-                    child_index,
-                    text,
-                    snapshot,
-                    section,
-                    skipped_before,
-                };
-                skipped_before =
-                    !include_deleted && traversal_region(run.state()) == TextRegion::Deleted;
-                if !skipped_before {
-                    runs.push(run);
+    children
+        .iter()
+        .enumerate()
+        .filter_map(move |(child_index, id)| {
+            match doc.kind(*id) {
+                kind if let Some(text) = kind.prose_text() => {
+                    let snapshot = match &local {
+                        Some(state) => Snapshot::Local(Rc::clone(state)),
+                        None => Snapshot::Saved(
+                            saved
+                                .and_then(|index| index.get(id))
+                                .expect("verified saved children"),
+                        ),
+                    };
+                    let run = TextRun {
+                        child_index,
+                        text,
+                        snapshot,
+                        section,
+                    };
+                    if include_deleted || traversal_region(run.state()) != TextRegion::Deleted {
+                        return Some(run);
+                    }
                 }
+                Syntax::Property { key, value }
+                    if let Some(state) = &mut local
+                        && (is_change_marker_key(key) || is_inline_style_key(key)) =>
+                {
+                    advance_traversal_state(Rc::make_mut(state), key, value);
+                }
+                Syntax::Block { .. } => section += 1,
+                _ => {}
             }
-            Syntax::Property { key, value }
-                if let Some(state) = &mut local
-                    && (is_change_marker_key(key) || is_inline_style_key(key)) =>
-            {
-                advance_traversal_state(Rc::make_mut(state), key, value);
-            }
-            Syntax::Block { .. } => section += 1,
-            _ => {}
-        }
-    }
-    runs
-}
-
-pub(crate) fn joined_text<'a>(runs: &[TextRun<'a>]) -> Cow<'a, str> {
-    match runs {
-        [] => Cow::Borrowed(""),
-        [run] => Cow::Borrowed(run.text),
-        _ => {
-            let mut text = String::with_capacity(runs.iter().map(|run| run.text.len()).sum());
-            text.extend(runs.iter().map(|run| run.text));
-            Cow::Owned(text)
-        }
-    }
+            None
+        })
 }
 
 /// A literal hit retains only the runs it intersects. All offsets are byte
@@ -165,56 +152,83 @@ impl TextMatch<'_> {
     }
 }
 
-#[derive(Default)]
-struct SegmentCursor {
-    index: usize,
-    offset: usize,
-}
-
-impl SegmentCursor {
-    fn advance(&mut self, runs: &[TextRun<'_>], byte: usize) {
-        while self.offset + runs[self.index].text.len() <= byte {
-            self.offset += runs[self.index].text.len();
-            self.index += 1;
-        }
-    }
-}
-
-/// Search one owner's direct text, reporting hits interrupted by a child block.
-/// A fixed-size needle advances both endpoints monotonically, even if a rejected
-/// candidate overlaps the next one. Neither cursor revisits a run.
-pub(crate) fn direct_text_matches<'a>(
-    segments: &'a [TextRun<'a>],
-    text: &'a str,
+/// Only the runs covered by a partial match and the line being scanned
+/// are needed. Discarding an out-of-scope candidate must still allow an
+/// overlapping one, including when a candidate crosses an inset.
+pub(crate) fn direct_text_matches<'a, T>(
+    mut segments: impl Iterator<Item = TextRun<'a>> + 'a,
     needle: &'a str,
-    mut in_scope: impl FnMut(&[TextRun<'_>]) -> bool + 'a,
-) -> impl Iterator<Item = TextMatch<'a>> + 'a {
-    let mut pos = 0;
-    let mut first = SegmentCursor::default();
-    let mut last = SegmentCursor::default();
+    mut select: impl FnMut(TextMatch<'_>) -> Option<T> + 'a,
+) -> impl Iterator<Item = T> + 'a {
+    let mut first = segments.next();
+    let mut segments = segments.peekable();
+    let pattern = segments.peek().is_some().then(|| Literal::new(needle));
+    let mut window = VecDeque::<TextRun<'a>>::new();
+    let mut start = 0;
+    let mut scanned = 0;
+    let mut matched = 0;
+    let mut at = 0;
     std::iter::from_fn(move || {
-        while !needle.is_empty() {
-            let start = pos + text[pos..].find(needle)?;
-            let end = start + needle.len();
-            first.advance(segments, start);
-            last.advance(segments, end - 1);
-            let runs = &segments[first.index..=last.index];
-            let crossed_block = segments[first.index].section != segments[last.index].section;
-            let accepted = !crossed_block && in_scope(runs);
-            pos = if accepted {
-                end
-            } else {
-                text.ceil_char_boundary(start + 1)
-            };
-            if accepted || crossed_block {
-                return Some(TextMatch {
-                    bytes: start..end,
-                    runs,
-                    crossed_block,
-                    first_byte: first.offset,
-                });
+        if needle.is_empty() {
+            return None;
+        }
+        let Some(pattern) = &pattern else {
+            // Single-line prose can be searched directly in the saved file.
+            let run = first.as_ref()?;
+            while let Some(delta) = run.text[at..].find(needle) {
+                let begin = at + delta;
+                let end = begin + needle.len();
+                if let Some(hit) = select(TextMatch {
+                    bytes: begin..end,
+                    runs: std::slice::from_ref(run),
+                    crossed_block: false,
+                    first_byte: 0,
+                }) {
+                    at = end;
+                    return Some(hit);
+                }
+                at = run.text.ceil_char_boundary(begin + 1);
+            }
+            return None;
+        };
+        loop {
+            if window.back().is_none_or(|run| at == run.text.len()) {
+                discard_before(&mut window, &mut start, scanned - matched);
+                window.push_back(first.take().or_else(|| segments.next())?);
+                at = 0;
+            }
+            let remaining = &window.back().unwrap().text.as_bytes()[at..];
+            let hit = pattern.advance(remaining, &mut matched);
+            let consumed = hit.unwrap_or(remaining.len());
+            at += consumed;
+            scanned += consumed;
+            if hit.is_none() {
+                continue;
+            }
+            let begin = scanned - needle.len();
+            discard_before(&mut window, &mut start, begin);
+            let runs = window.make_contiguous();
+            let crossed_block = runs[0].section != runs[runs.len() - 1].section;
+            if let Some(item) = select(TextMatch {
+                bytes: begin..scanned,
+                runs,
+                crossed_block,
+                first_byte: start,
+            }) {
+                if !crossed_block {
+                    matched = 0;
+                }
+                return Some(item);
             }
         }
-        None
     })
+}
+
+fn discard_before(window: &mut VecDeque<TextRun<'_>>, start: &mut usize, byte: usize) {
+    while let Some(run) = window.front()
+        && *start + run.text.len() <= byte
+    {
+        *start += run.text.len();
+        window.pop_front();
+    }
 }

@@ -24,11 +24,10 @@ fn hits(
     permitted: &[bool],
 ) -> Vec<Located> {
     let runs = text_runs(doc, owner, deleted, None, None);
-    let text = joined_text(&runs);
-    direct_text_matches(&runs, &text, needle, |span| {
-        span.iter().all(|run| permitted[run.child_index])
+    direct_text_matches(runs, needle, |hit| {
+        (hit.crossed_block || hit.runs.iter().all(|run| permitted[run.child_index]))
+            .then(|| locate(hit))
     })
-    .map(locate)
     .collect()
 }
 

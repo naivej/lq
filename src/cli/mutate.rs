@@ -7,7 +7,7 @@ use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::{StatePaths, StateScope};
 use crate::query::{EditScopes, group_non_output_scope, parse_selector, query};
 use crate::serializer::SavedLines;
-use crate::text_utils::direct::{direct_text_matches, joined_text, text_runs};
+use crate::text_utils::direct::{direct_text_matches, text_runs};
 use crate::text_utils::{NonOutputIndex, NonOutputScope, args_match_selector, inset_args};
 use crate::tracked_changes::{self, AuthorError};
 use crate::traversal::TraversalIndex;
@@ -152,8 +152,9 @@ pub(crate) fn hidden_prose_hint(
         traversal: &TraversalIndex,
     ) -> bool {
         let segments = text_runs(doc, node, false, traversal.get(&node), Some(traversal));
-        let full_text = joined_text(&segments);
-        direct_text_matches(&segments, &full_text, phrase, |_| true).any(|hit| !hit.crossed_block)
+        direct_text_matches(segments, phrase, |hit| (!hit.crossed_block).then_some(()))
+            .next()
+            .is_some()
     }
     fn walk(
         doc: &Document,

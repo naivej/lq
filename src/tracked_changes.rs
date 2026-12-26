@@ -6,7 +6,7 @@ use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::query::ScopePredicate;
 use crate::registry::is_inline_style_key;
 use crate::text_utils::direct::{
-    TextRun, accepted_text, direct_text_matches, joined_text, prose_runs, text_runs,
+    TextRun, accepted_text, direct_text_matches, prose_runs, text_runs,
 };
 use crate::text_utils::{
     TextRegion, TraversalState, advance_change_depths, advance_traversal_state,
@@ -1075,7 +1075,7 @@ pub(crate) fn rewrite_tracked_text_nodes(
         author: author_id,
         ts: ts.to_string(),
     };
-    let plan = replace_matched_text(doc, parent, None, edits, inherited, &inserted, &deleted);
+    let plan = replace_matched_text(doc, parent, true, edits, inherited, &inserted, &deleted);
     plan.apply(doc)
 }
 
@@ -1121,50 +1121,51 @@ pub(crate) fn apply_cross_node_replace_in_selection(
     mut selected: impl FnMut(&Document, &[TextRun<'_>]) -> bool,
 ) -> CrossNodeReplace {
     let segments = text_runs(doc, parent, include_deleted, inherited_state, traversal);
-    let full_text = joined_text(&segments);
     let mut match_count = 0;
     let mut crossed_inset_count = 0;
     let trimmed = trim_common_affixes(find_str, new_value);
-    let in_scope = |runs: &[TextRun<'_>]| selected(doc, runs);
-    let mut edits = direct_text_matches(&segments, &full_text, find_str, in_scope)
-        .filter_map(|hit| {
-            if hit.crossed_block {
-                crossed_inset_count += 1;
-                return None;
-            }
-            let span = &hit.bytes;
-            let touches_deleted = include_deleted
-                && hit
-                    .runs
-                    .iter()
-                    .any(|run| traversal_region(run.state()) == TextRegion::Deleted);
-            let (start, end, insert) = if tracked && !touches_deleted && find_str != new_value {
-                (
-                    span.start + trimmed.prefix_bytes,
-                    span.end - trimmed.suffix_bytes,
-                    trimmed.new_mid,
-                )
-            } else {
-                (span.start, span.end, new_value)
-            };
-            // For an insertion after shared text, use that text's side of a formatting or inset boundary.
-            let anchor = if start == end && start > span.start {
-                start - 1
-            } else {
-                start
-            };
-            let (segment, _) = hit.locate(anchor);
-            match_count += 1;
-            Some(EditSpan {
-                start,
-                end,
-                start_child: segment.child_index,
-                insert,
-            })
+    let mut edits = direct_text_matches(segments, find_str, |hit| {
+        if hit.crossed_block {
+            crossed_inset_count += 1;
+            return None;
+        }
+        if !selected(doc, hit.runs) {
+            return None;
+        }
+        let span = &hit.bytes;
+        let touches_deleted = include_deleted
+            && hit
+                .runs
+                .iter()
+                .any(|run| traversal_region(run.state()) == TextRegion::Deleted);
+        let (start, end, insert) = if tracked && !touches_deleted && find_str != new_value {
+            (
+                span.start + trimmed.prefix_bytes,
+                span.end - trimmed.suffix_bytes,
+                trimmed.new_mid,
+            )
+        } else {
+            (span.start, span.end, new_value)
+        };
+        // For an insertion after shared text, use that text's side of a formatting or inset boundary.
+        let anchor = if start == end && start > span.start {
+            start - 1
+        } else {
+            start
+        };
+        let (segment, _) = hit.locate(anchor);
+        match_count += 1;
+        Some(EditSpan {
+            start,
+            end,
+            start_child: segment.child_index,
+            insert,
         })
-        .peekable();
+    })
+    .peekable();
 
     let new_children = if edits.peek().is_none() {
+        drop(edits);
         doc.children(parent).to_vec()
     } else {
         let inserted = if tracked {
@@ -1182,7 +1183,7 @@ pub(crate) fn apply_cross_node_replace_in_selection(
         let plan = replace_matched_text(
             doc,
             parent,
-            (!include_deleted).then_some(segments.as_slice()),
+            include_deleted,
             edits,
             inherited_state,
             &inserted,
@@ -1206,7 +1207,7 @@ fn is_layout(doc: &Document, parent: NodeId) -> bool {
 fn replace_matched_text<'a>(
     doc: &Document,
     parent: NodeId,
-    searched: Option<&[TextRun<'_>]>,
+    include_deleted: bool,
     mut edits: std::iter::Peekable<impl Iterator<Item = EditSpan<'a>>>,
     inherited: Option<&TraversalState>,
     inserted: &RegionState,
@@ -1218,7 +1219,21 @@ fn replace_matched_text<'a>(
     let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
     let mut writer = Writer::new(doc, parent);
     let mut offset = 0;
-    let mut seg_idx = 0;
+    // Keep a one-run lookahead when the edited projection skipped deletions.
+    // A style next to skipped text remains in effect even inside a match.
+    let mut searched = (!include_deleted).then(|| {
+        let mut skipped = false;
+        prose_runs(doc, parent, inherited)
+            .filter_map(move |(index, _, region)| {
+                if region == TextRegion::Deleted {
+                    skipped = true;
+                    None
+                } else {
+                    Some((index, std::mem::take(&mut skipped)))
+                }
+            })
+            .peekable()
+    });
     for (i, &child) in children.iter().enumerate() {
         let kind = doc.kind(child);
         match kind {
@@ -1231,7 +1246,12 @@ fn replace_matched_text<'a>(
                     .peek()
                     .is_some_and(|e| e.start < offset && offset < e.end);
                 // A property bordering skipped text can still affect its formatting.
-                if !inside_edit || searched.is_some_and(|runs| runs[seg_idx].skipped_before) {
+                if !inside_edit
+                    || searched
+                        .as_mut()
+                        .and_then(|runs| runs.peek())
+                        .is_some_and(|(_, skipped)| *skipped)
+                {
                     writer.property(child);
                 }
             }
@@ -1239,13 +1259,12 @@ fn replace_matched_text<'a>(
             Syntax::Text(_) | Syntax::Property { .. } => {
                 let text = kind.prose_text().expect("text or a literal backslash");
                 let original = region_state(&state);
-                if searched
-                    .is_some_and(|runs| runs.get(seg_idx).is_none_or(|seg| seg.child_index != i))
+                if let Some(runs) = &mut searched
+                    && runs.next_if(|(index, _)| *index == i).is_none()
                 {
                     writer.keep(child, &original);
                     continue;
                 }
-                seg_idx += 1;
                 let end = offset + text.len();
                 let Some(first) = edits.peek().filter(|edit| edit.start_child <= i) else {
                     writer.keep(child, &original);
