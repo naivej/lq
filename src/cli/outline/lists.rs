@@ -54,6 +54,13 @@ pub(super) struct Tally {
     last: Option<NodeId>,
 }
 
+/// Independent rows and whole equation groups can be skipped together.
+/// Floats, grids and graphics may be parents or children of other groups.
+enum Group {
+    Independent(usize),
+    Linked,
+}
+
 enum Output<'a> {
     Discover {
         skipped: &'a HashMap<NodeId, usize>,
@@ -62,6 +69,8 @@ enum Output<'a> {
     },
     List {
         key: &'a str,
+        nth: Option<usize>,
+        saved: Tally,
         entries: &'a mut Vec<Entry>,
     },
 }
@@ -96,45 +105,67 @@ impl Catalog<'_> {
             Output::Discover { totals, .. } => {
                 totals.get(key).and_then(|item| item.last) == Some(node)
             }
-            Output::List { entries, .. } => entries.last().is_some_and(|item| item.node == node),
+            Output::List { saved, .. } => saved.last == Some(node),
         }
     }
 
-    /// Compute membership exactly once. Discovery only needs the size,
-    /// and does not build selectors, captions, snippets, or JSON values.
-    fn count_only(&mut self, key: &str, node: NodeId, size: usize) -> bool {
-        let Output::Discover {
-            totals, eligible, ..
-        } = &mut self.output
-        else {
-            return false;
+    /// Return the first saved ordinal if the caller needs to build this
+    /// group. Scope and filters never affect the saved-file positions.
+    fn register(&mut self, key: &str, node: NodeId, group: Group) -> Option<usize> {
+        let size = match group {
+            Group::Independent(size) => size,
+            Group::Linked => 1,
         };
-        let tally = totals.entry(key.to_owned()).or_default();
-        tally.last = Some(node);
-        if eligible(key, node) {
-            tally.count += size;
+        match &mut self.output {
+            Output::Discover {
+                totals, eligible, ..
+            } => {
+                let tally = totals.entry(key.to_owned()).or_default();
+                tally.last = Some(node);
+                if eligible(key, node) {
+                    tally.count += size;
+                }
+                None
+            }
+            Output::List {
+                key: requested,
+                saved,
+                nth,
+                ..
+            } => {
+                if *requested != key {
+                    return None;
+                }
+                saved.last = Some(node);
+                let first = saved.count + 1;
+                saved.count += size;
+                if matches!(group, Group::Independent(_))
+                    && nth.is_some_and(|n| !(first..=saved.count).contains(&n))
+                {
+                    return None;
+                }
+                Some(first)
+            }
         }
-        true
     }
 
-    fn add(
-        &mut self,
-        key: &str,
-        node: NodeId,
-        build: impl FnOnce(&Self) -> Entry,
-    ) -> Option<usize> {
-        if !self.wants(key) || self.count_only(key, node, 1) {
-            return None;
+    fn add(&mut self, key: &str, node: NodeId, build: impl FnOnce(&Self) -> Entry) {
+        if let Some(nth) = self.register(key, node, Group::Independent(1)) {
+            self.push(nth, build(self));
         }
-        Some(self.push(build(self)))
     }
 
-    fn push(&mut self, mut entry: Entry) -> usize {
+    fn linked(&mut self, key: &str, node: NodeId, build: impl FnOnce() -> Entry) -> Option<usize> {
+        let nth = self.register(key, node, Group::Linked)?;
+        Some(self.push(nth, build()))
+    }
+
+    fn push(&mut self, nth: usize, mut entry: Entry) -> usize {
         let Output::List { entries, .. } = &mut self.output else {
             unreachable!("discovery only counts entries")
         };
         let index = entries.len();
-        entry.nth = index + 1;
+        entry.nth = nth;
         entries.push(entry);
         index
     }
@@ -173,12 +204,14 @@ impl<'a> Source<'a> {
         totals
     }
 
-    pub(super) fn entries(&self, body: &[NodeId], key: &str) -> Vec<Entry> {
+    pub(super) fn entries(&self, body: &[NodeId], key: &str, nth: Option<usize>) -> Vec<Entry> {
         let mut entries = Vec::new();
         self.collect(
             body,
             Output::List {
                 key,
+                nth,
+                saved: Tally::default(),
                 entries: &mut entries,
             },
         );
@@ -332,7 +365,7 @@ impl<'a> Source<'a> {
             && let Some(&n) = skipped.get(&node)
             && n > 0
         {
-            catalog.count_only("change", node, n);
+            catalog.register("change", node, Group::Independent(n));
         }
         let style = self.layout.styles.get(name);
         let level = self.levels.get(name).copied();
@@ -378,7 +411,7 @@ impl<'a> Source<'a> {
                 .enclosing
                 .filter(|&(name, _)| name == kind)
                 .map(|(_, index)| index);
-            let index = catalog.add(kind, node, |_| {
+            let index = catalog.linked(kind, node, || {
                 let entry_kind = match (kind, parent) {
                     (_, None) => "float",
                     ("table", Some(_)) => "subtable",
@@ -392,7 +425,7 @@ impl<'a> Source<'a> {
                 owners.figure = index;
             }
         } else if inset == "Tabular" {
-            catalog.add("table", node, |_| {
+            catalog.linked("table", node, || {
                 let owner = owners
                     .enclosing
                     .filter(|&(kind, _)| kind == "table")
@@ -411,7 +444,7 @@ impl<'a> Source<'a> {
             }
         } else if inset == "Graphics" && catalog.wants("figure") {
             if let Some(filename) = inset_param(self.doc, node, "filename") {
-                catalog.add("figure", node, |_| {
+                catalog.linked("figure", node, || {
                     let value = json!({
                         "kind": "graphics", "filename": filename,
                         "number": "", "graphics_at": self.at(node),
@@ -467,52 +500,63 @@ impl<'a> Source<'a> {
             return;
         }
         let size = plan.lines.len();
-        if catalog.count_only("equation", node, size + usize::from(size != 1)) {
+        let count = size + usize::from(size != 1);
+        let Some(first) = catalog.register("equation", node, Group::Independent(count)) else {
             return;
-        }
-        let at = self.at(node);
-        let mut rows: Vec<_> = plan
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| {
-                let mut value = self.equation_number(node, index, line);
-                value["tex"] = json!(line.tex);
-                value["labels"] = json!(line.labels);
-                value["at"] = json!(at);
-                value
-            })
-            .collect();
-        if rows.len() == 1 {
-            catalog.push(Entry::leaf(node, rows.remove(0)));
-            return;
-        }
-        let mut numbers = rows
-            .iter()
-            .filter_map(|row| row["number"].as_str().filter(|number| !number.is_empty()));
-        let summary = match numbers.next() {
-            Some(first) => numbers
-                .next_back()
-                .map_or_else(|| first.to_owned(), |last| format!("{first}–{last}")),
-            None => String::new(),
         };
-        let parent = catalog.push(Entry {
-            container: true,
-            ..Entry::leaf(node, json!({"number": "", "text": summary, "at": at}))
+        let at = self.at(node);
+        let row_value = |index: usize| {
+            let line = &plan.lines[index];
+            let mut value = self.equation_number(node, index, line);
+            value["tex"] = json!(line.tex);
+            value["labels"] = json!(line.labels);
+            value["at"] = json!(at);
+            value
+        };
+        if size == 1 {
+            catalog.push(first, Entry::leaf(node, row_value(0)));
+            return;
+        }
+        let mut numbers = plan.lines.iter().enumerate().filter_map(|(i, line)| {
+            self.equation_display(node, i, line)
+                .ok()
+                .filter(|s| !s.is_empty())
         });
-        for (index, mut value) in rows.into_iter().enumerate() {
+        let summary = match (numbers.next(), numbers.next_back()) {
+            (Some(start), Some(end)) => format!("{start}–{end}"),
+            (Some(start), None) => start.to_owned(),
+            _ => String::new(),
+        };
+        let parent = catalog.push(
+            first,
+            Entry {
+                container: true,
+                ..Entry::leaf(node, json!({"number": "", "text": summary, "at": at}))
+            },
+        );
+        for (index, row) in plan.lines.iter().enumerate() {
+            let position = first + 1 + index;
+            if let Output::List { nth: Some(n), .. } = catalog.output
+                && n != first
+                && n != position
+            {
+                continue;
+            }
+            let mut value = row_value(index);
             value["row"] = json!(index + 1);
-            let row = &plan.lines[index];
             let line_node = if row.tex.is_empty() {
                 None
             } else {
                 formula_source_node_at(&spans, row.offset)
             };
-            catalog.push(Entry {
-                parent: Some(parent),
-                line_node,
-                ..Entry::leaf(node, value)
-            });
+            catalog.push(
+                position,
+                Entry {
+                    parent: Some(parent),
+                    line_node,
+                    ..Entry::leaf(node, value)
+                },
+            );
         }
     }
 

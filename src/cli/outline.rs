@@ -55,7 +55,7 @@ pub(super) fn table_entries(
 ) -> (QueryIndex, Vec<Entry>) {
     let body = find_body(doc);
     let source = Source::new(doc, file, config, &body, false);
-    let entries = source.entries(&body, "table");
+    let entries = source.entries(&body, "table", None);
     let mut tables = Vec::new();
     let mut positions = vec![None; entries.len()];
     for (index, mut entry) in entries.into_iter().enumerate() {
@@ -152,7 +152,9 @@ pub(super) fn run_outline(
         result["lists"] = Value::Array(lists);
         print_json(result);
     } else {
-        let mut entries = source.entries(&body, list);
+        // A text filter on the contents list retains ancestor headings.
+        let single = pick.nth.filter(|_| list != TOC || pick.filter.is_none());
+        let mut entries = source.entries(&body, list, single);
         if entries.is_empty() && !source.known_list(list) {
             return Err(CliError::new(
                 "INVALID_LIST",
@@ -451,27 +453,42 @@ impl<'a> Source<'a> {
         self.title(self.short_title(caption, style).unwrap_or(caption))
     }
 
+    fn equation_display<'b>(
+        &'b self,
+        node: NodeId,
+        row: usize,
+        line: &'b crate::latex_math::FormulaLine<'_>,
+    ) -> Result<&'b str, &'static str> {
+        if let Some(tag) = &line.tag {
+            return Ok(&tag.text);
+        }
+        if let Some(number) = self
+            .numbers
+            .formula(node)
+            .and_then(|rows| rows.get(row))
+            .and_then(Option::as_deref)
+        {
+            if self.needs_master && line.consumes_number {
+                return Err("master_document_required");
+            }
+            return Ok(number);
+        }
+        if line.consumes_number && self.active(node) {
+            return Err("unsupported_counter");
+        }
+        Ok("")
+    }
+
     fn equation_number(
         &self,
         node: NodeId,
         row: usize,
         line: &crate::latex_math::FormulaLine<'_>,
     ) -> Value {
-        let number = line
-            .tag
-            .as_ref()
-            .map(|tag| tag.text.as_str())
-            .or_else(|| self.numbers.formula(node)?.get(row)?.as_deref());
-        if let Some(number) = number {
-            if self.needs_master && line.consumes_number && line.tag.is_none() {
-                return json!({"number": null, "number_reason": "master_document_required"});
-            }
-            return json!({"number": number});
+        match self.equation_display(node, row, line) {
+            Ok(number) => json!({"number": number}),
+            Err(reason) => json!({"number": null, "number_reason": reason}),
         }
-        if line.consumes_number && self.active(node) {
-            return json!({"number": null, "number_reason": "unsupported_counter"});
-        }
-        json!({"number": ""})
     }
 
     fn add_number(&self, node: NodeId, value: &mut Value) {
