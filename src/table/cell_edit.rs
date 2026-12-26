@@ -1,12 +1,13 @@
 //! Prepare cell edits against the accepted view, then emit LyX change regions.
 
+mod matching;
+
 use super::TableError;
 use super::cell::{
     self, Cell, CellSource, Inline, Paragraph, Run, SeenInset, SourceAtom, SourceKind,
 };
 use crate::ast::{Document, NodeId, alloc_block, alloc_prop};
 use crate::inline_inset::prose_nodes;
-use crate::query::query;
 use crate::tracked_changes::{
     RegionState, has_tracked_changes, place_inset_in_rewrite, trim_common_affixes,
 };
@@ -15,7 +16,7 @@ use std::ops::Range;
 
 pub(super) type Tracking<'a> = Option<(i32, &'a str)>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Position {
     paragraph: usize,
     atom: usize,
@@ -110,7 +111,7 @@ pub(super) fn prepare(
             ).with_at(inset.at.clone()));
         }
     }
-    match_insets(doc, source, &mut targets)?;
+    matching::match_insets(doc, source, &mut targets)?;
     let mut moved = Vec::new();
     for (index, target) in targets.iter_mut().enumerate() {
         if let Some(paragraph) = source.paragraphs.get(index) {
@@ -167,231 +168,6 @@ fn old_inset(source: &CellSource, position: Position) -> &SeenInset {
         unreachable!("inset position points at an inset")
     };
     inset
-}
-
-fn match_insets(
-    doc: &Document,
-    source: &CellSource,
-    targets: &mut [Vec<Target>],
-) -> Result<(), TableError> {
-    let mut available: Vec<_> = source
-        .paragraphs
-        .iter()
-        .enumerate()
-        .flat_map(|(paragraph, body)| {
-            body.atoms
-                .iter()
-                .enumerate()
-                .filter_map(move |(atom, part)| match &part.kind {
-                    SourceKind::Inset(inset)
-                        if !part.state.is_deleted() && inset.inline.is_some() =>
-                    {
-                        Some(Position { paragraph, atom })
-                    }
-                    _ => None,
-                })
-        })
-        .collect();
-    let saved_positions = available.clone();
-
-    // Honor supplied identities before matching similar-looking runs.
-    for item in targets.iter_mut().flatten() {
-        let Target::Inset {
-            value: Some(value),
-            original,
-        } = item
-        else {
-            continue;
-        };
-        if let Some(at) = &value.at {
-            let slot = available
-                .iter()
-                .position(|&position| {
-                    let inset = old_inset(source, position);
-                    let old = inset.inline.as_ref().unwrap();
-                    &inset.at == at
-                        && old.opaque() == value.opaque()
-                        && (!value.opaque() || old.fields == value.fields)
-                })
-                .or_else(|| {
-                    if value.opaque() {
-                        return None;
-                    }
-                    let hits = query(doc, at).ok()?;
-                    let [node] = hits.as_slice() else { return None };
-                    available.iter().position(|&position| {
-                        let inset = old_inset(source, position);
-                        inset.node == *node && !inset.inline.as_ref().unwrap().opaque()
-                    })
-                })
-                .ok_or_else(|| {
-                    TableError::new(
-                        "INVALID_CONTEXT",
-                        "Use each inset's current at selector from this cell's data once.",
-                    )
-                    .with_at(at.clone())
-                })?;
-            *original = Some(available.remove(slot));
-        } else if value.opaque() {
-            return Err(TableError::new(
-                "INVALID_CONTEXT",
-                "Pass an existing inset back with its at selector.",
-            ));
-        }
-    }
-
-    // Reserve unchanged slots within each inset kind. Adding or removing a
-    // Formula must not shift the identities of the Graphics runs beside it.
-    for (paragraph, items) in targets.iter_mut().enumerate() {
-        for &key in cell::INSET_KEYS {
-            let saved: Vec<_> = saved_positions
-                .iter()
-                .copied()
-                .filter(|&position| {
-                    position.paragraph == paragraph
-                        && old_inset(source, position).inline.as_ref().unwrap().key == key
-                })
-                .collect();
-            let desired: Vec<_> = items
-                .iter_mut()
-                .filter_map(|item| match item {
-                    Target::Inset {
-                        value: Some(value),
-                        original,
-                    } if value.key == key => Some((value, original)),
-                    _ => None,
-                })
-                .collect();
-            if saved.len() != desired.len() {
-                continue;
-            }
-            for ((value, original), position) in desired.into_iter().zip(saved) {
-                if original.is_none()
-                    && old_inset(source, position).inline.as_ref().unwrap().fields == value.fields
-                    && !saved_positions.iter().any(|&other| {
-                        other != position
-                            && old_inset(source, other).inline.as_ref().unwrap().fields
-                                == value.fields
-                    })
-                    && let Some(slot) = available.iter().position(|&old| old == position)
-                {
-                    *original = Some(available.remove(slot));
-                }
-            }
-        }
-    }
-
-    // Prefer an unchanged value even if another run of its kind is edited nearby.
-    for paragraph in 0..targets.len() {
-        for index in 0..targets[paragraph].len() {
-            let Target::Inset {
-                value: Some(value),
-                original: None,
-            } = &targets[paragraph][index]
-            else {
-                continue;
-            };
-            let candidates: Vec<_> = available
-                .iter()
-                .copied()
-                .filter(|&position| {
-                    old_inset(source, position).inline.as_ref().unwrap().fields == value.fields
-                })
-                .collect();
-            if candidates.is_empty() {
-                continue;
-            }
-            let remaining = targets.iter().flatten().filter(|item| {
-                matches!(item, Target::Inset { value: Some(other), original: None } if other.fields == value.fields)
-            }).count();
-            if remaining < candidates.len() && distinct(doc, source, &candidates) {
-                return Err(ambiguous_inset());
-            }
-            if remaining > candidates.len()
-                && available.iter().any(|&position| {
-                    let other = old_inset(source, position).inline.as_ref().unwrap();
-                    other.key == value.key && other.fields != value.fields
-                })
-            {
-                return Err(TableError::new(
-                    "INVALID_CONTEXT",
-                    "More than one requested run could reuse this inset. Include the reported at on the run that should keep its LyX settings.",
-                ).with_at(old_inset(source, candidates[0]).at.clone()));
-            }
-            let chosen = candidates
-                .iter()
-                .copied()
-                .find(|position| position.paragraph == paragraph)
-                .unwrap_or(candidates[0]);
-            available.retain(|&position| position != chosen);
-            if let Target::Inset { original, .. } = &mut targets[paragraph][index] {
-                *original = Some(chosen);
-            }
-        }
-    }
-
-    for (paragraph, items) in targets.iter_mut().enumerate() {
-        for item in items {
-            let Target::Inset {
-                value: Some(value),
-                original,
-            } = item
-            else {
-                continue;
-            };
-            if original.is_none() {
-                let candidates: Vec<_> = available
-                    .iter()
-                    .copied()
-                    .filter(|&position| {
-                        position.paragraph == paragraph
-                            && old_inset(source, position).inline.as_ref().unwrap().key == value.key
-                    })
-                    .collect();
-                if let Some(&chosen) = candidates.first() {
-                    let fields = &old_inset(source, chosen).inline.as_ref().unwrap().fields;
-                    let matching: Vec<_> = candidates
-                        .into_iter()
-                        .filter(|&position| {
-                            &old_inset(source, position).inline.as_ref().unwrap().fields == fields
-                        })
-                        .collect();
-                    if distinct(doc, source, &matching) {
-                        return Err(ambiguous_inset());
-                    }
-                    available.retain(|&position| position != chosen);
-                    *original = Some(chosen);
-                }
-            }
-            if original.is_none_or(|position| {
-                old_inset(source, position).inline.as_ref().unwrap().fields != value.fields
-            }) {
-                value.validate_edit()?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn distinct(doc: &Document, source: &CellSource, candidates: &[Position]) -> bool {
-    let Some((&first, rest)) = candidates.split_first() else {
-        return false;
-    };
-    rest.iter().any(|&position| {
-        old_atom(source, first).state != old_atom(source, position).state
-            || !cell::same_subtree(
-                doc,
-                old_inset(source, first).node,
-                old_inset(source, position).node,
-            )
-    })
-}
-
-fn ambiguous_inset() -> TableError {
-    TableError::new(
-        "INVALID_CONTEXT",
-        "Matching insets have different LyX settings or changes. Read this grid again and pass the desired inset's at selector.",
-    )
 }
 
 fn place_omitted(
