@@ -214,8 +214,8 @@ pub(crate) fn hidden_prose_hint(
             ..ConcatOpts::default()
         };
         let (segments, full_text) = concatenate_text_nodes(doc, node, &opts);
-        direct_text_matches(doc, node, &segments, &full_text, phrase, |_, _| true)
-            .any(|(_, crossed)| !crossed)
+        direct_text_matches(doc, node, &segments, &full_text, phrase, |_| true)
+            .any(|hit| !hit.crossed_block)
     }
     fn walk(
         doc: &Document,

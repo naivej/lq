@@ -752,23 +752,15 @@ impl ScopePredicate {
         self.groups.iter().any(|group| requests_deleted(group))
     }
 
-    pub(crate) fn matches_span(&self, segments: &[TextSegment], start: usize, end: usize) -> bool {
-        let mut offset = 0;
-        for segment in segments {
-            let next = offset + segment.text.len();
-            if next > start && offset < end {
-                let region = match traversal_region(&segment.state) {
-                    TextRegion::Current => ScopeState::Current,
-                    TextRegion::Inserted => ScopeState::Inserted,
-                    TextRegion::Deleted => ScopeState::Deleted,
-                };
-                if !self.matches(region, &segment.state.properties) {
-                    return false;
-                }
-            }
-            offset = next;
-        }
-        true
+    pub(crate) fn matches_span(&self, runs: &[TextSegment]) -> bool {
+        runs.iter().all(|segment| {
+            let region = match traversal_region(&segment.state) {
+                TextRegion::Current => ScopeState::Current,
+                TextRegion::Inserted => ScopeState::Inserted,
+                TextRegion::Deleted => ScopeState::Deleted,
+            };
+            self.matches(region, &segment.state.properties)
+        })
     }
 }
 

@@ -18,8 +18,7 @@ use crate::query::{ScopePredicate, mutation_scopes};
 use crate::schema::{LyxSchema, extract_document_layout_context, get_schema_for_class};
 use crate::text_utils::{
     ConcatOpts, REJECTED_TEXT_HINT, TextRegion, advance_change_depths, concatenate_text_nodes,
-    direct_text_matches, document_branches, map_pos_to_segment, prose_owners,
-    rejected_text_contains, traversal_region,
+    direct_text_matches, document_branches, prose_owners, rejected_text_contains, traversal_region,
 };
 use crate::tracked_changes::{
     ChangeKind, ensure_tracking_changes_in_header, is_change_closer, is_change_opener,
@@ -810,22 +809,20 @@ fn find_split_matches(
             ..ConcatOpts::default()
         };
         let (segments, text) = concatenate_text_nodes(doc, owner, &opts);
-        let in_scope =
-            |start, end| scope.is_none_or(|scope| scope.matches_span(&segments, start, end));
-        for (span, crossed_block) in
-            direct_text_matches(doc, owner, &segments, &text, needle, in_scope)
-        {
-            if crossed_block {
+        for hit in direct_text_matches(doc, owner, &segments, &text, needle, |runs| {
+            scope.is_none_or(|scope| scope.matches_span(runs))
+        }) {
+            if hit.crossed_block {
                 continue;
             }
             matches.count += 1;
             matches.first.get_or_insert_with(|| {
-                let (seg_idx, offset) = map_pos_to_segment(&segments, span.end - 1);
+                let (segment, offset) = hit.locate(hit.bytes.end - 1);
                 SplitPoint {
                     owner,
-                    child_index: segments[seg_idx].child_index,
+                    child_index: segment.child_index,
                     offset: offset + 1,
-                    region: traversal_region(&segments[seg_idx].state),
+                    region: traversal_region(&segment.state),
                 }
             });
         }

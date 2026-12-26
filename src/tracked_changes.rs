@@ -6,8 +6,8 @@ use crate::registry::is_inline_style_key;
 use crate::text_utils::{
     ConcatOpts, TextRegion, TextSegment, TraversalState, advance_change_depths,
     advance_traversal_state, concatenate_text_nodes, create_traversal_state, direct_text_matches,
-    enter_traversal_state, inset_args, inset_excerpt, is_paragraph_block, map_pos_to_segment,
-    separate_paragraph, traversal_change, traversal_region,
+    enter_traversal_state, inset_args, inset_excerpt, is_paragraph_block, separate_paragraph,
+    traversal_change, traversal_region,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -1265,17 +1265,6 @@ struct EditSpan<'a> {
     insert: &'a str,
 }
 
-fn range_touches_deleted(segments: &[TextSegment], start: usize, end: usize) -> bool {
-    let mut offset = 0;
-    segments.iter().any(|segment| {
-        let next = offset + segment.text.len();
-        let touches =
-            next > start && offset < end && traversal_region(&segment.state) == TextRegion::Deleted;
-        offset = next;
-        touches
-    })
-}
-
 #[derive(Clone, Debug)]
 pub struct CrossNodeReplace {
     pub new_children: Vec<NodeId>,
@@ -1404,17 +1393,14 @@ pub(crate) fn apply_cross_node_replace_in_selection(
     let mut edits = Vec::new();
     let mut crossed_inset_count = 0;
     let trimmed = trim_common_affixes(find_str, new_value);
-    let in_scope = |start, end| {
-        scope.is_none_or(|scope| scope.matches_span(&segments, start, end))
+    let in_scope = |runs: &[TextSegment]| {
+        scope.is_none_or(|scope| scope.matches_span(runs))
             && selected_text.is_none_or(|selected| {
-                let (first, _) = map_pos_to_segment(&segments, start);
-                let (last, _) = map_pos_to_segment(&segments, end - 1);
-                let has_tracked_text = segments[first..=last]
-                    .iter()
+                let has_tracked_text = runs.iter()
                     .any(|segment| traversal_region(&segment.state) != TextRegion::Current);
                 has_tracked_text
                     && doc.node(parent).children
-                        [segments[first].child_index..=segments[last].child_index]
+                        [runs[0].child_index..=runs[runs.len()-1].child_index]
                         .iter()
                         .all(|node| {
                             selected.contains(node)
@@ -1422,15 +1408,17 @@ pub(crate) fn apply_cross_node_replace_in_selection(
                         })
             })
     };
-    for (span, crossed_block) in
-        direct_text_matches(doc, parent, &segments, &full_text, find_str, in_scope)
-    {
-        if crossed_block {
+    for hit in direct_text_matches(doc, parent, &segments, &full_text, find_str, in_scope) {
+        if hit.crossed_block {
             crossed_inset_count += 1;
             continue;
         }
-        let touches_deleted =
-            include_deleted && range_touches_deleted(&segments, span.start, span.end);
+        let span = &hit.bytes;
+        let touches_deleted = include_deleted
+            && hit
+                .runs
+                .iter()
+                .any(|run| traversal_region(&run.state) == TextRegion::Deleted);
         let (start, end, insert) = if tracked && !touches_deleted && find_str != new_value {
             (
                 span.start + trimmed.prefix_bytes,
@@ -1446,11 +1434,11 @@ pub(crate) fn apply_cross_node_replace_in_selection(
         } else {
             start
         };
-        let (segment, _) = map_pos_to_segment(&segments, anchor);
+        let (segment, _) = hit.locate(anchor);
         edits.push(EditSpan {
             start,
             end,
-            start_child: segments[segment].child_index,
+            start_child: segment.child_index,
             insert,
         });
     }

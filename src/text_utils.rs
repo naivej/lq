@@ -807,40 +807,79 @@ pub(crate) fn rejected_text_contains(
     span.contains(needle)
 }
 
+/// A literal hit retains only the runs it intersects. All offsets are byte
+/// offsets in the same projected paragraph, including matches across styles.
+pub(crate) struct TextMatch<'a> {
+    pub bytes: Range<usize>,
+    pub runs: &'a [TextSegment],
+    pub crossed_block: bool,
+    first_byte: usize,
+}
+
+impl TextMatch<'_> {
+    pub fn locate(&self, pos: usize) -> (&TextSegment, usize) {
+        debug_assert!(self.bytes.contains(&pos));
+        let (i, offset) = map_pos_to_segment(self.runs, pos - self.first_byte);
+        (&self.runs[i], offset)
+    }
+}
+
+#[derive(Default)]
+struct SegmentCursor {
+    index: usize,
+    offset: usize,
+}
+
+impl SegmentCursor {
+    fn advance(&mut self, runs: &[TextSegment], byte: usize) {
+        while self.offset + runs[self.index].text.len() <= byte {
+            self.offset += runs[self.index].text.len();
+            self.index += 1;
+        }
+    }
+}
+
 /// Search one owner's direct text, reporting hits interrupted by a child block.
+/// A fixed-size needle advances both endpoints monotonically, even if a rejected
+/// candidate overlaps the next one. Neither cursor revisits a run.
 pub(crate) fn direct_text_matches<'a>(
     doc: &'a Document,
     owner: NodeId,
     segments: &'a [TextSegment],
     text: &'a str,
     needle: &'a str,
-    in_scope: impl Fn(usize, usize) -> bool + 'a,
-) -> impl Iterator<Item = (Range<usize>, bool)> + 'a {
+    in_scope: impl Fn(&[TextSegment]) -> bool + 'a,
+) -> impl Iterator<Item = TextMatch<'a>> + 'a {
     let mut pos = 0;
+    let mut first = SegmentCursor::default();
+    let mut last = SegmentCursor::default();
     std::iter::from_fn(move || {
-        loop {
-            if needle.is_empty() {
-                return None;
-            }
+        while !needle.is_empty() {
             let start = pos + text[pos..].find(needle)?;
             let end = start + needle.len();
-            let (first, _) = map_pos_to_segment(segments, start);
-            let (last, _) = map_pos_to_segment(segments, end - 1);
+            first.advance(segments, start);
+            last.advance(segments, end - 1);
+            let runs = &segments[first.index..=last.index];
             let crossed_block = doc.node(owner).children
-                [segments[first].child_index..segments[last].child_index]
+                [segments[first.index].child_index..segments[last.index].child_index]
                 .iter()
                 .any(|&child| matches!(doc.node(child).kind, NodeKind::Block { .. }));
-            let span = start..end;
-            if !crossed_block && in_scope(start, end) {
-                pos = end;
-                return Some((span, false));
-            }
-            // A hit outside the scope can overlap a valid hit starting just after it.
-            pos = text.ceil_char_boundary(start + 1);
-            if crossed_block {
-                return Some((span, true));
+            let accepted = !crossed_block && in_scope(runs);
+            pos = if accepted {
+                end
+            } else {
+                text.ceil_char_boundary(start + 1)
+            };
+            if accepted || crossed_block {
+                return Some(TextMatch {
+                    bytes: start..end,
+                    runs,
+                    crossed_block,
+                    first_byte: first.offset,
+                });
             }
         }
+        None
     })
 }
 
