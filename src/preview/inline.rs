@@ -6,7 +6,7 @@ use super::insets::render_inset;
 use super::mapping::{
     self, AUTHOR_COLOR_COUNT, SKIP_LAYOUT_PROPS, TokenOwner, emit_token, mapping_attrs,
 };
-use super::{LiveChangeEntry, LiveChangeType, RenderCtx};
+use super::{LiveChangeType, RenderCtx};
 use crate::ast::{NodeId, NodeKind};
 use crate::html_escape::push_escaped;
 use crate::text_utils::{
@@ -273,12 +273,13 @@ impl Inline {
         if let Some(change) = &self.change {
             // Only an accepted insertion can span this boundary. Keep a
             // single token and navigation entry. Both halves share its ref.
-            let entry = &ctx.changes[change.index];
+            let entry = &ctx.changes.rows[change.index];
             debug_assert_eq!(entry.type_, LiveChangeType::Inserted);
             term.push_str("</ins>");
             self.html = format!(
-                r#"<ins class="change-inserted change-author-{}" data-ref="{}">"#,
-                change.slot, entry.anchor_id
+                r#"<ins class="change-inserted change-author-{}" data-ref="change-{}">"#,
+                change.slot,
+                change.index + 1
             );
         }
     }
@@ -321,7 +322,7 @@ impl Inline {
         // draws a pilcrow only between paragraphs (TextMetrics).
         let glyph =
             paragraph_break.is_some_and(|layout| mapping::has_following_paragraph(ctx, layout));
-        let entry = &mut ctx.changes[run.index];
+        let entry = &mut ctx.changes.rows[run.index];
         entry.snippet = run.snippet.text;
         entry.paragraph_break = paragraph_break.is_some();
         let (verb, end) = match entry.type_ {
@@ -351,11 +352,9 @@ impl Inline {
             self.end_change(ctx, None);
             return;
         };
-        if self
-            .change
-            .as_ref()
-            .is_some_and(|run| run.author_id == author_id && ctx.changes[run.index].type_ == type_)
-        {
+        if self.change.as_ref().is_some_and(|run| {
+            run.author_id == author_id && ctx.changes.rows[run.index].type_ == type_
+        }) {
             return;
         }
         self.end_change(ctx, None);
@@ -363,18 +362,17 @@ impl Inline {
             .foreign
             .as_ref()
             .map_or(&ctx.authors, |f| f.source.authors());
-        let author = authors
-            .get(&author_id)
-            .cloned()
-            .unwrap_or_else(|| format!("Author {author_id}"));
-        let next = ctx.author_slots.len() as u32 % AUTHOR_COLOR_COUNT;
-        let slot = *ctx
-            .author_slots
-            .entry((author_id, author.clone()))
-            .or_insert(next);
-        // Reserve the entry when opening the run, ahead of nested insets.
-        // Closing only fills its snippet and paragraph-break flag.
-        let index = ctx.changes.len();
+        let fallback;
+        let author = match authors.get(&author_id) {
+            Some(name) => name,
+            None => {
+                fallback = format!("Author {author_id}");
+                &fallback
+            }
+        };
+        // Reserve the entry before rendering any of its nested insets.
+        let (index, palette) = ctx.changes.begin(author_id, author, type_.clone(), ts);
+        let slot = palette % AUTHOR_COLOR_COUNT;
         let ordinal = index as u32 + 1;
         let anchor_id = format!("change-{ordinal}");
         let (tag, class) = match type_ {
@@ -392,19 +390,6 @@ impl Inline {
             .cloned()
             .unwrap_or_else(|| TokenOwner::fallback("layout:nth-match(1)"));
         emit_token(ctx, &anchor_id, &owner);
-        ctx.changes.push(LiveChangeEntry {
-            ordinal,
-            type_,
-            author,
-            ts: if ts.is_empty() {
-                "0".into()
-            } else {
-                ts.clone()
-            },
-            anchor_id,
-            snippet: String::new(),
-            paragraph_break: false,
-        });
         self.change = Some(Change {
             index,
             author_id,

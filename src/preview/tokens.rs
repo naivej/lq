@@ -2,7 +2,7 @@
 //! pipe, a contiguous run of child owners needs its file and Include once.
 //! Both representations serialize the same rows without a JSON value tree.
 
-use super::{LivePreviewResponse, LiveToken, LiveTokenBundle, LiveTokenVia};
+use super::{LivePreviewResponse, LiveToken, LiveTokenBundle, LiveTokenVia, PreviewChanges};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 use std::rc::Rc;
 
@@ -37,10 +37,11 @@ pub(crate) struct PreviewTokens {
     columns: bool,
 }
 
-impl LivePreviewResponse<PreviewTokens> {
+impl LivePreviewResponse<PreviewTokens, PreviewChanges> {
     pub(crate) fn use_columns(&mut self) {
         self.contract = COLUMN_FORMAT.into();
         self.tokens.columns = true;
+        self.changes.columns = true;
     }
 }
 
@@ -96,7 +97,7 @@ struct IncludeRange<'a> {
 
 // Each column is projected directly from the same row slice. An Include
 // interrupted by a nested Include resumes with another half-open range.
-struct Column<I>(I);
+pub(super) struct Column<I>(pub(super) I);
 
 impl<I: Iterator<Item: Serialize> + Clone> Serialize for Column<I> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

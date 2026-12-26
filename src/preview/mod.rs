@@ -4,6 +4,8 @@
 //! (016 JC1). One [`RenderCtx`], one inset `match` — not a renderer framework.
 
 mod catalog;
+mod changes;
+pub(crate) use changes::PreviewChanges;
 mod cite;
 mod compare;
 mod floats;
@@ -193,7 +195,7 @@ pub struct LiveCapabilities {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LivePreviewResponse<T = Vec<LiveToken>> {
+pub struct LivePreviewResponse<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>> {
     pub contract: String,
     pub projection: String,
     pub html: String,
@@ -202,13 +204,13 @@ pub struct LivePreviewResponse<T = Vec<LiveToken>> {
     pub diagnostics: Vec<LiveDiagnostic>,
     pub outline: Vec<LiveOutlineEntry>,
     pub navigate: LiveNavigate,
-    pub changes: Vec<LiveChangeEntry>,
+    pub changes: C,
     pub tokens: T,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LiveRenderResult<T = Vec<LiveToken>> {
-    pub response: LivePreviewResponse<T>,
+pub struct LiveRenderResult<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>> {
+    pub response: LivePreviewResponse<T, C>,
     pub warnings: Vec<String>,
 }
 
@@ -586,13 +588,13 @@ pub struct LiveRenderOptions {
     pub raster_dir: Option<PathBuf>,
 }
 
-pub struct LiveHtml<T = Vec<LiveToken>> {
+pub struct LiveHtml<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>> {
     pub html: String,
     pub warnings: Vec<String>,
     pub diagnostics: Vec<LiveDiagnostic>,
     pub outline: Vec<LiveOutlineEntry>,
     pub navigate: LiveNavigate,
-    pub changes: Vec<LiveChangeEntry>,
+    pub changes: C,
     pub tokens: T,
 }
 
@@ -621,12 +623,12 @@ pub(crate) enum PreviewAssetOutput<'a> {
     LegacyCache(&'a Path),
 }
 
-fn render_html<T: From<PreviewTokens>>(
+fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     ast: &Document,
     options: LiveRenderOptions,
     source: PreviewSourceOptions,
     asset_output: PreviewAssetOutput<'_>,
-) -> Result<LiveHtml<T>, PreviewError> {
+) -> Result<LiveHtml<T, C>, PreviewError> {
     let (search_paths, system_layouts_dir) = if options.overlay_layouts_dir.is_none()
         && options.system_layouts_dir.is_none()
         && let Some(dir) = options.layouts_dir
@@ -728,8 +730,7 @@ fn render_html<T: From<PreviewTokens>>(
         float_list_entries: Vec::new(),
         nav_equations: Vec::new(),
         authors: crate::tracked_changes::document_authors(ast),
-        changes: Vec::new(),
-        author_slots: HashMap::new(),
+        changes: PreviewChanges::default(),
         tokens: PreviewTokens::default(),
         source_lines: source.source_lines,
         query_index,
@@ -772,7 +773,7 @@ fn render_html<T: From<PreviewTokens>>(
         diagnostics: ctx.diagnostics,
         outline: ctx.outline,
         navigate,
-        changes: ctx.changes,
+        changes: ctx.changes.into(),
         tokens: ctx.tokens.into(),
     })
 }
@@ -800,7 +801,7 @@ pub fn build_live_response(
     )
 }
 
-pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>>(
+pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     file_path: &Path,
     ast: &Document,
     text: std::borrow::Cow<'_, str>,
@@ -808,7 +809,7 @@ pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>>(
     mut options: LiveRenderOptions,
     source: PreviewSourceOptions,
     asset_output: PreviewAssetOutput<'_>,
-) -> Result<LiveRenderResult<T>, PreviewError> {
+) -> Result<LiveRenderResult<T, C>, PreviewError> {
     let resolved = resolve_path(file_path);
     options.file_path = Some(resolved.clone());
     let hash = match disk_hash {
@@ -922,8 +923,7 @@ pub(crate) struct RenderCtx<'a> {
     pub float_list_entries: Vec<FloatListEntry>,
     pub nav_equations: Vec<LiveNavEntry>,
     pub authors: HashMap<i32, String>,
-    pub changes: Vec<LiveChangeEntry>,
-    pub author_slots: HashMap<(i32, String), u32>,
+    pub changes: PreviewChanges,
     pub tokens: PreviewTokens,
     source_lines: bool,
     pub query_index: crate::address::QueryIndex,

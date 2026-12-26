@@ -88,6 +88,11 @@ for (const binary of process.argv.slice(2)) {
             assert.deepEqual(render.tokens.at(index), row);
             assert.deepEqual(render.tokens.get(row.id), row);
           });
+          assert.equal(render.changes.length, legacy.changes.length);
+          legacy.changes.forEach((entry, index) => {
+            assert.deepEqual(render.changes.at(index), entry);
+            if (!Array.isArray(render.changes)) assert.deepEqual(render.changes.get(entry.anchorId), entry);
+          });
           if (render.html.includes("data-lq-icon")) {
             assert.ok(inlineIcons(render.html) === legacy.html, "icon expansion changed the page");
           }

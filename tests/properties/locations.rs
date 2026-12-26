@@ -309,7 +309,7 @@ proptest! {
     #[test]
     fn preview_columns_round_trip_every_owner_and_its_immediate_parent(
         enabled in any::<bool>(),
-        order in prop::collection::vec(0..4u8, 1..10),
+        order in prop::collection::vec(0..6u8, 1..10),
         paragraphs in 1..8usize,
     ) {
         let env = MutationSession::with_config(json!({"sourceLines":enabled}));
@@ -332,12 +332,18 @@ proptest! {
             line.to_owned(),
             include("chapter"),
             include("文 é"),
+            "\\begin_layout Standard\n\\change_deleted 3 0\nRemoved\n\\end_layout\n".to_owned(),
+            "\\begin_layout Standard\n\\change_inserted 4 9223372036854775807\n\\begin_inset Foot\n\\begin_layout Plain Layout\n\\change_deleted 3 12\nNote\n\\end_layout\n\\end_inset\nmore\n\\end_layout\n".to_owned(),
         ];
         let body = order
             .into_iter()
             .map(|i| pieces[i as usize].as_str())
             .collect::<String>();
-        let file = env.write_lyx("master.lyx", &body, header);
+        let file = env.write_lyx(
+            "master.lyx",
+            &body,
+            "\\textclass article\n\\author 3 \"张\"\n",
+        );
         let args = ["preview", path_arg(&file)];
         let expected = env.run(&args);
         let directory = path_arg(env.work.path());
@@ -397,6 +403,28 @@ proptest! {
             }
         }
         compact["tokens"] = tokens.into();
+        let marks = &compact["changes"];
+        let by = marks["by"].as_array().unwrap();
+        let breaks = marks["breaks"].as_array().unwrap();
+        let authors = marks["authors"].as_array().unwrap();
+        prop_assert_eq!(marks["ts"].as_array().unwrap().len(), by.len());
+        prop_assert_eq!(marks["snippets"].as_array().unwrap().len(), by.len());
+        let mut changes = Vec::new();
+        for (i, slot) in by.iter().enumerate() {
+            let code = slot.as_i64().unwrap();
+            let ordinal = i + 1;
+            let mut change = json!({
+                "ordinal":ordinal, "anchorId":format!("change-{ordinal}"),
+                "author": authors[code.unsigned_abs() as usize - 1],
+                "type": if code < 0 { "deleted" } else { "inserted" },
+                "ts":marks["ts"][i], "snippet":marks["snippets"][i],
+            });
+            if breaks.contains(&json!(ordinal)) {
+                change["paragraph_break"] = true.into();
+            }
+            changes.push(change);
+        }
+        compact["changes"] = changes.into();
         compact["contract"] = expected["contract"].clone();
         prop_assert_eq!(compact, expected);
     }

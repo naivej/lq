@@ -7,8 +7,8 @@ use crate::cache::hash_text;
 use crate::paths::StatePaths;
 use crate::preview::{
     COLUMN_FORMAT, DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions,
-    PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewSourceOptions, PreviewTokens,
-    build_live_response_with_options,
+    PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewChanges, PreviewSourceOptions,
+    PreviewTokens, build_live_response_with_options,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ pub fn run_preview(
         .filter(|dir| dir.is_absolute() && dir.is_dir());
     let columns =
         asset_dir.is_some() && env::var("LQ_PREVIEW_FORMAT").as_deref() == Ok(COLUMN_FORMAT);
-    match build_live_response_with_options::<PreviewTokens>(
+    match build_live_response_with_options::<PreviewTokens, PreviewChanges>(
         Path::new(file_path),
         &ast,
         text.into(),
