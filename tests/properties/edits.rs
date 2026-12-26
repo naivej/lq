@@ -976,4 +976,95 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(file).unwrap(), before);
     }
+
+    // One source line can have many matches. Neither their count nor their
+    // contents should change where an untracked replacement wraps the file.
+    #[test]
+    fn dense_replacements_preserve_physical_lines_and_all_saved_occurrences(
+        prefix in "[a-zé字]{0,5}",
+        suffix in "[a-zé字]{0,5}",
+        separator in "[-+., !🙂]{0,4}",
+        word in "[A-Z漢🙂]{1,8}",
+        count in 120..460usize,
+        tracked in any::<bool>(),
+        direct in any::<bool>(),
+    ) {
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let find = format!("{prefix}@{suffix}");
+        let replacement = format!("{prefix}{word}{suffix}");
+        let original = format!("{find}{separator}").repeat(count);
+        let expected = original.replace(&find, &replacement);
+        let body = format!("\\begin_layout Standard\nPRE\n{original}\nPOST\n\\end_layout\n");
+        let file = env.write_lyx("dense.lyx", &body, AUTHORS);
+        let before = fs::read(&file).unwrap();
+        let path = path_arg(&file);
+        let selector = if direct { "layout text" } else { "layout" };
+        let result = env.run(&["set", path, selector, &replacement, "--find", &find]);
+        prop_assert!(
+            json_warnings(&result)
+                .join(" ")
+                .contains(&format!("{count} occurrence")),
+            "{}",
+            result
+        );
+        let saved = fs::read_to_string(&file).unwrap();
+        let view = views(&saved);
+        prop_assert_eq!(view.accepted, format!("PRE{expected}POST"));
+        if tracked {
+            prop_assert_eq!(view.original, format!("PRE{original}POST"));
+            prop_assert_eq!(view.inserted, word.repeat(count));
+            prop_assert_eq!(view.deleted, "@".repeat(count));
+        } else {
+            prop_assert!(saved.contains(&body.replace(&find, &replacement)));
+        }
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn spanning_replacement_keeps_markers_used_by_skipped_prose(
+        count in 1..90usize,
+        text in "[a-z🙂é]{1,12}",
+        hidden in any::<bool>(),
+        tracked in any::<bool>(),
+    ) {
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let props = "\\family roman\n\\series bold\n\\emph on\n".repeat(count);
+        let omitted = if hidden {
+            format!("\\change_deleted 2 11\n{text}\n\\change_unchanged\n")
+        } else {
+            String::new()
+        };
+        let body =
+            format!("\\begin_layout Standard\nOpenA\n{props}{omitted}BClose\n\\end_layout\n");
+        let file = env.write_lyx("skip.lyx", &body, AUTHORS);
+        let before = fs::read(&file).unwrap();
+        let path = path_arg(&file);
+        let result = env.run(&["set", path, "layout", "X", "--find", "AB"]);
+        prop_assert_eq!(result["modified_nodes"].as_u64(), Some(1), "{}", result);
+        let saved = fs::read_to_string(&file).unwrap();
+        let actual = views(&saved);
+        prop_assert_eq!(actual.accepted, "OpenXClose");
+        prop_assert_eq!(
+            saved.matches("\\family roman").count(),
+            if hidden { count } else { 0 }
+        );
+        if hidden {
+            prop_assert!(
+                saved.contains(&format!("\\change_deleted 2 11\n{text}\n")),
+                "{}",
+                saved
+            );
+        }
+        if tracked {
+            prop_assert_eq!(
+                actual.original,
+                format!("OpenA{}BClose", if hidden { text.as_str() } else { "" })
+            );
+        }
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
+    }
 }

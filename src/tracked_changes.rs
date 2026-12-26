@@ -1207,31 +1207,34 @@ pub(crate) fn rewrite_tracked_text_nodes(
         ..ConcatOpts::default()
     };
     let (segments, _) = concatenate_text_nodes(doc, parent, &opts);
-    let mut edits = Vec::new();
-    let mut offset = 0;
-    for segment in &segments {
-        let next = offset + segment.text.len();
-        if selected(doc.node(parent).children[segment.child_index]) {
-            let trimmed = trim_common_affixes(&segment.text, new_value);
-            let (start, end, insert) = if traversal_region(&segment.state) == TextRegion::Deleted {
-                (offset, next, new_value)
-            } else {
-                (
-                    offset + trimmed.prefix_bytes,
-                    next - trimmed.suffix_bytes,
-                    trimmed.new_mid,
-                )
-            };
-            edits.push(EditSpan {
-                start,
-                end,
-                start_child: segment.child_index,
-                insert,
-            });
-        }
-        offset = next;
-    }
-    if edits.is_empty() {
+    let mut next = 0;
+    let mut edits = segments
+        .iter()
+        .filter_map(|segment| {
+            let offset = next;
+            next += segment.text.len();
+            selected(doc.node(parent).children[segment.child_index]).then(|| {
+                let trimmed = trim_common_affixes(&segment.text, new_value);
+                let (start, end, insert) =
+                    if traversal_region(&segment.state) == TextRegion::Deleted {
+                        (offset, next, new_value)
+                    } else {
+                        (
+                            offset + trimmed.prefix_bytes,
+                            next - trimmed.suffix_bytes,
+                            trimmed.new_mid,
+                        )
+                    };
+                EditSpan {
+                    start,
+                    end,
+                    start_child: segment.child_index,
+                    insert,
+                }
+            })
+        })
+        .peekable();
+    if edits.peek().is_none() {
         return doc.node(parent).children.clone();
     }
     let inserted = RegionState::Inserted {
@@ -1243,7 +1246,7 @@ pub(crate) fn rewrite_tracked_text_nodes(
         ts: ts.to_string(),
     };
     let atoms = replace_matched_text(
-        doc, parent, &segments, &edits, inherited, &inserted, &deleted,
+        doc, parent, &segments, edits, inherited, &inserted, &deleted,
     );
     write_atoms(doc, parent, atoms)
 }
@@ -1293,47 +1296,49 @@ pub(crate) fn apply_cross_node_replace_in_selection(
         ..ConcatOpts::default()
     };
     let (segments, full_text) = concatenate_text_nodes(doc, parent, &opts);
-    let mut edits = Vec::new();
+    let mut match_count = 0;
     let mut crossed_inset_count = 0;
     let trimmed = trim_common_affixes(find_str, new_value);
     let in_scope = |runs: &[TextSegment]| selected(doc, runs);
-    for hit in direct_text_matches(doc, parent, &segments, &full_text, find_str, in_scope) {
-        if hit.crossed_block {
-            crossed_inset_count += 1;
-            continue;
-        }
-        let span = &hit.bytes;
-        let touches_deleted = include_deleted
-            && hit
-                .runs
-                .iter()
-                .any(|run| traversal_region(&run.state) == TextRegion::Deleted);
-        let (start, end, insert) = if tracked && !touches_deleted && find_str != new_value {
-            (
-                span.start + trimmed.prefix_bytes,
-                span.end - trimmed.suffix_bytes,
-                trimmed.new_mid,
-            )
-        } else {
-            (span.start, span.end, new_value)
-        };
-        // For an insertion after shared text, use that text's side of a formatting or inset boundary.
-        let anchor = if start == end && start > span.start {
-            start - 1
-        } else {
-            start
-        };
-        let (segment, _) = hit.locate(anchor);
-        edits.push(EditSpan {
-            start,
-            end,
-            start_child: segment.child_index,
-            insert,
-        });
-    }
+    let mut edits = direct_text_matches(doc, parent, &segments, &full_text, find_str, in_scope)
+        .filter_map(|hit| {
+            if hit.crossed_block {
+                crossed_inset_count += 1;
+                return None;
+            }
+            let span = &hit.bytes;
+            let touches_deleted = include_deleted
+                && hit
+                    .runs
+                    .iter()
+                    .any(|run| traversal_region(&run.state) == TextRegion::Deleted);
+            let (start, end, insert) = if tracked && !touches_deleted && find_str != new_value {
+                (
+                    span.start + trimmed.prefix_bytes,
+                    span.end - trimmed.suffix_bytes,
+                    trimmed.new_mid,
+                )
+            } else {
+                (span.start, span.end, new_value)
+            };
+            // For an insertion after shared text, use that text's side of a formatting or inset boundary.
+            let anchor = if start == end && start > span.start {
+                start - 1
+            } else {
+                start
+            };
+            let (segment, _) = hit.locate(anchor);
+            match_count += 1;
+            Some(EditSpan {
+                start,
+                end,
+                start_child: segment.child_index,
+                insert,
+            })
+        })
+        .peekable();
 
-    let match_count = edits.len();
-    let new_children = if edits.is_empty() {
+    let new_children = if edits.peek().is_none() {
         doc.node(parent).children.clone()
     } else {
         let inserted = if tracked {
@@ -1352,7 +1357,7 @@ pub(crate) fn apply_cross_node_replace_in_selection(
             doc,
             parent,
             &segments,
-            &edits,
+            edits,
             inherited_state,
             &inserted,
             &deleted,
@@ -1381,11 +1386,13 @@ fn append_replacement(atoms: &mut Vec<Atom>, text: &str, region: &RegionState, p
     }
 }
 
-fn replace_matched_text(
+// The search and rewrite cursors advance together through the original
+// paragraph. Keep only the next edit, including when it spans several runs.
+fn replace_matched_text<'a>(
     doc: &Document,
     parent: NodeId,
     segments: &[TextSegment],
-    edits: &[EditSpan<'_>],
+    mut edits: std::iter::Peekable<impl Iterator<Item = EditSpan<'a>>>,
     inherited: Option<&TraversalState>,
     inserted: &RegionState,
     deleted: &RegionState,
@@ -1397,7 +1404,7 @@ fn replace_matched_text(
     let mut atoms = Vec::new();
     let mut offset = 0;
     let mut seg_idx = 0;
-    let mut edit_idx = 0;
+    let mut preserves_gap = None;
     for (i, &child) in children.iter().enumerate() {
         let kind = &doc.node(child).kind;
         match kind {
@@ -1406,16 +1413,17 @@ fn replace_matched_text(
             }
             NodeKind::Property { .. } if kind.prose_text().is_none() => {
                 let inside_edit = edits
-                    .get(edit_idx)
+                    .peek()
                     .is_some_and(|e| e.start < offset && offset < e.end);
                 if inside_edit {
                     // A property bordering skipped text can still affect its formatting.
-                    let before = segments[seg_idx - 1].child_index;
-                    let after = segments[seg_idx].child_index;
-                    if !children[before + 1..after]
-                        .iter()
-                        .any(|&id| doc.node(id).kind.prose_text().is_some())
-                    {
+                    if !*preserves_gap.get_or_insert_with(|| {
+                        let before = segments[seg_idx - 1].child_index;
+                        let after = segments[seg_idx].child_index;
+                        children[before + 1..after]
+                            .iter()
+                            .any(|&id| doc.node(id).kind.prose_text().is_some())
+                    }) {
                         continue;
                     }
                 }
@@ -1433,25 +1441,35 @@ fn replace_matched_text(
                     continue;
                 }
                 seg_idx += 1;
+                preserves_gap = None;
                 let end = offset + text.len();
-                if edits.get(edit_idx).is_none_or(|edit| edit.start_child > i) {
+                let Some(first) = edits.peek().filter(|edit| edit.start_child <= i) else {
                     atoms.push(Atom::Existing(child, original));
                     offset = end;
                     continue;
-                }
-                let atom_start = atoms.len();
+                };
+                // All untracked hits use the same replacement. Preserve a
+                // single physical line unless LyX needs backslash markers.
+                let mut joined =
+                    (!tracked && !(prose && first.insert.contains('\\'))).then(String::new);
+                let mut emit = |part: &str, region: &RegionState, replacement: bool| {
+                    if let Some(line) = &mut joined {
+                        line.push_str(part);
+                    } else if replacement {
+                        append_replacement(&mut atoms, part, region, prose);
+                    } else {
+                        atoms.push(Atom::Text(part.to_owned(), region.clone()));
+                    }
+                };
                 let mut cursor = offset;
-                while let Some(edit) = edits.get(edit_idx).filter(|edit| edit.start_child <= i) {
+                while let Some(edit) = edits.peek().filter(|edit| edit.start_child <= i) {
                     let from = edit.start.max(cursor);
                     if cursor < from {
-                        atoms.push(Atom::Text(
-                            text[cursor - offset..from - offset].to_string(),
-                            original.clone(),
-                        ));
+                        emit(&text[cursor - offset..from - offset], &original, false);
                     }
                     if edit.start_child == i && !edit.insert.is_empty() {
                         let change = if tracked { inserted } else { &original };
-                        append_replacement(&mut atoms, edit.insert, change, prose);
+                        emit(edit.insert, change, true);
                     }
                     cursor = edit.end.min(end);
                     if tracked
@@ -1465,38 +1483,20 @@ fn replace_matched_text(
                         } else {
                             deleted
                         };
-                        atoms.push(Atom::Text(
-                            text[from - offset..cursor - offset].to_string(),
-                            change.clone(),
-                        ));
+                        emit(&text[from - offset..cursor - offset], change, false);
                     }
                     if edit.end > end {
                         break;
                     }
-                    edit_idx += 1;
+                    edits.next();
                 }
                 if cursor < end || text.is_empty() {
-                    atoms.push(Atom::Text(
-                        text[cursor - offset..].to_string(),
-                        original.clone(),
-                    ));
+                    emit(&text[cursor - offset..], &original, false);
                 }
-                if !tracked
-                    && atoms.len() > atom_start + 1
-                    && !(prose
-                        && atoms[atom_start..]
-                            .iter()
-                            .any(|atom| matches!(atom, Atom::Text(s, _) if s == "\\")))
+                if let Some(line) = joined
+                    && (!line.is_empty() || text.is_empty())
                 {
-                    // A parameter line or single prose run stays on one physical line.
-                    let joined = atoms
-                        .drain(atom_start..)
-                        .map(|atom| match atom {
-                            Atom::Text(text, _) => text,
-                            _ => unreachable!("only text is emitted for a text node"),
-                        })
-                        .collect();
-                    atoms.push(Atom::Text(joined, original));
+                    atoms.push(Atom::Text(line, original));
                 }
                 offset = end;
             }

@@ -335,13 +335,8 @@ fn build_tracked_direct_text_replacement(
     } else {
         (trimmed.prefix_bytes, trimmed.old_mid, trimmed.new_mid)
     };
-    let matches = if find_str.is_some() {
-        text.match_indices(find)
-            .map(|(offset, _)| offset)
-            .collect::<Vec<_>>()
-    } else {
-        vec![0]
-    };
+    let limit = if find_str.is_some() { usize::MAX } else { 1 };
+    let mut match_count = 0;
     // LyX Replace All inserts at the start of each match. Plain set keeps
     // the single-replacement order.
     let mut parts = [(old, ChangeKind::Deleted), (new, ChangeKind::Inserted)];
@@ -350,7 +345,8 @@ fn build_tracked_direct_text_replacement(
     }
     let mut nodes = Vec::new();
     let mut cursor = 0;
-    for &offset in &matches {
+    for (offset, _) in text.match_indices(find).take(limit) {
+        match_count += 1;
         let start = offset + prefix;
         if start > cursor {
             nodes.push(alloc_text(doc, &text[cursor..start]));
@@ -372,6 +368,6 @@ fn build_tracked_direct_text_replacement(
     }
     DirectReplace {
         nodes,
-        match_count: if find_str.is_some() { matches.len() } else { 0 },
+        match_count: if find_str.is_some() { match_count } else { 0 },
     }
 }
