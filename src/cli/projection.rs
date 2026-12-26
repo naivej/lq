@@ -119,11 +119,11 @@ impl<'a> Projection<'a> {
     }
 
     pub fn selected(&self, source_lines: bool) -> impl Serialize + '_ {
-        Sequence(
+        Sequence(move || {
             self.matches
                 .iter()
-                .map(move |&index| self.node(index, source_lines)),
-        )
+                .map(move |&index| self.node(index, source_lines))
+        })
     }
 
     pub fn count(&self) -> usize {

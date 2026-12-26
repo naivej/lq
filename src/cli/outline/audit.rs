@@ -1,14 +1,14 @@
-use super::{BROKEN_REFS, LABEL, Selection, Source};
+use super::{BROKEN_REFS, LABEL, OutlineList, Selection, Source};
 use crate::ast::{NodeId, NodeKind};
 use crate::bib::{bibliography_filenames, scan_bib_keys};
-use crate::cli::common::with_line;
+use crate::cli::common::{Sequence, with_line};
 use crate::counters::{
     IncludedDocument, NumberedInclude, declared_master, float_kind, include_is_listings,
     is_longtable, starts_appendix,
 };
 use crate::latex_math::{literal_commands, plan_formula_lines};
 use crate::paths::{read_text_file, resolve_document_asset};
-use crate::prose::{Prose, ProseProjection, extract_sentence_excerpt, project_ert};
+use crate::prose::{MarkerExcerpts, Prose, project_ert};
 use crate::text_utils::split_keys;
 use crate::text_utils::{
     document_branches, find_body, formula_source_node_at, formula_source_parts, inset_args,
@@ -700,26 +700,24 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         }
     }
 
-    pub(super) fn render(
+    pub(super) fn labels(
         &self,
-        list: &str,
         selector: Option<&str>,
         pick: &Selection<'_>,
         eligible: &impl Fn(NodeId) -> bool,
-    ) -> Value {
-        if list == BROKEN_REFS {
-            self.broken_refs(selector, pick, eligible)
-        } else {
-            self.labels(selector, pick, eligible)
+    ) -> impl serde::Serialize {
+        #[derive(serde::Serialize)]
+        struct Labels<'a> {
+            list: &'a str,
+            name: std::borrow::Cow<'a, str>,
+            labels: Vec<Value>,
+            references: Vec<Value>,
+            duplicates: Vec<Value>,
+            missing: Vec<Value>,
+            unverified: Vec<Value>,
+            unused: Vec<&'a str>,
+            coverage: Value,
         }
-    }
-
-    fn labels(
-        &self,
-        selector: Option<&str>,
-        pick: &Selection<'_>,
-        eligible: &impl Fn(NodeId) -> bool,
-    ) -> Value {
         let mut labels = Vec::new();
         let mut shown = HashMap::new();
         let mut visible_keys = Vec::new();
@@ -813,48 +811,55 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                 duplicates.push(json!({"key": key, "definitions": definitions}));
             }
         }
-        json!({
-            "list": LABEL,
-            "name": self.source.list_name(LABEL),
-            "labels": labels,
-            "references": references,
-            "duplicates": duplicates,
-            "missing": missing,
-            "unverified": unverified,
-            "unused": unused,
-            "coverage": self.coverage(selector),
-        })
+        Labels {
+            list: LABEL,
+            name: self.source.list_name(LABEL),
+            labels,
+            references,
+            duplicates,
+            missing,
+            unverified,
+            unused,
+            coverage: self.coverage(selector),
+        }
     }
 
-    fn broken_refs(
+    pub(super) fn broken_refs(
         &self,
         selector: Option<&str>,
         pick: &Selection<'_>,
         eligible: &impl Fn(NodeId) -> bool,
-    ) -> Value {
-        let mut excerpts = Excerpts::new(self.source);
-        let items: Vec<_> = self
-            .references
-            .iter()
-            .filter_map(|reference| self.issue(reference).map(|status| (reference, status)))
-            .enumerate()
-            .filter_map(|(index, (reference, status))| {
-                let nth = index + 1;
-                if !reference.site.eligible(eligible) {
-                    return None;
-                }
-                let mut value = excerpts.reference(reference, nth);
-                value["kind"] = json!(if reference.citation {
-                    "citation"
-                } else {
-                    "reference"
-                });
-                value["status"] = json!(status.name());
-                self.attach_evidence(reference, &mut value);
-                pick.matches_value(nth, &value).then_some(value)
-            })
-            .collect();
-        json!({"list": BROKEN_REFS, "name": self.source.list_name(BROKEN_REFS), "items": items, "coverage": self.coverage(selector)})
+    ) -> impl serde::Serialize {
+        let items = Sequence(move || {
+            let mut excerpts = Excerpts::new(self.source);
+            self.references
+                .iter()
+                .filter_map(|reference| self.issue(reference).map(|status| (reference, status)))
+                .enumerate()
+                .filter_map(move |(index, (reference, status))| {
+                    let nth = index + 1;
+                    if pick.nth.is_some_and(|wanted| wanted != nth)
+                        || !reference.site.eligible(eligible)
+                    {
+                        return None;
+                    }
+                    let mut value = excerpts.reference(reference, nth);
+                    value["kind"] = json!(if reference.citation {
+                        "citation"
+                    } else {
+                        "reference"
+                    });
+                    value["status"] = json!(status.name());
+                    self.attach_evidence(reference, &mut value);
+                    pick.matches_value(nth, &value).then_some(value)
+                })
+        });
+        OutlineList {
+            list: BROKEN_REFS,
+            name: self.source.list_name(BROKEN_REFS),
+            items,
+            coverage: Some(self.coverage(selector)),
+        }
     }
 
     fn attach_evidence(&self, reference: &Reference, value: &mut Value) {
@@ -973,7 +978,7 @@ fn name_target(target: &mut Value, name: &str) {
 struct Excerpts<'a, 'doc> {
     source: &'a Source<'doc>,
     prose: Prose<'doc>,
-    paragraphs: HashMap<NodeId, ProseProjection>,
+    paragraphs: HashMap<NodeId, MarkerExcerpts>,
 }
 
 impl<'a, 'doc> Excerpts<'a, 'doc> {
@@ -1008,11 +1013,9 @@ impl<'a, 'doc> Excerpts<'a, 'doc> {
         let paragraph = self
             .paragraphs
             .entry(host)
-            .or_insert_with(|| self.prose.project(host, state));
-        if let Some(marker) = paragraph.markers.iter().find(|marker| marker.node == node)
-            && let Some(excerpt) = extract_sentence_excerpt(paragraph, marker.chars.clone(), 200)
-        {
-            value["excerpt"] = json!(excerpt.text);
+            .or_insert_with(|| MarkerExcerpts::new(self.prose.project(host, state)));
+        if let Some(excerpt) = paragraph.excerpt(node, 200) {
+            value["excerpt"] = Value::String(excerpt.text);
             value["start"] = json!(excerpt.start);
             value["end"] = json!(excerpt.end);
         }

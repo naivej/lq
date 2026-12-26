@@ -340,12 +340,14 @@ pub(super) fn report_edit(
         #[serde(skip_serializing_if = "Option::is_none")]
         position: Option<&'a str>,
     }
-    let changes = Sequence(nodes.iter().map(|&node| Edit {
-        label: node_label(doc, node),
-        text: brief_text(doc, node, 80),
-        line: lines.and_then(|saved| saved.line(node)),
-        position,
-    }));
+    let changes = Sequence(|| {
+        nodes.iter().map(|&node| Edit {
+            label: node_label(doc, node),
+            text: brief_text(doc, node, 80),
+            line: lines.and_then(|saved| saved.line(node)),
+            position,
+        })
+    });
     print_json(Report { summary, changes });
 }
 
@@ -361,10 +363,12 @@ pub(super) fn report_undo(
         #[serde(skip_serializing_if = "Option::is_none")]
         line: Option<u32>,
     }
-    let changes = Sequence(labels.iter().map(|(node, label)| Reverted {
-        label,
-        line: lines.and_then(|saved| saved.line(*node)),
-    }));
+    let changes = Sequence(|| {
+        labels.iter().map(|(node, label)| Reverted {
+            label,
+            line: lines.and_then(|saved| saved.line(*node)),
+        })
+    });
     print_json(Report {
         summary: serde_json::json!({ "method": method, "undone_changes": count }),
         changes,

@@ -272,40 +272,85 @@ pub fn extract_sentence_excerpt(
     target: Range<usize>,
     max_chars: usize,
 ) -> Option<SentenceExcerpt> {
-    let chars: Vec<_> = prose.text.chars().collect();
-    if target.start > target.end || target.end > chars.len() || target.len() > max_chars {
-        return None;
+    Sentences::new(&prose.text).excerpt(target, max_chars)
+}
+
+/// Index one projected paragraph once for all the references it contains.
+/// The search runs and their source slices can be released immediately.
+pub(crate) struct MarkerExcerpts {
+    sentences: Sentences,
+    markers: Vec<SourceSlice>,
+}
+
+impl MarkerExcerpts {
+    pub(crate) fn new(mut prose: ProseProjection) -> Self {
+        prose.markers.sort_unstable_by_key(|m| m.node.index());
+        Self {
+            sentences: Sentences::new(&prose.text),
+            markers: prose.markers,
+        }
     }
-    let sentence_end = |i: usize| {
-        matches!(chars[i], '.' | '?' | '!' | '\n' | '。' | '？' | '！')
-            && chars.get(i + 1).is_none_or(|next| next.is_whitespace())
-    };
-    let mut start = (0..target.start)
-        .rfind(|&i| sentence_end(i))
-        .map_or(0, |i| i + 1);
-    let end_search_start = target.end.saturating_sub(1).max(target.start);
-    let mut end = (end_search_start..chars.len())
-        .find(|&i| sentence_end(i))
-        .map_or(chars.len(), |i| i + 1);
-    while start < target.start && chars[start].is_whitespace() {
-        start += 1;
+
+    pub(crate) fn excerpt(&self, node: NodeId, max_chars: usize) -> Option<SentenceExcerpt> {
+        let index = self
+            .markers
+            .binary_search_by_key(&node.index(), |m| m.node.index())
+            .ok()?;
+        self.sentences
+            .excerpt(self.markers[index].chars.clone(), max_chars)
     }
-    while end > target.end && chars[end - 1].is_whitespace() {
-        end -= 1;
+}
+
+struct Sentences {
+    chars: Vec<char>,
+    ends: Vec<usize>,
+}
+
+impl Sentences {
+    fn new(text: &str) -> Self {
+        let chars: Vec<_> = text.chars().collect();
+        let ends = chars
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &ch)| {
+                (matches!(ch, '.' | '?' | '!' | '\n' | '。' | '？' | '！')
+                    && chars.get(i + 1).is_none_or(|next| next.is_whitespace()))
+                .then_some(i + 1)
+            })
+            .collect();
+        Self { chars, ends }
     }
-    if end - start > max_chars {
-        let left_context = (max_chars - target.len()) / 2;
-        start = target
-            .start
-            .saturating_sub(left_context)
-            .clamp(start, end - max_chars);
-        end = start + max_chars;
+
+    fn excerpt(&self, target: Range<usize>, max_chars: usize) -> Option<SentenceExcerpt> {
+        let Self { chars, ends } = self;
+        if target.start > target.end || target.end > chars.len() || target.len() > max_chars {
+            return None;
+        }
+        let first = ends.partition_point(|&end| end <= target.start);
+        let mut start = ends[..first].last().copied().unwrap_or(0);
+        // A nonempty target ending at punctuation belongs to that sentence.
+        let last = ends.partition_point(|&end| end < target.end).max(first);
+        let mut end = ends.get(last).copied().unwrap_or(chars.len());
+        while start < target.start && chars[start].is_whitespace() {
+            start += 1;
+        }
+        while end > target.end && chars[end - 1].is_whitespace() {
+            end -= 1;
+        }
+        if end - start > max_chars {
+            let left_context = (max_chars - target.len()) / 2;
+            start = target
+                .start
+                .saturating_sub(left_context)
+                .clamp(start, end - max_chars);
+            end = start + max_chars;
+        }
+        Some(SentenceExcerpt {
+            text: chars[start..end].iter().collect(),
+            start: target.start - start,
+            end: target.end - start,
+        })
     }
-    Some(SentenceExcerpt {
-        text: chars[start..end].iter().collect(),
-        start: target.start - start,
-        end: target.end - start,
-    })
 }
 
 #[cfg(test)]

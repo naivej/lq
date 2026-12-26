@@ -244,13 +244,15 @@ pub fn run_read(
     }
 
     if !count_only && !text_only {
-        let data = Sequence(nodes.iter().map(|&node| {
-            let region = traversal
-                .get(&node)
-                .map_or(TextRegion::Current, traversal_region);
-            let line = source_lines.then_some(ast).and_then(|doc| doc.line(node));
-            Annotated::node(ast, node, region, line)
-        }));
+        let data = Sequence(|| {
+            nodes.iter().map(|&node| {
+                let region = traversal
+                    .get(&node)
+                    .map_or(TextRegion::Current, traversal_region);
+                let line = source_lines.then_some(ast).and_then(|doc| doc.line(node));
+                Annotated::node(ast, node, region, line)
+            })
+        });
         print_json(Read {
             count: nodes.len(),
             data,

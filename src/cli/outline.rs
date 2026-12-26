@@ -113,7 +113,12 @@ pub(super) fn run_outline(
     };
     if audit {
         let inventory = audit::Audit::new(&source, &body, file, list == BROKEN_REFS);
-        print_json(inventory.render(list, selector, &pick, &|node| eligible(list, node)));
+        let in_scope = |node| eligible(list, node);
+        if list == BROKEN_REFS {
+            print_json(inventory.broken_refs(selector, &pick, &in_scope));
+        } else {
+            print_json(inventory.labels(selector, &pick, &in_scope));
+        }
         return Ok(());
     }
     let mut catalog = source.catalog(&body, (!discover).then_some(list));
@@ -141,7 +146,9 @@ pub(super) fn run_outline(
                     .then(|| json!({"key": key, "name": source.list_name(key), "count": count}))
             })
             .collect();
-        print_json(json!({"lists": lists}));
+        let mut result = json!({});
+        result["lists"] = Value::Array(lists);
+        print_json(result);
     } else {
         if !catalog.contains_key(list) && !source.known_list(list) {
             return Err(CliError::new(
@@ -158,9 +165,23 @@ pub(super) fn run_outline(
             set_heading_parents(&mut entries, &source.addresses.visibility);
         }
         let items = pick.project(&mut entries, &visible, list != TOC);
-        print_json(json!({"list": list, "name": source.list_name(list), "items": items}));
+        print_json(OutlineList {
+            list,
+            name: source.list_name(list),
+            items,
+            coverage: None,
+        });
     }
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct OutlineList<'a, Items> {
+    list: &'a str,
+    name: std::borrow::Cow<'a, str>,
+    items: Items,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coverage: Option<Value>,
 }
 
 #[derive(Default)]
@@ -286,7 +307,7 @@ impl<'a> Selection<'a> {
             if entry.container {
                 let items = &mut children[index];
                 items.reverse();
-                entry.value["children"] = json!(std::mem::take(items));
+                entry.value["children"] = Value::Array(std::mem::take(items));
             }
             parent
                 .map_or(&mut roots, |parent| &mut children[parent])
