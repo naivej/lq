@@ -381,7 +381,7 @@ fn join_paragraphs(doc: &mut Document, joins: Vec<(NodeId, NodeId)>) -> HashMap<
                 ))
             })
             .collect();
-        let children = &mut doc.node_mut(survivor).children;
+        let children = doc.children_mut(survivor);
         children.extend(boundary);
         children.extend(moved);
         survivors.insert(right, survivor);
@@ -395,7 +395,7 @@ fn remove_joined_paragraphs(
     container: NodeId,
     joined: &HashMap<NodeId, NodeId>,
 ) -> bool {
-    let mut children = std::mem::take(&mut doc.node_mut(container).children);
+    let mut children = std::mem::take(doc.children_mut(container));
     let count = children.len();
     children.retain(|&child| {
         if joined.contains_key(&child) {

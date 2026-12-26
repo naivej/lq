@@ -143,7 +143,7 @@ impl Inline {
                     doc.set_kind(child, NodeKind::Text { text: filename });
                 } else {
                     let child = alloc_text(doc, &filename);
-                    doc.node_mut(inset).children.insert(0, child);
+                    doc.children_mut(inset).insert(0, child);
                 }
                 inset
             }

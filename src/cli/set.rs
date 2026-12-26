@@ -245,7 +245,7 @@ fn replace_text_group(
         if !env.track_changes {
             if matches!(doc.kind(owner), Syntax::Block { tag: "layout", .. }) {
                 let ids: HashSet<_> = group.iter().copied().collect();
-                let old = std::mem::take(&mut doc.node_mut(owner).children);
+                let old = std::mem::take(doc.children_mut(owner));
                 let mut children = Vec::with_capacity(old.len());
                 for id in old {
                     if ids.contains(&id) {
@@ -313,7 +313,7 @@ fn replace_current_runs(
     edit: &Edit<'_>,
     mut record: impl FnMut(NodeId, usize),
 ) {
-    let children = std::mem::take(&mut doc.node_mut(parent).children);
+    let children = std::mem::take(doc.children_mut(parent));
     let mut updated = Vec::with_capacity(children.len());
     for child in children {
         if selected(child)

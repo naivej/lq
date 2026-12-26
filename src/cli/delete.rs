@@ -67,8 +67,7 @@ pub fn run_delete(
     let pre = begin_snapshots(doc, nodes, SnapshotMode::OnParent);
     let to_delete: HashSet<NodeId> = nodes.iter().copied().collect();
     for parent in affected_parents(doc, &to_delete) {
-        doc.node_mut(parent)
-            .children
+        doc.children_mut(parent)
             .retain(|id| !to_delete.contains(id));
     }
     commit_and_refresh(doc, &pre, env)?;

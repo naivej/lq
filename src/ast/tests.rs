@@ -268,4 +268,60 @@ proptest! {
             prop_assert_eq!(doc.kind(NodeId::from_index(index)), Syntax::Document);
         }
     }
+
+    #[test]
+    fn rewriting_children_preserves_source_fields_across_inspection_and_rollback(
+        count in 1..118usize,
+        read_first in any::<bool>(),
+        keep_text in any::<bool>(),
+    ) {
+        let paragraph = "\\begin_layout Standard\nλ\n\\emph on\ntext\n\\end_layout\n";
+        let text = format!(
+            "#LyX\n\\begin_document\n\\begin_body\n{}\\end_body\n\\end_document\n",
+            paragraph.repeat(count)
+        );
+        let mut doc = parse_saved(Arc::new(text), false).unwrap().document;
+        let before = doc.clone();
+        let layouts = (0..doc.node_count())
+            .map(NodeId::from_index)
+            .filter(|id| matches!(doc.kind(*id), Syntax::Block { tag: "layout", .. }))
+            .collect::<Vec<_>>();
+        prop_assert_eq!(layouts.len(), count);
+        doc.begin_edit();
+        for &id in &layouts {
+            let inserted = alloc_text(&mut doc, "new");
+            let mut children = vec![inserted];
+            if keep_text {
+                children.extend_from_slice(before.children(id));
+            }
+            if id.index() % 3 == 0 {
+                *doc.children_mut(id) = children;
+            } else {
+                doc.set_children(id, children);
+            }
+            prop_assert_eq!(doc.before_edit(id), before.view(id));
+            prop_assert_eq!(doc.kind(id), before.kind(id));
+            prop_assert_eq!(doc.children(id)[0], inserted);
+        }
+        let Arena::Saved(source) = &doc.arena else {
+            unreachable!()
+        };
+        prop_assert_eq!(source.materialized_nodes(), 0);
+        doc.finish_edit();
+        let edited = doc.clone();
+        doc.begin_edit();
+        for &id in &layouts {
+            if read_first {
+                prop_assert_eq!(doc.node(id).view(), edited.view(id));
+            }
+            doc.set_children(id, vec![]);
+            prop_assert_eq!(doc.before_edit(id), edited.view(id));
+            prop_assert!(doc.node(id).children.is_empty());
+            doc.set_children(id, before.children(id).to_vec());
+            prop_assert_eq!(doc.view(id), before.view(id));
+            prop_assert_eq!(doc.node(id).view(), before.view(id));
+        }
+        doc.finish_edit();
+        prop_assert_eq!(serialize(&doc), serialize(&before));
+    }
 }

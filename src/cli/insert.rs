@@ -291,7 +291,7 @@ pub fn run_insert(
             if let Syntax::Block { tag, .. } = doc.kind(id)
                 && tag != "inset"
             {
-                let children = std::mem::take(&mut doc.node_mut(id).children);
+                let children = std::mem::take(doc.children_mut(id));
                 let wrapped =
                     wrap_with_tracking(doc, &children, ChangeKind::Inserted, *author, Some(ts));
                 doc.set_children(id, wrapped);
@@ -484,7 +484,7 @@ impl InsertPlan<'_> {
 
     fn insert_children(&self, doc: &mut Document, parent: NodeId, sites: Sites<'_>) {
         let change = paragraph_break_change(doc, parent);
-        let old = std::mem::take(&mut doc.node_mut(parent).children);
+        let old = std::mem::take(doc.children_mut(parent));
         let before = matches!(self.position, "prepend" | "before");
         let count = match sites {
             Sites::One(_) => 1,
@@ -668,9 +668,7 @@ fn split_paragraph(
     {
         let after = text.split_off(point.offset);
         let right = doc.alloc(NodeKind::Text { text: after });
-        doc.node_mut(owner)
-            .children
-            .insert(split_text_idx + 1, right);
+        doc.children_mut(owner).insert(split_text_idx + 1, right);
     }
     Ok(ParagraphSplit {
         owner,

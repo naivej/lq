@@ -51,7 +51,43 @@ struct Added {
 // Slots must be stable even for shared callers of Document::node.
 const PAGE: usize = 256;
 type Slot = OnceLock<Box<NodeData>>;
-type Page = OnceLock<Box<[Slot]>>;
+
+// Paragraphs usually change only their list of children. Reserve space
+// for fully owned nodes independently, on demand for the NodeData API.
+#[derive(Clone, Debug, Default)]
+struct Page {
+    nodes: OnceLock<Box<[Slot]>>,
+    lists: Vec<Option<Vec<NodeId>>>,
+}
+
+impl Page {
+    fn clear_from(&mut self, start: usize) {
+        if let Some(nodes) = self.nodes.get_mut() {
+            for slot in &mut nodes[start..] {
+                slot.take();
+            }
+        }
+        self.lists.truncate(start);
+    }
+
+    fn children(&self, at: usize) -> Option<&[NodeId]> {
+        self.lists.get(at)?.as_deref()
+    }
+
+    fn children_mut(
+        &mut self,
+        at: usize,
+        initial: impl FnOnce() -> Vec<NodeId>,
+    ) -> &mut Vec<NodeId> {
+        if let Some(node) = self.nodes.get_mut().and_then(|nodes| nodes[at].get_mut()) {
+            return &mut node.children;
+        }
+        if at >= self.lists.len() {
+            self.lists.resize_with(at + 1, || None);
+        }
+        self.lists[at].get_or_insert_with(initial)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Source {
@@ -67,8 +103,23 @@ impl Source {
     #[cfg(test)]
     pub(super) fn touched_pages(&self) -> usize {
         self.pages.get().map_or(0, |pages| {
-            pages.iter().filter(|page| page.get().is_some()).count()
+            pages
+                .iter()
+                .filter(|page| page.nodes.get().is_some() || !page.lists.is_empty())
+                .count()
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn materialized_nodes(&self) -> usize {
+        self.pages
+            .get()
+            .iter()
+            .flat_map(|pages| pages.iter())
+            .filter_map(|p| p.nodes.get())
+            .flatten()
+            .filter(|slot| slot.get().is_some())
+            .count()
     }
 
     pub(super) fn clean(&self) -> bool {
@@ -107,7 +158,7 @@ impl Source {
         if let Some(pages) = self.pages.get_mut()
             && self.rows.len() + self.added.len() > pages.len() * PAGE
         {
-            pages.push(OnceLock::new());
+            pages.push(Page::default());
         }
     }
 
@@ -120,10 +171,8 @@ impl Source {
                 pages.truncate(checkpoint.div_ceil(PAGE));
                 // The first node in the next complete batch can reuse a
                 // slot in the partially occupied last page.
-                if let Some(last) = pages.get_mut(checkpoint / PAGE).and_then(Page::get_mut) {
-                    for slot in &mut last[checkpoint % PAGE..] {
-                        slot.take();
-                    }
+                if let Some(last) = pages.get_mut(checkpoint / PAGE) {
+                    last.clear_from(checkpoint % PAGE);
                 }
             }
         }
@@ -131,28 +180,42 @@ impl Source {
 
     pub(super) fn view(&self, id: NodeId) -> NodeRef<'_> {
         let i = id.index();
-        if let Some(pages) = self.pages.get()
-            && let Some(page) = pages[i / PAGE].get()
-            && let Some(node) = page[i % PAGE].get()
-        {
-            return node.view();
+        if let Some(pages) = self.pages.get() {
+            let page = &pages[i / PAGE];
+            if let Some(node) = page.nodes.get().and_then(|nodes| nodes[i % PAGE].get()) {
+                return node.view();
+            }
+            if let Some(children) = page.children(i % PAGE) {
+                return NodeRef {
+                    kind: self.original(id).kind,
+                    children,
+                };
+            }
         }
         self.original(id)
     }
 
+    fn pages(&self) -> &[Page] {
+        self.pages.get_or_init(|| {
+            let count = (self.rows.len() + self.added.len()).div_ceil(PAGE);
+            std::iter::repeat_with(Page::default).take(count).collect()
+        })
+    }
+
     pub(super) fn node(&self, id: NodeId) -> &NodeData {
         let i = id.index();
-        let pages = self.pages.get_or_init(|| {
-            let count = (self.rows.len() + self.added.len()).div_ceil(PAGE);
-            std::iter::repeat_with(Page::new).take(count).collect()
-        });
-        let page =
-            pages[i / PAGE].get_or_init(|| std::iter::repeat_with(Slot::new).take(PAGE).collect());
-        page[i % PAGE].get_or_init(|| {
-            let node = self.original(id);
+        let page = &self.pages()[i / PAGE];
+        let nodes = page
+            .nodes
+            .get_or_init(|| std::iter::repeat_with(Slot::new).take(PAGE).collect());
+        nodes[i % PAGE].get_or_init(|| {
+            let original = self.original(id);
             Box::new(NodeData {
-                kind: node.kind.into_owned(),
-                children: node.children.to_vec(),
+                kind: original.kind.into_owned(),
+                children: page
+                    .children(i % PAGE)
+                    .unwrap_or(original.children)
+                    .to_vec(),
             })
         })
     }
@@ -160,9 +223,30 @@ impl Source {
     pub(super) fn node_mut(&mut self, id: NodeId) -> &mut NodeData {
         self.node(id);
         let i = id.index();
-        let pages = self.pages.get_mut().unwrap();
-        let page = pages[i / PAGE].get_mut().unwrap();
-        page[i % PAGE].get_mut().unwrap()
+        let page = &mut self.pages.get_mut().unwrap()[i / PAGE];
+        if let Some(list) = page.lists.get_mut(i % PAGE) {
+            list.take();
+        }
+        page.nodes.get_mut().unwrap()[i % PAGE].get_mut().unwrap()
+    }
+
+    pub(super) fn children_mut(&mut self, id: NodeId) -> &mut Vec<NodeId> {
+        self.pages();
+        let i = id.index();
+        let page = &mut self.pages.get_mut().unwrap()[i / PAGE];
+        page.children_mut(i % PAGE, || {
+            self.rows.get(i).map_or_else(Vec::new, |row| {
+                let range = &row.children;
+                self.children[range.start as usize..range.end as usize].to_vec()
+            })
+        })
+    }
+
+    pub(super) fn set_children(&mut self, id: NodeId, children: Vec<NodeId>) {
+        self.pages();
+        let i = id.index();
+        let page = &mut self.pages.get_mut().unwrap()[i / PAGE];
+        *page.children_mut(i % PAGE, Vec::new) = children;
     }
 }
 

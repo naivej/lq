@@ -382,12 +382,31 @@ impl Document {
         self.lines.truncate(checkpoint);
     }
 
+    pub(crate) fn children_mut(&mut self, id: NodeId) -> &mut Vec<NodeId> {
+        // A second edit of a previously modified tree requires a first-write
+        // snapshot. The first edit can read its originals from the source.
+        if !self.originals.slots.is_empty() {
+            return &mut self.node_mut(id).children;
+        }
+        match &mut self.arena {
+            Arena::Editable(nodes) => &mut nodes[id.index()].children,
+            Arena::Saved(source) => source.children_mut(id),
+        }
+    }
+
     pub fn push_child(&mut self, parent: NodeId, child: NodeId) {
-        self.node_mut(parent).children.push(child);
+        self.children_mut(parent).push(child);
     }
 
     pub fn set_children(&mut self, id: NodeId, children: Vec<NodeId>) {
-        if self.children(id) != children {
+        if self.children(id) == children {
+            return;
+        }
+        if self.originals.slots.is_empty()
+            && let Arena::Saved(source) = &mut self.arena
+        {
+            source.set_children(id, children);
+        } else {
             self.node_mut(id).children = children;
         }
     }
