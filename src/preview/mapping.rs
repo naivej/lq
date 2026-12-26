@@ -330,26 +330,10 @@ pub(crate) const AUTHOR_COLOR_COUNT: u32 = 8;
 
 pub(crate) const TITLE_MARKS: &[&str] = &["*", "†", "‡", "§", "¶", "‖", "**", "††"];
 
+// The renderer may switch to a child document during an inset. Copy the
+// parameter before doing so, and never search layouts for a missing setting.
 pub(crate) fn find_property(ast: &Document, block: NodeId, key: &str) -> Option<String> {
-    for &child in &ast.node(block).children {
-        match &ast.node(child).kind {
-            NodeKind::Property { key: k, value } if k == key => {
-                return value.clone();
-            }
-            NodeKind::Text { text } => {
-                if let Some(v) = property_from_text(text, key) {
-                    return Some(v);
-                }
-            }
-            NodeKind::Block { .. } => {
-                if let Some(inner) = find_property(ast, child, key) {
-                    return Some(inner);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+    crate::text_utils::inset_param(ast, block, key).map(str::to_owned)
 }
 
 /// LyX default is indent (`BufferParams::ParagraphIndentSeparation`).
@@ -435,26 +419,6 @@ pub(crate) fn document_par_indent_css(ast: &Document) -> Option<&str> {
         return None;
     }
     Some(v)
-}
-
-fn property_from_text(text: &str, key: &str) -> Option<String> {
-    for line in text.split('\n') {
-        let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix(key)
-            && rest.starts_with(|c: char| c.is_whitespace())
-        {
-            let mut v = rest.trim_start();
-            if let Some(stripped) = v.strip_prefix('"') {
-                v = stripped;
-            }
-            let v = v.split('\n').next().unwrap_or(v);
-            let v = v.trim_end_matches('"').trim();
-            if !v.is_empty() {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
 }
 
 #[allow(clippy::type_complexity)] // Deno collectBlocks skip predicate

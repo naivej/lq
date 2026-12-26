@@ -1170,6 +1170,10 @@ fn live_renderer_graphics_file_url_resolves_to_the_image() {
     )
     .unwrap()
     .html;
+    assert_graphic_path(&html, &image_path);
+}
+
+fn assert_graphic_path(html: &str, image_path: &std::path::Path) {
     assert!(html.contains(&format!(
         r#"data-filepath="{}""#,
         escape_live_html(&image_path.to_string_lossy())

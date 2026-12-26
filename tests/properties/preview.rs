@@ -13,6 +13,8 @@ mod direction;
 mod floats;
 #[path = "flow.rs"]
 mod flow;
+#[path = "graphics.rs"]
+mod graphics;
 #[path = "inline.rs"]
 mod inline;
 #[path = "lists.rs"]
