@@ -94,7 +94,7 @@ pub(super) fn read_selected(
             let start = *root.get_or_insert(depth);
             let id = tree.push(depth - start, line, kind);
             if selected {
-                selected_nodes.push((id, region));
+                selected_nodes.push((id, region.selected));
             }
         }
     })?;

@@ -7,14 +7,24 @@ use crate::ast::Syntax;
 use crate::parser::visit_document;
 use crate::query::Selection;
 use crate::text_utils::{TextRegion, advance_region};
+use crate::traversal::collects_text;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use std::collections::HashMap;
 
 struct Row<'a> {
     kind: Syntax<'a>,
     line: u32,
-    region: TextRegion,
+    region: ReadRegion,
     end: usize,
+}
+
+/// Selecting a raw inset setting directly gives it no change status.
+/// When printing its enclosing subtree, the same line inherits the
+/// region of its parent, just as it does in a dump.
+#[derive(Clone, Copy)]
+pub(super) struct ReadRegion {
+    inherited: TextRegion,
+    pub selected: TextRegion,
 }
 
 /// The same flat change state is needed by borrowed JSON and by text
@@ -22,18 +32,33 @@ struct Row<'a> {
 pub(super) fn visit_regions<'a>(
     text: &'a str,
     limit: usize,
-    mut visit: impl FnMut(usize, u32, Syntax<'a>, TextRegion),
+    mut visit: impl FnMut(usize, u32, Syntax<'a>, ReadRegion),
 ) -> Result<(), CliError> {
-    let mut regions = vec![(TextRegion::Current, TextRegion::Current)];
+    let mut regions = vec![(TextRegion::Current, TextRegion::Current, false)];
     visit_document(text, |depth, line, kind| {
         if depth > limit {
             return;
         }
         regions.truncate(depth + 1);
-        let (inherited, current) = regions[depth];
-        visit(depth, line, kind, current);
+        let (inherited, current, in_layout) = regions[depth];
+        let selected = if !in_layout && matches!(kind, Syntax::Text(_)) {
+            TextRegion::Current
+        } else {
+            current
+        };
+        visit(
+            depth,
+            line,
+            kind,
+            ReadRegion {
+                inherited: current,
+                selected,
+            },
+        );
         match kind {
-            Syntax::Block { .. } => regions.push((current, current)),
+            Syntax::Block { tag, .. } => {
+                regions.push((current, current, collects_text(tag, in_layout)))
+            }
             Syntax::Property { key, .. } => {
                 regions[depth].1 = advance_region(current, inherited, key);
             }
@@ -60,7 +85,10 @@ impl<'a> Projection<'a> {
             rows: vec![Row {
                 kind: Syntax::Document,
                 line: 0,
-                region: TextRegion::Current,
+                region: ReadRegion {
+                    inherited: TextRegion::Current,
+                    selected: TextRegion::Current,
+                },
                 end: 1,
             }],
             matches: Vec::new(),
@@ -118,14 +146,18 @@ impl<'a> Projection<'a> {
     }
 
     pub fn document(&self) -> impl Serialize + '_ {
-        self.node(0, false)
+        self.node(0)
     }
 
     pub fn selected(&self, source_lines: bool) -> impl Serialize + '_ {
         Sequence(move || {
-            self.matches
-                .iter()
-                .map(move |&index| self.node(index, source_lines))
+            self.matches.iter().map(move |&index| {
+                let row = &self.rows[index];
+                let mut node = self.node(index);
+                node.region = Some(row.region.selected);
+                node.line = (source_lines && row.line != 0).then_some(row.line);
+                node
+            })
         })
     }
 
@@ -133,12 +165,12 @@ impl<'a> Projection<'a> {
         self.matches.len()
     }
 
-    fn node(&self, index: usize, source_lines: bool) -> impl Serialize + '_ {
+    fn node(&self, index: usize) -> OutputNode<'_, Children<'_>> {
         let row = &self.rows[index];
         OutputNode {
             kind: row.kind,
-            region: Some(row.region),
-            line: (source_lines && row.line != 0).then_some(row.line),
+            region: Some(row.region.inherited),
+            line: None,
             children: Children(self, index),
         }
     }
@@ -155,7 +187,7 @@ impl Serialize for Children<'_> {
         let mut seq = serializer.serialize_seq(None)?;
         let mut child = index + 1;
         while child < tree.rows[index].end {
-            seq.serialize_element(&tree.node(child, false))?;
+            seq.serialize_element(&tree.node(child))?;
             child = tree.rows[child].end;
         }
         seq.end()

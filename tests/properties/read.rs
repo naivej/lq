@@ -365,6 +365,11 @@ proptest! {
         );
         let mut body = String::new();
         for (known, param, comment, nested) in branches {
+            let marker = if nested {
+                "\\change_deleted 1 20"
+            } else {
+                "\\change_inserted 4 50"
+            };
             let name = if known {
                 "Proof copy"
             } else {
@@ -389,7 +394,7 @@ proptest! {
             } else {
                 inner
             };
-            body.push_str(&format!("\\begin_layout Standard\noutside\n\\begin_inset Branch {name}\nstatus collapsed\n{inverted}\\begin_layout Plain Layout\n\\change_deleted 1 90\nremoved\n\\change_unchanged\n{nested}\\end_layout\ninverted 1\n\\end_inset\n\\end_layout\n"));
+            body.push_str(&format!("\\begin_layout Standard\noutside\n{marker}\n\\begin_inset Branch {name}\nstatus collapsed\n{inverted}\\begin_layout Plain Layout\n\\change_deleted 1 90\nremoved\n\\change_unchanged\n{nested}\\end_layout\ninverted 1\n\\end_inset\n\\change_unchanged\n\\end_layout\n"));
         }
         let path = env.write_lyx("branches.lyx", &body, &header);
         if crlf {
