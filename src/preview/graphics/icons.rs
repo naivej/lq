@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 pub(crate) struct Icon {
     pub file: String,
-    pub uri: Option<Rc<str>>,
+    pub source_attr: Option<Rc<str>>,
 }
 
 /// Files, aliases and theme choices are stable for one render, including its
@@ -24,14 +24,33 @@ pub(crate) struct Icons {
     aliases: Option<Vec<(String, String)>>,
     ipa: HashSet<String>,
     requests: HashMap<String, Icon>,
+    shared: Option<Vec<String>>,
     images: HashMap<String, Option<Rc<str>>>,
 }
 
 impl Icons {
-    pub fn new(dir: Option<PathBuf>) -> Self {
+    pub fn new(dir: Option<PathBuf>, share: bool) -> Self {
         Self {
             dir,
+            shared: share.then(Vec::new),
             ..Self::default()
+        }
+    }
+
+    /// Only the VS Code pipe opts in. All bytes in the table come from
+    /// the two data URI encoders, so no document text can close a template.
+    pub fn finish(self, html: &mut String) {
+        if let Some(images) = self.shared
+            && !images.is_empty()
+        {
+            html.push_str("<template data-lq-icons>");
+            for (i, image) in images.iter().enumerate() {
+                if i != 0 {
+                    html.push('\n');
+                }
+                html.push_str(image);
+            }
+            html.push_str("</template>");
         }
     }
 
@@ -47,7 +66,7 @@ impl Icons {
         let command = unescape_param(arg.trim());
         let mut icon = Icon {
             file: munge_icon_name(&command),
-            uri: None,
+            source_attr: None,
         };
         if let Some(dir) = self.dir.as_deref() {
             let aliases = self.aliases.get_or_insert_with(|| {
@@ -68,17 +87,25 @@ impl Icons {
                 .filter(|name| self.ipa.contains(*name))
                 .map(|name| format!("ipa/{name}"));
             for base in ipa.chain(candidates.iter().cloned()) {
-                let uri = self
-                    .images
-                    .entry(base.clone())
-                    .or_insert_with(|| load_icon(dir, &base, magick).map(Rc::from));
-                if let Some(src) = uri {
+                let attr = self.images.entry(base.clone()).or_insert_with(|| {
+                    let src = load_icon(dir, &base, magick)?;
+                    let attr = match self.shared.as_mut() {
+                        Some(images) => {
+                            let index = images.len();
+                            images.push(src);
+                            format!(r#"data-lq-icon="{index}""#)
+                        }
+                        None => format!(r#"src="{src}""#),
+                    };
+                    Some(Rc::from(attr))
+                });
+                if let Some(src) = attr {
                     icon.file = base.rsplit('/').next().unwrap_or(&base).to_owned();
-                    icon.uri = Some(src.clone());
+                    icon.source_attr = Some(src.clone());
                     break;
                 }
             }
-            if icon.uri.is_none() {
+            if icon.source_attr.is_none() {
                 icon.file = apply_icon_aliases(&icon.file, aliases);
             }
         }

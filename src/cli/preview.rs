@@ -28,6 +28,8 @@ pub fn run_preview(
     let asset_dir = env::var_os("LQ_PREVIEW_ASSET_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute() && dir.is_dir());
+    let columns =
+        asset_dir.is_some() && env::var("LQ_PREVIEW_FORMAT").as_deref() == Ok(COLUMN_FORMAT);
     match build_live_response_with_options::<PreviewTokens>(
         Path::new(file_path),
         &ast,
@@ -39,6 +41,7 @@ pub fn run_preview(
             ..Default::default()
         },
         PreviewSourceOptions {
+            share_icons: columns,
             source_lines: config.source_lines.unwrap_or_default(),
             structure_recovered,
         },
@@ -69,7 +72,7 @@ pub fn run_preview(
                 push_warning(warning);
             }
             if asset_dir.is_some() {
-                if env::var("LQ_PREVIEW_FORMAT").as_deref() == Ok(COLUMN_FORMAT) {
+                if columns {
                     result.response.use_columns();
                 }
                 print_compact_json(result.response);

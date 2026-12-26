@@ -607,6 +607,7 @@ pub fn render_live_html(
 
 #[derive(Default)]
 pub(crate) struct PreviewSourceOptions {
+    pub share_icons: bool,
     pub source_lines: bool,
     pub structure_recovered: bool,
 }
@@ -684,7 +685,7 @@ fn render_html<T: From<PreviewTokens>>(
         in_nomencl: false,
         file_path: options.file_path.clone(),
         system_doc_dir: system_docs,
-        icons: graphics::Icons::new(images_dir_from_layouts(system_ref)),
+        icons: graphics::Icons::new(images_dir_from_layouts(system_ref), source.share_icons),
         magick_path: graphics::find_magick(system_ref),
         rasters,
         labels: labels::Labels::new(
@@ -751,6 +752,7 @@ fn render_html<T: From<PreviewTokens>>(
         &mut html,
     );
     let mut html = ctx.rasters.finish(html, body_start);
+    ctx.icons.finish(&mut html);
     html.push_str("</article>");
     let navigate = index::build_navigate(ctx.float_list_entries, ctx.nav_equations, ctx.labels);
     Ok(LiveHtml {

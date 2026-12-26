@@ -76,6 +76,20 @@ export function renderWebviewHtml(options: {
     if (page) msg.page = page;
     vscode.postMessage(msg);
   }
+  // Column-format pages carry each toolbar image once. Restore it before
+  // reporting ready, including icons inside initially collapsed details.
+  (function () {
+    var icons = document.querySelector("template[data-lq-icons]");
+    if (!icons) return;
+    var images = icons.content.textContent.split("\\n");
+    icons.remove();
+    for (var button of document.querySelectorAll("img.info-icon[data-lq-icon]")) {
+      var src = images[Number(button.dataset.lqIcon)];
+      if (src && (src.startsWith("data:image/png;base64,") || src.startsWith("data:image/svg+xml;base64,"))) {
+        button.src = src;
+      }
+    }
+  })();
   var toolbar = document.getElementById("lyx-controls");
   if (toolbar && typeof ResizeObserver !== "undefined") {
     new ResizeObserver(function () {

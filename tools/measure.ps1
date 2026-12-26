@@ -430,6 +430,7 @@ if ('1k toolbar icons' -match $Filter -and $InstalledLyX) {
     $paragraph = "\begin_layout Standard`n$($button * 1000)\end_layout`n"
     Set-Content -LiteralPath $icons -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
     $cases['1k toolbar icons'] = 'preview', $icons
+    $cases['1k toolbar icons pipe'] = 'preview', $icons
 }
 # The original CLI would enumerate nearly 36 billion paths. Only use
 # this extra workload with builds that already share sibling ranges.
@@ -439,7 +440,7 @@ if ($LongRanges) {
     $cases['6k filtered anchors'] = 'read', $lists, 'layout ~ layout:nth-match(odd) ~ layout:nth-match(3n+1)', '--count'
     $cases['6k chained stride'] = 'read', $lists, 'layout ~ layout ~ layout:nth-match(odd):last', '--count'
 }
-function Measure-LqProcess($exe, $arguments) {
+function Measure-LqProcess($exe, $arguments, [switch] $pipe) {
     $process = [Diagnostics.Process]::new()
     try {
         $start = $process.StartInfo
@@ -447,6 +448,10 @@ function Measure-LqProcess($exe, $arguments) {
         $start.WorkingDirectory = $dir
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
+        if ($pipe) {
+            $start.Environment['LQ_PREVIEW_ASSET_DIR'] = $dir
+            $start.Environment['LQ_PREVIEW_FORMAT'] = 'lyx-preview/columns-1'
+        }
         $start.RedirectStandardOutput = $true
         foreach ($arg in $arguments) { $start.ArgumentList.Add($arg) }
         $null = $process.Start()
@@ -491,7 +496,7 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $large -Destination $edit
         if ($name -eq '20k undo') { $null = Measure-LqProcess $exe $replace }
     }
-    Measure-LqProcess $exe $cases[$name]
+    Measure-LqProcess $exe $cases[$name] -Pipe:($name -eq '1k toolbar icons pipe')
 }
 function Get-RunMedian([double[]] $Values) {
     [Array]::Sort($Values)

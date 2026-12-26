@@ -32,6 +32,26 @@ describe("Changes menu", () => {
     return { window, doc, $, tick, receive, messages, scrolled, ready };
   }
 
+  it("restores each toolbar icon from the compact page without changing inline icons", () => {
+    const png = "data:image/png;base64,aWNvbg==";
+    const svg = "data:image/svg+xml;base64,PHN2Zy8+";
+    const sources = [png, svg, "file:///outside", "https://example.invalid/remote.svg"];
+    fc.assert(fc.property(fc.array(fc.integer({ min: 0, max: 4 }), { minLength: 1, maxLength: 30 }),
+      (ids) => {
+        const repeat = ids.map(id => `<img class="info-icon" data-lq-icon="${id}" alt="button-${id}"/>`).join("");
+        const ui = controls(`<img class="info-icon" src="${png}"/><details>${repeat}</details>` +
+          `<template data-lq-icons>${sources.join("\n")}</template>`);
+        try {
+          assert.equal(ui.doc.querySelector("template"), null);
+          assert.equal(ui.$("img").getAttribute("src"), png);
+          const buttons = Array.from(ui.doc.querySelectorAll("details img"));
+          assert.deepEqual(buttons.map(b => b.getAttribute("src")), ids.map(id => id < 2 ? sources[id] : null));
+          assert.deepEqual(buttons.map(b => b.getAttribute("alt")), ids.map(id => "button-" + id));
+          assert.deepEqual(ui.ready, { type: "ready" });
+        } finally { ui.window.close(); }
+      }), { numRuns: 15 });
+  });
+
   it("keeps the article and open disclosures through pending and error banners", () => {
     fc.assert(fc.property(fc.array(fc.constantFrom("pending","error","stale"), {minLength:2, maxLength:9}),
       fc.string({maxLength:40}), (steps, suffix) => {

@@ -34,6 +34,19 @@ function checkDestinations({html, tokens, outline, navigate}) {
   }
 }
 
+// The compact page keeps each toolbar image once, including when the
+// same file is reached by a bare command or an alias.
+function inlineIcons(html) {
+  const table = /<template data-lq-icons>([^<]*)<\/template>/.exec(html);
+  if (!table) return html;
+  const images = table[1].split("\n");
+  return html.replace(table[0], "").replace(/ data-lq-icon="(\d+)"/g, (_, index) => {
+    const uri = images[index];
+    assert.match(uri, /^data:image\/(?:png|svg\+xml);base64,[a-zA-Z0-9+/]+=*$/);
+    return ' src="' + uri + '"';
+  });
+}
+
 const root = path.resolve(__dirname, "../tests/fixtures");
 const inputs = fs.readdirSync(root, { recursive: true }).filter(file => file.endsWith(".lyx"));
 assert.ok(inputs.length, "no fixtures");
@@ -75,6 +88,9 @@ for (const binary of process.argv.slice(2)) {
             assert.deepEqual(render.tokens.at(index), row);
             assert.deepEqual(render.tokens.get(row.id), row);
           });
+          if (render.html.includes("data-lq-icon")) {
+            assert.ok(inlineIcons(render.html) === legacy.html, "icon expansion changed the page");
+          }
           checkDestinations(render);
           indexed++;
         }

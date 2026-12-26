@@ -667,6 +667,40 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
+        #[test]
+        fn compact_toolbar_carries_one_image_per_file_regardless_of_aliases(
+            commands in prop::collection::vec((0..4u8, any::<bool>()), 1..50),
+        ) {
+            let dir = temp_dir("icon-table");
+            fs::write(dir.join("icon.aliases"), "dialog-toggle dialog-show\n").unwrap();
+            let mut icons = Icons::new(Some(dir.clone()), true);
+            let mut files = Vec::new();
+            let mut expected = Vec::new();
+            let mut warnings = Vec::new();
+            for (n, alias) in commands {
+                let action = if alias { "dialog-toggle" } else { "dialog-show" };
+                let name = format!("dialog-show_page{n}");
+                let index = files.iter().position(|f| f == &name).unwrap_or_else(|| {
+                    let svg = format!("<svg><title>button-{n}</title></svg>");
+                    let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+                    enc.write_all(svg.as_bytes()).unwrap();
+                    fs::write(dir.join(format!("{name}.svgz")), enc.finish().unwrap()).unwrap();
+                    expected.push(format!("data:image/svg+xml;base64,{}", base64_encode(svg.as_bytes())));
+                    files.push(name.clone());
+                    files.len() - 1
+                });
+                let icon = icons.lookup(&format!("{action} page{n}"), None, &mut warnings);
+                prop_assert_eq!(&icon.file, &name);
+                let attr = format!(r#"data-lq-icon="{index}""#);
+                prop_assert_eq!(icon.source_attr.as_deref(), Some(attr.as_str()));
+            }
+            let mut html = String::new();
+            icons.finish(&mut html);
+            let _ = fs::remove_dir_all(&dir);
+            prop_assert!(warnings.is_empty());
+            prop_assert_eq!(html, format!("<template data-lq-icons>{}</template>", expected.join("\n")));
+        }
+
         // Cached data is never a partial frame. A corrupt entry or failed
         // publication must leave an already materialized asset intact.
         #[test]
@@ -1173,17 +1207,17 @@ mod tests {
         enc.write_all(svg.as_bytes()).unwrap();
         let gz = enc.finish().unwrap();
         fs::write(dir.join("foo.svgz"), gz).unwrap();
-        let mut icons = Icons::new(Some(dir.clone()));
+        let mut icons = Icons::new(Some(dir.clone()), false);
         let mut warnings = Vec::new();
         let uri = icons
             .lookup("foo", None, &mut warnings)
-            .uri
+            .source_attr
             .clone()
             .unwrap();
-        assert!(uri.starts_with("data:image/svg+xml;base64,"));
+        assert!(uri.starts_with("src=\"data:image/svg+xml;base64,"));
         fs::remove_file(dir.join("foo.svgz")).unwrap();
         let again = icons.lookup("foo", None, &mut warnings);
-        assert_eq!(Some(&*uri), again.uri.as_deref());
+        assert_eq!(Some(&*uri), again.source_attr.as_deref());
         assert!(warnings.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }

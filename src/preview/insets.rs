@@ -1261,9 +1261,9 @@ fn render_info(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
             .lookup(&arg, ctx.magick_path.as_deref(), &mut ctx.warnings);
         let a = escape_live_html(&arg);
         let file = escape_live_html(&icon.file);
-        if let Some(src) = &icon.uri {
+        if let Some(src) = &icon.source_attr {
             return format!(
-                r#"<img class="info-icon" src="{src}" alt="{a}" title="{a}" aria-label="{a}" data-info-icon="{a}" data-info-file="{file}"/>"#
+                r#"<img class="info-icon" {src} alt="{a}" title="{a}" aria-label="{a}" data-info-icon="{a}" data-info-file="{file}"/>"#
             );
         }
         return format!(
