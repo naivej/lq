@@ -32,6 +32,48 @@ describe("Changes menu", () => {
     return { window, doc, $, tick, receive, messages, scrolled, ready };
   }
 
+  it("applies text-only saves atomically and keeps open disclosures, filters and the current page", () => {
+    const content = fc.array(fc.constantFrom("中", "😀", "<em>literal</em>", "&#39;", "$&", "&", "é", '"', "'"), {maxLength: 8}).map(xs => xs.join(""));
+    fc.assert(fc.property(content, content, fc.boolean(), (first, second, hide) => {
+      const ui = controls(
+        '<details class="disclose"><summary>Note</summary><div id="tok-1" data-ref="tok-1">First</div></details>' +
+        '<ins class="change-inserted" id="change-1" data-ref="change-1">Second</ins>',
+        [changes[0]], hide ? [] : null, "tracked", 3);
+      try {
+        const details = ui.$<HTMLDetailsElement>("details");
+        details.open = true;
+        const a = ui.$("#tok-1"), b = ui.$("#change-1");
+        const edits = [{id:"tok-1", before:"First", after:first}, {id:"change-1", before:"Second", after:second}];
+        const request = {type:"refreshText", base:"3", page:"4", edits};
+        ui.receive({type:"pending"});
+        ui.receive({...request, edits: [edits[0], {...edits[1], before:"Wrong revision"}]});
+        assert.deepEqual(ui.messages.at(-1), {type:"repaint", page:"4"});
+        assert.equal(a.textContent, "First");
+        assert.equal(b.textContent, "Second");
+        assert.equal(ui.doc.body.dataset.page, "3");
+        ui.receive(request);
+        assert.deepEqual(ui.messages.at(-1), {type:"ready", page:"4"});
+        assert.equal(ui.doc.body.dataset.page, "4");
+        assert.equal(ui.doc.getElementById("lyx-banner"), null);
+        assert.equal(a.textContent, first);
+        assert.equal(b.textContent, second);
+        assert.equal(a.childElementCount + b.childElementCount, 0);
+        assert.equal(b.classList.contains("change-unchecked"), hide);
+        assert.ok(details.open);
+        ui.receive({...request, page:"5"});
+        assert.equal(ui.doc.body.dataset.page, "4");
+        ui.receive({type:"refreshText", base:"4", page:"6", edits:[], stale:true});
+        assert.equal(ui.$("#lyx-banner").className, "banner stale");
+        ui.receive({type:"refreshText", base:"6", page:"7", edits:[], warning:"<missing>"});
+        assert.equal(ui.$("#lyx-banner").textContent, "<missing>");
+        assert.equal(ui.$("#lyx-banner").className, "banner warning");
+        ui.$("summary").click();
+        ui.$("button[data-mode=clean]").click();
+        assert.equal(ui.messages.at(-1).page,"7");
+      } finally { ui.window.close(); }
+    }), {numRuns: 24});
+  });
+
   it("treats an insertion across a Description term and its definition as one change", async () => {
     await fc.assert(fc.asyncProperty(fc.boolean(), fc.array(fc.boolean(), { minLength: 1, maxLength: 7 }), async (initial, choices) => {
       const ui = controls('<dl class="description"><dt><ins class="change-inserted" id="change-1" data-ref="change-1">Term</ins></dt>' +

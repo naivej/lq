@@ -146,6 +146,32 @@ export function renderWebviewHtml(options: {
       changeMenu.setMode(msg.mode);
       return;
     }
+    if (msg.type === "refreshText" && typeof msg.page === "string") {
+      if (!page || msg.base !== page) return;
+      var edits = msg.edits;
+      // Validate the entire batch before changing a single owner. A reload
+      // or an unexpected DOM shape can leave the host and page out of sync.
+      var targets = [];
+      if (Array.isArray(edits)) {
+        for (var edit of edits) {
+          var target = edit && document.getElementById(edit.id);
+          if (!target || target.dataset.ref !== edit.id || !target.closest("article.lyx-live") ||
+              target.childElementCount || target.textContent !== edit.before || typeof edit.after !== "string") break;
+          targets.push(target);
+        }
+      }
+      if (!Array.isArray(edits) || targets.length !== edits.length) {
+        vscode.postMessage({ type: "repaint", page: msg.page });
+        return;
+      }
+      for (var i = 0; i < targets.length; i++) targets[i].textContent = edits[i].after;
+      document.body.dataset.page = page = msg.page;
+      if (msg.stale) setBanner("stale", "Unsaved edits — save to refresh the preview.");
+      else if (msg.warning) setBanner("warning", msg.warning);
+      else document.getElementById("lyx-banner")?.remove();
+      post({ type: "ready" });
+      return;
+    }
     if (msg.type === "error" && typeof msg.message === "string") {
       setBanner("error", msg.message);
       return;
