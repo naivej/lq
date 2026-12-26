@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { dirname } from "node:path";
+import { COLUMN_FORMAT } from "./previewTokens";
 import { AdapterError, parseLiveStdout, type LiveRender } from "./previewSession";
 
 export const DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
@@ -49,7 +50,7 @@ export function runLivePreview(
         cwd: dirname(filePath),
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
-        ...(assetDir ? { env: { ...process.env, LQ_PREVIEW_ASSET_DIR: assetDir } } : {}),
+        ...(assetDir ? { env: { ...process.env, LQ_PREVIEW_ASSET_DIR: assetDir, LQ_PREVIEW_FORMAT: COLUMN_FORMAT } } : {}),
       });
     } catch (error) {
       reject(new AdapterError("MISSING_BINARY", missingBinaryMessage(lqPath, error)));
@@ -78,7 +79,9 @@ export function runLivePreview(
       if (settled) return;
       settled = true;
       cleanup();
+      stdout = "";
       const extra = stderr.trim();
+      stderr = "";
       if (extra && !error.message.includes(extra.slice(0, 80))) {
         error.message = `${error.message} (${extra.slice(0, 200)})`;
       }
@@ -122,8 +125,11 @@ export function runLivePreview(
       if (settled) return;
       settled = true;
       cleanup();
+      const payload = stdout;
+      // Release the wire text even if the process and listeners outlive close.
+      stdout = stderr = "";
       try {
-        resolve(parseLiveStdout(stdout));
+        resolve(parseLiveStdout(payload));
       } catch (error) {
         reject(error instanceof Error ? error : new AdapterError("PROCESS_ERROR", String(error)));
       }

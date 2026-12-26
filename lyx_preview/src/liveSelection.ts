@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { sameFsPath } from "./fsPath";
+import { tokenById, type LiveTokens } from "./previewTokens";
 import { isSavedSourceLine, type LiveToken, type LiveTokenBundle, type LiveTokenVia } from "./previewSession";
 
 export const LQSEL_FILENAME = "lqsel.json";
@@ -58,7 +59,7 @@ export function isObjectOnlyCommandInsetSelector(selector: string): boolean {
 }
 
 export function resolveSelection(
-  tokens: LiveToken[],
+  tokens: LiveTokens,
   id: string,
   selectedText: string,
   multi: boolean,
@@ -70,7 +71,7 @@ export function resolveSelection(
     capturedAt?: string;
   },
 ): LiveSelectionRecord | undefined {
-  const token = tokens.find((t) => t.id === id);
+  const token = tokenById(tokens, id);
   if (!token) return undefined;
   const foreign = typeof token.bundle.file === "string" && token.bundle.file.length > 0;
   const file = foreign ? token.bundle.file! : ctx.file;
@@ -113,20 +114,28 @@ function tokenEditFile(token: LiveToken, previewFile: string): string {
 
 export function rematchSelection(
   previous: LiveSelectionRecord,
-  tokens: LiveToken[],
+  tokens: LiveTokens,
   previewFile: string,
   previewDiskHash: string,
   stale: boolean,
 ): LiveSelectionRecord {
   const origin = previous.via;
-  const match = tokens.find((token) => {
-    const { selector, via } = token.bundle;
-    if (previous.changeId ? token.id !== previous.changeId : selector !== previous.selector) return false;
+  const sameOwner = (token: LiveToken) => {
+    const { via } = token.bundle;
     // Change ordinals can be reused when a different child replaces an Include.
     // Match the target as well as the Include that exposed it.
     if (!sameFsPath(tokenEditFile(token, previewFile), previous.file)) return false;
     return !origin || Boolean(via && via.selector === origin.selector && sameFsPath(via.file, origin.file));
-  });
+  };
+  let match: LiveToken | undefined;
+  if (previous.changeId) {
+    const change = tokenById(tokens, previous.changeId);
+    if (change && sameOwner(change)) match = change;
+  } else {
+    match = Array.isArray(tokens)
+      ? tokens.find(t => t.bundle.selector === previous.selector && sameOwner(t))
+      : tokens.findSelector(previous.selector, sameOwner);
+  }
   if (!match) {
     const next = { ...previous, stale: true };
     delete next.line;
@@ -171,7 +180,7 @@ export class LiveSelectionStore {
   }
 
   applySelect(
-    tokens: LiveToken[],
+    tokens: LiveTokens,
     id: string,
     selectedText: string,
     multi: boolean,
@@ -202,7 +211,7 @@ export class LiveSelectionStore {
   }
 
   rematch(
-    tokens: LiveToken[],
+    tokens: LiveTokens,
     file: string,
     diskHash: string,
     stale: boolean,

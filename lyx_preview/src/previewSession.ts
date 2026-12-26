@@ -1,5 +1,8 @@
 /** Process-generation and last-valid-render state for the Preview adapter. */
 
+import { COLUMN_FORMAT, TokenIndex, type TokenColumns, type LiveTokens } from "./previewTokens";
+export type { LiveToken, LiveTokenBundle, LiveTokenVia } from "./previewTokens";
+
 export const LIVE_CONTRACT = "lyx-preview/live-1";
 
 /** Preview capability flags. `outline: true` since DL131 Phase B (M2.7); `mapping: true` since DL134. */
@@ -10,33 +13,6 @@ export const LIVE_CAPABILITIES = {
   editing: false,
   sourceReveal: false,
 } as const;
-
-/** Provenance when the owner lives in an included child `.lyx` (DL136). */
-export interface LiveTokenVia {
-  file: string;
-  selector: string;
-  /** One-based line of the Include in the saved parent file. */
-  line?: number;
-}
-
-/** Read-first lq bundle: selector path. Not a mutation selector. */
-export interface LiveTokenBundle {
-  selector: string;
-  /** One-based line in the saved target file. */
-  line?: number;
-  /** Edit-target file when different from the previewed master (included child). */
-  file?: string;
-  /** SHA-256 of `file` when `file` is set. */
-  diskHash?: string;
-  /** Master/parent Include that inlined this owner. */
-  via?: LiveTokenVia;
-}
-
-/** One mapped Preview owner (HTML id/`data-ref` equals token id). */
-export interface LiveToken {
-  id: string;
-  bundle: LiveTokenBundle;
-}
 
 export interface LiveSourceIdentity {
   path: string;
@@ -105,7 +81,7 @@ export interface LiveRender {
   navigate: LiveNavigate;
   changes: LiveChangeEntry[];
   /** Read-first mapping tokens (DL134). HTML `id`/`data-ref` equals `token.id`. */
-  tokens: LiveToken[];
+  tokens: LiveTokens;
   warnings?: string[];
 }
 
@@ -185,6 +161,82 @@ function validateNavigation(rows: unknown[], key: string): void {
   }
 }
 
+function validateOrigin(b: Record<string, unknown>, required: boolean): void {
+  if (required || b.file != null) {
+    if (typeof b.file !== "string" || !b.file) {
+      contract("token.bundle.file must be a non-empty string when present.");
+    }
+    if (typeof b.diskHash !== "string" || !b.diskHash) {
+      contract("token.bundle.diskHash must be a non-empty string when file is set.");
+    }
+  }
+  if (required || b.via != null) {
+    const v = b.via;
+    if (!object(v)) contract("token.bundle.via must be an object when present.");
+    if (typeof v.file !== "string" || !v.file) {
+      contract("token.bundle.via.file must be a non-empty string.");
+    }
+    if (typeof v.selector !== "string" || !v.selector) {
+      contract("token.bundle.via.selector must be a non-empty string.");
+    }
+    if (v.line !== undefined && !isSavedSourceLine(v.line)) {
+      contract("token.bundle.via.line must be an integer from 1 to 4,294,967,295.");
+    }
+  }
+}
+
+function validateOwner(
+  id: unknown, selector: unknown, line: unknown, seen: Set<string> | Map<string, number>,
+): void {
+  if (typeof id !== "string" || !id) contract("token.id must be a non-empty string.");
+  if (seen.has(id)) contract("token.id '" + id + "' is not unique.");
+  if (seen instanceof Map) seen.set(id, seen.size);
+  else seen.add(id);
+  if (typeof selector !== "string" || !selector) contract("token.bundle.selector must be a non-empty string.");
+  if (line !== undefined && !isSavedSourceLine(line)) {
+    contract("token.bundle.line must be an integer from 1 to 4,294,967,295.");
+  }
+}
+
+function validateTokens(tokens: unknown): void {
+  if (!Array.isArray(tokens)) contract("lq preview omitted tokens.");
+  const seen = new Set<string>();
+  for (const t of tokens) {
+    if (!object(t)) contract("each token must be an object.");
+    if (!object(t.bundle)) contract("token.bundle must be an object.");
+    const b = t.bundle;
+    validateOwner(t.id, b.selector, b.line, seen);
+    validateOrigin(b, false);
+    // DL138 J3 override: leftover coords are ignored, not part of the contract.
+    if ("coords" in b) delete b.coords;
+  }
+}
+
+function indexColumns(tokens: unknown): TokenIndex {
+  if (!object(tokens)) contract("lq preview omitted token columns.");
+  const {ids, selectors, lines, includes} = tokens;
+  if (!Array.isArray(ids) || !Array.isArray(selectors) || !Array.isArray(includes) ||
+      selectors.length !== ids.length ||
+      (lines !== undefined && (!Array.isArray(lines) || lines.length !== ids.length))) {
+    contract("Preview token columns have inconsistent lengths.");
+  }
+  const byId = new Map<string, number>();
+  for (let i = 0; i < ids.length; i++) {
+    validateOwner(ids[i], selectors[i], lines?.[i] ?? undefined, byId);
+  }
+  let previous = 0;
+  for (const range of includes) {
+    if (!object(range) || typeof range.start !== "number" || !Number.isInteger(range.start) ||
+        typeof range.end !== "number" || !Number.isInteger(range.end) ||
+        range.start < previous || range.end <= range.start || range.end > ids.length) {
+      contract("Preview Include ranges must identify distinct owners.");
+    }
+    validateOrigin(range, true);
+    previous = range.end;
+  }
+  return new TokenIndex(tokens as unknown as TokenColumns, byId);
+}
+
 export function parseLiveStdout(stdout: string): LiveRender {
   let parsed: unknown;
   try {
@@ -200,7 +252,8 @@ export function parseLiveStdout(stdout: string): LiveRender {
     const message = typeof obj.message === "string" ? obj.message : obj.code;
     throw new AdapterError(obj.code === "PARSE_ERROR" ? "PARSE_ERROR" : "PROCESS_ERROR", message);
   }
-  if (obj.contract !== LIVE_CONTRACT || obj.projection !== "live" || typeof obj.html !== "string") {
+  const compact = obj.contract === COLUMN_FORMAT;
+  if ((!compact && obj.contract !== LIVE_CONTRACT) || obj.projection !== "live" || typeof obj.html !== "string") {
     contract("lq preview returned an incompatible preview contract.");
   }
   for (const field of DEFERRED) {
@@ -283,57 +336,11 @@ export function parseLiveStdout(stdout: string): LiveRender {
       contract("change paragraph_break must be a boolean.");
     }
   }
-  if (!Array.isArray(obj.tokens)) {
-    contract("lq preview omitted tokens.");
-  }
-  const seenTokenIds = new Set<string>();
-  for (const entry of obj.tokens) {
-    if (entry === null || typeof entry !== "object") {
-      contract("each token must be an object.");
-    }
-    const t = entry as Record<string, unknown>;
-    if (typeof t.id !== "string" || t.id.length === 0) {
-      contract("token.id must be a non-empty string.");
-    }
-    if (seenTokenIds.has(t.id)) {
-      contract(`token.id '${t.id}' is not unique.`);
-    }
-    seenTokenIds.add(t.id);
-    if (t.bundle === null || typeof t.bundle !== "object") {
-      contract("token.bundle must be an object.");
-    }
-    const b = t.bundle as Record<string, unknown>;
-    if (typeof b.selector !== "string" || b.selector.length === 0) {
-      contract("token.bundle.selector must be a non-empty string.");
-    }
-    if (b.line !== undefined && !isSavedSourceLine(b.line)) {
-      contract("token.bundle.line must be an integer from 1 to 4,294,967,295.");
-    }
-    if ("file" in b && b.file !== undefined && b.file !== null) {
-      if (typeof b.file !== "string" || b.file.length === 0) {
-        contract("token.bundle.file must be a non-empty string when present.");
-      }
-      if (typeof b.diskHash !== "string" || b.diskHash.length === 0) {
-        contract("token.bundle.diskHash must be a non-empty string when file is set.");
-      }
-    }
-    if ("via" in b && b.via !== undefined && b.via !== null) {
-      if (typeof b.via !== "object") {
-        contract("token.bundle.via must be an object when present.");
-      }
-      const v = b.via as Record<string, unknown>;
-      if (typeof v.file !== "string" || v.file.length === 0) {
-        contract("token.bundle.via.file must be a non-empty string.");
-      }
-      if (typeof v.selector !== "string" || v.selector.length === 0) {
-        contract("token.bundle.via.selector must be a non-empty string.");
-      }
-      if (v.line !== undefined && !isSavedSourceLine(v.line)) {
-        contract("token.bundle.via.line must be an integer from 1 to 4,294,967,295.");
-      }
-    }
-    // DL138 J3 override: leftover coords are ignored, not part of the contract.
-    if ("coords" in b) delete b.coords;
+  if (compact) {
+    obj.tokens = indexColumns(obj.tokens);
+    obj.contract = LIVE_CONTRACT;
+  } else {
+    validateTokens(obj.tokens);
   }
   return obj as unknown as LiveRender;
 }

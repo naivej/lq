@@ -102,6 +102,7 @@ describe("runLivePreview", () => {
       let closed = false;
       const spawnWithAssets: SpawnFn = (command, args, options) => {
         assert.equal(options.env?.LQ_PREVIEW_ASSET_DIR, dir);
+        assert.equal(options.env?.LQ_PREVIEW_FORMAT, "lyx-preview/columns-1");
         const child = base(command, args, options);
         child.once("close", () => { closed = true; });
         return child;

@@ -1,3 +1,4 @@
+import { resolveSelection, rematchSelection } from "./liveSelection";
 import fc from "fast-check";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -5,6 +6,7 @@ import {
   AdapterError,
   LIVE_CONTRACT,
   LIVE_MISMATCH_HINT,
+  type LiveToken,
   PreviewSession,
   emptyNavigate,
   formatChangeTime,
@@ -67,11 +69,11 @@ describe("parseLiveStdout", () => {
       },
     }));
     const render = parse(bundle);
-    assert.deepEqual(render.tokens[0]?.bundle, bundle);
+    assert.deepEqual(render.tokens.at(0)?.bundle, bundle);
     assert.equal(render.navigate.figures[0]?.line, 0);
     const legacy = parse({ ...bundle, line: undefined, via: { ...via, line: undefined } });
-    assert.ok(!Object.hasOwn(legacy.tokens[0]!.bundle, "line"));
-    assert.ok(!Object.hasOwn(legacy.tokens[0]!.bundle.via!, "line"));
+    assert.ok(!Object.hasOwn(legacy.tokens.at(0)!.bundle, "line"));
+    assert.ok(!Object.hasOwn(legacy.tokens.at(0)!.bundle.via!, "line"));
     for (const line of [0, -1, 1.5, "12", null, 2 ** 32]) {
       assert.throws(() => parse({ ...bundle, line }), /token\.bundle\.line/);
       assert.throws(() => parse({ ...bundle, via: { ...via, line } }), /token\.bundle\.via\.line/);
@@ -123,7 +125,7 @@ describe("parseLiveStdout", () => {
         bundle: { selector: "layout[Standard]:nth-match(1)", coords: { row: 1, column: 2 } },
       }],
     }));
-    assert.equal("coords" in leftover.tokens[0]!.bundle, false);
+    assert.equal("coords" in leftover.tokens.at(0)!.bundle, false);
     assert.throws(
       () => parseLiveStdout(validRender({ tokens: [{ id: "tok-1", bundle: { selector: "" } }] })),
       (e: unknown) => e instanceof AdapterError && e.code === "CONTRACT",
@@ -307,6 +309,80 @@ describe("Preview protocol properties", () => {
         assert.equal(session.lastValid,last);
         assert.equal(session.stale,dirty);
       }
+    }));
+  });
+});
+
+describe("Preview column transport", () => {
+  const contract = "lyx-preview/columns-1";
+  const ctx = {
+    file: "/master.lyx", mode: "tracked" as const, diskHash: "master", capturedAt: "now", stale: true,
+  };
+  const line = fc.option(fc.integer({min: 1, max: 0xffff_ffff}), {nil: undefined});
+  const child = fc.record({
+    file: fc.constantFrom("/one.lyx", "/文 2.lyx"), diskHash: fc.constant("b".repeat(64)),
+    via: fc.record({file: fc.constant(ctx.file), selector: fc.constantFrom("include:1", "include:2"), line}),
+  });
+  it("resolves and rematches saved selections just like Live rows, including reused child selectors", () => {
+    const group = fc.record({
+      source: fc.option(child, {nil: undefined}),
+      rows: fc.array(fc.record({
+        selector: fc.constantFrom("a", "b", "inset[CommandInset ref]", "文"), line, change: fc.boolean(),
+      }), {minLength: 1, maxLength: 8}),
+    });
+    fc.assert(fc.property(fc.array(group, {maxLength: 9}), groups => {
+      const ids: string[] = [], selectors: string[] = [], lines: (number | undefined)[] = [];
+      const includes: unknown[] = [];
+      const tokens: LiveToken[] = [];
+      for (const {source, rows} of groups) {
+        const start = ids.length;
+        for (const {selector, change, line} of rows) {
+          const id = (change ? "change-" : "tok-") + ids.length;
+          ids.push(id);
+          selectors.push(selector);
+          lines.push(line);
+          tokens.push({id, bundle: {selector, line, ...source}});
+        }
+        if (source) includes.push({...source, start, end: ids.length});
+      }
+      const compact = parseLiveStdout(validRender({ contract, tokens: {
+        ids, selectors, includes, lines: lines.some(Boolean) ? lines : undefined,
+      }}));
+      const classic = parseLiveStdout(validRender({tokens}));
+      assert.equal(compact.contract, classic.contract);
+      assert.equal(compact.tokens.length, ids.length);
+      assert.equal(resolveSelection(compact.tokens, "missing", "", false, ctx), undefined);
+      assert.equal(compact.tokens.at(ids.length), undefined);
+      for (const [index, id] of ids.entries()) {
+        assert.deepEqual(compact.tokens.at(index), classic.tokens.at(index));
+        const picked = resolveSelection(classic.tokens, id, "some text", true, ctx)!;
+        assert.deepEqual(resolveSelection(compact.tokens, id, "some text", true, ctx), picked);
+        assert.deepEqual(rematchSelection(picked, compact.tokens, ctx.file, "new", true),
+          rematchSelection(picked, classic.tokens, ctx.file, "new", true));
+      }
+    }));
+  });
+
+  it("rejects unpaired columns, malformed lines, ambiguous owners and overlapping Includes", () => {
+    fc.assert(fc.property(child, fc.integer({min:2,max:24}), (source, n) => {
+      const ids = Array.from({length:n}, (_, i) => "t-" + i);
+      const selectors = ids.map(() => "layout");
+      const lines = ids.map(() => 4);
+      const first = {...source, start:0, end:n - 1};
+      const bad = (over: Record<string, unknown>) => assert.throws(() =>
+        parseLiveStdout(validRender({contract, tokens: {ids, selectors, lines, includes:[first], ...over}})),
+        {code:"CONTRACT"});
+      bad({ids:ids.slice(1)});
+      bad({ids:[ids[1], ...ids.slice(1)]});
+      bad({lines:lines.slice(1)});
+      bad({lines:[...lines.slice(1), 0]});
+      bad({selectors:[...selectors.slice(1), ""]});
+      bad({includes:[first, {...source, start:n - 2, end:n}]});
+      for (const invalid of [
+        {start:1, end:1}, {start:-1}, {start:0.5}, {end:n + 1}, {end:String(n)},
+        {file:null}, {diskHash:""}, {via:undefined}, {via:{...source.via, line:0}},
+      ]) bad({includes:[{...first, ...invalid}]});
+      assert.throws(() => parseLiveStdout(validRender({tokens:{ids,selectors,includes:[]}})), {code:"CONTRACT"});
     }));
   });
 });

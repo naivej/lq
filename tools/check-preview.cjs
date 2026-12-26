@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
+const { COLUMN_FORMAT } = require("../lyx_preview/out/previewTokens.js");
 const { parseLiveStdout } = require("../lyx_preview/out/previewSession.js");
 const { locateOutline, buildNavigateRoots } = require("../lyx_preview/out/outlineNest.js");
 
@@ -18,12 +19,14 @@ for (const binary of process.argv.slice(2)) {
     fs.mkdirSync(path.join(cwd, ".lq"));
     fs.writeFileSync(path.join(cwd, ".lq/config.json"), JSON.stringify({ sourceLines: true }));
     const env = { ...process.env, HOME: cwd, USERPROFILE: cwd, LQ_PREVIEW_ASSET_DIR: assets };
-    let rendered = 0, errors = 0, scanned = 0;
+    let rendered = 0, errors = 0, scanned = 0, indexed = 0;
     for (const fixture of inputs) {
       const file = path.join(root, fixture);
-      const result = spawnSync(path.resolve(binary), ["preview", file], {
-        cwd, env, encoding: "utf8", maxBuffer: 64 << 20, windowsHide: true, timeout: 60000,
+      const run = format => spawnSync(path.resolve(binary), ["preview", file], {
+        cwd, env: { ...env, LQ_PREVIEW_FORMAT: format }, encoding: "utf8",
+        maxBuffer: 64 << 20, windowsHide: true, timeout: 60000,
       });
+      const result = run(COLUMN_FORMAT);
       if (result.error) throw result.error;
       if (result.status !== 0) {
         const payload = JSON.parse(result.stdout);
@@ -36,6 +39,18 @@ for (const binary of process.argv.slice(2)) {
       try {
         const render = parseLiveStdout(result.stdout);
         assert.equal(render.source.diskHash, createHash("sha256").update(data).digest("hex"));
+        if (!Array.isArray(render.tokens)) {
+          const standard = run("");
+          if (standard.error) throw standard.error;
+          const legacy = parseLiveStdout(standard.stdout);
+          assert.ok(Array.isArray(legacy.tokens));
+          assert.equal(render.tokens.length, legacy.tokens.length);
+          legacy.tokens.forEach((row, index) => {
+            assert.deepEqual(render.tokens.at(index), row);
+            assert.deepEqual(render.tokens.get(row.id), row);
+          });
+          indexed++;
+        }
         const {outline, navigate} = locateOutline(render.outline, render.navigate, () => {
           scanned++;
           return data.toString("utf8").split(/\r?\n/);
@@ -46,7 +61,7 @@ for (const binary of process.argv.slice(2)) {
         throw new Error("Preview rejected " + file, {cause: error});
       }
     }
-    console.log({binary, rendered, errors, scanned});
+    console.log({binary, rendered, errors, scanned, indexed});
     assert.ok(rendered > 0);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
