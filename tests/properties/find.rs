@@ -1,0 +1,130 @@
+use crate::common::{MutationSession, path_arg};
+use lq::{parse, query};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use std::fs;
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
+
+    #[test]
+    fn literal_hits_round_trip_across_styles_deletions_and_line_endings(
+        rows in prop::collection::vec(("[a-z🙂é漢]{0,10}", 0..5usize), 1..7),
+        needle in prop::sample::select(vec!["[β]", "(3)", "--help", "a.*b", "σ🙂é", "-0.3"]),
+        split in any::<usize>(), crlf in any::<bool>(), with_lines in any::<bool>()
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines": with_lines}));
+        let split = needle.char_indices().nth(split % needle.chars().count()).unwrap().0;
+        let (before, after) = needle.split_at(split);
+        let mut body = String::new();
+        let mut expected = Vec::new();
+        for (i, (prefix, count)) in rows.iter().enumerate() {
+            let first = body.lines().count() + 7;
+            body.push_str(&format!("\\begin_layout Standard\n{prefix}:\n"));
+            let mut text = format!("{prefix}:");
+            let mut hits = Vec::new();
+            for _ in 0..*count {
+                let first_text = body.lines().count() + 7;
+                body.push_str(&format!("{before}\n\\series bold\n\\change_deleted 1 50\n{needle}\n\\change_unchanged\n{after}\n\\series default\n.\n"));
+                let start = text.chars().count();
+                text.push_str(needle);
+                let mut hit = json!({"match":needle, "start":start, "end":text.chars().count()});
+                if with_lines {
+                    hit["line"] = json!(first_text + if before.is_empty() { 5 } else { 0 });
+                }
+                hits.push(hit);
+                text.push('.');
+            }
+            body.push_str("\\end_layout\n");
+            if hits.is_empty() { continue; }
+            let mut row = json!({"text":text, "at":format!("layout[Standard]:nth-match({})", i + 1), "matches": hits});
+            if with_lines { row["line"] = json!(first); }
+            expected.push(row);
+        }
+        let path = env.write_lyx("styles.lyx", &body, "\\textclass article\n");
+        if crlf {
+            let saved = fs::read_to_string(&path).unwrap();
+            fs::write(&path, saved.replace('\n', "\r\n")).unwrap();
+        }
+        let file = path_arg(&path);
+        let results = json!({"paragraphs":expected, "warnings":[]});
+        prop_assert_eq!(env.run(&["find", file, "--", needle]), results.clone());
+        prop_assert_eq!(env.run(&["find", file, "--regex", "--", &regex::escape(needle)]), results);
+        prop_assert_eq!(env.run(&["find", file, "--count", "--", needle])["count"].clone(), json!(expected.len()));
+    }
+
+    #[test]
+    fn whole_word_retries_overlaps_and_never_matches_inside_hyphenated_words(
+        word in "[a-zéλ]{1,7}", prefix in "[🙂漢]{0,7}", hyphen in prop::sample::select(vec!["-", "'"]),
+        regex in any::<bool>()
+    ) {
+        let env = MutationSession::new();
+        let pair = format!("{word} {word}");
+        let left = format!("{prefix} x{word} ");
+        let text = format!("{left}{pair} {word}{hyphen}x x{hyphen}{word} {word}");
+        let path = env.write_lyx("words.lyx", &format!("\\begin_layout Standard\n{text}\n\\end_layout\n"), "");
+        let mut args = vec!["find", path_arg(&path), "--word"];
+        if regex { args.push("--regex"); }
+        args.push(&pair);
+        let start = left.chars().count();
+        let hits = env.run(&args);
+        let expected = json!([{"match":pair, "start":start, "end":start+pair.chars().count()}]);
+        prop_assert_eq!(&hits["paragraphs"][0]["matches"], &expected);
+        args.pop();
+        args.push(&word);
+        let singles = env.run(&args);
+        prop_assert_eq!(singles["paragraphs"][0]["matches"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn scope_union_is_in_file_order_and_only_explicit_arms_expose_hidden_owners(
+        rows in prop::collection::vec((any::<bool>(), any::<bool>(), any::<bool>()), 1..12),
+        selected in any::<bool>(), name in prop::sample::select(vec!["draft", "draft (A)", "part 1"])
+    ) {
+        let env = MutationSession::new();
+        let header = format!("\\branch {name}\n\\selected {}\n\\end_branch\n", u8::from(selected));
+        let mut body = String::new();
+        let mut visible = Vec::new();
+        let mut branches = Vec::new();
+        let mut notes = Vec::new();
+        for (i, (note, invert, deleted)) in rows.into_iter().enumerate() {
+            let kind = if note { "Note Comment".into() } else { format!("Branch {name}") };
+            let text = format!("hit {i}");
+            body.push_str("\\begin_layout Standard\n");
+            if deleted { body.push_str("\\change_deleted 1 10\n"); }
+            body.push_str(&format!("\\begin_inset {kind}\ninverted {}\n\\begin_layout Plain Layout\n{text}\n\\end_layout\n\\end_inset\n", u8::from(invert)));
+            if deleted { body.push_str("\\change_unchanged\n"); }
+            body.push_str("\\end_layout\n");
+            if deleted { continue; }
+            if note { notes.push(text); } else {
+                if selected != invert { visible.push(text.clone()); notes.push(text.clone()); }
+                branches.push(text);
+            }
+        }
+        let path = env.write_lyx("branches.lyx", &body, &header);
+        let doc = parse(&fs::read_to_string(&path).unwrap(), false).unwrap();
+        let file = path_arg(&path);
+        for (scope, expected) in [
+            (None, visible),
+            (Some("inset[Branch], layout"), branches),
+            (Some("inset[Note Comment], layout, inset[Note Comment]"), notes),
+        ] {
+            let mut args = vec!["find", file, "hit"];
+            if let Some(scope) = scope { args.extend(["--scope", scope]); }
+            let found = env.run(&args);
+            let paragraphs = found["paragraphs"].as_array().unwrap();
+            let texts: Vec<_> = paragraphs.iter().map(|p| p["text"].as_str().unwrap()).collect();
+            prop_assert_eq!(texts, expected);
+            for row in paragraphs {
+                let at = row["at"].as_str().unwrap();
+                let targets = query(&doc, at).unwrap();
+                prop_assert_eq!(targets.len(), 1, "{}", at);
+                let child = doc.node(targets[0]).children[0];
+                let lq::NodeKind::Text { text } = &doc.node(child).kind else { panic!("{at}") };
+                prop_assert_eq!(&row["text"], &Value::from(text.as_str()));
+            }
+            args.push("--count");
+            prop_assert_eq!(env.run(&args)["count"].as_u64(), Some(paragraphs.len() as u64));
+        }
+    }
+}
