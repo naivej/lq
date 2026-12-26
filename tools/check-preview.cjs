@@ -8,6 +8,32 @@ const { COLUMN_FORMAT } = require("../lyx_preview/out/previewTokens.js");
 const { parseLiveStdout } = require("../lyx_preview/out/previewSession.js");
 const { locateOutline, buildNavigateRoots } = require("../lyx_preview/out/outlineNest.js");
 
+// Generated markup escapes prose and uses quoted IDs. Every tree click
+// should identify exactly one element, even on a page with repeated titles
+// or a deletion showing the same counter as the next active figure.
+function checkDestinations({html, tokens, outline, navigate}) {
+  const counts = new Map();
+  for (const [, id] of html.matchAll(/ id="([^"]+)"/g)) {
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const seen = new Set();
+  function visit(rows) {
+    for (const row of rows) {
+      assert.equal(counts.get(row.id), 1, "missing or duplicate destination " + row.id);
+      assert.ok(!seen.has(row.id), "shared navigation destination " + row.id);
+      seen.add(row.id);
+      if (row.children) visit(row.children);
+    }
+  }
+  visit(outline);
+  for (const rows of Object.values(navigate)) visit(rows);
+  for (const row of outline) {
+    const token = tokens.get(row.id);
+    assert.ok(token, "missing heading token " + row.id);
+    if (token.bundle.line !== undefined) assert.equal(row.line, token.bundle.line - 1, row.id);
+  }
+}
+
 const root = path.resolve(__dirname, "../tests/fixtures");
 const inputs = fs.readdirSync(root, { recursive: true }).filter(file => file.endsWith(".lyx"));
 assert.ok(inputs.length, "no fixtures");
@@ -49,6 +75,7 @@ for (const binary of process.argv.slice(2)) {
             assert.deepEqual(render.tokens.at(index), row);
             assert.deepEqual(render.tokens.get(row.id), row);
           });
+          checkDestinations(render);
           indexed++;
         }
         const {outline, navigate} = locateOutline(render.outline, render.navigate, () => {

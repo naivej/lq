@@ -237,6 +237,40 @@ fn render_inset_body(
     }
     if kind == "Caption" || kind.starts_with("Caption ") {
         let type_ = caption_type_from_kind(kind);
+        if let Some(prefix) = ctx
+            .float_caption
+            .as_mut()
+            .and_then(|captions| captions.remove(&block))
+        {
+            let number = if prefix.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    r#"<span class="float-caption-prefix">{}</span>"#,
+                    escape_live_html(&prefix)
+                )
+            };
+            let destination = if ctx.foreign.is_none() && ctx.extra_captions.contains_key(&block) {
+                format!(r#" id="{}""#, ctx.inset_anchor("caption", block))
+            } else {
+                String::new()
+            };
+            let align = if ctx.justify { "justify" } else { "start" };
+            let body = render_caption_inline(block, ctx, Some(parent_state));
+            let caption =
+                format!(r#"{number}<span{destination} style="text-align: {align}">{body}</span>"#);
+            if owner_parent
+                .and_then(|p| crate::text_utils::inset_args(ctx.doc(), p))
+                .and_then(crate::counters::float_kind)
+                .is_some()
+            {
+                return caption;
+            }
+            return format!(
+                r#"<span class="float-caption-{}">{caption}</span>"#,
+                escape_live_html(&type_)
+            );
+        }
         let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
         let inner = if owner_parent
             .is_some_and(|p| is_caption_owner_inset(&inset_kind(ctx.doc(), p)))
@@ -1370,79 +1404,6 @@ fn subfloat_caption_prefix(variant: &str, num: Option<&str>) -> String {
 
 pub(crate) use crate::counters::include_is_listings;
 
-pub(crate) fn note_float_list_entry(
-    ctx: &mut RenderCtx<'_>,
-    float_block: NodeId,
-    variant: &str,
-    number: Option<&str>,
-    nested: bool,
-) -> bool {
-    let Some(number) = number else {
-        return false;
-    };
-    let captions = float_own_captions(ctx.doc(), float_block);
-    if captions_are_unnumbered(ctx.doc(), &captions) {
-        return false;
-    }
-    let text = captions
-        .iter()
-        .map(|&c| collect_visible_text(ctx, c))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let parent = ctx.float_number_stack.last().cloned();
-    let id = if nested {
-        if let Some(p) = parent {
-            format!(
-                "float-{}-{}-{}",
-                layout_slug(variant),
-                p.replace('.', "-"),
-                number.replace('.', "-")
-            )
-        } else {
-            format!(
-                "float-{}-{}",
-                layout_slug(variant),
-                number.replace('.', "-")
-            )
-        }
-    } else {
-        format!(
-            "float-{}-{}",
-            layout_slug(variant),
-            number.replace('.', "-")
-        )
-    };
-    let entry = FloatListEntry {
-        type_: variant.to_string(),
-        number: number.to_string(),
-        text,
-        id,
-        line: ctx.master_line(float_block),
-        children: None,
-    };
-    let slot = if nested {
-        None
-    } else {
-        let slot = ctx.float_list_entries.len();
-        ctx.float_list_entries.push(entry.clone());
-        Some(slot)
-    };
-    ctx.float_stack.push((entry, slot));
-    true
-}
-
-pub(crate) fn pop_float_list_entry(ctx: &mut RenderCtx<'_>) {
-    let Some((done, slot)) = ctx.float_stack.pop() else {
-        return;
-    };
-    if let Some(slot) = slot {
-        ctx.float_list_entries[slot] = done;
-    } else if let Some((parent, _)) = ctx.float_stack.last_mut() {
-        parent.children.get_or_insert_with(Vec::new).push(done);
-    }
-}
-
 fn render_caption_inline(
     block: NodeId,
     ctx: &mut RenderCtx<'_>,
@@ -1500,31 +1461,44 @@ fn render_captioned_float(
     } else {
         None
     };
-    let prefix = if numbered {
-        if nested {
-            subfloat_caption_prefix(variant, num.as_deref())
+    let mut prefixes = HashMap::new();
+    for caption in all_captions {
+        let number = ctx
+            .number_at(caption)
+            .and_then(|n| n.counter.as_deref())
+            .or_else(|| {
+                // A wholly deleted float displays a provisional number without
+                // advancing the live counter or creating an Outline row.
+                (deleted
+                    && crate::text_utils::inset_args(ctx.doc(), caption)
+                        != Some("Caption Unnumbered"))
+                .then_some(num.as_deref())
+                .flatten()
+            });
+        let prefix = if nested {
+            subfloat_caption_prefix(variant, number)
         } else {
-            float_caption_prefix(variant, num.as_deref())
-        }
+            float_caption_prefix(variant, number)
+        };
+        prefixes.insert(caption, prefix);
+    }
+    let parent = if nested {
+        ctx.float_number_stack.last().map(String::as_str)
     } else {
-        String::new()
+        None
     };
-    let parent = ctx.float_number_stack.last().cloned();
     let id_core = if nested {
-        match (parent, num.as_deref()) {
-            (Some(p), Some(n)) => Some(format!("{p}-{n}")),
-            _ => None,
-        }
+        parent.zip(num.as_deref()).map(|(p, n)| format!("{p}-{n}"))
     } else {
         num.clone()
     };
-    let id_attr = id_core
-        .as_ref()
-        .map(|id| {
+    let id_attr = num
+        .as_deref()
+        .filter(|_| !deleted && (!nested || parent.is_some()))
+        .map(|n| {
             format!(
-                r#" id="float-{}-{}""#,
-                layout_slug(variant),
-                id.replace('.', "-")
+                r#" id="{}""#,
+                escape_live_html(&super::floats::anchor(variant, parent, n))
             )
         })
         .unwrap_or_default();
@@ -1536,28 +1510,42 @@ fn render_captioned_float(
     if let Some(core) = &id_core {
         ctx.float_number_stack.push(core.replace('.', "-"));
     }
+    let previous_caption = ctx.float_caption.replace(prefixes);
     let mut html = format!(r#"<figure class="{cls}"{id_attr}>"#);
     let items = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
     for item in &items {
-        let captions = float_own_captions(ctx.doc(), item.node);
-        if !captions.is_empty() {
-            let cap = captions
-                .iter()
-                .map(|&c| render_caption_inline(c, ctx, parent_state))
-                .collect::<String>();
-            let use_prefix = if !prefix.is_empty() && !html.contains("<figcaption") {
-                format!(
-                    r#"<span class="float-caption-prefix">{}</span>"#,
-                    escape_live_html(&prefix)
-                )
-            } else {
-                String::new()
-            };
-            let align = if ctx.justify { "justify" } else { "start" };
-            html.push_str(&format!(
-                r#"<figcaption{}>{use_prefix}<span style="text-align: {align}">{cap}</span></figcaption>"#,
-                caption_class_attr(ctx.doc(), &captions)
-            ));
+        // A caption can share a paragraph with text, labels or graphics.
+        // Render those siblings in source order, carrying local review and
+        // font state through the caption just as for other inline insets.
+        let doc = ctx.doc();
+        let children = &doc.node(item.node).children;
+        if let Some(&caption) = children.iter().find(|&&id| {
+            crate::text_utils::inset_args(doc, id)
+                .is_some_and(|k| k == "Caption" || k.starts_with("Caption "))
+        }) {
+            let class = caption_class_attr(doc, &[caption]);
+            let mixed = children.iter().any(|&id| {
+                id != caption
+                    && match &doc.node(id).kind {
+                        NodeKind::Text { text } => !text.is_empty(),
+                        NodeKind::Block { .. } => true,
+                        NodeKind::Property { key, .. } => {
+                            key == "SpecialChar" || key == "backslash"
+                        }
+                        _ => false,
+                    }
+            });
+            with_layout(ctx, item, |ctx, owner| {
+                let attrs = if mixed {
+                    let id = take_owner_id(ctx, None);
+                    emit_token(ctx, &id, owner);
+                    mapping_attrs(&id)
+                } else {
+                    String::new()
+                };
+                let body = render_layout_inline(item.node, ctx, false, parent_state);
+                html.push_str(&format!(r#"<figcaption{class}{attrs}>{body}</figcaption>"#));
+            });
             continue;
         }
         html.push_str(&with_layout(ctx, item, |ctx, owner| {
@@ -1573,6 +1561,7 @@ fn render_captioned_float(
     if id_core.is_some() {
         ctx.float_number_stack.pop();
     }
+    ctx.float_caption = previous_caption;
     html.push_str("</figure>");
     html
 }
@@ -1600,11 +1589,8 @@ fn render_float(
     } else {
         variant
     };
-    let nested = ctx.in_float;
-    let prev = ctx.in_float;
-    ctx.in_float = true;
+    let nested = ctx.float_caption.is_some();
     let figure = render_captioned_float(block, variant, ctx, Some(parent_state), nested);
-    ctx.in_float = prev;
     let pretty = float_nameref_prefix(variant);
     let label = if nested {
         format!("Subfloat: {pretty}")
@@ -1641,14 +1627,11 @@ fn render_wrap(block: NodeId, parent_state: &TraversalState, ctx: &mut RenderCtx
             v.to_string()
         }
     };
-    let nested = ctx.in_float;
+    let nested = ctx.float_caption.is_some();
     let prev_wrap = ctx.in_wrap;
-    let prev_float = ctx.in_float;
     ctx.in_wrap = true;
-    ctx.in_float = true;
     let inner = render_captioned_float(block, &variant, ctx, Some(parent_state), nested);
     ctx.in_wrap = prev_wrap;
-    ctx.in_float = prev_float;
     let wrap = format!(
         r#"<div class="wrap wrap-{side}" style="width: {}">{inner}</div>"#,
         escape_live_html(&width)
@@ -2012,6 +1995,7 @@ pub(super) fn with_child_document<R>(
     let occurrence = ctx.inset_anchor("include", block);
     let master_line = ctx.master_line(block);
     let prev_foreign = ctx.foreign.take();
+    let prev_captions = ctx.float_caption.take();
     let prev_inset = ctx.current_inset.take();
     let prev_layout = ctx.current_layout.take();
     ctx.foreign = Some(super::ForeignInclude {
@@ -2028,6 +2012,7 @@ pub(super) fn with_child_document<R>(
     });
     let result = visit(&source.body, ctx);
     ctx.foreign = prev_foreign;
+    ctx.float_caption = prev_captions;
     ctx.current_inset = prev_inset;
     ctx.current_layout = prev_layout;
     ctx.include_stack.pop();

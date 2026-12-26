@@ -9,6 +9,8 @@ mod catalog;
 mod citations;
 #[path = "direction.rs"]
 mod direction;
+#[path = "floats.rs"]
+mod floats;
 #[path = "flow.rs"]
 mod flow;
 #[path = "inline.rs"]

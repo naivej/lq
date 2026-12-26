@@ -6,6 +6,7 @@
 mod catalog;
 mod cite;
 mod compare;
+mod floats;
 mod flow;
 mod fonts;
 mod graphics;
@@ -713,7 +714,8 @@ fn render_html<T: From<PreviewTokens>>(
         math_cache: Default::default(),
         catalog: catalog::Catalog::default(),
         layout_counters: HashMap::new(),
-        in_float: false,
+        float_caption: None,
+        extra_captions: HashMap::new(),
         longtable_number: None,
         float_number_stack: Vec::new(),
         float_stack: Vec::new(),
@@ -891,12 +893,13 @@ pub(crate) struct RenderCtx<'a> {
     pub math_cache: crate::latex_math::MathCache,
     catalog: catalog::Catalog,
     pub layout_counters: HashMap<String, u32>,
-    pub in_float: bool,
+    /// Prefixes keyed by the actual caption in the innermost float.
+    float_caption: Option<HashMap<NodeId, String>>,
+    extra_captions: HashMap<NodeId, floats::ExtraCaption>,
     /// Number taken for the current multi-page table (LyX steps once per longtable).
     pub longtable_number: Option<String>,
     pub float_number_stack: Vec<String>,
-    /// The top-level list slot stays reserved while we visit the float's contents.
-    pub float_stack: Vec<(FloatListEntry, Option<usize>)>,
+    float_stack: Vec<floats::OpenFloat>,
     pub float_list_entries: Vec<FloatListEntry>,
     pub nav_equations: Vec<LiveNavEntry>,
     pub authors: HashMap<i32, String>,

@@ -44,7 +44,6 @@ pub(crate) fn index_document(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
     ctx.counters = crate::counters::CounterState::default();
     ctx.float_number_stack.clear();
     ctx.float_stack.clear();
-    ctx.in_float = false;
     ctx.longtable_number = None;
 }
 
@@ -173,10 +172,10 @@ fn walk_index(
             } else {
                 ctx.number_at(id).and_then(|number| number.counter.clone())
             };
-            let listed = !deleted
-                && insets::note_float_list_entry(ctx, id, variant, taken.as_deref(), nested);
-            let prev_cap = current_float_caption.clone();
             let caps = insets::float_own_captions(ctx.doc(), id);
+            let listed =
+                !deleted && super::floats::open(ctx, id, variant, taken.as_deref(), nested, &caps);
+            let prev_cap = current_float_caption.clone();
             *current_float_caption = if let Some(ref taken) = taken {
                 let prefix = if nested {
                     insets::subfloat_nameref_prefix(variant)
@@ -222,7 +221,7 @@ fn walk_index(
                 ctx.float_number_stack.pop();
             }
             if listed {
-                insets::pop_float_list_entry(ctx);
+                super::floats::close(ctx);
             }
             *current_float_caption = prev_cap;
             continue;
@@ -236,7 +235,7 @@ fn walk_index(
             let caps = insets::float_own_captions(ctx.doc(), id);
             let listed = !deleted
                 && !caps.is_empty()
-                && insets::note_float_list_entry(ctx, id, "table", taken.as_deref(), false);
+                && super::floats::open(ctx, id, "table", taken.as_deref(), false, &caps);
             let prev_cap = current_float_caption.clone();
             if let Some(ref taken) = taken {
                 *current_float_caption =
@@ -255,7 +254,7 @@ fn walk_index(
                 current_float_caption,
             );
             if listed {
-                insets::pop_float_list_entry(ctx);
+                super::floats::close(ctx);
             }
             *current_float_caption = prev_cap;
             continue;
@@ -290,6 +289,22 @@ fn walk_index(
                 current_heading,
                 current_heading_title,
                 current_float_caption,
+            );
+            continue;
+        }
+        if let Some(caption) = ctx.extra_captions.get(&id) {
+            let mut title = caption.title.clone();
+            walk_index(
+                &children,
+                ctx,
+                Some(caption.number.clone()),
+                false,
+                false,
+                &state,
+                in_float,
+                current_heading,
+                current_heading_title,
+                &mut title,
             );
             continue;
         }
