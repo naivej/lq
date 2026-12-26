@@ -56,22 +56,34 @@ impl Site {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Report {
+    Labels,
+    Broken,
+    Counts,
+}
+
+struct Location {
+    file: String,
+    at: String,
+    line: Option<u32>,
+}
+
 struct Definition {
     site: Site,
     nth: Option<usize>,
     key: String,
-    file: String,
-    at: String,
-    line: Option<u32>,
     origin: Origin,
     active: bool,
     row: Option<usize>,
-    target: Arc<Value>,
+    location: Option<Box<Location>>,
+    target: Option<Arc<Value>>,
 }
 
 impl Definition {
     fn location(&self) -> Value {
-        let mut value = with_line(json!({"file": self.file, "at": self.at}), self.line);
+        let site = self.location.as_ref().expect("reported definition");
+        let mut value = with_line(json!({"file": site.file, "at": site.at}), site.line);
         if let Some(row) = self.row {
             value["row"] = json!(row);
         }
@@ -79,7 +91,7 @@ impl Definition {
     }
 
     fn value(&self, count: Option<usize>) -> Value {
-        let mut value = (*self.target).clone();
+        let mut value = self.target.as_deref().cloned().unwrap_or_else(empty_target);
         for (key, field) in self.location().as_object().expect("definition location") {
             value[key] = field.clone();
         }
@@ -145,6 +157,7 @@ struct CaptionOwner<'a> {
 }
 
 pub(super) struct Audit<'a, 'doc> {
+    report: Report,
     source: &'a Source<'doc>,
     file: PathBuf,
     definitions: Vec<Definition>,
@@ -166,10 +179,11 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         source: &'a Source<'doc>,
         body: &[NodeId],
         file: &Path,
-        citations: bool,
+        report: Report,
     ) -> Self {
         let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
         let mut audit = Self {
+            report,
             source,
             file: file.clone(),
             definitions: Vec::new(),
@@ -177,7 +191,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
             keys: HashMap::new(),
             uses: HashMap::new(),
             next_nth: 1,
-            bibliographies: citations.then(Vec::new),
+            bibliographies: (report != Report::Labels).then(Vec::new),
             cite_keys: HashSet::new(),
             bibliography_available: false,
             scanned: Vec::new(),
@@ -254,6 +268,18 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         if file.report {
             definition.nth = Some(self.nth());
         }
+        // Only the full label report and evidence for broken targets
+        // need selectors or file locations. Counting needs just the site.
+        if self.report == Report::Labels
+            || self.report == Report::Broken
+                && (!definition.active || definition.origin == Origin::Ert)
+        {
+            definition.location = Some(Box::new(Location {
+                file: self.path(file.path),
+                at: file.source.at(definition.site.inset),
+                line: file.source.line(definition.site.source_node),
+            }));
+        }
         let choices = self.keys.entry(definition.key.clone()).or_default();
         let index = self.definitions.len();
         if !definition.active {
@@ -269,7 +295,10 @@ impl<'a, 'doc> Audit<'a, 'doc> {
     fn reference(&mut self, mut reference: Reference) {
         if !reference.citation {
             reference.nth = self.nth();
-            if reference.active && reference.external_file.is_none() {
+            if self.report == Report::Labels
+                && reference.active
+                && reference.external_file.is_none()
+            {
                 *self.uses.entry(reference.key.clone()).or_default() += 1;
             }
         }
@@ -290,7 +319,8 @@ impl<'a, 'doc> Audit<'a, 'doc> {
             let data = source.doc.node(node);
             let output = output && !is_non_output_inset(source.doc, node, file.branches);
             let active = output && !source.deleted(node);
-            if let NodeKind::Block { tag, args, .. } = &data.kind
+            if self.report == Report::Labels
+                && let NodeKind::Block { tag, args, .. } = &data.kind
                 && tag == "layout"
                 && active
             {
@@ -325,7 +355,9 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                     param("name").unwrap_or("").to_owned()
                 };
                 if !label.is_empty() {
-                    let target = if listing_include {
+                    let target = if self.report != Report::Labels {
+                        None
+                    } else if listing_include {
                         let mut target = owner_target(
                             source,
                             CaptionOwner {
@@ -337,9 +369,9 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                         );
                         target["caption"] =
                             json!(listing_param(param("lstparams").unwrap_or(""), "caption"));
-                        Arc::new(target)
+                        Some(Arc::new(target))
                     } else {
-                        current_target(context)
+                        context.target.clone()
                     };
                     self.define(
                         file,
@@ -347,9 +379,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                             site: Site::native(node),
                             nth: None,
                             key: label,
-                            file: self.path(file.path),
-                            at: source.at(node),
-                            line: source.line(node),
+                            location: None,
                             origin: Origin::Native,
                             active,
                             row: None,
@@ -387,6 +417,10 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                 continue;
             }
 
+            if self.report != Report::Labels {
+                self.walk(file, &data.children, context, None, output);
+                continue;
+            }
             let longtable = inset == "Tabular" && is_longtable(source.doc, node);
             let caption_owner = float_kind(inset).or_else(|| {
                 if inset == "listings" || inset.starts_with("listings ") {
@@ -510,22 +544,25 @@ impl<'a, 'doc> Audit<'a, 'doc> {
             let (text, spans) = formula_source_parts(doc, node, true);
             let plan = plan_formula_lines(&text);
             for (index, line) in plan.lines.iter().enumerate() {
-                let mut target = file.source.equation_number(node, index, line);
-                target["target_kind"] = json!("equation");
-                target["caption"] = json!("");
-                let display = if let Some(number) =
-                    target["number"].as_str().filter(|value| !value.is_empty())
-                {
-                    if line.tag.as_ref().is_some_and(|tag| tag.star) {
-                        number.to_owned()
-                    } else {
-                        format!("({number})")
-                    }
-                } else {
-                    String::new()
-                };
-                target["display"] = json!(display);
-                let target = Arc::new(target);
+                let target =
+                    (self.report == Report::Labels && !line.labels.is_empty()).then(|| {
+                        let mut target = file.source.equation_number(node, index, line);
+                        target["target_kind"] = json!("equation");
+                        target["caption"] = json!("");
+                        let display = if let Some(number) =
+                            target["number"].as_str().filter(|value| !value.is_empty())
+                        {
+                            if line.tag.as_ref().is_some_and(|tag| tag.star) {
+                                number.to_owned()
+                            } else {
+                                format!("({number})")
+                            }
+                        } else {
+                            String::new()
+                        };
+                        target["display"] = json!(display);
+                        Arc::new(target)
+                    });
                 for command in literal_commands(line.tex)
                     .filter(|command| matches!(command.name, "label" | "ref" | "eqref"))
                 {
@@ -541,7 +578,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                             key: key.to_owned(),
                             name: command.name.to_owned(),
                             row: Some(index + 1),
-                            target: Some(Arc::clone(&target)),
+                            target: target.clone(),
                         });
                     }
                 }
@@ -549,7 +586,6 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         }
         hits.sort_by_key(|hit| hit.site.offset);
         let origin = if ert { Origin::Ert } else { Origin::Formula };
-        let at = file.source.at(node);
         for hit in hits {
             if hit.name == "label" {
                 self.define(
@@ -558,13 +594,11 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                         site: hit.site,
                         nth: None,
                         key: hit.key,
-                        file: self.path(file.path),
-                        at: at.clone(),
-                        line: file.source.line(hit.site.source_node),
+                        location: None,
                         origin,
                         active,
                         row: hit.row,
-                        target: hit.target.unwrap_or_else(empty_target),
+                        target: hit.target,
                     },
                 );
             } else if file.report {
@@ -897,12 +931,8 @@ struct TexHit {
     target: Option<Arc<Value>>,
 }
 
-fn empty_target() -> Arc<Value> {
-    Arc::new(json!({"target_kind": "other", "number": "", "display": "", "caption": ""}))
-}
-
-fn current_target(context: &CounterContext) -> Arc<Value> {
-    context.target.clone().unwrap_or_else(empty_target)
+fn empty_target() -> Value {
+    json!({"target_kind": "other", "number": "", "display": "", "caption": ""})
 }
 
 fn layout_target(source: &Source<'_>, node: NodeId, name: &str, appendix: bool) -> Value {

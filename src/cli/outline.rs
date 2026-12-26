@@ -54,7 +54,7 @@ pub(super) fn table_entries(
     config: &UserConfig,
 ) -> (QueryIndex, Vec<Entry>) {
     let body = find_body(doc);
-    let source = Source::new(doc, file, config, &body, false);
+    let source = Source::new(doc, file, config, &body, IncludeMode::Numbers);
     let entries = source.entries(&body, "table", None);
     let mut tables = Vec::new();
     let mut positions = vec![None; entries.len()];
@@ -90,7 +90,7 @@ pub(super) fn run_outline(
     {
         let doc = &candidate.doc;
         let body = find_body(doc);
-        let source = Source::new(doc, file, config, &body, false);
+        let source = Source::new(doc, file, config, &body, IncludeMode::Numbers);
         let mut entries = source.entries(&body, list, Some(1));
         // Any earlier structural changes shift the ordinal. Let the
         // complete catalog resolve those positions and their snippets.
@@ -127,7 +127,13 @@ pub(super) fn run_outline(
     let pick = selection?;
     let body = find_body(doc);
     let audit = matches!(list, LABEL | BROKEN_REFS);
-    let source = Source::new(doc, file, config, &body, discover || audit);
+    let mode = match list {
+        LABEL => IncludeMode::Audit,
+        BROKEN_REFS => IncludeMode::References,
+        _ if discover => IncludeMode::References,
+        _ => IncludeMode::Numbers,
+    };
+    let source = Source::new(doc, file, config, &body, mode);
     let scope = selector
         .map(|selector| scoped_nodes(doc, selector, &source.addresses.visibility))
         .transpose()?;
@@ -145,7 +151,12 @@ pub(super) fn run_outline(
         }
     };
     if audit {
-        let inventory = audit::Audit::new(&source, &body, file, list == BROKEN_REFS);
+        let report = if list == BROKEN_REFS {
+            audit::Report::Broken
+        } else {
+            audit::Report::Labels
+        };
+        let inventory = audit::Audit::new(&source, &body, file, report);
         let in_scope = |node| eligible(list, node);
         if list == BROKEN_REFS {
             print_json(inventory.broken_refs(selector, &pick, &in_scope));
@@ -156,7 +167,7 @@ pub(super) fn run_outline(
     }
     if discover {
         let catalog = source.discover(&body, &eligible, &skipped);
-        let inventory = audit::Audit::new(&source, &body, file, true);
+        let inventory = audit::Audit::new(&source, &body, file, audit::Report::Counts);
         let keys = lists::BUILT_INS.iter().map(|&(key, _)| key).chain(
             catalog
                 .keys()
@@ -386,7 +397,7 @@ impl<'a> Source<'a> {
         file: &Path,
         config: &UserConfig,
         body: &[NodeId],
-        audit: bool,
+        mode: IncludeMode,
     ) -> Self {
         let class = extract_document_layout_context(doc);
         let roots = resolve_document_layout_roots(config);
@@ -404,11 +415,7 @@ impl<'a> Source<'a> {
             &document_branches(doc),
             Some(file),
             Some(&roots.system.join("..").join("doc")),
-            if audit {
-                IncludeMode::Audit
-            } else {
-                IncludeMode::Numbers
-            },
+            mode,
         );
         Self::with_numbers(
             doc,

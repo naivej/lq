@@ -14,7 +14,15 @@ use std::sync::{Arc, OnceLock};
 pub(crate) enum IncludeMode {
     Numbers,
     Audit,
+    /// Track label coverage and child revisions without numbering them.
+    References,
     Preview,
+}
+
+impl IncludeMode {
+    pub(super) fn tracks_coverage(self) -> bool {
+        matches!(self, Self::Audit | Self::References)
+    }
 }
 
 #[derive(Clone)]
@@ -108,7 +116,7 @@ impl Sources {
         let source = Arc::new(source);
         let retain = match self.mode {
             IncludeMode::Numbers => false,
-            IncludeMode::Audit => true,
+            IncludeMode::Audit | IncludeMode::References => true,
             IncludeMode::Preview => {
                 self.nodes + source.doc.node_count() <= 32_768
                     && self.bytes + text.len() <= 2 * 1024 * 1024

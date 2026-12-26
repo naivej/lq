@@ -599,6 +599,24 @@ impl Pass<'_> {
             if is_non_output_inset(self.doc, node, self.branches) {
                 continue;
             }
+            let inset = inset_args(self.doc, node);
+            let listing_input = inset.is_some_and(|s| s.starts_with("CommandInset include"))
+                && include_is_listings(self.doc, node);
+            if !state.deleted()
+                && matches!(inset, Some("CommandInset include" | "CommandInset input"))
+                && !listing_input
+            {
+                self.include(node, state, parent.as_deref_mut());
+            }
+            if self.sources.mode == IncludeMode::References {
+                if !state.deleted()
+                    && !data.children.is_empty()
+                    && !inset.is_some_and(|s| s == "ERT" || s.starts_with("Formula"))
+                {
+                    self.walk(&data.children, state, None, context);
+                }
+                continue;
+            }
             let mut nested = context;
             if let NodeKind::Block { tag, args, .. } = &data.kind {
                 if tag == "layout" {
@@ -623,7 +641,7 @@ impl Pass<'_> {
                     nested.enumeration_depth += 1;
                 }
             }
-            if let Some(inset) = inset_args(self.doc, node) {
+            if let Some(inset) = inset {
                 if inset == "ERT" || inset.starts_with("FormulaMacro") {
                     continue;
                 }
@@ -664,16 +682,10 @@ impl Pass<'_> {
                         None
                     };
                     self.record(node, number, Display::when(numbered));
-                } else if inset.starts_with("CommandInset include")
-                    && include_is_listings(self.doc, node)
-                {
+                } else if listing_input {
                     let numbered = !state.deleted();
                     let number = self.next_value("listing", numbered);
                     self.record(node, number, Display::when(numbered));
-                } else if matches!(inset, "CommandInset include" | "CommandInset input")
-                    && !state.deleted()
-                {
-                    self.include(node, state, parent.as_deref_mut());
                 } else if inset == "Foot" || inset.starts_with("Flex ") {
                     self.number_local_inset(node, inset, context, state);
                 }
@@ -757,7 +769,7 @@ impl Pass<'_> {
             .unwrap_or_default()
             .to_ascii_lowercase();
         let lyx_child = filename.to_ascii_lowercase().ends_with(".lyx");
-        if command.contains("verbatim") || !lyx_child && self.sources.mode != IncludeMode::Audit {
+        if command.contains("verbatim") || !lyx_child && !self.sources.mode.tracks_coverage() {
             return;
         }
         let path = resolve_document_asset(
@@ -832,7 +844,7 @@ impl Pass<'_> {
         kind: &'static str,
         reason: &'static str,
     ) {
-        if self.sources.mode == IncludeMode::Audit {
+        if self.sources.mode.tracks_coverage() {
             self.numbers
                 .includes
                 .insert(node, NumberedInclude::Unscanned { path, kind, reason });
