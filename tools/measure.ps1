@@ -102,6 +102,22 @@ if ('3k aligned rows' -match $Filter) {
         ($lines -join "\\`n") + "`n\end{align}`n\end_inset`n\end_layout`n"
     Set-Content -LiteralPath $rows -Encoding utf8NoBOM -Value $sample.Replace($body, $aligned)
 }
+# A single generated expression or matrix can have many more atoms than
+# a document of small formulas. Neither case benefits from formula reuse.
+$longSum = Join-Path $dir 'longsum.lyx'
+$matrix = Join-Path $dir 'matrix.lyx'
+if ('192k math atoms' -match $Filter) {
+    $terms = ("x+y+" * 48000) + "z"
+    $display = "\begin_layout Standard`n\begin_inset Formula \[$terms\]`n\end_inset`n\end_layout`n"
+    Set-Content -LiteralPath $longSum -Encoding utf8NoBOM -Value $sample.Replace($body, $display)
+}
+if ('64k matrix cells' -match $Filter) {
+    $sequence = ("x & " * 255) + "x"
+    $cells = (("$sequence\\`n" * 255) + $sequence)
+    $display = "\begin_layout Standard`n\begin_inset Formula \[\begin{pmatrix}`n" +
+        "$cells`n\end{pmatrix}\]`n\end_inset`n\end_layout`n"
+    Set-Content -LiteralPath $matrix -Encoding utf8NoBOM -Value $sample.Replace($body, $display)
+}
 # Repeated input of a common subdocument. The same source has a distinct
 # counter context, mapping and set of anchors at each occurrence.
 $master = Join-Path $dir 'master.lyx'
@@ -327,6 +343,8 @@ $cases = [ordered]@{
     'math manual' = 'preview', (Join-Path $root 'tests/fixtures/Help/Math.lyx')
     '9k inline formulas' = 'preview', $notation
     '3k aligned rows' = 'preview', $rows
+    '192k math atoms' = 'preview', $longSum
+    '64k matrix cells' = 'preview', $matrix
     '96MiB cached graphic' = 'preview', $graphic
     '10k bib audit' = 'outline', $paper, 'brokenrefs'
     '10k bib preview' = 'preview', $paper
