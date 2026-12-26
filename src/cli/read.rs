@@ -19,7 +19,26 @@ fn increment(tally: &mut Map<String, Value>, kind: Syntax<'_>) {
     *entry = json!(entry.as_u64().unwrap_or_default() + 1);
 }
 
-pub(super) fn count_structural(text: &str, selector: &StructuralSelector) -> Result<(), CliError> {
+#[derive(serde::Serialize)]
+struct Read<T> {
+    count: usize,
+    data: T,
+}
+
+pub(super) fn read_structural(
+    text: &str,
+    selector: &StructuralSelector,
+    count: bool,
+    source_lines: bool,
+) -> Result<(), CliError> {
+    if !count {
+        let rows = super::projection::Projection::scan(text, Some(selector), usize::MAX)?;
+        print_json(Read {
+            count: rows.count(),
+            data: rows.selected(source_lines),
+        });
+        return Ok(());
+    }
     let mut tally = Map::new();
     visit_document(text, |_, _, node| {
         if selector.matches(node) {
@@ -225,11 +244,6 @@ pub fn run_read(
     }
 
     if !count_only && !text_only {
-        #[derive(serde::Serialize)]
-        struct Read<T> {
-            count: usize,
-            data: T,
-        }
         let data = Sequence(nodes.iter().map(|&node| {
             let region = traversal
                 .get(&node)

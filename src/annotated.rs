@@ -1,6 +1,6 @@
 //! Borrow the CST while serializing CLI results and undo records. A depth cutoff needs
 //! only the immediate child kinds. No JSON tree or discarded descendants.
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::text_utils::TextRegion;
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
@@ -49,15 +49,36 @@ impl<'a> Annotated<'a> {
 
 impl Serialize for Annotated<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
         let node = self.doc.node(self.id);
-        let kind = if self.wrap {
-            &NodeKind::Document
+        let (kind, children) = if self.wrap {
+            (Syntax::Document, std::slice::from_ref(&self.id))
         } else {
-            &node.kind
+            (node.kind.syntax(), node.children.as_slice())
         };
+        OutputNode {
+            kind,
+            line: self.line,
+            region: self.region,
+            children: Children(*self, children),
+        }
+        .serialize(serializer)
+    }
+}
+
+/// The editable tree, borrowed read results and undo files share the same JSON node schema.
+pub(crate) struct OutputNode<'a, C> {
+    pub kind: Syntax<'a>,
+    pub region: Option<TextRegion>,
+    pub line: Option<u32>,
+    pub children: C,
+}
+
+impl<C: Serialize> Serialize for OutputNode<'_, C> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        let kind = self.kind;
         let label = match kind {
-            NodeKind::Text { .. } => {
+            Syntax::Text(_) => {
                 match self.region.unwrap_or(TextRegion::Current) {
                     TextRegion::Deleted => map.serialize_entry("changeStatus", "deleted")?,
                     TextRegion::Inserted => map.serialize_entry("changeStatus", "inserted")?,
@@ -65,11 +86,11 @@ impl Serialize for Annotated<'_> {
                 }
                 "text"
             }
-            NodeKind::Property { key, .. } => {
+            Syntax::Property { key, .. } => {
                 map.serialize_entry("key", key)?;
                 "property"
             }
-            NodeKind::Block {
+            Syntax::Block {
                 args,
                 is_begin_variant,
                 ..
@@ -77,17 +98,12 @@ impl Serialize for Annotated<'_> {
                 if let Some(a) = args {
                     map.serialize_entry("args", a)?;
                 }
-                map.serialize_entry("children", &Children(*self, &node.children))?;
-                map.serialize_entry("isBeginVariant", is_begin_variant)?;
+                map.serialize_entry("children", &self.children)?;
+                map.serialize_entry("isBeginVariant", &is_begin_variant)?;
                 "block"
             }
-            NodeKind::Document => {
-                let children = if self.wrap {
-                    std::slice::from_ref(&self.id)
-                } else {
-                    &node.children
-                };
-                map.serialize_entry("children", &Children(*self, children))?;
+            Syntax::Document => {
+                map.serialize_entry("children", &self.children)?;
                 "document"
             }
         };
@@ -95,12 +111,12 @@ impl Serialize for Annotated<'_> {
             map.serialize_entry("line", &line)?;
         }
         match kind {
-            NodeKind::Block { tag, .. } => map.serialize_entry("tag", tag)?,
-            NodeKind::Text { text } => map.serialize_entry("text", text)?,
+            Syntax::Block { tag, .. } => map.serialize_entry("tag", tag)?,
+            Syntax::Text(text) => map.serialize_entry("text", text)?,
             _ => {}
         }
         map.serialize_entry("type", label)?;
-        if let NodeKind::Property {
+        if let Syntax::Property {
             value: Some(value), ..
         } = kind
         {
@@ -116,7 +132,11 @@ impl Serialize for Children<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let Self(parent, children) = self;
         if parent.depth == 0 {
-            return [child_counts(parent.doc, children)].serialize(serializer);
+            let mut counts = ChildCounts::default();
+            for &child in *children {
+                counts.add(parent.doc.node(child).kind.syntax());
+            }
+            return counts.serialize(serializer);
         }
         let mut seq = serializer.serialize_seq(Some(children.len()))?;
         let mut region = parent.region;
@@ -129,39 +149,51 @@ impl Serialize for Children<'_> {
                 line: None,
                 wrap: false,
             })?;
-            if region.is_some()
+            if let (Some(current), Some(inherited)) = (region, parent.region)
                 && let NodeKind::Property { key, .. } = &parent.doc.node(id).kind
             {
-                region = match key.as_str() {
-                    "change_inserted" => Some(TextRegion::Inserted),
-                    "change_deleted" => Some(TextRegion::Deleted),
-                    "change_unchanged" => parent.region,
-                    _ => region,
-                };
+                region = Some(advance_region(current, inherited, key));
             }
         }
         seq.end()
     }
 }
 
-fn child_counts(doc: &Document, children: &[NodeId]) -> String {
-    let mut counts = [0usize; 3];
-    for &id in children {
-        counts[match doc.node(id).kind {
-            NodeKind::Block { .. } => 0,
-            NodeKind::Text { .. } => 1,
-            NodeKind::Property { .. } => 2,
-            NodeKind::Document => continue,
+pub(crate) fn advance_region(current: TextRegion, inherited: TextRegion, key: &str) -> TextRegion {
+    match key {
+        "change_inserted" => TextRegion::Inserted,
+        "change_deleted" => TextRegion::Deleted,
+        "change_unchanged" => inherited,
+        _ => current,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ChildCounts([usize; 3]);
+
+impl ChildCounts {
+    pub(crate) fn add(&mut self, kind: Syntax<'_>) {
+        self.0[match kind {
+            Syntax::Block { .. } => 0,
+            Syntax::Text(_) => 1,
+            Syntax::Property { .. } => 2,
+            Syntax::Document => return,
         }] += 1;
     }
-    let mut parts: Vec<_> = counts
-        .into_iter()
-        .zip(["blocks", "text nodes", "properties"])
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, label)| format!("{n} {label}"))
-        .collect();
-    if parts.is_empty() {
-        parts.push(format!("{} children", children.len()));
+}
+
+impl Serialize for ChildCounts {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut parts: Vec<_> = self
+            .0
+            .into_iter()
+            .zip(["blocks", "text nodes", "properties"])
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, label)| format!("{n} {label}"))
+            .collect();
+        if parts.is_empty() {
+            parts.push("0 children".into());
+        }
+        [format!("... ({})", parts.join(", "))].serialize(serializer)
     }
-    format!("... ({})", parts.join(", "))
 }

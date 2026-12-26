@@ -1,6 +1,9 @@
 //! `lq dump` — stream full or depth-limited documents.
 
-use super::common::{CliError, ParsedArgs, assert_no_selector_mistakes, print_json, push_warning};
+use super::common::{
+    CliError, ParsedArgs, assert_no_selector_mistakes, load_lyx_full, print_json, push_warning,
+    read_lyx_source,
+};
 use crate::annotated::Annotated;
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::query;
@@ -49,47 +52,47 @@ struct Dump<T> {
 }
 
 pub fn run_dump(
-    ast: &Document,
     file_path: &str,
     selector: Option<&str>,
     flags: &ParsedArgs,
     source_lines: bool,
 ) -> Result<(), CliError> {
-    let depth_str = flags.str("depth");
-    let (roots, use_full_ast) = if let Some(dump_selector) = selector {
-        let roots = match query(ast, dump_selector) {
-            Ok(nodes) => nodes,
-            Err(error) => return Err(CliError::new("INVALID_SELECTOR", error.message)),
-        };
-        assert_no_selector_mistakes(Some(dump_selector))?;
-        if roots.is_empty() {
-            return Err(CliError::new(
-                "NO_MATCH",
-                format!(
-                    "Selector matched no nodes to dump. Run 'lq read {file_path} \"{dump_selector}\" --count' to verify or refine the selector."
-                ),
+    let depth = flags.str("depth").map(parse_depth).transpose();
+    let Some(selector) = selector else {
+        let text = read_lyx_source(file_path)?;
+        // Preserve the file error if both the file and the flag are invalid.
+        let limit = depth
+            .as_ref()
+            .map_or(0, |depth| depth.unwrap_or(usize::MAX));
+        let tree = super::projection::Projection::scan(&text, None, limit)?;
+        if let Some(limit) = depth?
+            && limit > tree.depth
+        {
+            push_warning(format!(
+                "Depth {limit} exceeds document depth ({}). Showing full CST.",
+                tree.depth
             ));
         }
-        (roots, false)
-    } else {
-        (Vec::new(), true)
-    };
-
-    let depth = depth_str.map(parse_depth).transpose()?;
-    if use_full_ast {
-        if let Some(limit) = depth {
-            let actual = depth_up_to(ast, &ast.node(ast.root()).children, limit);
-            if limit > actual {
-                push_warning(format!(
-                    "Depth {limit} exceeds document depth ({actual}). Showing full CST."
-                ));
-            }
-        }
-        let data = Annotated::node(ast, ast.root(), TextRegion::Current, None).document(depth);
-        print_json(Dump { count: None, data });
+        print_json(Dump {
+            count: None,
+            data: tree.document(),
+        });
         return Ok(());
+    };
+    let document = load_lyx_full(file_path, false)?.ast;
+    let ast = &document;
+    let roots =
+        query(ast, selector).map_err(|error| CliError::new("INVALID_SELECTOR", error.message))?;
+    assert_no_selector_mistakes(Some(selector))?;
+    if roots.is_empty() {
+        return Err(CliError::new(
+            "NO_MATCH",
+            format!(
+                "Selector matched no nodes to dump. Run 'lq read {file_path} \"{selector}\" --count' to verify or refine the selector."
+            ),
+        ));
     }
-
+    let depth = depth?;
     let traversal = TraversalIndex::changes(ast);
     let mut documents = Vec::with_capacity(roots.len());
     for root in roots {

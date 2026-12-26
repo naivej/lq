@@ -10,6 +10,7 @@ mod insert;
 mod mutate;
 mod outline;
 mod preview;
+mod projection;
 mod read;
 mod schema;
 mod set;
@@ -304,12 +305,19 @@ or create a local .lq directory and run the command from that project.",
         }
     }
 
+    if command == "dump" {
+        return dump::run_dump(file_path, selector, &parsed, source_lines);
+    }
     if command == "read"
-        && parsed.bool("count")
         && !parsed.bool("text-only")
         && let Some(selector) = selector.and_then(crate::query::StructuralSelector::parse)
     {
-        return read::count_structural(&common::read_lyx_source(file_path)?, &selector);
+        return read::read_structural(
+            &common::read_lyx_source(file_path)?,
+            &selector,
+            parsed.bool("count"),
+            source_lines,
+        );
     }
 
     let loaded = load_lyx_full(file_path, command == "preview")?;
@@ -334,10 +342,6 @@ or create a local .lq directory and run the command from that project.",
     drop(loaded.text);
 
     match command {
-        "dump" => {
-            dump::run_dump(&ast, file_path, selector, &parsed, source_lines)?;
-            return Ok(());
-        }
         "bib" => {
             bib::run_document_bib(&ast, file_path, &parsed)?;
             return Ok(());
