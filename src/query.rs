@@ -540,7 +540,12 @@ fn node_contains_text(
 
 /// Structural selectors never inspect formatting or change history. Nested
 /// tests can contain arbitrary predicates, so give those full style state.
-fn selector_states(doc: &Document, groups: &Selector, mut changes: bool) -> TraversalIndex {
+fn selector_states(
+    doc: &Document,
+    groups: &Selector,
+    mut changes: bool,
+    editing: bool,
+) -> TraversalIndex {
     for p in groups.iter().flatten().flat_map(|part| &part.pseudos) {
         match p.name {
             PseudoName::Property | PseudoName::Not | PseudoName::Until | PseudoName::Adjacent => {
@@ -550,8 +555,10 @@ fn selector_states(doc: &Document, groups: &Selector, mut changes: bool) -> Trav
             _ => {}
         }
     }
-    if changes {
+    if changes && editing {
         TraversalIndex::changes(doc)
+    } else if changes {
+        TraversalIndex::regions(doc)
     } else {
         TraversalIndex::default()
     }
@@ -1193,7 +1200,7 @@ pub(crate) fn select_edits(
     need_changes: bool,
 ) -> Result<EditSelection, QueryError> {
     let groups = parse_selector(selector_str)?;
-    let traversal = selector_states(doc, &groups, need_changes || prose_targets);
+    let traversal = selector_states(doc, &groups, need_changes || prose_targets, true);
     let matches = match_groups(
         doc,
         &groups,
@@ -1235,7 +1242,7 @@ pub(crate) fn query_groups(
         doc,
         groups,
         visibility,
-        &selector_states(doc, groups, false),
+        &selector_states(doc, groups, false, false),
         false,
     )
 }

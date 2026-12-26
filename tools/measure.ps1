@@ -161,6 +161,16 @@ if ('6MiB pasted revision' -match $Filter -or '6MiB regex sparse' -match $Filter
     $inputBody = "\begin_layout Standard`n\change_inserted 2 123`n$paste`n\change_unchanged`n\end_layout`n"
     Set-Content -LiteralPath $revision -Encoding utf8NoBOM -Value $sample.Replace($body, $inputBody)
 }
+# Every change has a different timestamp. Read filters only need the
+# regions, whereas a write must retain original authors and timestamps.
+$dated = Join-Path $dir 'dated.lyx'
+if ('40k dated changes' -match $Filter) {
+    $datedRuns = foreach ($i in 1..40000) {
+        "\change_inserted 2 $(1712710231 + $i)`nold`n\change_unchanged`n.`n"
+    }
+    $content = "\begin_layout Standard`n$($datedRuns -join '')\end_layout`n"
+    Set-Content -LiteralPath $dated -Encoding utf8NoBOM -Value $sample.Replace($body, $content)
+}
 $review = Join-Path $dir 'review.lyx'
 $pending = "\begin_layout Standard`n" + ("\change_inserted 2 123`nold`n\change_unchanged`n.`n" * 800) + "\end_layout`n"
 Set-Content -LiteralPath $review -Encoding utf8NoBOM -Value $sample.Replace($body, $pending)
@@ -317,6 +327,7 @@ $cases = [ordered]@{
     '20k dump shallow' = 'dump', $large, '--depth', '2'
     '12k styled notes' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)', '--count'
     '12k nested filters' = 'read', $rich, 'layout[Standard]:not(inset[Note]):not(text:property(lang=french)):not(:contains("Unknown"))', '--count'
+    '40k dated changes' = 'read', $dated, 'text:change(inserted)', '--count'
     '20k exclusions' = 'read', $large, 'layout:not(inset[Foot]):not(layout[Section]):not(:contains("missing"))', '--count'
     '20k count' = 'read', $large, 'layout[Standard]', '--count'
     '20k read' = 'read', $large, 'layout'

@@ -84,7 +84,7 @@ pub fn run_read(
         print_json(Value::Object(result));
         return Ok(());
     }
-    let traversal = TraversalIndex::changes(ast);
+    let traversal = TraversalIndex::regions(ast);
     let region = |id| {
         traversal
             .get(&id)

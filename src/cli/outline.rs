@@ -393,7 +393,7 @@ impl<'a> Source<'a> {
             addresses: build_query_index(doc, doc.root()),
             output_visibility: branches
                 .map(|branches| NonOutputIndex::with_branches(doc, doc.root(), branches)),
-            traversal: TraversalIndex::changes(doc),
+            traversal: TraversalIndex::regions(doc),
             levels: heading_levels(&layout),
             layout,
             numbers,

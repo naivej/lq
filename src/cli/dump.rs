@@ -93,7 +93,7 @@ pub fn run_dump(
         ));
     }
     let depth = depth?;
-    let traversal = TraversalIndex::changes(ast);
+    let traversal = TraversalIndex::regions(ast);
     let mut documents = Vec::with_capacity(roots.len());
     for root in roots {
         if let Some(limit) = depth {
