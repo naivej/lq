@@ -34,7 +34,7 @@ pub struct ChangeMarker {
 }
 
 /// JS `parseInt(s, 10)` for a decimal prefix. `None` is JS `NaN`.
-fn js_parse_int(s: &str) -> Option<i32> {
+fn js_parse_int<T: std::str::FromStr>(s: &str) -> Option<T> {
     let s = s.trim_start();
     if s.is_empty() {
         return None;
@@ -54,7 +54,7 @@ fn js_parse_int(s: &str) -> Option<i32> {
 }
 
 fn js_int_gt(a: &str, b: &str) -> bool {
-    match (js_parse_int(a), js_parse_int(b)) {
+    match (js_parse_int::<i64>(a), js_parse_int::<i64>(b)) {
         (Some(x), Some(y)) => x > y,
         _ => false,
     }
@@ -498,127 +498,58 @@ fn now_ts() -> String {
         .unwrap_or_else(|_| "0".to_string())
 }
 
+/// Collapse redundant insertion markers without changing neighboring review
+/// states. A different reviewer or a deletion starts a new flat run even when
+/// both runs share a single \change_unchanged.
 pub fn flatten_nested_changes(doc: &mut Document, children: &[NodeId]) -> Vec<NodeId> {
-    let children = children.to_vec();
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(children.len());
     let mut i = 0;
-    while i < children.len() {
-        let child = children[i];
-        let opener_key = match &doc.node(child).kind {
-            NodeKind::Property { key, .. } => Some(key.clone()),
-            _ => None,
+    while let Some(&id) = children.get(i) {
+        i += 1;
+        let NodeKind::Property { key, value } = &doc.node(id).kind else {
+            result.push(id);
+            continue;
         };
-
-        if opener_key.as_deref() == Some("change_deleted") {
-            let scanned = scan_region_end(doc, &children, i + 1, "change_deleted", true);
-            let (content, closer) = collect_region(&children, i + 1, scanned);
-            result.push(child);
-            result.extend_from_slice(&content);
-            if let Some(closer) = closer {
-                result.push(children[closer]);
-                i = closer + 1;
-            } else {
-                i = i + 1 + content.len();
-            }
+        if key != "change_inserted" {
+            result.push(id);
             continue;
         }
 
-        if opener_key.as_deref() == Some("change_inserted") {
-            let outer = match &doc.node(child).kind {
-                NodeKind::Property { value, .. } => parse_change_marker(value.as_deref()),
-                _ => parse_change_marker(None),
-            };
-            let scanned = scan_region_end(doc, &children, i + 1, "change_inserted", true);
-            let (content, end, closer) = collect_region_full(&children, i + 1, scanned);
-
-            let mut segments: Vec<(i32, String, Vec<NodeId>)> = Vec::new();
-            let mut outer_run: Vec<NodeId> = Vec::new();
-            let mut outer_ts = outer.ts.clone();
-            let mut k = 0;
-            while k < content.len() {
-                let n = content[k];
-                let inner_opener = match &doc.node(n).kind {
-                    NodeKind::Property { key, value } if is_change_opener(key) => {
-                        Some((key.clone(), parse_change_marker(value.as_deref())))
+        let mut latest = parse_change_marker(value.as_deref());
+        let opener = result.len();
+        result.push(id);
+        while let Some(&child) = children.get(i) {
+            if let NodeKind::Property { key, value } = &doc.node(child).kind {
+                if is_change_closer(key) || key == "change_deleted" {
+                    break;
+                }
+                if key == "change_inserted" {
+                    let other = parse_change_marker(value.as_deref());
+                    if other.author_id != latest.author_id {
+                        break;
                     }
-                    _ => None,
-                };
-                if let Some((inner_key, inner)) = inner_opener {
-                    let inner_scan = scan_region_end(doc, &content, k + 1, &inner_key, false);
-                    let inner_end = inner_scan.closer.unwrap_or(content.len());
-                    let inner_content: Vec<NodeId> = content[k + 1..inner_end].to_vec();
-                    if inner_key == "change_inserted" {
-                        if inner.author_id == outer.author_id {
-                            if js_int_gt(&inner.ts, &outer_ts) {
-                                outer_ts = inner.ts;
-                            }
-                            outer_run.extend(inner_content);
-                        } else {
-                            if !outer_run.is_empty() {
-                                segments.push((
-                                    outer.author_id,
-                                    outer_ts.clone(),
-                                    std::mem::take(&mut outer_run),
-                                ));
-                            }
-                            segments.push((inner.author_id, inner.ts, inner_content));
-                        }
+                    if js_int_gt(&other.ts, &latest.ts) {
+                        latest = other;
+                        result[opener] = child;
                     }
-                    k = inner_scan.closer.map(|c| c + 1).unwrap_or(content.len());
-                } else {
-                    outer_run.push(n);
-                    k += 1;
+                    i += 1;
+                    continue;
                 }
             }
-            if !outer_run.is_empty() {
-                segments.push((outer.author_id, outer_ts, outer_run));
-            }
-
-            for (author_id, ts, nodes) in segments {
-                result.push(doc.alloc(NodeKind::Property {
-                    key: "change_inserted".into(),
-                    value: Some(format!("{author_id} {ts}")),
-                }));
-                result.extend(nodes);
-            }
-            if closer.is_some() || end == children.len() {
-                result.push(doc.alloc(NodeKind::Property {
-                    key: "change_unchanged".into(),
-                    value: None,
-                }));
-            }
-            i = closer.map(|c| c + 1).unwrap_or(end);
-            continue;
+            result.push(child);
+            i += 1;
         }
-
-        result.push(child);
-        i += 1;
+        if result.len() == opener + 1 {
+            result.pop();
+        }
+        if i == children.len() {
+            result.push(doc.alloc(NodeKind::Property {
+                key: "change_unchanged".into(),
+                value: None,
+            }));
+        }
     }
     result
-}
-
-fn collect_region(
-    children: &[NodeId],
-    start: usize,
-    scanned: RegionEnd,
-) -> (Vec<NodeId>, Option<usize>) {
-    let (content, _end, closer) = collect_region_full(children, start, scanned);
-    (content, closer)
-}
-
-fn collect_region_full(
-    children: &[NodeId],
-    start: usize,
-    scanned: RegionEnd,
-) -> (Vec<NodeId>, usize, Option<usize>) {
-    let (end, closer) = if let Some(found) = scanned.closer {
-        (found, Some(found))
-    } else if let Some(next) = scanned.next_opener {
-        (next, None)
-    } else {
-        (children.len(), None)
-    };
-    (children[start..end].to_vec(), end, closer)
 }
 
 pub fn wrap_with_tracking(

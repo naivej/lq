@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 11a389b79cf3e517ac293295f8cc10e476dd3deb1782a232d48de52c62bcdc07 # shrinks to groups = [(false, false, [(1, "λ字字aiy"), (1301497811, "字jλ字λ字"), (1006778835, "字gk字")])]

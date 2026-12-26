@@ -1,5 +1,7 @@
 //! Tracked-change primitives (Deno unit-shaped cases from `mutation_test.ts`).
 
+mod common;
+
 use lq::{
     AuthorError, ChangeKind, Document, NodeId, NodeKind, annotate_changes,
     annotate_changes_in_place, apply_cross_node_replace, apply_tracked_delete_to_children,
@@ -912,3 +914,6 @@ fn apply_cross_node_replace_skips_inset_crossing() {
     assert_eq!(r.match_count, 0);
     assert_eq!(r.crossed_inset_count, 1);
 }
+
+#[path = "properties/flatten.rs"]
+mod generated;
