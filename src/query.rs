@@ -1,6 +1,8 @@
 //! Selector parse + match (Deno `query.ts`).
 
 mod positions;
+mod relations;
+use self::relations::{is_ordinal, is_relation};
 
 use self::positions::Positions;
 use crate::ast::{Document, NodeId, NodeKind};
@@ -919,252 +921,217 @@ fn region_of(state: &TraversalState) -> TextRegion {
     traversal_region(state)
 }
 
-#[allow(clippy::too_many_arguments)] // Deno matchNode extras (indexes + note scope)
-fn match_node(
-    doc: &Document,
-    node: NodeId,
-    part: &SelectorPart,
-    region: TextRegion,
-    prop_state: &HashMap<String, Option<String>>,
-    state_index: &TraversalIndex,
-    visibility: &NonOutputIndex,
-    scope: &NonOutputScope<'_>,
-) -> Result<bool, QueryError> {
-    match &doc.node(node).kind {
-        NodeKind::Property { key, .. } if part.tag.as_deref() == Some("property") => {
-            if let Some(ref want) = part.arg_exact
-                && key != want
-            {
-                return Ok(false);
-            }
-        }
-        _ if part.tag.as_deref() == Some("property") => return Ok(false),
-        kind => {
-            let node_tag = match kind {
-                NodeKind::Block { tag, .. } => tag.as_str(),
-                NodeKind::Property { key, .. } => key.as_str(),
-                NodeKind::Text { .. } => "text",
-                NodeKind::Document => "",
-            };
-            if let Some(ref tag) = part.tag
-                && node_tag != tag
-            {
-                return Ok(false);
-            }
-            if let Some(ref want) = part.arg_exact
-                && let NodeKind::Block { args, .. } = kind
-                && !args_match_selector(args.as_deref(), want)
-            {
-                return Ok(false);
-            }
-        }
-    }
+struct Matcher<'a> {
+    doc: &'a Document,
+    states: TraversalIndex,
+    visibility: &'a NonOutputIndex,
+    default_state: TraversalState,
+}
 
-    if part.tag.as_deref() == Some("text")
-        && matches!(doc.node(node).kind, NodeKind::Text { .. })
-        && !part
-            .pseudos
-            .iter()
-            .any(|p| matches!(p.name, PseudoName::Change | PseudoName::Property))
-        && !scope.permits(doc, visibility, node)
-    {
-        return Ok(false);
-    }
-
-    for p in &part.pseudos {
-        if p.name == PseudoName::Contains
-            && let Some(ref arg) = p.arg_raw
-        {
-            let val = unquote_once(arg);
-            if val.is_empty() {
-                return Err(err("Empty string not allowed in :contains()"));
-            }
-            match &doc.node(node).kind {
-                NodeKind::Text { .. } => return Ok(false),
-                NodeKind::Block { .. } if scope.permits(doc, visibility, node) => {
-                    let default = create_traversal_state();
-                    let state = state_index.get(&node).unwrap_or(&default);
-                    if ![TextRegion::Deleted, TextRegion::Inserted]
-                        .into_iter()
-                        .any(|excluded| {
-                            node_contains_text(doc, node, &val, visibility, scope, state, excluded)
-                        })
-                    {
-                        return Ok(false);
-                    }
-                }
-                _ => return Ok(false),
-            }
-        }
-
-        if p.name == PseudoName::Not
-            && let Some(ref arg) = p.arg_raw
-        {
-            let inner = parse_selector_part(arg, true)?;
-            if is_block(doc, node) {
-                let inner_scope = inner_non_output_scope(scope, &inner);
-                let matches = find_descendants(
-                    doc,
-                    &doc.node(node).children,
-                    &inner,
-                    state_index,
-                    visibility,
-                    &inner_scope,
-                )?;
-                if !matches.is_empty() {
+impl Matcher<'_> {
+    fn matches(
+        &self,
+        node: NodeId,
+        part: &SelectorPart,
+        scope: &NonOutputScope<'_>,
+    ) -> Result<bool, QueryError> {
+        let doc = self.doc;
+        let visibility = self.visibility;
+        let state_index = &self.states;
+        let state = state_index.get(&node).unwrap_or(&self.default_state);
+        let region = region_of(state);
+        let prop_state = &state.properties;
+        match &doc.node(node).kind {
+            NodeKind::Property { key, .. } if part.tag.as_deref() == Some("property") => {
+                if let Some(ref want) = part.arg_exact
+                    && key != want
+                {
                     return Ok(false);
                 }
-                let has_contains = inner
-                    .pseudos
-                    .iter()
-                    .any(|pp| pp.name == PseudoName::Contains);
-                if has_contains
-                    && match_node(
-                        doc,
-                        node,
-                        &inner,
-                        region,
-                        prop_state,
-                        state_index,
-                        visibility,
-                        &inner_scope,
-                    )?
+            }
+            _ if part.tag.as_deref() == Some("property") => return Ok(false),
+            kind => {
+                let node_tag = match kind {
+                    NodeKind::Block { tag, .. } => tag.as_str(),
+                    NodeKind::Property { key, .. } => key.as_str(),
+                    NodeKind::Text { .. } => "text",
+                    NodeKind::Document => "",
+                };
+                if let Some(ref tag) = part.tag
+                    && node_tag != tag
+                {
+                    return Ok(false);
+                }
+                if let Some(ref want) = part.arg_exact
+                    && let NodeKind::Block { args, .. } = kind
+                    && !args_match_selector(args.as_deref(), want)
                 {
                     return Ok(false);
                 }
             }
         }
 
-        if p.name == PseudoName::Change
-            && let Some(ref arg) = p.arg_raw
-        {
-            let want = parse_change_arg(arg)?.as_region();
-            match &doc.node(node).kind {
-                NodeKind::Text { .. } => {
-                    if region != want {
-                        return Ok(false);
-                    }
-                }
-                NodeKind::Block { .. } => {
-                    let sits = region == want;
-                    if !sits && !block_contains_region(doc, node, want, state_index) {
-                        return Ok(false);
-                    }
-                }
-                _ => return Ok(false),
-            }
-        }
-
-        if p.name == PseudoName::Property
-            && let Some(ref arg) = p.arg_raw
-        {
-            let prop = parse_property_arg(arg)?;
-            match &doc.node(node).kind {
-                NodeKind::Text { .. } => {
-                    let active = prop_state.get(&prop.key).and_then(|v| v.as_deref());
-                    if !matches_property(active, &prop) {
-                        return Ok(false);
-                    }
-                }
-                NodeKind::Block { .. } => {
-                    let sits = matches_property(
-                        prop_state.get(&prop.key).and_then(|v| v.as_deref()),
-                        &prop,
-                    );
-                    if !sits && !block_contains_property(doc, node, &prop, state_index) {
-                        return Ok(false);
-                    }
-                }
-                _ => return Ok(false),
-            }
-        }
-
-        if p.name == PseudoName::Note {
-            let note_type = visibility
-                .enclosing(node)
-                .find_map(|inset| invisible_inset_type("inset", inset_args(doc, inset)));
-            let Some(note_type) = note_type else {
-                return Ok(false);
-            };
-            if let Some(ref arg) = p.arg_raw {
-                let want = unquote_once(arg);
-                if note_type != want {
-                    return Ok(false);
-                }
-            }
-        }
-    }
-
-    Ok(true)
-}
-
-fn find_descendants(
-    doc: &Document,
-    nodes: &[NodeId],
-    part: &SelectorPart,
-    state_index: &TraversalIndex,
-    visibility: &NonOutputIndex,
-    scope: &NonOutputScope<'_>,
-) -> Result<Vec<NodeId>, QueryError> {
-    let mut results = Vec::new();
-    find_descendants_into(
-        doc,
-        nodes,
-        part,
-        &mut results,
-        state_index,
-        visibility,
-        scope,
-    )?;
-    Ok(results)
-}
-
-fn find_descendants_into(
-    doc: &Document,
-    nodes: &[NodeId],
-    part: &SelectorPart,
-    results: &mut Vec<NodeId>,
-    state_index: &TraversalIndex,
-    visibility: &NonOutputIndex,
-    scope: &NonOutputScope<'_>,
-) -> Result<(), QueryError> {
-    for &node in nodes {
-        let default_state = create_traversal_state();
-        let state = state_index.get(&node).unwrap_or(&default_state);
-        if matches!(doc.node(node).kind, NodeKind::Text { .. })
-            && state_index.get(&node).is_none()
-            && part
+        if part.tag.as_deref() == Some("text")
+            && matches!(doc.node(node).kind, NodeKind::Text { .. })
+            && !part
                 .pseudos
                 .iter()
-                .any(|p| p.name == PseudoName::Change || p.name == PseudoName::Property)
+                .any(|p| matches!(p.name, PseudoName::Change | PseudoName::Property))
+            && !scope.permits(doc, visibility, node)
         {
-            continue;
+            return Ok(false);
         }
-        if match_node(
-            doc,
-            node,
-            part,
-            region_of(state),
-            &state.properties,
-            state_index,
-            visibility,
-            scope,
-        )? {
-            results.push(node);
+
+        for p in &part.pseudos {
+            if p.name == PseudoName::Contains
+                && let Some(ref arg) = p.arg_raw
+            {
+                let val = unquote_once(arg);
+                if val.is_empty() {
+                    return Err(err("Empty string not allowed in :contains()"));
+                }
+                match &doc.node(node).kind {
+                    NodeKind::Text { .. } => return Ok(false),
+                    NodeKind::Block { .. } if scope.permits(doc, visibility, node) => {
+                        if ![TextRegion::Deleted, TextRegion::Inserted].into_iter().any(
+                            |excluded| {
+                                node_contains_text(
+                                    doc, node, &val, visibility, scope, state, excluded,
+                                )
+                            },
+                        ) {
+                            return Ok(false);
+                        }
+                    }
+                    _ => return Ok(false),
+                }
+            }
+
+            if p.name == PseudoName::Not
+                && let Some(ref arg) = p.arg_raw
+            {
+                let inner = parse_selector_part(arg, true)?;
+                if is_block(doc, node) {
+                    let inner_scope = inner_non_output_scope(scope, &inner);
+                    if self.any_descendant(node, &inner, &inner_scope)? {
+                        return Ok(false);
+                    }
+                    let has_contains = inner
+                        .pseudos
+                        .iter()
+                        .any(|pp| pp.name == PseudoName::Contains);
+                    if has_contains && self.matches(node, &inner, &inner_scope)? {
+                        return Ok(false);
+                    }
+                }
+            }
+
+            if p.name == PseudoName::Change
+                && let Some(ref arg) = p.arg_raw
+            {
+                let want = parse_change_arg(arg)?.as_region();
+                match &doc.node(node).kind {
+                    NodeKind::Text { .. } => {
+                        if region != want {
+                            return Ok(false);
+                        }
+                    }
+                    NodeKind::Block { .. } => {
+                        let sits = region == want;
+                        if !sits && !block_contains_region(doc, node, want, state_index) {
+                            return Ok(false);
+                        }
+                    }
+                    _ => return Ok(false),
+                }
+            }
+
+            if p.name == PseudoName::Property
+                && let Some(ref arg) = p.arg_raw
+            {
+                let prop = parse_property_arg(arg)?;
+                match &doc.node(node).kind {
+                    NodeKind::Text { .. } => {
+                        let active = prop_state.get(&prop.key).and_then(|v| v.as_deref());
+                        if !matches_property(active, &prop) {
+                            return Ok(false);
+                        }
+                    }
+                    NodeKind::Block { .. } => {
+                        let sits = matches_property(
+                            prop_state.get(&prop.key).and_then(|v| v.as_deref()),
+                            &prop,
+                        );
+                        if !sits && !block_contains_property(doc, node, &prop, state_index) {
+                            return Ok(false);
+                        }
+                    }
+                    _ => return Ok(false),
+                }
+            }
+
+            if p.name == PseudoName::Note {
+                let note_type = visibility
+                    .enclosing(node)
+                    .find_map(|inset| invisible_inset_type("inset", inset_args(doc, inset)));
+                let Some(note_type) = note_type else {
+                    return Ok(false);
+                };
+                if let Some(ref arg) = p.arg_raw {
+                    let want = unquote_once(arg);
+                    if note_type != want {
+                        return Ok(false);
+                    }
+                }
+            }
         }
-        if is_block(doc, node) {
-            find_descendants_into(
-                doc,
-                &doc.node(node).children,
-                part,
-                results,
-                state_index,
-                visibility,
-                scope,
-            )?;
-        }
+
+        Ok(true)
     }
-    Ok(())
+
+    fn eligible(&self, node: NodeId, part: &SelectorPart) -> bool {
+        // Text outside paragraphs has no change or formatting state.
+        !matches!(self.doc.node(node).kind, NodeKind::Text { .. })
+            || self.states.get(&node).is_some()
+            || !part
+                .pseudos
+                .iter()
+                .any(|p| matches!(p.name, PseudoName::Change | PseudoName::Property))
+    }
+
+    fn any_descendant(
+        &self,
+        parent: NodeId,
+        part: &SelectorPart,
+        scope: &NonOutputScope<'_>,
+    ) -> Result<bool, QueryError> {
+        for &child in &self.doc.node(parent).children {
+            if self.eligible(child, part) && self.matches(child, part, scope)?
+                || is_block(self.doc, child) && self.any_descendant(child, part, scope)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn collect(
+        &self,
+        nodes: &[NodeId],
+        part: &SelectorPart,
+        scope: &NonOutputScope<'_>,
+        results: &mut Vec<NodeId>,
+    ) -> Result<(), QueryError> {
+        for &node in nodes {
+            if self.eligible(node, part) && self.matches(node, part, scope)? {
+                results.push(node);
+            }
+            if is_block(self.doc, node) {
+                self.collect(&self.doc.node(node).children, part, scope, results)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1173,7 +1140,7 @@ struct SiblingCtx {
     index: usize,
 }
 
-/// One link per reachable node serves both adjacency and :until. A snippet's
+/// One link per reachable node identifies its sibling range. A snippet's
 /// top-level nodes are siblings under the synthetic document root, too.
 fn build_parent_index(doc: &Document, root: NodeId) -> Vec<Option<SiblingCtx>> {
     fn walk(doc: &Document, parent: NodeId, links: &mut [Option<SiblingCtx>]) {
@@ -1185,46 +1152,6 @@ fn build_parent_index(doc: &Document, root: NodeId) -> Vec<Option<SiblingCtx>> {
     let mut links = vec![None; doc.node_count()];
     walk(doc, root, &mut links);
     links
-}
-
-#[allow(clippy::too_many_arguments)] // Deno :adjacent previous-sibling scan
-fn adjacent_matches(
-    doc: &Document,
-    n: NodeId,
-    inner: &SelectorPart,
-    parent_index: &[Option<SiblingCtx>],
-    state_index: &TraversalIndex,
-    visibility: &NonOutputIndex,
-    scope: &NonOutputScope<'_>,
-    default_state: &TraversalState,
-) -> Result<bool, QueryError> {
-    let Some(ctx) = parent_index[n.index()] else {
-        return Ok(false);
-    };
-    if ctx.index == 0 {
-        return Ok(false);
-    }
-    let siblings = &doc.node(ctx.parent).children;
-    for si in (0..ctx.index).rev() {
-        let prev = siblings[si];
-        match &doc.node(prev).kind {
-            NodeKind::Text { .. } | NodeKind::Property { .. } => {}
-            _ => {
-                let state = state_index.get(&prev).unwrap_or(default_state);
-                return match_node(
-                    doc,
-                    prev,
-                    inner,
-                    region_of(state),
-                    &state.properties,
-                    state_index,
-                    visibility,
-                    scope,
-                );
-            }
-        }
-    }
-    Ok(false)
 }
 
 /// All anchors under a parent see suffixes of the same matches. The offsets
@@ -1242,42 +1169,42 @@ struct SiblingMatches {
 impl SiblingMatches {
     fn scan(
         &mut self,
-        doc: &Document,
+        matcher: &Matcher<'_>,
         siblings: &[NodeId],
         part: &SelectorPart,
-        state_index: &TraversalIndex,
-        visibility: &NonOutputIndex,
         scope: &NonOutputScope<'_>,
+        allowed: Option<&[bool]>,
     ) -> Result<(), QueryError> {
-        let default_state = create_traversal_state();
         for &sibling in &siblings[self.first..] {
             self.offsets.push(self.hits.len());
-            let state = state_index.get(&sibling).unwrap_or(&default_state);
-            if match_node(
-                doc,
-                sibling,
-                part,
-                region_of(state),
-                &state.properties,
-                state_index,
-                visibility,
-                scope,
-            )? {
+            if matcher.matches(sibling, part, scope)? {
                 self.hits.push(sibling);
             }
-            if is_block(doc, sibling) {
-                find_descendants_into(
-                    doc,
-                    &doc.node(sibling).children,
-                    part,
-                    &mut self.hits,
-                    state_index,
-                    visibility,
-                    scope,
-                )?;
-            }
+            matcher.collect(
+                &matcher.doc.node(sibling).children,
+                part,
+                scope,
+                &mut self.hits,
+            )?;
         }
         self.offsets.push(self.hits.len());
+        if let Some(allowed) = allowed {
+            // Compact the matches and their sibling offsets in the same pass.
+            let mut read = 0;
+            let mut write = 0;
+            for offset in &mut self.offsets {
+                while read < *offset {
+                    let node = self.hits[read];
+                    if allowed[node.index()] {
+                        self.hits[write] = node;
+                        write += 1;
+                    }
+                    read += 1;
+                }
+                *offset = write;
+            }
+            self.hits.truncate(write);
+        }
         Ok(())
     }
 
@@ -1306,20 +1233,37 @@ impl SiblingMatches {
 }
 
 fn sibling_matches(
-    doc: &Document,
+    matcher: &Matcher<'_>,
     anchors: &[NodeId],
     steps: &[SelectorPart],
     parents: &[Option<SiblingCtx>],
-    states: &TraversalIndex,
-    visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
 ) -> Result<(Vec<NodeId>, usize), QueryError> {
     let part = &steps[0];
-    let consumed = part
+    // A relation after a positional filter must see only the selected hits.
+    let first_position = part
         .pseudos
         .iter()
-        .position(|p| matches!(p.name, PseudoName::Until | PseudoName::Adjacent))
+        .position(is_ordinal)
         .unwrap_or(part.pseudos.len());
+    let mut allowed: Option<Vec<bool>> = None;
+    for filter in part.pseudos[..first_position]
+        .iter()
+        .filter(|p| is_relation(p))
+    {
+        let mask = matcher.relation(filter, anchors, scope)?;
+        if let Some(previous) = &mut allowed {
+            for (ok, keep) in previous.iter_mut().zip(mask) {
+                *ok &= keep;
+            }
+        } else {
+            allowed = Some(mask);
+        }
+    }
+    let consumed = part.pseudos[first_position..]
+        .iter()
+        .position(is_relation)
+        .map_or(part.pseudos.len(), |i| first_position + i);
     let repeats = steps
         .iter()
         .flat_map(|step| &step.pseudos)
@@ -1342,12 +1286,11 @@ fn sibling_matches(
         let matches = ranges.get_mut(&ctx.parent).expect("indexed parent");
         if matches.offsets.is_empty() {
             matches.scan(
-                doc,
-                &doc.node(ctx.parent).children,
+                matcher,
+                &matcher.doc.node(ctx.parent).children,
                 part,
-                states,
-                visibility,
                 scope,
+                allowed.as_deref(),
             )?;
         }
         let start = matches.offsets[ctx.index + 1 - matches.first];
@@ -1363,77 +1306,6 @@ fn sibling_matches(
         preceding += (matches.hits.len() - start) as u64;
     }
     Ok((out, consumed))
-}
-
-#[derive(Clone, Copy)]
-enum SpanHit {
-    Match,
-    Miss,
-    Reached,
-}
-
-fn subtree_has_match_before_or_at(
-    doc: &Document,
-    block: NodeId,
-    target: NodeId,
-    inner: &SelectorPart,
-    state_index: &TraversalIndex,
-    visibility: &NonOutputIndex,
-    scope: &NonOutputScope<'_>,
-) -> Result<SpanHit, QueryError> {
-    let default_state = create_traversal_state();
-    for &child in &doc.node(block).children {
-        if child == target {
-            let state = state_index.get(&child).unwrap_or(&default_state);
-            return if match_node(
-                doc,
-                child,
-                inner,
-                region_of(state),
-                &state.properties,
-                state_index,
-                visibility,
-                scope,
-            )? {
-                Ok(SpanHit::Match)
-            } else {
-                Ok(SpanHit::Reached)
-            };
-        }
-        let state = state_index.get(&child).unwrap_or(&default_state);
-        if match_node(
-            doc,
-            child,
-            inner,
-            region_of(state),
-            &state.properties,
-            state_index,
-            visibility,
-            scope,
-        )? {
-            return Ok(SpanHit::Match);
-        }
-        if is_block(doc, child) {
-            let sub = subtree_has_match_before_or_at(
-                doc,
-                child,
-                target,
-                inner,
-                state_index,
-                visibility,
-                scope,
-            )?;
-            if !matches!(sub, SpanHit::Miss) {
-                return Ok(sub);
-            }
-        }
-    }
-    Ok(SpanHit::Miss)
-}
-
-struct AnchorEntry {
-    index: usize,
-    first_boundary: usize,
 }
 
 pub fn query(doc: &Document, selector_str: &str) -> Result<Vec<NodeId>, QueryError> {
@@ -1530,18 +1402,17 @@ pub(crate) fn query_groups(
     prose_targets: bool,
 ) -> Result<Vec<Vec<NodeId>>, QueryError> {
     let root = doc.root();
-    let root_children = doc.node(root).children.clone();
-    let state_index = selector_states(doc, groups);
-
-    let needs_index = groups.iter().any(|g| {
-        g.iter().any(|p| {
-            p.combinator == Some(Combinator::Sibling)
-                || p.pseudos
-                    .iter()
-                    .any(|ps| ps.name == PseudoName::Adjacent || ps.name == PseudoName::Until)
-        })
-    });
-    let parent_index = if needs_index {
+    let matcher = Matcher {
+        doc,
+        visibility,
+        states: selector_states(doc, groups),
+        default_state: create_traversal_state(),
+    };
+    let parent_index = if groups
+        .iter()
+        .flatten()
+        .any(|part| part.combinator == Some(Combinator::Sibling))
+    {
         build_parent_index(doc, root)
     } else {
         Vec::new()
@@ -1550,179 +1421,49 @@ pub(crate) fn query_groups(
     let mut results = Vec::new();
 
     for group in groups {
-        let mut current_nodes: Vec<NodeId> = root_children.clone();
+        let mut current_nodes = vec![root];
         let mut sibling_anchors: Vec<NodeId> = Vec::new();
         let scope = &group_non_output_scope(group);
 
         for (i, part) in group.iter().enumerate() {
-            let mut next_nodes: Vec<NodeId> = Vec::new();
+            let mut next_nodes = Vec::new();
             let mut consumed = 0;
             if part.combinator == Some(Combinator::Sibling) {
-                (next_nodes, consumed) = sibling_matches(
-                    doc,
-                    &current_nodes,
-                    &group[i..],
-                    &parent_index,
-                    &state_index,
-                    visibility,
-                    scope,
-                )?;
-                sibling_anchors.clone_from(&current_nodes);
-            } else if i == 0 {
-                next_nodes =
-                    find_descendants(doc, &current_nodes, part, &state_index, visibility, scope)?;
+                (next_nodes, consumed) =
+                    sibling_matches(&matcher, &current_nodes, &group[i..], &parent_index, scope)?;
+                sibling_anchors = current_nodes;
             } else {
-                for &cn in &current_nodes {
-                    if is_block(doc, cn) {
-                        next_nodes.extend(find_descendants(
-                            doc,
-                            &doc.node(cn).children,
-                            part,
-                            &state_index,
-                            visibility,
-                            scope,
-                        )?);
-                    }
+                for &node in &current_nodes {
+                    matcher.collect(&doc.node(node).children, part, scope, &mut next_nodes)?;
                 }
             }
-
             while consumed < part.pseudos.len() {
-                let p = &part.pseudos[consumed];
-                if !matches!(p.name, PseudoName::Adjacent | PseudoName::Until) {
-                    let filters = &part.pseudos[consumed..];
-                    let n = filters
-                        .iter()
-                        .position(|p| matches!(p.name, PseudoName::Adjacent | PseudoName::Until))
-                        .unwrap_or(filters.len());
-                    if filters[..n].iter().any(|p| {
-                        matches!(
-                            p.name,
-                            PseudoName::First | PseudoName::Last | PseudoName::NthMatch
-                        )
-                    }) {
-                        let positions = Positions::select(next_nodes.len() as u64, &filters[..n]);
-                        next_nodes = positions
-                            .segment(0, next_nodes.len())
-                            .map(|(start, end, step)| {
-                                next_nodes[start..end]
-                                    .iter()
-                                    .step_by(step)
-                                    .copied()
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                    }
-                    consumed += n;
+                let filters = &part.pseudos[consumed..];
+                if is_relation(&filters[0]) {
+                    let allowed = matcher.relation(&filters[0], &sibling_anchors, scope)?;
+                    next_nodes.retain(|node| allowed[node.index()]);
+                    consumed += 1;
                     continue;
                 }
-                consumed += 1;
-                if p.name == PseudoName::Adjacent
-                    && let Some(ref arg) = p.arg_raw
-                {
-                    let inner = parse_selector_part(arg, true)?;
-                    let inner_scope = inner_non_output_scope(scope, &inner);
-                    let default_state = create_traversal_state();
-                    let mut kept = Vec::new();
-                    for &n in &next_nodes {
-                        if adjacent_matches(
-                            doc,
-                            n,
-                            &inner,
-                            &parent_index,
-                            &state_index,
-                            visibility,
-                            &inner_scope,
-                            &default_state,
-                        )? {
-                            kept.push(n);
-                        }
-                    }
-                    next_nodes = kept;
-                } else if p.name == PseudoName::Until
-                    && let Some(ref arg) = p.arg_raw
-                {
-                    let inner = parse_selector_part(arg, true)?;
-                    if !sibling_anchors.is_empty() {
-                        let inner_scope = inner_non_output_scope(scope, &inner);
-                        let mut anchor_groups: HashMap<NodeId, Vec<AnchorEntry>> = HashMap::new();
-                        for &anchor in &sibling_anchors {
-                            if let Some(a_ctx) = parent_index[anchor.index()] {
-                                anchor_groups
-                                    .entry(a_ctx.parent)
-                                    .or_default()
-                                    .push(AnchorEntry {
-                                        index: a_ctx.index,
-                                        first_boundary: usize::MAX,
-                                    });
-                            }
-                        }
-                        for list in anchor_groups.values_mut() {
-                            list.sort_by_key(|e| e.index);
-                        }
-                        let default_state = create_traversal_state();
-                        for (parent, list) in anchor_groups.iter_mut() {
-                            let pc = &doc.node(*parent).children;
-                            let mut is_b = vec![false; pc.len()];
-                            for (ii, &sib) in pc.iter().enumerate() {
-                                let st = state_index.get(&sib).unwrap_or(&default_state);
-                                if match_node(
-                                    doc,
-                                    sib,
-                                    &inner,
-                                    region_of(st),
-                                    &st.properties,
-                                    &state_index,
-                                    visibility,
-                                    &inner_scope,
-                                )? {
-                                    is_b[ii] = true;
-                                    continue;
-                                }
-                                if is_block(doc, sib)
-                                    && !find_descendants(
-                                        doc,
-                                        &doc.node(sib).children,
-                                        &inner,
-                                        &state_index,
-                                        visibility,
-                                        &inner_scope,
-                                    )?
-                                    .is_empty()
-                                {
-                                    is_b[ii] = true;
-                                }
-                            }
-                            let mut next_b = usize::MAX;
-                            let mut anchors = list.iter_mut().rev().peekable();
-                            for i in (0..pc.len()).rev() {
-                                while let Some(entry) = anchors.next_if(|entry| entry.index == i) {
-                                    entry.first_boundary = next_b;
-                                }
-                                if is_b[i] {
-                                    next_b = i;
-                                }
-                            }
-                        }
-                        let mut kept = Vec::new();
-                        for &n in &next_nodes {
-                            if until_keep(
-                                doc,
-                                n,
-                                &inner,
-                                &anchor_groups,
-                                &parent_index,
-                                &state_index,
-                                visibility,
-                                &inner_scope,
-                            )? {
-                                kept.push(n);
-                            }
-                        }
-                        next_nodes = kept;
-                    }
+                let n = filters
+                    .iter()
+                    .position(is_relation)
+                    .unwrap_or(filters.len());
+                if filters[..n].iter().any(is_ordinal) {
+                    let positions = Positions::select(next_nodes.len() as u64, &filters[..n]);
+                    next_nodes = positions
+                        .segment(0, next_nodes.len())
+                        .map(|(start, end, step)| {
+                            next_nodes[start..end]
+                                .iter()
+                                .step_by(step)
+                                .copied()
+                                .collect()
+                        })
+                        .unwrap_or_default();
                 }
+                consumed += n;
             }
-
             current_nodes = next_nodes;
             if current_nodes.is_empty() {
                 break;
@@ -1737,64 +1478,6 @@ pub(crate) fn query_groups(
     }
 
     Ok(results)
-}
-
-#[allow(clippy::too_many_arguments)] // Deno :until nearest-anchor walk
-fn until_keep(
-    doc: &Document,
-    n: NodeId,
-    inner: &SelectorPart,
-    anchor_groups: &HashMap<NodeId, Vec<AnchorEntry>>,
-    parent_index: &[Option<SiblingCtx>],
-    state_index: &TraversalIndex,
-    visibility: &NonOutputIndex,
-    scope: &NonOutputScope<'_>,
-) -> Result<bool, QueryError> {
-    let mut cur = n;
-    let default_state = create_traversal_state();
-    while let Some(cur_ctx) = parent_index[cur.index()] {
-        let parent = cur_ctx.parent;
-        if let Some(list) = anchor_groups.get(&parent) {
-            let before = list.partition_point(|entry| entry.index < cur_ctx.index);
-            if let Some(entry) = list[..before].last() {
-                if entry.first_boundary < cur_ctx.index {
-                    return Ok(false);
-                }
-                let c_state = state_index.get(&cur).unwrap_or(&default_state);
-                if match_node(
-                    doc,
-                    cur,
-                    inner,
-                    region_of(c_state),
-                    &c_state.properties,
-                    state_index,
-                    visibility,
-                    scope,
-                )? {
-                    return Ok(false);
-                }
-                if cur != n
-                    && matches!(
-                        subtree_has_match_before_or_at(
-                            doc,
-                            cur,
-                            n,
-                            inner,
-                            state_index,
-                            visibility,
-                            scope,
-                        )?,
-                        SpanHit::Match
-                    )
-                {
-                    return Ok(false);
-                }
-                return Ok(true);
-            }
-        }
-        cur = parent;
-    }
-    Ok(true)
 }
 
 #[cfg(test)]
