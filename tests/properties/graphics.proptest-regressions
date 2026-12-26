@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 7c2426a9cde5f9cb441a19d2ea9988630f50cb4d7a3262b41209fbf707ad5e2d # shrinks to fake = "Python", real = None, prefix = "", collapsed = false
+cc 86146e65b421b694038febd05a22835f926dd682f108b1d08cacbab2fe702c0b # shrinks to width = 370, scale = 115, print = 1, percent = 1, side = "l", name = "a", unit = "col%"

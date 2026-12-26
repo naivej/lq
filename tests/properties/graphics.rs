@@ -55,7 +55,11 @@ proptest! {
             .map(|s| s.split_once('>').unwrap().0)
             .collect();
         prop_assert_eq!(images.len(), 2, "{}", html);
-        let screen = ((width * scale + 50) / 100).max(1);
+        // LyX 2.5.1 GuiImage::scale passes a floating-point scale to
+        // QImage::transformed. With LyX's Qt 6.10.2, 370px at 115%
+        // produces 425px. Exact decimal rounding would give 426px.
+        let factor = f64::from(scale) / 100.0;
+        let screen = ((factor * f64::from(width) + 0.5).floor() as u32).max(1);
         prop_assert!(
             images[0].contains(&format!("style=\"width: {screen}px\"")),
             "{}",
