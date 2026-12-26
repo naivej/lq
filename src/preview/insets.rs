@@ -1256,28 +1256,12 @@ fn render_info(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         if arg.is_empty() {
             return String::new();
         }
-        if ctx.icon_aliases.is_none() {
-            ctx.icon_aliases = Some(match ctx.system_images_dir.as_deref() {
-                Some(dir) => graphics::load_icon_aliases(dir, Some(&mut ctx.warnings)),
-                None => Vec::new(),
-            });
-        }
-        let aliases = ctx.icon_aliases.as_deref().unwrap_or(&[]);
-        let src = graphics::resolve_info_icon_data_uri(
-            &arg,
-            ctx.system_images_dir.as_deref(),
-            ctx.magick_path.as_deref(),
-            aliases,
-            &mut ctx.icon_uri_memo,
-        );
-        let file_name = graphics::resolved_info_icon_name(
-            &arg,
-            ctx.system_images_dir.as_deref(),
-            Some(&mut ctx.warnings),
-        );
+        let icon = ctx
+            .icons
+            .lookup(&arg, ctx.magick_path.as_deref(), &mut ctx.warnings);
         let a = escape_live_html(&arg);
-        let file = escape_live_html(&file_name);
-        if let Some(src) = src {
+        let file = escape_live_html(&icon.file);
+        if let Some(src) = &icon.uri {
             return format!(
                 r#"<img class="info-icon" src="{src}" alt="{a}" title="{a}" aria-label="{a}" data-info-icon="{a}" data-info-file="{file}"/>"#
             );

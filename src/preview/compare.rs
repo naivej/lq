@@ -890,12 +890,14 @@ fn looks_hex_prefix(s: &str) -> bool {
 }
 
 fn strip_image_ext(name: &str) -> String {
-    for ext in [".svgz", ".svg", ".png", ".jpeg", ".jpg", ".gif", ".webp"] {
-        if name.len() >= ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext) {
-            return name[..name.len() - ext.len()].to_string();
-        }
+    if let Some((stem, extension)) = name.rsplit_once('.')
+        && ["svgz", "svg", "png", "jpeg", "jpg", "gif", "webp"]
+            .iter()
+            .any(|ext| extension.eq_ignore_ascii_case(ext))
+    {
+        return stem.to_owned();
     }
-    name.to_string()
+    name.to_owned()
 }
 
 struct ParsedTag {

@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d5f67f708db76389b5634d547728e790428cf8aadde3c258cd12831fc5a7f90f # shrinks to suffix = "a", present = 3, count = 1
+cc cc484db73888672441eee4056e4d66772fd566ed417e6bd6cd541d94680c1f78 # shrinks to name = "aaa", kind = 0, count = 1
+cc 5c5dd9e3685a40ad272772653fb725311a22b0712219266b72e19802bcb59b7c # shrinks to name = "aa-aα", stamp = "aa000a0a", ext = "svg", prefix = "images/e_"

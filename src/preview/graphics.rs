@@ -1,9 +1,11 @@
 //! ImageMagick discovery and rasterization (DL148). Info icons (031).
 
+mod icons;
+pub(crate) use icons::Icons;
+
 use super::insets::{graphic_file_attrs, graphic_inline_attrs};
 use crate::cache::{hash_bytes, hash_file, max_cache_entries, prune_raster_dir};
-use crate::paths::{TextReadError, read_text_file};
-use flate2::read::GzDecoder;
+
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -623,195 +625,6 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-pub(crate) fn resolved_info_icon_name(
-    name: &str,
-    images_dir: Option<&Path>,
-    warnings: Option<&mut Vec<String>>,
-) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let munged = munge_icon_name(trimmed);
-    match images_dir {
-        Some(dir) => {
-            let aliases = load_icon_aliases(dir, warnings);
-            apply_icon_aliases(&munged, &aliases)
-        }
-        None => munged,
-    }
-}
-
-pub(crate) fn resolve_info_icon_data_uri(
-    name: &str,
-    images_dir: Option<&Path>,
-    magick_path: Option<&Path>,
-    aliases: &[(String, String)],
-    memo: &mut std::collections::HashMap<String, Option<String>>,
-) -> Option<String> {
-    if name.is_empty() {
-        return None;
-    }
-    if let Some(hit) = memo.get(name) {
-        return hit.clone();
-    }
-    let uri = resolve_info_icon_uncached(name, images_dir, magick_path, aliases);
-    memo.insert(name.to_string(), uri.clone());
-    uri
-}
-
-fn resolve_info_icon_uncached(
-    name: &str,
-    images_dir: Option<&Path>,
-    magick_path: Option<&Path>,
-    aliases: &[(String, String)],
-) -> Option<String> {
-    let images_dir = images_dir?;
-    let unique = icon_file_bases(name, aliases);
-    for base in &unique {
-        for file in svgz_paths(images_dir, base) {
-            if let Some(uri) = svgz_to_svg_data_uri(&file) {
-                return Some(uri);
-            }
-        }
-    }
-    for base in &unique {
-        let png_candidates = [
-            images_dir.join("classic").join(format!("{base}.png")),
-            images_dir.join(format!("{base}.png")),
-        ];
-        for file in png_candidates {
-            if !file.is_file() {
-                continue;
-            }
-            if let Ok(bytes) = fs::read(&file)
-                && !bytes.is_empty()
-            {
-                return Some(format!("data:image/png;base64,{}", base64_encode(&bytes)));
-            }
-        }
-    }
-    if magick_path.is_some() {
-        for base in &unique {
-            for file in svgz_paths(images_dir, base) {
-                if !file.is_file() {
-                    continue;
-                }
-                if let Some(png) = magick_png_bytes(&file, magick_path) {
-                    return Some(format!("data:image/png;base64,{}", base64_encode(&png)));
-                }
-            }
-        }
-    }
-    None
-}
-
-fn svgz_paths(images_dir: &Path, base: &str) -> [PathBuf; 4] {
-    [
-        images_dir.join(format!("{base}.svgz")),
-        images_dir.join("oxygen").join(format!("{base}.svgz")),
-        images_dir.join("adwaita").join(format!("{base}.svgz")),
-        images_dir.join("classic").join(format!("{base}.svgz")),
-    ]
-}
-
-fn svgz_to_svg_data_uri(path: &Path) -> Option<String> {
-    if !path.is_file() {
-        return None;
-    }
-    let file = fs::File::open(path).ok()?;
-    let mut decoder = GzDecoder::new(file);
-    let mut svg = String::new();
-    decoder.read_to_string(&mut svg).ok()?;
-    if !svg.to_ascii_lowercase().contains("<svg") {
-        return None;
-    }
-    Some(format!(
-        "data:image/svg+xml;base64,{}",
-        base64_encode(svg.as_bytes())
-    ))
-}
-
-fn munge_icon_name(name: &str) -> String {
-    name.replace('\\', "backslash").replace([' ', ';'], "_")
-}
-
-pub(crate) fn load_icon_aliases(
-    images_dir: &Path,
-    warnings: Option<&mut Vec<String>>,
-) -> Vec<(String, String)> {
-    match read_text_file(&images_dir.join("icon.aliases")) {
-        Ok(text) => {
-            let mut pairs = Vec::new();
-            for raw in text.lines() {
-                let line = raw.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let mut parts = line.split_whitespace();
-                if let (Some(from), Some(to)) = (parts.next(), parts.next()) {
-                    pairs.push((from.to_string(), to.to_string()));
-                }
-            }
-            pairs
-        }
-        Err(TextReadError::NotUtf8) => {
-            if let Some(warnings) = warnings {
-                let msg = "icon.aliases exists but is not valid UTF-8.";
-                if !warnings.iter().any(|w| w == msg) {
-                    warnings.push(msg.to_string());
-                }
-            }
-            Vec::new()
-        }
-        Err(e) if e.is_not_found() => Vec::new(),
-        Err(_) => {
-            if let Some(warnings) = warnings {
-                let msg = "Could not read icon.aliases.";
-                if !warnings.iter().any(|w| w == msg) {
-                    warnings.push(msg.to_string());
-                }
-            }
-            Vec::new()
-        }
-    }
-}
-
-fn apply_icon_aliases(name: &str, aliases: &[(String, String)]) -> String {
-    let mut out = name.to_string();
-    for (from, to) in aliases {
-        if out.contains(from.as_str()) {
-            out = out.replace(from, to);
-        }
-    }
-    out
-}
-
-fn icon_file_bases(name: &str, aliases: &[(String, String)]) -> Vec<String> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    let raw = [
-        munge_icon_name(trimmed),
-        trimmed.split_whitespace().next().unwrap_or("").to_string(),
-    ];
-    let mut bases = Vec::new();
-    for b in raw {
-        if b.is_empty() {
-            continue;
-        }
-        if !bases.contains(&b) {
-            bases.push(b.clone());
-        }
-        let aliased = apply_icon_aliases(&b, aliases);
-        if aliased != b && !bases.contains(&aliased) {
-            bases.push(aliased);
-        }
-    }
-    bases
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1360,12 +1173,18 @@ mod tests {
         enc.write_all(svg.as_bytes()).unwrap();
         let gz = enc.finish().unwrap();
         fs::write(dir.join("foo.svgz"), gz).unwrap();
-        let mut memo = HashMap::new();
-        let uri = resolve_info_icon_data_uri("foo", Some(&dir), None, &[], &mut memo).unwrap();
+        let mut icons = Icons::new(Some(dir.clone()));
+        let mut warnings = Vec::new();
+        let uri = icons
+            .lookup("foo", None, &mut warnings)
+            .uri
+            .clone()
+            .unwrap();
         assert!(uri.starts_with("data:image/svg+xml;base64,"));
-        let again = resolve_info_icon_data_uri("foo", Some(&dir), None, &[], &mut memo).unwrap();
-        assert_eq!(uri, again);
-        assert_eq!(memo.len(), 1);
+        fs::remove_file(dir.join("foo.svgz")).unwrap();
+        let again = icons.lookup("foo", None, &mut warnings);
+        assert_eq!(Some(&*uri), again.uri.as_deref());
+        assert!(warnings.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

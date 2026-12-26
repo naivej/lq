@@ -19,6 +19,8 @@ mod floats;
 mod flow;
 #[path = "graphics.rs"]
 mod graphics;
+#[path = "icons.rs"]
+mod icons;
 #[path = "inline.rs"]
 mod inline;
 #[path = "lists.rs"]
