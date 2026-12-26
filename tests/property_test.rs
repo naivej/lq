@@ -15,6 +15,8 @@ mod format;
 mod insert;
 #[path = "properties/preview.rs"]
 mod preview;
+#[path = "properties/read.rs"]
+mod read;
 #[path = "properties/selectors.rs"]
 mod selectors;
 #[path = "properties/undo.rs"]
