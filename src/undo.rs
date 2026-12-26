@@ -173,6 +173,20 @@ fn resolve_file_path(file_path: &Path) -> String {
         .into_owned()
 }
 
+// Different documents can have identical post-edit bytes. Updating the
+// shared hash and moving its old owner to a private slot is one operation.
+// Do not hold this lock while serializing either document or its undo data.
+fn lock_snapshots(state: &StatePaths) -> std::io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(state.undo.join(".lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 pub fn save_snapshot(
     doc: &Document,
     file_path: &Path,
@@ -228,6 +242,7 @@ impl PendingSnapshot {
     }
 
     fn publish(mut self, post_hash: &str, state: &StatePaths) -> std::io::Result<()> {
+        let _lock = lock_snapshots(state)?;
         let dest = snapshot_path(post_hash, state);
         let mut previous = Vec::new();
         for ent in fs::read_dir(&state.undo)? {
@@ -284,10 +299,15 @@ pub(crate) fn load_snapshot_for_file(
 }
 
 pub fn clear_snapshot(file_hash: &str, state: &StatePaths) {
-    let _ = fs::remove_file(snapshot_path(file_hash, state));
+    if let Ok(_lock) = lock_snapshots(state) {
+        let _ = fs::remove_file(snapshot_path(file_hash, state));
+    }
 }
 
 pub(crate) fn clear_snapshot_for_file(file_path: &Path, file_hash: &str, state: &StatePaths) {
+    let Ok(_lock) = lock_snapshots(state) else {
+        return;
+    };
     let resolved = resolve_file_path(file_path);
     for path in [
         snapshot_path(file_hash, state),

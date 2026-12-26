@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 9ea7f4ef6c4e4d0682702932ac5f7b79f9ef28d45240f053e6552e23997a7db0 # shrinks to runs = [(true, true, false), (true, true, false)], author = 2, substring = false
+cc 341a99bb40cad8ad6d3a8205045a671948f7469af95b34f9fa2f22e9c6bde05c # shrinks to size = 5, value = "ai字字", reverse = true, churn = false

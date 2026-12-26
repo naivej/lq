@@ -268,6 +268,64 @@ proptest! {
         }
     }
 
+    #[test]
+    fn consecutive_edits_prune_only_their_own_snapshot_even_after_a_shared_result(
+        size in 2..6usize,
+        value in "[a-z字]{2,6}",
+        reverse in any::<bool>(),
+        churn in any::<bool>(),
+    ) {
+        let env = MutationSession::new();
+        let files: Vec<_> = (0..size)
+            .map(|i| {
+                let file = env.write_lyx(
+                    &format!("report {i}.lyx"),
+                    &format!("\\begin_layout Standard\n{value} {i}\n\\end_layout\n"),
+                    "",
+                );
+                let before = fs::read(&file).unwrap();
+                (file, before)
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for (file, _) in &files {
+                let env = &env;
+                scope.spawn(move || {
+                    let change = env.run(&["set", path_arg(file), "layout", "shared"]);
+                    assert_eq!(change["modified_nodes"], 1, "{change}");
+                    assert!(json_warnings(&change).is_empty(), "{change}");
+                });
+            }
+        });
+        let shared = fs::read(&files[0].0).unwrap();
+        let mut files = files;
+        if reverse {
+            files.reverse();
+        }
+        for (i, (file, _)) in files.iter().enumerate() {
+            prop_assert_eq!(fs::read(file).unwrap(), shared.clone());
+            if churn && i % 2 == 0 {
+                env.run(&["set", path_arg(file), "layout", &format!("new-{i}")]);
+            }
+        }
+        let snapshots = || {
+            fs::read_dir(env.home.path().join(".lq/undo"))
+                .unwrap()
+                .flatten()
+                .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
+                .count()
+        };
+        prop_assert_eq!(snapshots(), size);
+        for (i, (file, before)) in files.iter().enumerate() {
+            let path = path_arg(file);
+            let undo = env.run(&["undo", path]);
+            prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
+            let expected = if churn && i % 2 == 0 { &shared } else { before };
+            prop_assert_eq!(&fs::read(file).unwrap(), expected);
+            prop_assert_eq!(snapshots(), size - i - 1);
+        }
+    }
+
     // A read-only file still has a valid snapshot of the previous save.
     // A failed second write must neither publish new state nor retire it.
     #[test]
