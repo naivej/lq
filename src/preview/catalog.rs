@@ -2,10 +2,9 @@
 //! occurrences (including repeated inputs). Only a print command needs the
 //! sorted order, and multiple commands can use the same destinations.
 
-use super::{RenderCtx, mapping};
-use crate::ast::{Document, NodeId, NodeKind};
+use super::{RenderCtx, titles};
+use crate::ast::NodeId;
 use crate::html_escape::push_escaped;
-use crate::text_utils::{is_non_output_inset, push_display};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -48,8 +47,12 @@ struct Group {
 pub(super) fn collect(ctx: &mut RenderCtx<'_>, block: NodeId, kind: &str) -> bool {
     if kind == "Nomenclature" || kind.starts_with("Nomenclature ") {
         let mut entry = Symbol::default();
-        entry.read(ctx.doc(), block, ctx.branches());
-        entry.text = normalized(&entry.text);
+        let text = titles::fields(ctx, block, |_, kind, child| match kind {
+            "Argument 1" => entry.sort_as = titles::outline(ctx, child),
+            "Argument post:1" => entry.description = titles::outline(ctx, child),
+            _ => {}
+        });
+        entry.text = normalized(&text);
         if !entry.text.is_empty() || !entry.description.is_empty() {
             entry.id = ctx.inset_anchor("nomencl", block);
             ctx.catalog.symbols.push(entry);
@@ -58,8 +61,11 @@ pub(super) fn collect(ctx: &mut RenderCtx<'_>, block: NodeId, kind: &str) -> boo
     }
     if kind == "Index" || kind.starts_with("Index ") {
         let mut entry = Term::default();
-        let mut text = String::new();
-        entry.read(ctx.doc(), block, &mut text, ctx.branches());
+        let text = titles::fields(ctx, block, |text, kind, child| {
+            if let Some(field) = kind.strip_prefix("IndexMacro ") {
+                entry.field(text, field.trim(), titles::outline(ctx, child));
+            }
+        });
         entry.push_part(&text);
         if !entry.label.is_empty() || entry.reference.is_some() {
             entry.id = ctx.inset_anchor("idx", block);
@@ -75,35 +81,6 @@ fn normalized(text: &str) -> String {
 }
 
 impl Symbol {
-    fn read(&mut self, doc: &Document, node: NodeId, branches: &HashMap<String, bool>) {
-        for &child in &doc.node(node).children {
-            match &doc.node(child).kind {
-                NodeKind::Text { text } if mapping::is_paragraph(doc, node) => {
-                    self.text.push_str(text)
-                }
-                NodeKind::Block { tag, args, .. } if tag == "inset" => {
-                    let kind = args.as_deref().unwrap_or("").trim();
-                    if let Some(slot) = kind.strip_prefix("Argument ") {
-                        match slot.trim() {
-                            "1" => self.sort_as = mapping::nomencl_text(doc, child),
-                            "post:1" => self.description = mapping::nomencl_text(doc, child),
-                            _ => {}
-                        }
-                    } else if kind != "ERT"
-                        && kind != "Index"
-                        && !kind.starts_with("Index ")
-                        && !kind.starts_with("IndexMacro")
-                        && !is_non_output_inset(doc, child, branches)
-                    {
-                        self.read(doc, child, branches);
-                    }
-                }
-                NodeKind::Block { .. } => self.read(doc, child, branches),
-                _ => {}
-            }
-        }
-    }
-
     fn key(&self) -> &str {
         if self.sort_as.is_empty() {
             &self.text
@@ -125,48 +102,21 @@ impl Term {
         self.label.push_str(&part);
     }
 
-    fn read(
-        &mut self,
-        doc: &Document,
-        node: NodeId,
-        text: &mut String,
-        branches: &HashMap<String, bool>,
-    ) {
-        for &child in &doc.node(node).children {
-            match &doc.node(child).kind {
-                kind @ (NodeKind::Property { .. } | NodeKind::Text { .. })
-                    if mapping::is_paragraph(doc, node) =>
-                {
-                    push_display(text, kind.syntax());
-                }
-                NodeKind::Block { tag, args, .. } if tag == "inset" => {
-                    let kind = args.as_deref().unwrap_or("").trim();
-                    if let Some(macro_kind) = kind.strip_prefix("IndexMacro ") {
-                        let value = mapping::nomencl_text(doc, child);
-                        match macro_kind.trim() {
-                            "subentry" => {
-                                self.push_part(text);
-                                text.clear();
-                                self.push_part(&value);
-                            }
-                            "see" | "seealso" if !value.is_empty() => {
-                                self.reference = Some(CrossReference {
-                                    also: macro_kind.trim() == "seealso",
-                                    target: value,
-                                });
-                            }
-                            "sortkey" => self.sort_as = value,
-                            _ => {}
-                        }
-                    } else if !mapping::is_omitted_inset_kind(kind)
-                        && !is_non_output_inset(doc, child, branches)
-                    {
-                        self.read(doc, child, text, branches);
-                    }
-                }
-                NodeKind::Block { .. } => self.read(doc, child, text, branches),
-                _ => {}
+    fn field(&mut self, text: &mut String, kind: &str, value: String) {
+        match kind {
+            "subentry" => {
+                self.push_part(text);
+                text.clear();
+                self.push_part(&value);
             }
+            "see" | "seealso" if !value.is_empty() => {
+                self.reference = Some(CrossReference {
+                    also: kind == "seealso",
+                    target: value,
+                });
+            }
+            "sortkey" => self.sort_as = value,
+            _ => {}
         }
     }
 

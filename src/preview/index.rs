@@ -550,11 +550,11 @@ fn index_generated_inset(
     kind: &str,
     state: ChangeContext,
 ) -> bool {
-    if super::catalog::collect(ctx, id, kind) {
-        return true;
-    }
     if state.deleted() {
         return kind == "ERT";
+    }
+    if super::catalog::collect(ctx, id, kind) {
+        return true;
     }
     if kind == "ERT" {
         let tex = crate::prose::ert_text(ctx.doc(), id);

@@ -331,4 +331,77 @@ proptest! {
             r.html
         );
     }
+
+    // LyX's LaTeX export removes a deleted Index or Nomenclature
+    // inset entirely, and removes internal deletions from surviving fields.
+    #[test]
+    fn generated_lists_exclude_removed_terms_and_keep_edited_fields(
+        states in prop::collection::vec(0..3u8, 1..10),
+        suffix in "[a-zé字]{1,9}",
+        early in any::<bool>(),
+    ) {
+        let mut entries = String::new();
+        let mut visible = Vec::new();
+        for (n, state) in states.into_iter().chain([0, 1, 2]).enumerate() {
+            let field = |name: &str| {
+                format!(
+                    "{name}{n}\n\\change_deleted 1 10000\nObsolete\n\\change_inserted 1 10001\n{suffix}\n\\change_unchanged"
+                )
+            };
+            let index = index_term(
+                &(field("Term") + "\n" + &plain_inset("IndexMacro subentry", &field("Child"))),
+            );
+            let symbol = symbol(&field("Unit"), None, &field("Meaning"));
+            let both = index + &symbol;
+            let part = match state {
+                0 => {
+                    visible.push(n);
+                    both
+                }
+                1 => format!("\\change_deleted 1 9876\n{both}\\change_unchanged\n"),
+                _ => plain_inset("Note Note", &both),
+            };
+            entries.push_str(&layout("Standard", &part));
+        }
+        let print = print_index() + &print_symbols();
+        let body = if early {
+            print + &entries
+        } else {
+            entries + &print
+        };
+        let (_, r) = render("\\author 1 \"Editor\"\n", &body);
+        let index = r
+            .html
+            .split_once("<ul class=\"index\">")
+            .unwrap()
+            .1
+            .split_once("</ul>")
+            .unwrap()
+            .0;
+        let list = r
+            .html
+            .split_once("<summary>Nomenclature</summary><dl>")
+            .unwrap()
+            .1
+            .split_once("</dl>")
+            .unwrap()
+            .0;
+        prop_assert_eq!(index.matches("<li>").count(), visible.len(), "{}", index);
+        prop_assert_eq!(list.matches("<dt>").count(), visible.len(), "{}", list);
+        for n in visible {
+            prop_assert!(
+                index.contains(&format!(">Term{n}{suffix}, Child{n}{suffix} — ")),
+                "{}",
+                index
+            );
+            prop_assert!(
+                list.contains(&format!(
+                    ">Unit{n}{suffix}</a></dt><dd>Meaning{n}{suffix}</dd>"
+                )),
+                "{}",
+                list
+            );
+        }
+        prop_assert!(r.html.contains("Obsolete"));
+    }
 }

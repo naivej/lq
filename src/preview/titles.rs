@@ -47,14 +47,26 @@ pub(super) fn visible(ctx: &RenderCtx<'_>, node: NodeId) -> String {
     text
 }
 
-#[derive(Clone, Copy)]
-enum Projection {
-    Outline,
-    Content,
+/// Subentries, sort keys and descriptions have their own text. Report
+/// their position in the accepted text without flattening their contents.
+pub(super) fn fields(
+    ctx: &RenderCtx<'_>,
+    node: NodeId,
+    mut visit: impl FnMut(&mut String, &str, NodeId),
+) -> String {
+    let mut text = String::new();
+    Projection::Fields(&mut visit).write(ctx, node, &mut text);
+    text
 }
 
-impl Projection {
-    fn write(self, ctx: &RenderCtx<'_>, id: NodeId, out: &mut String) {
+enum Projection<'a> {
+    Outline,
+    Content,
+    Fields(&'a mut dyn FnMut(&mut String, &str, NodeId)),
+}
+
+impl Projection<'_> {
+    fn write(&mut self, ctx: &RenderCtx<'_>, id: NodeId, out: &mut String) {
         let doc = ctx.doc();
         let paragraph = mapping::is_paragraph(doc, id);
         let mut state = ChangeContext::CURRENT;
@@ -78,7 +90,14 @@ impl Projection {
                     if is_non_output_inset(doc, child, ctx.branches()) {
                         continue;
                     }
-                    match kind.split_once(' ').map_or(kind, |(k, _)| k) {
+                    let name = kind.split_once(' ').map_or(kind, |(k, _)| k);
+                    if let Self::Fields(visit) = self
+                        && matches!(name, "Argument" | "IndexMacro")
+                    {
+                        visit(out, kind, child);
+                        continue;
+                    }
+                    match name {
                         "ERT" | "Index" | "IndexMacro" | "Nomenclature" | "FormulaMacro" => {}
                         "Quotes" => out.push_str(&quotes::display(
                             ctx,
@@ -92,7 +111,12 @@ impl Projection {
                                 .body,
                         ),
                         "CommandInset" => command(ctx, child, kind, out),
-                        _ if matches!(self, Self::Content) || in_toc(ctx, kind) => {
+                        _ if match self {
+                            Self::Content => true,
+                            Self::Outline => in_toc(ctx, kind),
+                            Self::Fields(_) => !mapping::is_omitted_inset_kind(kind),
+                        } =>
+                        {
                             self.write(ctx, child, out)
                         }
                         _ => {}
