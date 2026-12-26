@@ -283,6 +283,102 @@ proptest! {
         }
     }
 
+    // An anchor can occur many times, with a different global position
+    // on each visit. Enumerate every path on tiny trees as a reference.
+    #[test]
+    fn chained_ranges_count_paths_even_across_intermediate_filters(
+        rows in prop::collection::vec((any::<bool>(), 0..4usize), 4..12),
+        steps in prop::collection::vec((0..6u8, 0..10u8, 1..8usize, 1..16usize), 2..6),
+        final_stride in 1..12usize,
+        take_last in any::<bool>(),
+    ) {
+        let mut src = String::new();
+        let mut origin = Vec::new();
+        for (i, &(heading, count)) in rows.iter().enumerate() {
+            let kind = if heading { "Section" } else { "Standard" };
+            src.push_str(&format!("\\begin_layout {kind}\nouter{i}\n"));
+            origin.push((i, None));
+            if count > 0 {
+                src.push_str("\\begin_inset Foot\n");
+                for j in 0..count {
+                    src.push_str(&format!(
+                        "\\begin_layout Plain Layout\ninner{i}.{j}\n\\end_layout\n"
+                    ));
+                    origin.push((i, Some(j)));
+                }
+                src.push_str("\\end_inset\n");
+            }
+            src.push_str("\\end_layout\n");
+        }
+        let doc = parse(&src, true).unwrap();
+        let nodes = query(&doc, "layout").unwrap();
+        let mut hits = (0..nodes.len()).collect::<Vec<_>>();
+        let mut selector = "layout".to_owned();
+        for (kind, filter, step, stop) in steps {
+            let sibling = kind != 0;
+            selector.push_str(if sibling { " ~ layout" } else { " layout" });
+            let mut expanded = Vec::new();
+            for index in hits {
+                let (row, inner) = origin[index];
+                for (j, &(other, nested)) in origin.iter().enumerate() {
+                    let keep = match (sibling, inner) {
+                        (true, None) => other > row,
+                        (true, Some(k)) => other == row && nested.is_some_and(|n| n > k),
+                        (false, None) => other == row && nested.is_some(),
+                        (false, Some(_)) => false,
+                    };
+                    if keep {
+                        expanded.push(j);
+                    }
+                }
+            }
+            hits = expanded;
+            let adjacent = |hits: &mut Vec<usize>| {
+                hits.retain(|&j| {
+                    let (row, inner) = origin[j];
+                    inner.is_none() && row > 0 && rows[row - 1].0
+                });
+            };
+            if filter == 4 {
+                selector.push_str(":adjacent(layout[Section])");
+                adjacent(&mut hits);
+            }
+            match filter {
+                0 | 3 | 4 => {
+                    selector.push_str(&format!(":nth-match({step}n+{stop})"));
+                    hits = hits.into_iter().skip(stop - 1).step_by(step).collect();
+                }
+                1 => {
+                    selector.push_str(&format!(":nth-match(-{step}n+{stop})"));
+                    hits = hits
+                        .into_iter()
+                        .take(stop)
+                        .enumerate()
+                        .filter_map(|(i, id)| (stop - i - 1).is_multiple_of(step).then_some(id))
+                        .collect();
+                }
+                2 => {
+                    selector.push_str(":nth-match(even)");
+                    hits = hits.into_iter().skip(1).step_by(2).collect();
+                }
+                _ => {}
+            }
+            if filter == 3 {
+                selector.push_str(":adjacent(layout[Section])");
+                adjacent(&mut hits);
+            }
+        }
+        selector.push_str(&format!(":nth-match({final_stride}n+1)"));
+        let mut result = hits.into_iter().step_by(final_stride).map(|i| nodes[i]);
+        let want = if take_last {
+            selector.push_str(":last");
+            result.next_back().into_iter().collect()
+        } else {
+            unique(result)
+        };
+        prop_assert_eq!(query(&doc, &selector).unwrap(), want, "{}", selector);
+    }
+
     #[test]
     fn composed_filters_keep_the_original_order_even_when_the_stride_exceeds_the_document(
         size in 1..26usize,

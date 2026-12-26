@@ -3,7 +3,8 @@
 param(
     [string[]] $Binary = @("target/release/lq"),
     [ValidateRange(1,100)] [int] $Samples = 5,
-    [string] $Filter = '.'
+    [string] $Filter = '.',
+    [switch] $LongRanges
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -156,6 +157,7 @@ $cases = [ordered]@{
     '20k prose' = 'read', $large, 'layout', '--text-only'
     '20k find' = 'find', $large, 'repeated'
     '3k sibling chain' = 'read', $lists, 'layout[Itemize] ~ layout[Standard] ~ layout:last', '--count'
+    '300 chained stride' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(odd):last', '--count'
     '300 sibling ordinal' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(5)', '--count'
     '3k list breaks' = 'preview', $lists
     '3k insert after' = 'insert', $edit, 'layout[Standard]', 'after', '--layout', 'Standard', '--text', 'Inserted'
@@ -174,6 +176,11 @@ $cases = [ordered]@{
     'guide odd last' = 'read', $guide, 'layout ~ layout:nth-match(odd):last', '--count'
     'guide section ranges' = 'read', $guide, 'layout[Section] ~ layout:until(layout[Section]):nth-match(3n+1):last', '--count'
     'guide positional' = 'read', $guide, 'layout ~ layout:nth-match(5)', '--count'
+}
+# The original CLI would enumerate nearly 36 billion paths. Only use
+# this extra workload with builds that already share sibling ranges.
+if ($LongRanges) {
+    $cases['6k chained stride'] = 'read', $lists, 'layout ~ layout ~ layout:nth-match(odd):last', '--count'
 }
 function Measure-LqProcess($exe, $arguments) {
     $process = [Diagnostics.Process]::new()
