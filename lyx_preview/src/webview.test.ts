@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { JSDOM } from "jsdom";
@@ -74,6 +75,65 @@ describe("Changes menu", () => {
     const receive = (data: unknown) => window.dispatchEvent(new window.MessageEvent("message", { data }));
     return { window, doc, $, tick, receive, messages, scrolled };
   }
+
+  it("keeps nested changes, pills and paragraph visibility consistent through arbitrary author filters", () => {
+    const authorNames = ["A", 'B <&" 🎓', "C"];
+    const operations = fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 1, maxLength: 14 });
+    fc.assert(fc.property(
+      fc.array(fc.integer({ min: 0, max: 2 }), { minLength: 4, maxLength: 4 }),
+      fc.subarray(authorNames), operations, (owners, initial, actions) => {
+        const body = '<div class="change-deleted" id="outer">' +
+          '<del class="change-deleted" id="change-1"><details class="disclose" id="box">' +
+          '<summary>Box</summary><div class="change-deleted" id="inner">' +
+          '<del class="change-deleted" id="change-2">text</del>' +
+          '<del class="change-deleted" id="change-3"><details class="disclose" id="note">' +
+          '<summary>Note</summary></details></del></div></details></del></div>' +
+          '<ins class="change-inserted" id="custom"><details class="disclose" id="foot">' +
+          '<summary>Footnote</summary></details></ins>';
+        const entries = owners.map((owner, i): LiveChangeEntry => ({
+          type: i === 3 ? "inserted" : "deleted", author: authorNames[owner], ordinal: i + 1,
+          anchorId: i === 3 ? "custom" : "change-" + (i + 1), ts: "1", snippet: "text",
+        }));
+        const ui = controls(body, entries, initial);
+        try {
+          const names = [...new Set(entries.map(e => e.author))];
+          const active = new Set(names.filter(name => initial.includes(name)));
+          const check = () => {
+            const visible = entries.map(e => active.has(e.author));
+            entries.forEach((e, i) => {
+              assert.equal(ui.doc.getElementById(e.anchorId)!.classList.contains("change-unchecked"), !visible[i]);
+            });
+            assert.equal(ui.$("#box").dataset.changeKind, visible[0] ? "del" : undefined);
+            assert.equal(ui.$("#note").dataset.changeKind, visible[2] ? "del" : undefined);
+            assert.equal(ui.$("#foot").dataset.changeKind, visible[3] ? "ins" : undefined);
+            assert.equal(ui.$("#outer").classList.contains("change-hidden-paragraph"), !visible[0]);
+            assert.equal(ui.$("#inner").classList.contains("change-hidden-paragraph"),
+              !visible[0] || !(visible[1] || visible[2]));
+            const all = ui.$<HTMLInputElement>("#lyx-all-authors");
+            assert.equal(all.checked, active.size === names.length);
+            assert.equal(all.indeterminate, active.size > 0 && active.size < names.length);
+          };
+          check();
+          for (const op of actions) {
+            if (op >= names.length) {
+              if (active.size === names.length) active.clear();
+              else names.forEach(name => active.add(name));
+              ui.$("#lyx-all-authors").click();
+            } else {
+              if (active.has(names[op])) active.delete(names[op]);
+              else active.add(names[op]);
+              ui.doc.querySelectorAll<HTMLInputElement>("input[name=author]")[op].click();
+            }
+            check();
+            assert.deepEqual(ui.messages.at(-1), {
+              type: "changeAuthors", authors: active.size === names.length ? null : names.filter(n => active.has(n)),
+            });
+          }
+        } finally {
+          ui.window.close();
+        }
+      }), { numRuns: 20 });
+  });
 
   it("opens the requested Outline group, then reveals the listing selected there", () => {
     const ui = controls('<button type="button" data-outline-group="listings">List of Listings</button><details id="listing-101"><summary>Gauge</summary>Code</details>', []);
