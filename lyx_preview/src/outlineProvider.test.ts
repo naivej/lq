@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -260,5 +261,55 @@ describe("outline cache bounds", () => {
       { ordinal: 1, type: "inserted", author: "Alice", ts: "1724000000", anchorId: "change-1", snippet: "added" },
     ]);
     assert.equal(getCachedChanges("C:/tmp/changes.lyx")?.[0]?.anchorId, "change-1");
+  });
+});
+
+describe("outline cache identity and access order", () => {
+  it("treats alternate spellings as one entry and retains the latest complete render", () => {
+    fc.assert(fc.property(fc.integer({ min: 0, max: 10000 }), fc.integer({min: 1, max: 100}), (index, line) => {
+      const first = "C:/FIRST/alias-" + index + ".lyx";
+      const second = (process.platform === "win32" ? first.toLowerCase() : first).replaceAll("/", "\\");
+      try {
+        const change: LiveChangeEntry = { ordinal: 1, type: "deleted", author: "A", ts: "42", anchorId: "c", snippet: "x" };
+        rememberOutline(first, [], undefined, [change]);
+        const latest = [{ level: 1, id: "new", text: "Latest", number: "", line }];
+        rememberOutline(second, latest);
+        assert.deepEqual(getCachedOutline(first), latest);
+        assert.deepEqual(getCachedChanges(second), [change]);
+        forgetOutline(second);
+        assert.equal(getCachedOutline(first), undefined);
+      } finally { forgetOutline(first); }
+    }));
+  });
+
+  it("matches a bounded LRU model through replacements, reads, misses and forgets", () => {
+    const path = (i: number) => "C:/lru/" + i + ".lyx";
+    const indices = Array.from({length: 48}, (_, i) => i);
+    const operations = fc.array(fc.tuple(fc.integer({min: 0, max: 47}), fc.constantFrom("read", "delete", "replace")), {minLength: 30, maxLength: 120});
+    fc.assert(fc.property(operations, (steps) => {
+      const recent: number[] = [];
+      const labels = new Map<number, string>();
+      let version = 0;
+      function write(i: number): void {
+        const label = String(++version);
+        labels.set(i, label);
+        rememberOutline(path(i), [{ id: label, level: 0, text: "", number: "" }]);
+        recent.push(i);
+        if (recent.length > 32) labels.delete(recent.shift()!);
+      }
+      indices.forEach(i => forgetOutline(path(i)));
+      indices.slice(0, 32).forEach(write);
+      for (const [i, op] of steps) {
+        const pos = recent.indexOf(i);
+        if (pos >= 0) recent.splice(pos, 1);
+        if (op === "read") {
+          assert.equal(getCachedOutline(path(i))?.[0]?.id, labels.get(i));
+          if (pos >= 0) recent.push(i);
+        } else if (op === "replace") write(i);
+        else { forgetOutline(path(i)); labels.delete(i); }
+      }
+      for (const i of indices) assert.equal(getCachedOutline(path(i))?.[0]?.id, labels.get(i));
+      indices.forEach(i => forgetOutline(path(i)));
+    }));
   });
 });
