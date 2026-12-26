@@ -749,8 +749,12 @@ pub(super) fn read_payload<'a>(
     }
 }
 
+pub(super) fn read_lyx_source(file_path: &str) -> Result<String, CliError> {
+    read_utf8_file(file_path, &format!("Could not read file: {file_path}"))
+}
+
 pub fn load_lyx_full(file_path: &str, recover_structure: bool) -> Result<LoadedLyx, CliError> {
-    let text = read_utf8_file(file_path, &format!("Could not read file: {file_path}"))?;
+    let text = read_lyx_source(file_path)?;
     let (ast, structure_recovered) = match parse(&text, false) {
         Ok(ast) => (ast, false),
         Err(_) if recover_structure => {

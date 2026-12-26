@@ -1,6 +1,6 @@
 //! Line CST parser (Deno `parser.ts`).
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, Syntax};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,22 +56,17 @@ fn parse_prop(line: &str) -> Option<(&str, Option<&str>)> {
     ident_and_args(rest)
 }
 
-fn block_tag(doc: &Document, id: NodeId) -> Option<&str> {
-    match &doc.node(id).kind {
-        NodeKind::Block { tag, .. } => Some(tag.as_str()),
-        _ => None,
-    }
-}
-
 /// `is_snippet == true` skips the `#` header guard (Deno `parse(text, isSnippet)`).
 pub fn parse(text: &str, is_snippet: bool) -> Result<Document, ParseError> {
-    if !is_snippet && !text.trim().starts_with('#') {
-        return Err(ParseError {
-            message: "Invalid LyX file format. Expected '#' comment header.".to_string(),
-        });
-    }
-
-    parse_tree(text, false).map(|parsed| parsed.document)
+    parse_tree(
+        text,
+        if is_snippet {
+            Mode::Snippet
+        } else {
+            Mode::Document
+        },
+    )
+    .map(|parsed| parsed.document)
 }
 
 /// Notes recorded while recovering a tree LyX would still open.
@@ -103,19 +98,65 @@ fn first_real_token_is_lyxformat(text: &str) -> bool {
 /// `\end_deeper`. Refuse files LyX would refuse (no `\end_document`, stray
 /// `\end_inset` at body level, or no `\lyxformat` when the `#` header is absent).
 pub fn parse_recovering(text: &str) -> Result<RecoveredParse, ParseError> {
-    if !text.trim().starts_with('#') && !first_real_token_is_lyxformat(text) {
-        return Err(ParseError {
-            message: "This file is not a readable LyX document (missing \\lyxformat).".to_string(),
-        });
-    }
-
-    parse_tree(text, true)
+    parse_tree(text, Mode::Recover)
 }
 
-fn parse_tree(text: &str, recover: bool) -> Result<RecoveredParse, ParseError> {
+#[derive(PartialEq)]
+enum Mode {
+    Document,
+    Snippet,
+    Recover,
+}
+
+fn parse_tree(text: &str, mode: Mode) -> Result<RecoveredParse, ParseError> {
     let mut doc = Document::new();
-    let root = doc.root();
-    let mut stack = Vec::new();
+    let mut parents = vec![doc.root()];
+    let notes = scan(text, mode, &mut |depth, line, node| {
+        let id = doc.alloc_at(node.into_owned(), line);
+        doc.push_child(parents[depth], id);
+        if matches!(node, Syntax::Block { .. }) {
+            parents.truncate(depth + 1);
+            parents.push(id);
+        }
+    })?;
+    Ok(RecoveredParse {
+        document: doc,
+        notes,
+    })
+}
+
+/// Visit each node in document order. Consumers must finish validation before
+/// publishing any results, including when they omit entire subtrees.
+pub(crate) fn visit_document<'a>(
+    text: &'a str,
+    mut visit: impl FnMut(usize, u32, Syntax<'a>),
+) -> Result<(), ParseError> {
+    scan(text, Mode::Document, &mut visit).map(|_| ())
+}
+
+fn scan<'a>(
+    text: &'a str,
+    mode: Mode,
+    visit: &mut dyn FnMut(usize, u32, Syntax<'a>),
+) -> Result<Vec<String>, ParseError> {
+    if !text.trim_start().starts_with('#') {
+        match mode {
+            Mode::Document => {
+                return Err(ParseError {
+                    message: "Invalid LyX file format. Expected '#' comment header.".into(),
+                });
+            }
+            Mode::Recover if !first_real_token_is_lyxformat(text) => {
+                return Err(ParseError {
+                    message: "This file is not a readable LyX document (missing \\lyxformat)."
+                        .into(),
+                });
+            }
+            _ => {}
+        }
+    }
+    let recover = mode == Mode::Recover;
+    let mut stack: Vec<(&str, u32)> = Vec::new();
     let mut opaque_end = None;
     let mut notes = Vec::new();
 
@@ -123,14 +164,13 @@ fn parse_tree(text: &str, recover: bool) -> Result<RecoveredParse, ParseError> {
         let line = line.strip_suffix('\r').unwrap_or(line);
         let line_number = i + 1;
         let source_line = u32::try_from(line_number).unwrap_or_default();
-        let parent = stack.last().copied().unwrap_or(root);
+        let depth = stack.len();
         if let Some(closer) = opaque_end {
             if line == closer {
                 opaque_end = None;
                 stack.pop();
             } else {
-                let child = doc.alloc_at(NodeKind::Text { text: line.into() }, source_line);
-                doc.push_child(parent, child);
+                visit(depth, source_line, Syntax::Text(line));
             }
             continue;
         }
@@ -141,33 +181,29 @@ fn parse_tree(text: &str, recover: bool) -> Result<RecoveredParse, ParseError> {
                 ("inset", Some("Formula" | "ERT")) => Some(r"\end_inset"),
                 _ => None,
             };
-            let id = doc.alloc_at(
-                NodeKind::Block {
-                    tag: tag.to_string(),
-                    args: args.map(str::to_string),
+            visit(
+                depth,
+                source_line,
+                Syntax::Block {
+                    tag,
+                    args,
                     is_begin_variant: true,
                 },
-                source_line,
             );
-            doc.push_child(parent, id);
-            stack.push(id);
+            stack.push((tag, source_line));
             continue;
         }
 
         if let Some(tag) = parse_end(line) {
-            let expected = stack.last().and_then(|&id| block_tag(&doc, id));
+            let expected = stack.last().map(|&(tag, _)| tag);
             if expected == Some(tag) {
                 stack.pop();
             } else if recover {
                 // A document terminator also ends a Preview with no open document.
-                let ancestor = stack
-                    .iter()
-                    .rposition(|&id| block_tag(&doc, id) == Some(tag));
+                let ancestor = stack.iter().rposition(|&(name, _)| name == tag);
                 if ancestor.is_some() || tag == "document" {
                     let keep = ancestor.map_or(0, |index| index + 1);
-                    for open in stack.drain(keep..).rev() {
-                        let name = block_tag(&doc, open).expect("open block");
-                        let opened = doc.line(open).unwrap_or_default();
+                    for (name, opened) in stack.drain(keep..).rev() {
                         notes.push(format!("unclosed {name} (opened at line {opened})"));
                     }
                     stack.pop();
@@ -180,49 +216,29 @@ fn parse_tree(text: &str, recover: bool) -> Result<RecoveredParse, ParseError> {
                 return Err(mismatched_end(expected, tag, line_number));
             }
             if recover && tag == "document" {
-                return Ok(RecoveredParse {
-                    document: doc,
-                    notes,
-                });
+                return Ok(notes);
             }
             continue;
         }
 
         if let Some((key, value)) = parse_prop(line) {
             if key == "index" || key == "branch" || key == "modules" {
-                let id = doc.alloc_at(
-                    NodeKind::Block {
-                        tag: key.to_string(),
-                        args: value.map(str::to_string),
+                visit(
+                    depth,
+                    source_line,
+                    Syntax::Block {
+                        tag: key,
+                        args: value,
                         is_begin_variant: false,
                     },
-                    source_line,
                 );
-
-                doc.push_child(parent, id);
-                stack.push(id);
-                continue;
+                stack.push((key, source_line));
+            } else {
+                visit(depth, source_line, Syntax::Property { key, value });
             }
-            let id = doc.alloc_at(
-                NodeKind::Property {
-                    key: key.to_string(),
-                    value: value.map(str::to_string),
-                },
-                source_line,
-            );
-
-            doc.push_child(parent, id);
-            continue;
+        } else {
+            visit(depth, source_line, Syntax::Text(line));
         }
-
-        let id = doc.alloc_at(
-            NodeKind::Text {
-                text: line.to_string(),
-            },
-            source_line,
-        );
-
-        doc.push_child(parent, id);
     }
 
     if recover {
@@ -232,17 +248,12 @@ fn parse_tree(text: &str, recover: bool) -> Result<RecoveredParse, ParseError> {
         });
     }
 
-    if let Some(&open) = stack.last() {
-        let tag = block_tag(&doc, open).expect("open block");
-        let opened = doc.line(open).unwrap_or_default();
+    if let Some(&(tag, opened)) = stack.last() {
         return Err(ParseError {
             message: format!("Unclosed tag: {tag} (opened at line {opened})"),
         });
     }
-    Ok(RecoveredParse {
-        document: doc,
-        notes,
-    })
+    Ok(notes)
 }
 
 fn mismatched_end(expected: Option<&str>, tag: &str, line: usize) -> ParseError {

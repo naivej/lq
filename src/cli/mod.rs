@@ -304,6 +304,14 @@ or create a local .lq directory and run the command from that project.",
         }
     }
 
+    if command == "read"
+        && parsed.bool("count")
+        && !parsed.bool("text-only")
+        && let Some(selector) = selector.and_then(crate::query::StructuralSelector::parse)
+    {
+        return read::count_structural(&common::read_lyx_source(file_path)?, &selector);
+    }
+
     let loaded = load_lyx_full(file_path, command == "preview")?;
     let mut ast = loaded.ast;
     if command == "preview" {

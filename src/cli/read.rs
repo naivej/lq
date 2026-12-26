@@ -2,7 +2,9 @@
 
 use super::common::{CliError, Sequence, assert_no_selector_mistakes, print_json, push_warning};
 use crate::annotated::Annotated;
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, NodeKind, Syntax};
+use crate::parser::visit_document;
+use crate::query::StructuralSelector;
 use crate::query::query_in_document_order;
 use crate::text_utils::{
     TextRegion, TraversalState, advance_traversal_state, enter_traversal_state, is_paragraph_block,
@@ -12,23 +14,30 @@ use crate::tracked_changes::{extract_all_text, is_change_closer, is_change_opene
 use crate::traversal::TraversalIndex;
 use serde_json::{Map, Value, json};
 
-fn node_label(doc: &Document, id: NodeId) -> String {
-    match &doc.node(id).kind {
-        NodeKind::Block { tag, args, .. } => {
-            format!("{}[{}]", tag, args.as_deref().unwrap_or("").trim())
+fn increment(tally: &mut Map<String, Value>, kind: Syntax<'_>) {
+    let entry = tally.entry(kind.label()).or_insert(Value::Null);
+    *entry = json!(entry.as_u64().unwrap_or_default() + 1);
+}
+
+pub(super) fn count_structural(text: &str, selector: &StructuralSelector) -> Result<(), CliError> {
+    let mut tally = Map::new();
+    visit_document(text, |_, _, node| {
+        if selector.matches(node) {
+            increment(&mut tally, node);
         }
-        NodeKind::Property { key, .. } => format!("property[{key}]"),
-        NodeKind::Text { .. } => "text".into(),
-        NodeKind::Document => "document".into(),
-    }
+    })
+    .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
+    let mut response = Map::new();
+    response.insert("count".into(), Value::Object(tally));
+    print_json(Value::Object(response));
+    Ok(())
 }
 
 fn block_prefix(doc: &Document, id: NodeId) -> String {
-    match &doc.node(id).kind {
-        NodeKind::Block { tag, args, .. } => {
-            format!("{}[{}]", tag, args.as_deref().unwrap_or("").trim())
-        }
-        _ => String::new(),
+    if matches!(doc.node(id).kind, NodeKind::Block { .. }) {
+        doc.node(id).kind.syntax().label()
+    } else {
+        String::new()
     }
 }
 
@@ -181,9 +190,7 @@ pub fn run_read(
     if count_only {
         let mut tally = Map::new();
         for &node in &nodes {
-            let label = node_label(ast, node);
-            let next = tally.get(&label).and_then(Value::as_u64).unwrap_or(0) + 1;
-            tally.insert(label, json!(next));
+            increment(&mut tally, ast.node(node).kind.syntax());
         }
         result.insert("count".into(), Value::Object(tally));
     }

@@ -5,7 +5,7 @@ mod relations;
 use self::relations::{is_ordinal, is_relation};
 
 use self::positions::Positions;
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
 use crate::text_utils::{
     NonOutputIndex, NonOutputScope, TextRegion, TextSegment, TraversalState,
@@ -87,7 +87,55 @@ pub struct SelectorPart {
     pub combinator: Option<Combinator>,
 }
 
+impl SelectorPart {
+    fn matches_syntax(&self, kind: Syntax<'_>) -> bool {
+        let tag = self.tag.as_deref();
+        let want = self.arg_exact.as_deref();
+        if tag == Some("property") {
+            return matches!(kind, Syntax::Property { key,.. } if want.is_none_or(|name| key == name));
+        }
+        let name = match kind {
+            Syntax::Block {
+                tag: name, args, ..
+            } => {
+                return tag.is_none_or(|tag| tag == name)
+                    && want.is_none_or(|arg| args_match_selector(args, arg));
+            }
+            Syntax::Property { key, .. } => key,
+            Syntax::Text(_) => "text",
+            Syntax::Document => "",
+        };
+        tag.is_none_or(|tag| tag == name)
+    }
+}
+
 pub type Selector = Vec<Vec<SelectorPart>>;
+
+/// An unordered union of individual tags has no context, visibility or
+/// positional dependencies. Visiting once per node preserves read order and
+/// deduplicates overlapping arms without building a match set.
+pub(crate) struct StructuralSelector(Vec<SelectorPart>);
+
+impl StructuralSelector {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let groups = parse_selector(raw).ok()?;
+        if groups.is_empty()
+            || !groups.iter().all(|arm| {
+                let [part] = arm.as_slice() else { return false };
+                part.tag.as_deref().is_some_and(|tag| tag != "text")
+                    && part.combinator.is_none()
+                    && part.pseudos.is_empty()
+            })
+        {
+            return None;
+        }
+        Some(Self(groups.into_iter().flatten().collect()))
+    }
+
+    pub(crate) fn matches(&self, node: Syntax<'_>) -> bool {
+        self.0.iter().any(|arm| arm.matches_syntax(node))
+    }
+}
 
 fn parse_pseudo_classes(suffix: &str) -> Result<Vec<PseudoClass>, QueryError> {
     let mut pseudos = Vec::new();
@@ -941,34 +989,8 @@ impl Matcher<'_> {
         let state = state_index.get(&node).unwrap_or(&self.default_state);
         let region = region_of(state);
         let prop_state = &state.properties;
-        match &doc.node(node).kind {
-            NodeKind::Property { key, .. } if part.tag.as_deref() == Some("property") => {
-                if let Some(ref want) = part.arg_exact
-                    && key != want
-                {
-                    return Ok(false);
-                }
-            }
-            _ if part.tag.as_deref() == Some("property") => return Ok(false),
-            kind => {
-                let node_tag = match kind {
-                    NodeKind::Block { tag, .. } => tag.as_str(),
-                    NodeKind::Property { key, .. } => key.as_str(),
-                    NodeKind::Text { .. } => "text",
-                    NodeKind::Document => "",
-                };
-                if let Some(ref tag) = part.tag
-                    && node_tag != tag
-                {
-                    return Ok(false);
-                }
-                if let Some(ref want) = part.arg_exact
-                    && let NodeKind::Block { args, .. } = kind
-                    && !args_match_selector(args.as_deref(), want)
-                {
-                    return Ok(false);
-                }
-            }
+        if !part.matches_syntax(doc.node(node).kind.syntax()) {
+            return Ok(false);
         }
 
         if part.tag.as_deref() == Some("text")

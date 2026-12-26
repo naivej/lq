@@ -109,14 +109,7 @@ pub fn now_ts() -> String {
 }
 
 pub fn node_label(doc: &Document, node: NodeId) -> String {
-    match &doc.node(node).kind {
-        NodeKind::Block { tag, args, .. } => {
-            format!("{tag}[{}]", args.as_deref().unwrap_or("").trim())
-        }
-        NodeKind::Property { key, .. } => format!("property[{key}]"),
-        NodeKind::Text { .. } => "text".into(),
-        NodeKind::Document => "document".into(),
-    }
+    doc.node(node).kind.syntax().label()
 }
 
 /// Extra bytes read past `max_len` so trimming leading/trailing spaces (e.g.

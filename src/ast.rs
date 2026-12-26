@@ -27,6 +27,75 @@ pub enum NodeKind {
     },
 }
 
+/// A node borrowed from the input text or from an editable document.
+#[derive(Clone, Copy)]
+pub(crate) enum Syntax<'a> {
+    Document,
+    Block {
+        tag: &'a str,
+        args: Option<&'a str>,
+        is_begin_variant: bool,
+    },
+    Property {
+        key: &'a str,
+        value: Option<&'a str>,
+    },
+    Text(&'a str),
+}
+
+impl NodeKind {
+    pub(crate) fn syntax(&self) -> Syntax<'_> {
+        match self {
+            Self::Document => Syntax::Document,
+            Self::Block {
+                tag,
+                args,
+                is_begin_variant,
+            } => Syntax::Block {
+                tag,
+                args: args.as_deref(),
+                is_begin_variant: *is_begin_variant,
+            },
+            Self::Property { key, value } => Syntax::Property {
+                key,
+                value: value.as_deref(),
+            },
+            Self::Text { text } => Syntax::Text(text),
+        }
+    }
+}
+
+impl Syntax<'_> {
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Block { tag, args, .. } => format!("{tag}[{}]", args.unwrap_or("").trim()),
+            Self::Property { key, .. } => format!("property[{key}]"),
+            Self::Text(_) => "text".into(),
+            Self::Document => "document".into(),
+        }
+    }
+
+    pub(crate) fn into_owned(self) -> NodeKind {
+        match self {
+            Self::Document => NodeKind::Document,
+            Self::Block {
+                tag,
+                args,
+                is_begin_variant,
+            } => NodeKind::Block {
+                tag: tag.into(),
+                args: args.map(str::to_owned),
+                is_begin_variant,
+            },
+            Self::Property { key, value } => NodeKind::Property {
+                key: key.into(),
+                value: value.map(str::to_owned),
+            },
+            Self::Text(text) => NodeKind::Text { text: text.into() },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeData {
     pub kind: NodeKind,
