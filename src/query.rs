@@ -1,5 +1,6 @@
 //! Selector parse + match (Deno `query.ts`).
 
+mod contains;
 mod paths;
 mod plan;
 mod positions;
@@ -12,9 +13,8 @@ use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
 use crate::text_utils::direct::TextRun;
 use crate::text_utils::{
-    NonOutputIndex, NonOutputScope, TextRegion, TraversalState, advance_traversal_state,
-    args_match_selector, create_traversal_state, enter_traversal_state, inset_args,
-    invisible_inset_type, traversal_region,
+    NonOutputIndex, NonOutputScope, TextRegion, TraversalState, args_match_selector,
+    create_traversal_state, inset_args, invisible_inset_type, traversal_region,
 };
 use crate::traversal::TraversalIndex;
 use std::collections::{HashMap, HashSet};
@@ -528,47 +528,6 @@ fn is_block(doc: &Document, id: NodeId) -> bool {
     matches!(doc.node(id).kind, NodeKind::Block { .. })
 }
 
-fn node_contains_text(
-    doc: &Document,
-    node: NodeId,
-    search: &str,
-    visibility: &NonOutputIndex,
-    scope: &NonOutputScope<'_>,
-    inherited: &TraversalState,
-    excluded: TextRegion,
-) -> bool {
-    if traversal_region(inherited) == excluded {
-        return false;
-    }
-    let mut state = enter_traversal_state(inherited);
-    let mut span = String::new();
-    for &child in &doc.node(node).children {
-        match &doc.node(child).kind {
-            kind if let Some(text) = kind.prose_text()
-                && traversal_region(&state) != excluded =>
-            {
-                span.push_str(text)
-            }
-            NodeKind::Property { key, value } => {
-                advance_traversal_state(&mut state, key, value.as_deref());
-            }
-            NodeKind::Block { .. } => {
-                if span.contains(search)
-                    || (scope.permits(doc, visibility, child)
-                        && node_contains_text(
-                            doc, child, search, visibility, scope, &state, excluded,
-                        ))
-                {
-                    return true;
-                }
-                span.clear();
-            }
-            _ => {}
-        }
-    }
-    span.contains(search)
-}
-
 const INACTIVE_PROPERTY_VALUES: &[&str] = &["default", "off", "no", "inherit"];
 
 #[derive(Clone)]
@@ -978,22 +937,10 @@ impl Matcher<'_> {
 
         let state = self.states.get(&node).unwrap_or(&self.default_state);
         part.tests.iter().all(|test| match test {
-            Test::Contains(val) => {
+            Test::Contains(search) => {
                 is_block(doc, node)
                     && scope.permits(doc, self.visibility, node)
-                    && [TextRegion::Deleted, TextRegion::Inserted]
-                        .into_iter()
-                        .any(|excluded| {
-                            node_contains_text(
-                                doc,
-                                node,
-                                val,
-                                self.visibility,
-                                scope,
-                                state,
-                                excluded,
-                            )
-                        })
+                    && search.matches(self, scope, node, traversal_region(state))
             }
             Test::Not(inner) => {
                 if !is_block(doc, node) {
@@ -1125,7 +1072,7 @@ pub(crate) fn select_edits(
     let traversal = plan.edit_states(doc, need_changes || prose_targets);
     let matches = match_groups(
         doc,
-        &plan,
+        plan,
         &NonOutputIndex::new(doc, doc.root()),
         &traversal,
         prose_targets,
@@ -1161,12 +1108,13 @@ pub(crate) fn query_groups(
     visibility: &NonOutputIndex,
 ) -> Result<Vec<Vec<NodeId>>, QueryError> {
     let plan = Plan::new(groups)?;
-    match_groups(doc, &plan, visibility, &plan.read_states(doc), false)
+    let states = plan.read_states(doc);
+    match_groups(doc, plan, visibility, &states, false)
 }
 
 fn match_groups(
     doc: &Document,
-    plan: &Plan<'_>,
+    plan: Plan<'_>,
     visibility: &NonOutputIndex,
     states: &TraversalIndex,
     prose_targets: bool,
@@ -1179,7 +1127,8 @@ fn match_groups(
         default_state: create_traversal_state(),
     };
     let mut results = Vec::new();
-    for group in &plan.groups {
+    // Release each arm's search results before evaluating the next arm.
+    for group in plan.groups {
         let scope = &group.scope;
         let mut current_nodes = if let [part] = &group.parts[..]
             && part.relations.is_empty()

@@ -1,5 +1,6 @@
 //! Prepare nested conditions once per selector, before visiting any nodes.
 //! The public syntax tree keeps raw arguments for diagnostics and callers.
+use super::contains::Contains;
 use super::{
     NonOutputScope, PropertyArg, PseudoName, QueryError, Selector, SelectorPart, TextRegion,
     group_non_output_scope, parse_change_arg, parse_property_arg, parse_selector_part,
@@ -29,7 +30,7 @@ pub(super) struct Part<'a> {
 }
 
 pub(super) enum Test {
-    Contains(String),
+    Contains(Contains),
     Not(Box<Part<'static>>),
     Change(TextRegion),
     Property(PropertyArg),
@@ -108,7 +109,7 @@ impl Needs {
                 PseudoName::Contains => {
                     self.changes = true;
                     contains = true;
-                    Test::Contains(unquote_once(arg))
+                    Test::Contains(Contains::new(unquote_once(arg)))
                 }
                 PseudoName::Note => Test::Note(pseudo.arg_raw.as_deref().map(unquote_once)),
                 PseudoName::Not => Test::Not(Box::new(

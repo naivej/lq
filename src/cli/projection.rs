@@ -2,11 +2,11 @@
 //! delimiter before we print. Store selected ranges in preorder so overlapping
 //! selections share the same nodes and each child list is a slice.
 use super::common::{CliError, Sequence};
-use crate::annotated::{ChildCounts, OutputNode, advance_region};
+use crate::annotated::{ChildCounts, OutputNode};
 use crate::ast::Syntax;
 use crate::parser::visit_document;
 use crate::query::StructuralSelector;
-use crate::text_utils::TextRegion;
+use crate::text_utils::{TextRegion, advance_region};
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use std::collections::HashMap;
 

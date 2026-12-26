@@ -1,7 +1,7 @@
 //! Borrow the CST while serializing CLI results and undo records. A depth cutoff needs
 //! only the immediate child kinds. No JSON tree or discarded descendants.
 use crate::ast::{Document, NodeId, NodeKind, Syntax};
-use crate::text_utils::TextRegion;
+use crate::text_utils::{TextRegion, advance_region};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
 #[derive(Clone, Copy)]
@@ -146,15 +146,6 @@ impl Serialize for Children<'_> {
             }
         }
         seq.end()
-    }
-}
-
-pub(crate) fn advance_region(current: TextRegion, inherited: TextRegion, key: &str) -> TextRegion {
-    match key {
-        "change_inserted" => TextRegion::Inserted,
-        "change_deleted" => TextRegion::Deleted,
-        "change_unchanged" => inherited,
-        _ => current,
     }
 }
 

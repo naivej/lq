@@ -28,6 +28,17 @@ pub enum TextRegion {
     Current,
 }
 
+/// A flat marker replaces the local state. Its closer restores the
+/// surrounding inset's change, if any.
+pub(crate) fn advance_region(current: TextRegion, inherited: TextRegion, key: &str) -> TextRegion {
+    match key {
+        "change_inserted" => TextRegion::Inserted,
+        "change_deleted" => TextRegion::Deleted,
+        "change_unchanged" => inherited,
+        _ => current,
+    }
+}
+
 pub fn invisible_inset_type(tag: &str, args: Option<&str>) -> Option<&'static str> {
     if tag != "inset" {
         return None;
