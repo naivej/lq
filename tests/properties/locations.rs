@@ -353,12 +353,30 @@ proptest! {
         let ids = columns["ids"].as_array().unwrap();
         let selectors = columns["selectors"].as_array().unwrap();
         prop_assert_eq!(ids.len(), selectors.len());
+        prop_assert!(ids.iter().any(serde_json::Value::is_number));
         prop_assert_eq!(columns.get("lines").is_some(), enabled);
+        let mut literal = "";
         let mut tokens: Vec<_> = ids
             .iter()
             .zip(selectors)
             .enumerate()
             .map(|(i, (id, selector))| {
+                let id = match id.as_i64() {
+                    Some(code) if code < 0 => format!("change-{}", -code),
+                    Some(code) => format!("tok-{code}"),
+                    None => id.as_str().unwrap().to_owned(),
+                };
+                let selector = match selector.as_u64() {
+                    None => {
+                        literal = selector.as_str().unwrap();
+                        literal.to_owned()
+                    }
+                    Some(0) => literal.to_owned(),
+                    Some(n) => format!(
+                        "{}:nth-match({n})",
+                        literal.rsplit_once(":nth-match(").unwrap().0
+                    ),
+                };
                 let mut bundle = json!({"selector":selector});
                 if let Some(line) = columns["lines"][i].as_u64() {
                     bundle["line"] = line.into();

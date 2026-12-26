@@ -104,6 +104,64 @@ impl<I: Iterator<Item: Serialize> + Clone> Serialize for Column<I> {
     }
 }
 
+// Preserve one column slot per DOM owner. Generated IDs come from two
+// disjoint sequences. All other names, including headings, stay literal.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Code<'a> {
+    Literal(&'a str),
+    Number(i64),
+}
+
+fn ordinal(text: &str) -> Option<u32> {
+    let n = text.parse::<u32>().ok()?;
+    (n > 0 && !text.starts_with(['0', '+'])).then_some(n)
+}
+
+fn id_code(id: &str, length: usize) -> Code<'_> {
+    let generated = id
+        .strip_prefix("tok-")
+        .and_then(ordinal)
+        .map(i64::from)
+        .or_else(|| {
+            id.strip_prefix("change-")
+                .and_then(ordinal)
+                .map(|n| -i64::from(n))
+        });
+    match generated {
+        Some(n) if n.unsigned_abs() <= length as u64 => Code::Number(n),
+        _ => Code::Literal(id),
+    }
+}
+
+#[derive(Clone, Default)]
+struct SelectorCodes<'a> {
+    last_literal: &'a str,
+    prefix: Option<&'a str>,
+}
+
+impl<'a> SelectorCodes<'a> {
+    // Zero refers to the last literal. Positive ranks replace the final
+    // nth-match of that literal. Neither depends on earlier numeric slots.
+    fn encode(&mut self, selector: &'a str) -> Code<'a> {
+        if selector == self.last_literal {
+            return Code::Number(0);
+        }
+        let ranked = selector
+            .strip_suffix(')')
+            .and_then(|s| s.rsplit_once(":nth-match("))
+            .and_then(|(prefix, text)| Some((prefix, ordinal(text)?)));
+        if let Some((prefix, rank)) = ranked
+            && Some(prefix) == self.prefix
+        {
+            return Code::Number(i64::from(rank));
+        }
+        self.last_literal = selector;
+        self.prefix = ranked.map(|(prefix, _)| prefix);
+        Code::Literal(selector)
+    }
+}
+
 impl Serialize for PreviewTokens {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if !self.columns {
@@ -112,10 +170,18 @@ impl Serialize for PreviewTokens {
         let rows = &self.rows;
         let has_lines = rows.iter().any(|row| row.bundle.line.is_some());
         let mut out = serializer.serialize_struct("TokenColumns", 3 + usize::from(has_lines))?;
-        out.serialize_field("ids", &Column(rows.iter().map(|row| &row.id)))?;
+        let count = rows.len();
+        out.serialize_field(
+            "ids",
+            &Column(rows.iter().map(|row| id_code(&row.id, count))),
+        )?;
+        let mut codes = SelectorCodes::default();
         out.serialize_field(
             "selectors",
-            &Column(rows.iter().map(|row| &row.bundle.selector)),
+            &Column(
+                rows.iter()
+                    .map(move |row| codes.encode(&row.bundle.selector)),
+            ),
         )?;
         if has_lines {
             out.serialize_field("lines", &Column(rows.iter().map(|row| row.bundle.line)))?;
