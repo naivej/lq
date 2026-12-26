@@ -265,7 +265,7 @@ struct Output<'a> {
 struct Paragraphs<'a> {
     doc: &'a Document,
     index: &'a QueryIndex,
-    selected: Option<&'a HashSet<NodeId>>,
+    nodes: Vec<NodeId>,
     pattern: Pattern<'a>,
     word: bool,
     source_lines: bool,
@@ -275,9 +275,8 @@ impl Serialize for Paragraphs<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut paragraphs = serializer.serialize_seq(None)?;
         let source = self.source_lines.then_some(self.doc);
-        let body = find_body(self.doc);
         let prose = Prose::new(self.doc);
-        for node in owners(self.doc, &body, &self.index.visibility, self.selected) {
+        for &node in &self.nodes {
             let projection = prose.accepted(node);
             let matches = match_values(&projection, &self.pattern, self.word, source);
             if !matches.is_empty() {
@@ -293,52 +292,68 @@ impl Serialize for Paragraphs<'_> {
     }
 }
 
-pub(super) fn run_count(file_path: &str, flags: &ParsedArgs) -> Result<(), CliError> {
-    let source = read_lyx_source(file_path)?;
-    let error = |e: crate::parser::ParseError| CliError::new("PARSE_ERROR", e.message);
-    if let Ok(pattern) = Pattern::from_flags(flags)
-        && let Some(count) = scan::count(&source, &pattern, flags.bool("word")).map_err(error)?
-    {
-        print_json(json!({ "count": count }));
-        return Ok(());
-    }
-    // Preserve parse errors ahead of pattern errors for invalid documents.
-    let doc = crate::parser::parse(&source, false).map_err(error)?;
-    drop(source);
-    run_find(&doc, flags, false)
-}
-
 pub(super) fn run_find(
-    doc: &Document,
+    file_path: &str,
     flags: &ParsedArgs,
     source_lines: bool,
 ) -> Result<(), CliError> {
-    let pattern = Pattern::from_flags(flags)?;
+    let source = read_lyx_source(file_path)?;
+    let error = |e: crate::parser::ParseError| CliError::new("PARSE_ERROR", e.message);
+    let count = flags.bool("count");
     let word = flags.bool("word");
-    let index = (!flags.bool("count")).then(|| build_query_index(doc, doc.root()));
+    let scope = flags.str("scope");
+    let pattern = Pattern::from_flags(flags);
+    let mut hits = Vec::new();
+    if scope.is_none()
+        && let Ok(pattern) = &pattern
+        && let Some(total) =
+            scan::search(&source, pattern, word, (!count).then_some(&mut hits)).map_err(error)?
+    {
+        if count {
+            print_json(json!({ "count": total }));
+            return Ok(());
+        }
+        if total == 0 {
+            print_json(json!({ "paragraphs": [] }));
+            return Ok(());
+        }
+    }
+    // Arbitrary scopes and fragments require the general query engine.
+    // Keep parse errors ahead of invalid patterns for broken documents.
+    let (doc, matched) = if hits.is_empty() {
+        (crate::parser::parse(&source, false).map_err(error)?, None)
+    } else {
+        let (doc, nodes) = scan::excerpts(&source, &mut hits).map_err(error)?;
+        (doc, Some(nodes))
+    };
+    drop(source);
+    let pattern = pattern?;
+    let index = (!count).then(|| build_query_index(&doc, doc.root()));
     let visibility = match &index {
         Some(index) => &index.visibility,
-        None => &NonOutputIndex::new(doc, doc.root()),
+        None => &NonOutputIndex::new(&doc, doc.root()),
     };
-    let selected = flags
-        .str("scope")
-        .map(|scope| scoped_nodes(doc, scope, visibility))
+    let selected = scope
+        .map(|selector| scoped_nodes(&doc, selector, visibility))
         .transpose()?;
     if let Some(index) = &index {
+        let nodes = matched.unwrap_or_else(|| {
+            owners(&doc, &find_body(&doc), visibility, selected.as_ref()).collect()
+        });
         print_json(Output {
             paragraphs: Paragraphs {
-                doc,
+                doc: &doc,
                 index,
-                selected: selected.as_ref(),
+                nodes,
                 pattern,
                 word,
                 source_lines,
             },
         });
     } else {
-        let body = find_body(doc);
-        let count = owners(doc, &body, visibility, selected.as_ref())
-            .filter(|&node| matches_owner(doc, node, &pattern, word))
+        let body = find_body(&doc);
+        let count = owners(&doc, &body, visibility, selected.as_ref())
+            .filter(|&node| matches_owner(&doc, node, &pattern, word))
             .count();
         print_json(json!({ "count": count }));
     }

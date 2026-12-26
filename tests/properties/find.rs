@@ -315,4 +315,62 @@ proptest! {
             prop_assert_eq!(&count["count"], &json!(rows));
         }
     }
+
+    #[test]
+    fn sparse_hits_keep_global_addresses_nested_excerpts_and_document_order(
+        blocks in
+            prop::collection::vec((0..6u8, any::<bool>(), any::<bool>(), any::<bool>()), 1..10),
+        lines in any::<bool>(),
+        selected in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines": lines}));
+        let mut body = String::new();
+        for (i, (kind, outer, inner, deleted)) in blocks.iter().copied().enumerate() {
+            let title = if outer { "hit" } else { "outside" };
+            let text = if inner { "hit" } else { "inside" };
+            let note = format!("\\begin_layout Plain Layout\n{text} {i}\n\\end_layout\n");
+            let name = [
+                "Note Note",
+                "Branch Release",
+                "Foot",
+                "Flex Emph",
+                "ERT",
+                "Caption Standard",
+            ][kind as usize];
+            let mut inset = format!("\\begin_inset {name}\ninverted 1\n{note}\\end_inset\n");
+            if kind == 5 {
+                inset = format!(
+                    "\\begin_inset Wrap figure\n\\begin_layout Plain Layout\n{inset}\\end_layout\n\\end_inset\n"
+                );
+            }
+            let marker = if deleted {
+                "\\change_deleted 1 70\n"
+            } else {
+                ""
+            };
+            body.push_str(&format!("\\begin_layout Standard\n{title} {i}\n{marker}{inset}\\change_unchanged\n{title}\n\\end_layout\n"));
+        }
+        let header = format!(
+            "\\branch Release\n\\selected {}\n\\end_branch\n",
+            u8::from(selected)
+        );
+        let file = env.write_lyx("nested.lyx", &body, &header);
+        let path = path_arg(&file);
+        let actual = env.run(&["find", path, "hit"]);
+        let expected = env.run(&["find", path, "hit", "--scope", "layout, inset[ERT]"]);
+        prop_assert_eq!(&actual, &expected);
+        let doc = parse(&fs::read_to_string(&file).unwrap(), false).unwrap();
+        let mut previous = 0;
+        for paragraph in actual["paragraphs"].as_array().unwrap() {
+            let at = paragraph["at"].as_str().unwrap();
+            let ids = query(&doc, at).unwrap();
+            prop_assert_eq!(ids.len(), 1, "{}", at);
+            let line = doc.line(ids[0]).unwrap();
+            prop_assert!(line > previous);
+            previous = line;
+            if lines {
+                prop_assert_eq!(&paragraph["line"], &json!(line));
+            }
+        }
+    }
 }

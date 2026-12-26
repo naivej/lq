@@ -169,7 +169,7 @@ Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($bod
 # two of the styles. Both visible and deleted runs exercise the query plan.
 $rich = Join-Path $dir 'styled-notes.lyx'
 $richWorkloads = @(
-    '12k styled notes', '12k text count', '12k raw text', '12k note count', '12k note find',
+    '12k styled notes', '12k text count', '12k raw text', '12k note count', '12k note find', '12k note sparse', '12k note hits',
     '12k nested filters', '12k filtered text', '12k filtered blocks'
 )
 if ($richWorkloads -match $Filter) {
@@ -198,7 +198,8 @@ Detail
 Body
 \end_layout
 '@
-    Set-Content -LiteralPath $rich -Encoding utf8NoBOM -Value $sample.Replace($body, (($sheet + [char]10) * 12000))
+    $group = (($sheet + [char]10) * 999) + $sheet.Replace('Detail', 'Detail Remark') + [char]10
+    Set-Content -LiteralPath $rich -Encoding utf8NoBOM -Value $sample.Replace($body, ($group * 12))
 }
 $dense = Join-Path $dir 'dense.lyx'
 $manyLines = Join-Path $dir 'lines.lyx'
@@ -413,9 +414,12 @@ $cases = [ordered]@{
     '16 nested find' = 'find', $nestedText, 'missing'
     '16 nested count' = 'find', $nestedText, 'missing', '--count'
     '12k note find' = 'find', $rich, 'Removed'
+    '12k note hits' = 'find', $rich, 'Detail'
+    '12k note sparse' = 'find', $rich, 'Remark', '--word'
     '12k note count' = 'find', $rich, 'Detail', '--count'
     '120k wrapped count' = 'find', $manyLines, 'once', '--count'
     '20k find' = 'find', $large, 'repeated'
+    '20k regex find' = 'find', $large, '--regex', '(\p{L}+)\s+(word|text)\b'
     '6MiB regex sparse' = 'find', $revision, '--regex', '--count', 'references?\s+\d+'
     '6MiB regex phrases' = 'find', $revision, '--regex', '--count', '(edited|missing) (reference|word)'
     '20k regex literal' = 'find', $large, '--regex', '--count', 'repeated'

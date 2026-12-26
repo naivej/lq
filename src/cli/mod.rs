@@ -321,8 +321,8 @@ or create a local .lq directory and run the command from that project.",
         return outline::run_outline(file_path, selector, &parsed, &user_config);
     }
 
-    if command == "find" && parsed.bool("count") && parsed.str("scope").is_none() {
-        return find::run_count(file_path, &parsed);
+    if command == "find" {
+        return find::run_find(file_path, &parsed, source_lines);
     }
 
     let loaded = load_lyx_full(file_path, command == "preview")?;
@@ -343,10 +343,6 @@ or create a local .lq directory and run the command from that project.",
         }
         "schema" => {
             schema::run_schema(&ast, &user_config)?;
-            return Ok(());
-        }
-        "find" => {
-            find::run_find(&ast, &parsed, source_lines)?;
             return Ok(());
         }
         "table" => {
