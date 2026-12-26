@@ -18,7 +18,8 @@ export class PreviewRoster {
   /** Most recently used preview first. */
   private readonly mru: string[] = [];
   private focus: OutlineFocus | undefined;
-  private outlineClick = false;
+  // Reveal commands can overlap while VS Code returns focus to the tree.
+  private pendingReveals = 0;
 
   get size(): number {
     return this.mru.length;
@@ -67,7 +68,7 @@ export class PreviewRoster {
 
   /** Returns false when an outline click is in progress (do not steal focus). */
   activateEditor(path: string): boolean {
-    if (this.outlineClick) return false;
+    if (this.pendingReveals) return false;
     this.focus = { path: normalizeFsPath(path), kind: "editor" };
     return true;
   }
@@ -78,11 +79,11 @@ export class PreviewRoster {
   }
 
   beginOutlineClick(): void {
-    this.outlineClick = true;
+    this.pendingReveals++;
   }
 
   endOutlineClick(): void {
-    this.outlineClick = false;
+    if (this.pendingReveals) this.pendingReveals--;
   }
 
   focusedPath(): string | undefined {
