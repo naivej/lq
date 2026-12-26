@@ -7,10 +7,8 @@ use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::{StatePaths, StateScope};
 use crate::query::{group_non_output_scope, parse_selector, query};
 use crate::serializer::SavedLines;
-use crate::text_utils::{
-    ConcatOpts, NonOutputIndex, NonOutputScope, TraversalState, args_match_selector,
-    concatenate_text_nodes, direct_text_matches, inset_args,
-};
+use crate::text_utils::direct::{direct_text_matches, joined_text, text_runs};
+use crate::text_utils::{NonOutputIndex, NonOutputScope, args_match_selector, inset_args};
 use crate::tracked_changes::{self, AuthorError};
 use crate::traversal::TraversalIndex;
 use crate::undo::{SnapshotEntry, commit_mutation_with_lines};
@@ -149,15 +147,11 @@ pub(crate) fn hidden_prose_hint(
         doc: &Document,
         node: NodeId,
         phrase: &str,
-        inherited: Option<&TraversalState>,
+        traversal: &TraversalIndex,
     ) -> bool {
-        let opts = ConcatOpts {
-            inherited_state: inherited.cloned(),
-            ..ConcatOpts::default()
-        };
-        let (segments, full_text) = concatenate_text_nodes(doc, node, &opts);
-        direct_text_matches(doc, node, &segments, &full_text, phrase, |_| true)
-            .any(|hit| !hit.crossed_block)
+        let segments = text_runs(doc, node, false, traversal.get(&node), Some(traversal));
+        let full_text = joined_text(&segments);
+        direct_text_matches(&segments, &full_text, phrase, |_| true).any(|hit| !hit.crossed_block)
     }
     fn walk(
         doc: &Document,
@@ -173,7 +167,7 @@ pub(crate) fn hidden_prose_hint(
             if matches!(tag.as_str(), "header" | "preamble") {
                 return false;
             }
-            if tag == "layout" && layout_has_phrase(doc, node, phrase, traversal.get(&node)) {
+            if tag == "layout" && layout_has_phrase(doc, node, phrase, traversal) {
                 if scopes.iter().any(|s| s.permits(doc, visibility, node)) {
                     return true;
                 }

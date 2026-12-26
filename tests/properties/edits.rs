@@ -1067,4 +1067,82 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
+
+    // Searching with the CLI's traversal index must agree with the library
+    // when the same paragraph is edited in isolation. Adjacent wrapped lines
+    // share styles and markers until a saved property changes their scope.
+    #[test]
+    fn wrapped_paragraph_matches_the_library_and_the_selected_review_projection(
+        runs in prop::collection::vec((any::<bool>(), 0..3usize, 1..25usize), 1..24),
+        target in 0..3usize,
+        key in prop::sample::select(vec!["emph on", "series bold", "shape italic"]),
+        find in prop::sample::select(vec!["word", "🙂好", "aé𐐀"]),
+        replacement in prop::sample::select(vec!["new", "N🙂", "X Y"]),
+    ) {
+        let marks = [
+            "\\change_unchanged",
+            "\\change_inserted 2 11",
+            "\\change_deleted 2 17",
+        ];
+        let changes = ["current", "inserted", "deleted"];
+        let property = key.split_whitespace().next().unwrap();
+        let mut body = "\\begin_layout Standard\n".to_string();
+        let mut accepted = String::new();
+        let mut original = String::new();
+        let mut count = 0;
+        for (styled, region, n) in runs.into_iter().chain([(true, target, 2)]) {
+            let style = if styled {
+                key.to_owned()
+            } else {
+                format!("{property} default")
+            };
+            body.push_str(&format!("\\{style}\n{}\n", marks[region]));
+            for _ in 0..n {
+                let selected = styled && region == target;
+                count += usize::from(selected);
+                for ch in find.chars() {
+                    body.push(ch);
+                    body.push('\n');
+                }
+                body.push_str("|\n");
+                let run = format!("{}|", if selected { replacement } else { find });
+                if region != 2 {
+                    accepted.push_str(&run);
+                }
+                if region != 1 {
+                    original.push_str(&run);
+                }
+            }
+        }
+        body.push_str("\\change_unchanged\n\\end_layout\n");
+        let selector = format!("layout:property({property}):change({})", changes[target]);
+        let env = MutationSession::with_config(json!({"trackChanges":false}));
+        let file = env.write_lyx("wrapped.lyx", &body, AUTHORS);
+        let source = fs::read_to_string(&file).unwrap();
+        let mut doc = lq::parse(&source, false).unwrap();
+        let layout = lq::query(&doc, "layout").unwrap()[0];
+        let scope = lq::build_scope_predicate(&selector).unwrap();
+        let change = lq::apply_cross_node_replace(
+            &mut doc,
+            layout,
+            find,
+            replacement,
+            false,
+            1,
+            "9",
+            scope.as_ref(),
+            None,
+        );
+        prop_assert_eq!(change.match_count, count);
+        doc.set_children(layout, change.new_children);
+        let path = path_arg(&file);
+        env.run(&["set", path, &selector, replacement, "--find", find]);
+        let saved = fs::read_to_string(&file).unwrap();
+        let projection = views(&saved);
+        prop_assert_eq!(projection.accepted, accepted);
+        prop_assert_eq!(projection.original, original);
+        prop_assert_eq!(saved, lq::serialize(&doc));
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    }
 }

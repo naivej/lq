@@ -8,10 +8,11 @@ use self::relations::{is_ordinal, is_relation};
 use self::positions::Positions;
 use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
+use crate::text_utils::direct::TextRun;
 use crate::text_utils::{
-    NonOutputIndex, NonOutputScope, TextRegion, TextSegment, TraversalState,
-    advance_traversal_state, args_match_selector, create_traversal_state, enter_traversal_state,
-    inset_args, invisible_inset_type, traversal_region,
+    NonOutputIndex, NonOutputScope, TextRegion, TraversalState, advance_traversal_state,
+    args_match_selector, create_traversal_state, enter_traversal_state, inset_args,
+    invisible_inset_type, traversal_region,
 };
 use crate::traversal::TraversalIndex;
 use std::collections::{HashMap, HashSet};
@@ -730,8 +731,8 @@ impl ScopePredicate {
         self.matches(region, &state.properties)
     }
 
-    pub(crate) fn matches_span(&self, runs: &[TextSegment]) -> bool {
-        runs.iter().all(|run| self.matches_state(&run.state))
+    pub(crate) fn matches_span(&self, runs: &[TextRun<'_>]) -> bool {
+        runs.iter().all(|run| self.matches_state(run.state()))
     }
 }
 

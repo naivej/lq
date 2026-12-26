@@ -8,9 +8,10 @@ use crate::cli::mutate::{
     MutationEnv, count_occurrences, hidden_prose_hint, node_label, set_prop_value, set_text,
 };
 use crate::query::{ScopePredicate, mutation_scopes};
+use crate::text_utils::direct::TextRun;
 use crate::text_utils::{
-    REJECTED_TEXT_HINT, TextRegion, TextSegment, document_branches, prose_owners,
-    rejected_text_contains, traversal_region,
+    REJECTED_TEXT_HINT, TextRegion, document_branches, prose_owners, rejected_text_contains,
+    traversal_region,
 };
 use crate::tracked_changes::apply_cross_node_replace_in_selection;
 use std::collections::{HashMap, HashSet};
@@ -44,7 +45,7 @@ impl Search<'_> {
         &self,
         doc: &Document,
         owner: NodeId,
-        runs: &[TextSegment],
+        runs: &[TextRun<'_>],
         direct: &HashSet<NodeId>,
     ) -> Option<NodeId> {
         let children = &doc.node(owner).children;
@@ -61,7 +62,7 @@ impl Search<'_> {
             if runs.len() > 1
                 && runs
                     .iter()
-                    .all(|run| traversal_region(&run.state) == TextRegion::Current)
+                    .all(|run| traversal_region(run.state()) == TextRegion::Current)
             {
                 return None;
             }
@@ -80,7 +81,7 @@ impl Search<'_> {
                     !self.include_deleted
                         || runs
                             .iter()
-                            .all(|run| traversal_region(&run.state) != TextRegion::Deleted)
+                            .all(|run| traversal_region(run.state()) != TextRegion::Deleted)
                 }
             };
             if matches {
@@ -93,8 +94,8 @@ impl Search<'_> {
         for run in runs {
             if let Some(&(id, _)) = self.blocks.iter().find(|(_, scope)| {
                 scope.map_or_else(
-                    || traversal_region(&run.state) != TextRegion::Deleted,
-                    |scope| scope.matches_state(&run.state),
+                    || traversal_region(run.state()) != TextRegion::Deleted,
+                    |scope| scope.matches_state(run.state()),
                 )
             }) {
                 target = id;
@@ -220,6 +221,7 @@ pub(super) fn replace(
             edit.ts,
             search.include_deleted,
             inherited,
+            Some(env.traversal),
             |doc, runs| {
                 let Some(target) = search.target(doc, owner, runs, &plan.direct) else {
                     return false;

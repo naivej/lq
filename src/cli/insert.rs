@@ -16,9 +16,10 @@ use crate::parser::parse;
 use crate::query::{ScopePredicate, mutation_scopes};
 use crate::registry::validate_inset_type;
 use crate::schema::{LyxSchema, extract_document_layout_context, get_schema_for_class};
+use crate::text_utils::direct::{direct_text_matches, joined_text, text_runs};
 use crate::text_utils::{
-    ConcatOpts, REJECTED_TEXT_HINT, concatenate_text_nodes, direct_text_matches, document_branches,
-    is_change_marker_key, prose_owners, rejected_text_contains,
+    REJECTED_TEXT_HINT, document_branches, is_change_marker_key, prose_owners,
+    rejected_text_contains,
 };
 use crate::tracked_changes::{
     ChangeKind, ensure_tracking_changes_in_header, is_change_opener, is_content_node,
@@ -708,13 +709,9 @@ fn find_split_matches(
     let include_deleted = scope.is_some_and(ScopePredicate::includes_deleted);
     for owner in prose_owners(doc, target, branches) {
         let inherited = env.traversal.get(&owner);
-        let opts = ConcatOpts {
-            include_deleted,
-            inherited_state: inherited.cloned(),
-            ..ConcatOpts::default()
-        };
-        let (segments, text) = concatenate_text_nodes(doc, owner, &opts);
-        for hit in direct_text_matches(doc, owner, &segments, &text, needle, |runs| {
+        let segments = text_runs(doc, owner, include_deleted, inherited, Some(env.traversal));
+        let text = joined_text(&segments);
+        for hit in direct_text_matches(&segments, &text, needle, |runs| {
             scope.is_none_or(|scope| scope.matches_span(runs))
         }) {
             if hit.crossed_block {
