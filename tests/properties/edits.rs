@@ -99,6 +99,98 @@ proptest! {
         prop_assert_eq!(fs::read(&file).unwrap(), original);
     }
 
+    // DL90/92/106. A leftmost hit outside the selected style or across an
+    // inset may overlap a real match. The latter must still be considered.
+    #[test]
+    fn repeated_styled_matches_use_original_offsets_and_do_not_cross_insets(
+        units in prop::collection::vec((any::<bool>(),1..5usize,1..6usize),1..13),
+        letter in prop::sample::select(vec!["a","é","字","🙂"]), tracked in any::<bool>(),
+        property in prop::sample::select(vec!["emph on","series bold","shape italic"]),
+        add_only in any::<bool>()
+    ) {
+        let mut source = "\\begin_layout Standard\n".to_owned();
+        let env = MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let key = property.split_whitespace().next().unwrap();
+        let mut expected = String::new();
+        let mut original = String::new();
+        let mut insets = 0;
+        let mut hits = 0;
+        let find = letter.repeat(2);
+        let replacement = if add_only { format!("{find}X") } else { format!("{letter}X") };
+        for (inset,leading,pairs) in units {
+            let prefix = letter.repeat(leading);
+            source.push_str(&format!("{prefix}\n\\{property}\n"));
+            if inset {
+                source.push_str(&format!("{letter}\n\\begin_inset Formula $x$\n\\end_inset\n"));
+                insets+=1;
+            }
+            for _ in 0..pairs {
+                source.push_str(&format!("{letter}\n\\family roman\n{letter}\n"));
+            }
+            source.push_str(&format!("\\{key} default\n|\n"));
+            let start = format!("{prefix}{}",if inset {letter} else {""});
+            expected.push_str(&format!("{start}{}|",replacement.repeat(pairs)));
+            original.push_str(&format!("{start}{}|",find.repeat(pairs)));
+            hits += pairs;
+        }
+        source.push_str("\\end_layout\n");
+        let file = env.write_lyx("styled.lyx",&source,AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let selector = format!("layout:property({key})");
+        let result = env.run(&["set",path,&selector,&replacement,"--find",&find]);
+        prop_assert_eq!(result["modified_nodes"].as_u64(),Some(1),"{}",result);
+        prop_assert!(json_warnings(&result).join(" ").contains(&format!("{hits} occurrence")), "{}",result);
+        let saved = fs::read_to_string(&file).unwrap();
+        let view = views(&saved);
+        prop_assert_eq!(view.accepted,expected,"{}",saved);
+        if tracked { prop_assert_eq!(view.original, original); }
+        prop_assert_eq!(saved.matches("\\begin_inset Formula $x$").count(),insets);
+        env.run(&["undo",path]);
+        prop_assert_eq!(fs::read(&file).unwrap(),before);
+    }
+
+    #[test]
+    fn setting_multiple_selected_runs_only_replaces_those_original_runs(
+        runs in prop::collection::vec((any::<bool>(),0..4usize),1..18),
+        reverse in any::<bool>(), current_only in any::<bool>(), find in any::<bool>()
+    ) {
+        let env = MutationSession::tracked("Alice");
+        let mut source = "\\begin_layout Standard\n".to_owned();
+        let mut expected = String::new();
+        let mut selected = 0;
+        for (i,(style,kind)) in std::iter::once((true,0)).chain(runs).enumerate() {
+            let kind = if current_only { 0 } else { kind };
+            let text = format!("old{i}");
+            source.push_str(if style {"\\emph on\n"} else {"\\emph default\n"});
+            source.push_str(["","\\change_inserted 1 120\n","\\change_inserted 2 122\n","\\change_deleted 2 121\n"][kind]);
+            source.push_str(&format!("{text}\n\\change_unchanged\n\\emph default\n|\n"));
+            if style && (kind != 3 || !find) {
+                selected += 1;
+                expected.push_str(&if find {format!("New{i}")} else {"New".to_string()});
+            } else if kind != 3 {
+                expected.push_str(&text);
+            }
+            expected.push('|');
+        }
+        source.push_str("\\change_deleted 2 143\n\\end_layout\n");
+        let file = env.write_lyx("runs.lyx",&source,AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let selector = if reverse { "layout text:property(emph):last, layout text:property(emph)" }
+            else { "layout text:property(emph)" };
+        let mut args = vec!["set",path,selector,"New"];
+        if find {args.extend(["--find","old"]);}
+        let result = env.run(&args);
+        prop_assert!(result["modified_nodes"].as_u64().is_some_and(|v|v>0),"{}",result);
+        if !find {prop_assert_eq!(result["modified_nodes"].as_u64(),Some(selected));}
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert_eq!(views(&saved).accepted,expected,"{}",saved);
+        prop_assert!(saved.contains("\\change_deleted 2 143\n\\end_layout"),"{}",saved);
+        env.run(&["undo",path]);
+        prop_assert_eq!(fs::read(&file).unwrap(),before);
+    }
+
     // DL77, DL84–90, DL98, DL106. An accepted phrase can cross formatting
     // and already-rejected text. A following inset must stay outside the edit.
     #[test]

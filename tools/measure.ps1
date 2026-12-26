@@ -33,6 +33,12 @@ $lists = Join-Path $dir 'lists.lyx'
 $alternating = "\begin_layout Itemize`nList item`n\end_layout`n\begin_layout Standard`nBody`n\end_layout`n" * 3000
 $sample = Get-Content -LiteralPath $large -Raw
 Set-Content -LiteralPath $lists -Encoding utf8NoBOM -Value $sample.Replace($body, $alternating)
+$styled = Join-Path $dir 'styled.lyx'
+$runs = "\begin_layout Standard`n" + ("\emph on`nold`n\emph default`n.`n" * 12000) + "\end_layout`n"
+Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($body, $runs)
+$review = Join-Path $dir 'review.lyx'
+$pending = "\begin_layout Standard`n" + ("\change_inserted 2 123`nold`n\change_unchanged`n.`n" * 800) + "\end_layout`n"
+Set-Content -LiteralPath $review -Encoding utf8NoBOM -Value $sample.Replace($body, $pending)
 $edit = Join-Path $dir 'edit.lyx'
 $replace = 'set', $edit, 'layout[Standard]', 'revised', '--find', 'repeated'
 $cases = [ordered]@{
@@ -53,6 +59,10 @@ $cases = [ordered]@{
     '20k find' = 'find', $large, 'repeated'
     '3k list breaks' = 'preview', $lists
     '3k insert after' = 'insert', $edit, 'layout[Standard]', 'after', '--layout', 'Standard', '--text', 'Inserted'
+    '12k styled replace' = 'set', $edit, 'layout:property(emph)', 'new', '--find', 'old'
+    '12k direct text' = 'set', $edit, 'layout text:property(emph)', 'new'
+    '800 pending text' = 'set', $edit, 'layout text:change(inserted)', 'new'
+    '20k delete one' = 'delete', $edit, 'layout[Standard]:first'
     '20k tracked replace' = $replace
     '20k undo' = 'undo', $edit
     '20k preview' = 'preview', $large
@@ -95,7 +105,11 @@ function Measure-LqProcess($exe, $arguments) {
 function Measure-Workload($exe, $name) {
     if ($name -eq '3k insert after') {
         Copy-Item -LiteralPath $lists -Destination $edit
-    } elseif ($name -eq '20k tracked replace' -or $name -eq '20k undo') {
+    } elseif ($name -like '12k *') {
+        Copy-Item -LiteralPath $styled -Destination $edit
+    } elseif ($name -eq '800 pending text') {
+        Copy-Item -LiteralPath $review -Destination $edit
+    } elseif ($name -in '20k tracked replace', '20k undo', '20k delete one') {
         # Recreate the same isolated input and use this binary's own snapshot.
         Copy-Item -LiteralPath $large -Destination $edit
         if ($name -eq '20k undo') { $null = Measure-LqProcess $exe $replace }
