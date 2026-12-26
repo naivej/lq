@@ -3,13 +3,13 @@
 use super::{collect_visible_text, is_zero_length, render_layout_inline, width_to_css};
 use crate::ast::{Document, NodeId, Syntax};
 use crate::preview::flow::inset_flow;
-use crate::preview::inline::render_children;
+use crate::preview::inline::{Inline, render_children};
 use crate::preview::mapping::{
     self, TokenOwner, emit_token, mapping_attrs, take_owner_id, token_owner, with_layout,
 };
 use crate::preview::{FlowItem, RenderCtx, escape_live_html};
 use crate::table::{attributes, xml_attr};
-use crate::text_utils::{TraversalState, enter_traversal_state, inset_args};
+use crate::text_utils::inset_args;
 use std::fmt::Write;
 
 // Borrow the metadata from the CST. A cell owns the text of an inset by
@@ -573,7 +573,7 @@ impl Grid<'_> {
         p: Position,
         cell: &Cell<'_>,
         table: &TableStyle<'_>,
-        parent_state: &TraversalState,
+        parent_state: &Inline<'_>,
         ctx: &mut RenderCtx<'_>,
         html: &mut String,
     ) {
@@ -623,7 +623,7 @@ impl Grid<'_> {
 
 pub(super) fn render_tabular(
     block: NodeId,
-    parent_state: &TraversalState,
+    parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
     // The active document may switch while rendering a nested Include.
@@ -683,12 +683,11 @@ pub(super) fn render_tabular(
 fn render_cell(
     block: NodeId,
     nested: &[FlowItem],
-    parent_state: &TraversalState,
+    parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
     if nested.is_empty() {
-        let mut state = enter_traversal_state(parent_state);
-        return render_children(block, &mut state, ctx);
+        return render_children(block, Some(parent_state), ctx);
     }
     // Several layouts in one cell stack as in the LyX window, not as inline spans.
     let stack = nested.len() > 1;

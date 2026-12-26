@@ -7,7 +7,7 @@ pub(crate) use tabular::tabular_is_longtable;
 use super::cite;
 use super::flow::{self, flatten_flow, inset_flow};
 use super::graphics;
-use super::inline::render_children;
+use super::inline::{Inline, render_children};
 use super::labels::LabelKind;
 use super::mapping::{
     self, argument_text, collect_blocks, emit_token, find_property, flex_native_class, inset_kind,
@@ -18,21 +18,18 @@ use super::{FloatListEntry, LiveNavEntry, LiveTokenVia, RenderCtx, escape_live_h
 use crate::ast::{Document, NodeId, Syntax};
 use crate::bib::{author_surnames, format_bibliography_entry};
 use crate::bind::lookup_shortcut;
-use crate::counters::{ChildSource, IncludeMode, NumberedInclude, is_deleted};
+use crate::counters::{ChildSource, IncludeMode, NumberedInclude};
 use crate::latex_math::{FormulaLinePlan, plan_formula_lines};
 use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
-use crate::text_utils::{
-    ChangeContext, TraversalState, create_traversal_state, enter_traversal_state,
-    is_non_output_inset,
-};
+use crate::text_utils::{ChangeContext, create_traversal_state, is_non_output_inset};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn render_layout_inline(
     layout: NodeId,
     ctx: &mut RenderCtx<'_>,
-    outer_state: Option<&TraversalState>,
+    outer_state: Option<&Inline<'_>>,
 ) -> String {
     super::inline::paragraph(layout, ctx, outer_state).html
 }
@@ -55,15 +52,14 @@ pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>, attrs: &str)
 
 pub(crate) fn render_inset(
     block: NodeId,
-    parent_state: &TraversalState,
+    parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
     let Syntax::Block { tag, args, .. } = ctx.doc().kind(block) else {
         return String::new();
     };
     if tag != "inset" {
-        let mut state = enter_traversal_state(parent_state);
-        return render_children(block, &mut state, ctx);
+        return render_children(block, Some(parent_state), ctx);
     }
     let kind = args.unwrap_or("").trim().to_string();
     let owner = token_owner(ctx, block);
@@ -86,7 +82,7 @@ fn is_caption_owner_inset(kind: &str) -> bool {
 fn render_inset_body(
     block: NodeId,
     kind: &str,
-    parent_state: &TraversalState,
+    parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
     owner_parent: Option<NodeId>,
 ) -> String {
@@ -130,7 +126,7 @@ fn render_inset_body(
             Some(n) => n.counter.clone().unwrap_or_else(|| "#".into()),
             None => ctx
                 .counters
-                .footnote(ctx.in_title, is_deleted(parent_state)),
+                .footnote(ctx.in_title, parent_state.changes.deleted()),
         };
         if ctx.in_title {
             let inner = render_foot_inner(block, parent_state, ctx);
@@ -155,7 +151,7 @@ fn render_inset_body(
         return String::new();
     }
     if kind == "Formula" || kind.starts_with("Formula ") || kind.starts_with("Formula") {
-        return render_formula_navigate(block, ctx, parent_state.deleted_depth > 0);
+        return render_formula_navigate(block, ctx, parent_state.changes.locally_deleted());
     }
     if kind == "Newpage" || kind.starts_with("Newpage ") {
         return r#"<div class="lyx-pagebreak" role="separator" aria-label="New page"><span class="lyx-break-label">New page</span></div>"#.into();
@@ -299,10 +295,7 @@ fn render_inset_body(
         return newline_html(kind);
     }
     if kind == "Quotes" || kind.starts_with("Quotes ") {
-        let local = parent_state
-            .properties
-            .get("lang")
-            .and_then(|v| v.as_deref());
+        let local = parent_state.fonts.language;
         let layout = ctx.current_layout.as_ref().and_then(|owner| owner.node);
         let text = super::quotes::display(
             ctx,
@@ -540,12 +533,7 @@ fn render_inset_body(
             '\u{0361}'
         };
         let inner = render_inline_layouts(block, ctx, |node, ctx| {
-            super::inline::render_tied_text(
-                node,
-                &mut enter_traversal_state(parent_state),
-                ctx,
-                mark,
-            )
+            super::inline::render_tied_text(node, Some(parent_state), ctx, mark)
         });
         return format!(r#"<span class="ipa-deco">{inner}</span>"#);
     }
@@ -575,15 +563,10 @@ fn render_inset_body(
     )
 }
 
-fn render_foot_inner(
-    block: NodeId,
-    parent_state: &TraversalState,
-    ctx: &mut RenderCtx<'_>,
-) -> String {
+fn render_foot_inner(block: NodeId, parent_state: &Inline<'_>, ctx: &mut RenderCtx<'_>) -> String {
     let nested = inset_flow(ctx, block);
     if nested.is_empty() {
-        let mut state = enter_traversal_state(parent_state);
-        return render_children(block, &mut state, ctx);
+        return render_children(block, Some(parent_state), ctx);
     }
 
     nested
@@ -605,15 +588,14 @@ fn render_foot_inner(
 
 fn render_inset_layouts(
     block: NodeId,
-    parent_state: &TraversalState,
+    parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
     let nested = inset_flow(ctx, block);
     if !nested.is_empty() {
         return flow::render_flow_items(&nested, ctx, Some(parent_state));
     }
-    let mut state = enter_traversal_state(parent_state);
-    render_children(block, &mut state, ctx)
+    render_children(block, Some(parent_state), ctx)
 }
 
 pub(crate) use crate::text_utils::formula_source;
@@ -838,7 +820,7 @@ fn phantom_summary_label(kind: &str) -> String {
 fn render_nomencl_argument(
     block: NodeId,
     kind: &str,
-    parent_state: &TraversalState,
+    parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
     owner_parent: Option<NodeId>,
 ) -> String {
@@ -1188,7 +1170,7 @@ fn render_inline_layouts(
 fn render_box(
     block: NodeId,
     kind: &str,
-    parent_state: &TraversalState,
+    parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
     let variant = kind["Box ".len()..].trim();
@@ -1386,14 +1368,11 @@ pub(crate) use crate::counters::include_is_listings;
 fn render_caption_inline(
     block: NodeId,
     ctx: &mut RenderCtx<'_>,
-    parent_state: Option<&TraversalState>,
+    parent_state: Option<&Inline<'_>>,
 ) -> String {
     let nested = inset_flow(ctx, block);
     if nested.is_empty() {
-        let mut state = parent_state
-            .map(enter_traversal_state)
-            .unwrap_or_else(create_traversal_state);
-        return render_children(block, &mut state, ctx);
+        return render_children(block, parent_state, ctx);
     }
     if ctx.current_inset.is_none() {
         return nested
@@ -1418,14 +1397,12 @@ fn render_captioned_float(
     block: NodeId,
     variant: &str,
     ctx: &mut RenderCtx<'_>,
-    parent_state: Option<&TraversalState>,
+    parent_state: Option<&Inline<'_>>,
     nested: bool,
 ) -> String {
     let all_captions = float_own_captions(ctx.doc(), block);
     let numbered = !captions_are_unnumbered(ctx.doc(), &all_captions);
-    let deleted = parent_state
-        .map(|s| s.deleted_depth > 0 || s.outer_deleted_depth > 0)
-        .unwrap_or(false);
+    let deleted = parent_state.is_some_and(|s| s.changes.deleted());
     if !nested {
         ctx.counters.reset_subfloats(variant);
     }
@@ -1558,7 +1535,7 @@ fn float_type_label(kind: &str, variant: &str) -> String {
 fn render_float(
     block: NodeId,
     kind: &str,
-    parent_state: &TraversalState,
+    parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
     let variant = kind["Float ".len()..].trim();
@@ -1583,7 +1560,7 @@ fn render_float(
     wrap_disclosure(ctx, &cls, &label, &figure, None)
 }
 
-fn render_wrap(block: NodeId, parent_state: &TraversalState, ctx: &mut RenderCtx<'_>) -> String {
+fn render_wrap(block: NodeId, parent_state: &Inline<'_>, ctx: &mut RenderCtx<'_>) -> String {
     let width = {
         let w = width_to_css(find_property(ctx.doc(), block, "width").as_deref());
         if w.is_empty() { "50%".into() } else { w }
@@ -1692,11 +1669,7 @@ fn listing_excerpt(doc: &Document, line: NodeId, multiline: bool) -> String {
     excerpt
 }
 
-fn render_listings(
-    block: NodeId,
-    parent_state: &TraversalState,
-    ctx: &mut RenderCtx<'_>,
-) -> String {
+fn render_listings(block: NodeId, parent_state: &Inline<'_>, ctx: &mut RenderCtx<'_>) -> String {
     let params = find_property(ctx.doc(), block, "lstparams").unwrap_or_default();
     let lang = listing_language(&params);
     let inline = find_property(ctx.doc(), block, "inline")
@@ -1756,7 +1729,7 @@ fn render_listings(
         return code;
     }
     if !caption_html.is_empty() {
-        let deleted = parent_state.deleted_depth > 0 || parent_state.outer_deleted_depth > 0;
+        let deleted = parent_state.changes.deleted();
         let takes_number = !captions_are_unnumbered(ctx.doc(), &captions);
         let prefix_raw = if takes_number {
             let number = match ctx.number_at(block) {
@@ -2474,7 +2447,7 @@ fn is_gloss_flex(name: &str) -> bool {
 fn render_flex_default(
     kind: &str,
     block: NodeId,
-    parent_state: &TraversalState,
+    parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
     let name = kind["Flex ".len()..].trim();
@@ -2865,7 +2838,7 @@ fn render_flex_from_layout(
     name: &str,
     multipar: bool,
     block: NodeId,
-    parent_state: &TraversalState,
+    parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> Option<String> {
     let spec = flex_layout_spec(kind, name, &ctx.styles.html)?;

@@ -407,4 +407,67 @@ proptest! {
         expected.push(true);
         prop_assert_eq!(paragraphs, expected, "{}", r.html);
     }
+
+    #[test]
+    fn inset_fonts_inherit_effective_styles_and_reset_independently_of_parent_changes(
+        slots in prop::collection::btree_set(1usize..11, 0..10),
+        kind in prop::sample::select(vec!["Foot", "Note Note", "Marginal", "Note Comment"]),
+        deleted in any::<bool>(),
+        reversed in any::<bool>(),
+    ) {
+        let mut outer = String::from("\\emph on\n\\shape italic\n\\strikeout on\n\\xout on\n");
+        for &index in slots.iter().rev() {
+            let (name, value, _) = STYLES[index];
+            outer.push_str(&format!("\\{name} {value}\n"));
+        }
+        let marker = if deleted { "deleted" } else { "inserted" };
+        outer.push_str(&format!("\\change_{marker} 1 123\nBefore\n"));
+        let (first, second) = if reversed {
+            (
+                "\\shape default\n\\xout default",
+                "\\emph default\n\\strikeout default",
+            )
+        } else {
+            (
+                "\\emph default\n\\strikeout default",
+                "\\shape default\n\\xout default",
+            )
+        };
+        let inside = format!(
+            "\\change_inserted 2 44\nInside\n{first}\nPartial\n\\change_unchanged\n{second}\nCleared"
+        );
+        let nested = layout("Plain Layout", &inside) + &layout("Plain Layout", "Sibling");
+        outer.push_str(&inset(kind, &format!("status open\n\n{nested}")));
+        outer.push_str("After\n\\change_unchanged");
+        let (_, response) = render(
+            "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+            &layout("Standard", &outer),
+        );
+        let expected: Vec<_> = STYLES
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| matches!(i, 0 | 5) || slots.contains(i))
+            .map(|(_, style)| style.2)
+            .collect();
+        let html = &response.html;
+        for word in ["Inside", "Partial", "Sibling"] {
+            let stack = inline_stack(html, word);
+            prop_assert!(stack.ends_with(&expected), "{word} {stack:?} {expected:?}");
+        }
+        let cleared = inline_stack(html, "Cleared");
+        let remaining: Vec<_> = expected
+            .iter()
+            .copied()
+            .filter(|&s| s != "em" && s != "s")
+            .collect();
+        prop_assert!(cleared.ends_with(&remaining), "{cleared:?}");
+        for tag in ["em", "s"] {
+            prop_assert_eq!(cleared.iter().filter(|&&s| s == tag).count(), 1, "{}", html);
+        }
+        prop_assert_eq!(inline_stack(html, "Before"), inline_stack(html, "After"));
+        prop_assert_eq!(response.changes.len(), 2);
+        prop_assert_eq!(response.changes[0].author.as_str(), "Alice");
+        prop_assert_eq!(response.changes[1].author.as_str(), "Bob");
+        prop_assert_eq!(response.changes[1].snippet.as_str(), "InsidePartial");
+    }
 }

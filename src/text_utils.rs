@@ -606,8 +606,13 @@ pub(crate) fn enter_traversal_state(parent: &TraversalState) -> TraversalState {
     child
 }
 
-fn parse_author_id(s: &str) -> i32 {
-    s.parse::<i32>().unwrap_or(0)
+pub(crate) fn change_fields(value: Option<&str>) -> (i32, &str) {
+    let mut words = value.unwrap_or_default().split_whitespace();
+    let author = words
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_default();
+    (author, words.next().unwrap_or("0"))
 }
 
 pub(crate) fn advance_traversal_state(state: &mut TraversalState, key: &str, value: Option<&str>) {
@@ -620,15 +625,15 @@ pub(crate) fn advance_traversal_state(state: &mut TraversalState, key: &str, val
         state.inserted_depth = inserted_depth;
 
         if key == "change_deleted" {
-            let parts: Vec<&str> = value.unwrap_or("").split_whitespace().collect();
-            state.deleted_author = parse_author_id(parts.first().copied().unwrap_or(""));
-            state.deleted_ts = parts.get(1).unwrap_or(&"0").to_string();
+            let (author, ts) = change_fields(value);
+            state.deleted_author = author;
+            state.deleted_ts = ts.to_string();
             state.inserted_author = 0;
             state.inserted_ts.clear();
         } else if key == "change_inserted" {
-            let parts: Vec<&str> = value.unwrap_or("").split_whitespace().collect();
-            state.inserted_author = parse_author_id(parts.first().copied().unwrap_or(""));
-            state.inserted_ts = parts.get(1).unwrap_or(&"0").to_string();
+            let (author, ts) = change_fields(value);
+            state.inserted_author = author;
+            state.inserted_ts = ts.to_string();
             state.deleted_author = 0;
             state.deleted_ts.clear();
         } else {

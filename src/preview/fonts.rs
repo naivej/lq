@@ -2,46 +2,53 @@
 //! one property can temporarily close others which are still in force.
 
 use super::{escape_live_html, mapping};
-use crate::text_utils::TraversalState;
 use std::borrow::Cow;
 
+// Nested layouts inherit resolved tags in LyX's font property order,
+// independently of the order in which the parent switched them on.
+#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+enum Slot {
+    Emphasis,
+    Bold,
+    Underline,
+    DoubleUnderline,
+    Wave,
+    Strike,
+    Family,
+    Noun,
+    Language,
+    Color,
+    Size,
+    Shape,
+}
+
+#[derive(Clone)]
 struct Span {
-    slot: &'static str,
+    slot: Slot,
     begin: Cow<'static, str>,
     end: &'static str,
 }
 
-#[derive(Default)]
-pub(super) struct Fonts {
+#[derive(Clone, Default)]
+pub(super) struct Fonts<'a> {
+    // These independent source properties share the same display tags.
+    emphasis: bool,
+    italic: bool,
+    strikeout: bool,
+    xout: bool,
+    pub language: Option<&'a str>,
     active: Vec<Span>,
     // Only this prefix has been written. Delay opening the rest until
     // there is content, including after changes and definition terms.
     open: usize,
 }
 
-impl Fonts {
-    pub fn inherited(state: &TraversalState) -> Self {
-        let mut spans = Self::default();
-        if !state.properties.is_empty() {
-            let mut empty = String::new();
-            for key in [
-                "emph",
-                "series",
-                "bar",
-                "uuline",
-                "uwave",
-                "strikeout",
-                "family",
-                "noun",
-                "lang",
-                "color",
-                "size",
-                "shape",
-            ] {
-                spans.update(key, state, &mut empty);
-            }
-        }
-        spans
+impl<'a> Fonts<'a> {
+    pub fn inherited(&self) -> Self {
+        let mut child = self.clone();
+        child.active.sort_unstable_by_key(|span| span.slot);
+        child.open = 0;
+        child
     }
 
     pub fn open(&mut self, html: &mut String) {
@@ -65,7 +72,7 @@ impl Fonts {
     fn set(
         &mut self,
         html: &mut String,
-        slot: &'static str,
+        slot: Slot,
         begin: Option<Cow<'static, str>>,
         end: &'static str,
     ) {
@@ -81,58 +88,72 @@ impl Fonts {
         }
     }
 
-    pub fn update(&mut self, key: &str, state: &TraversalState, html: &mut String) {
-        let value = |name: &str| {
-            state
-                .properties
-                .get(name)
-                .and_then(|v| v.as_deref())
-                .unwrap_or("")
-        };
+    pub fn update(&mut self, key: &str, value: Option<&'a str>, html: &mut String) {
+        if key == "lang" {
+            self.language = value;
+        }
+        let value = value.unwrap_or("");
         let tag = |on: bool, start| on.then_some(Cow::Borrowed(start));
         let span_end = "</span>";
         if matches!(key, "emph" | "shape") {
-            let em = value("emph") == "on" || value("shape") == "italic";
-            self.set(html, "em", tag(em, "<em>"), "</em>");
+            if key == "emph" {
+                self.emphasis = value == "on";
+            } else {
+                self.italic = value == "italic";
+            }
+            self.set(
+                html,
+                Slot::Emphasis,
+                tag(self.emphasis || self.italic, "<em>"),
+                "</em>",
+            );
         }
         let (slot, begin, end) = match key {
-            "series" => ("strong", tag(value(key) == "bold", "<strong>"), "</strong>"),
-            "bar" => ("bar", tag(value(key) == "under", "<u>"), "</u>"),
+            "series" => (Slot::Bold, tag(value == "bold", "<strong>"), "</strong>"),
+            "bar" => (Slot::Underline, tag(value == "under", "<u>"), "</u>"),
             "uuline" => (
-                "uuline",
-                tag(value(key) == "on", r#"<u class="dline">"#),
+                Slot::DoubleUnderline,
+                tag(value == "on", r#"<u class="dline">"#),
                 "</u>",
             ),
             "uwave" => (
-                "uwave",
-                tag(value(key) == "on", r#"<u class="wline">"#),
+                Slot::Wave,
+                tag(value == "on", r#"<u class="wline">"#),
                 "</u>",
             ),
             "strikeout" | "xout" => {
-                let strike = value("strikeout") == "on" || value("xout") == "on";
-                ("strike", tag(strike, "<s>"), "</s>")
+                if key == "strikeout" {
+                    self.strikeout = value == "on";
+                } else {
+                    self.xout = value == "on";
+                }
+                (
+                    Slot::Strike,
+                    tag(self.strikeout || self.xout, "<s>"),
+                    "</s>",
+                )
             }
             "family" => {
-                let start = match value(key) {
+                let start = match value {
                     "typewriter" => Some(Cow::Borrowed(r#"<span class="typewriter">"#)),
                     "sans" => Some(Cow::Borrowed(r#"<span class="sans">"#)),
                     _ => None,
                 };
-                ("family", start, span_end)
+                (Slot::Family, start, span_end)
             }
             "noun" => (
-                "noun",
-                tag(value(key) == "on", r#"<span class="noun">"#),
+                Slot::Noun,
+                tag(value == "on", r#"<span class="noun">"#),
                 span_end,
             ),
             "lang" => {
-                let language = mapping::html_lang_from_lyx(value(key).trim());
+                let language = mapping::html_lang_from_lyx(value.trim());
                 let start = (!language.is_empty())
                     .then(|| format!(r#"<span lang="{}">"#, escape_live_html(&language)).into());
-                ("lang", start, span_end)
+                (Slot::Language, start, span_end)
             }
             "color" => {
-                let color = value(key).to_ascii_lowercase();
+                let color = value.to_ascii_lowercase();
                 let start = match color.as_str() {
                     "" | "none" | "inherit" | "default" | "ignore" => None,
                     _ => Some(
@@ -143,22 +164,22 @@ impl Fonts {
                         .into(),
                     ),
                 };
-                ("color", start, span_end)
+                (Slot::Color, start, span_end)
             }
             "size" => {
-                let start = mapping::font_size_css(&value(key).to_ascii_lowercase())
+                let start = mapping::font_size_css(&value.to_ascii_lowercase())
                     .map(|css| format!(r#"<span style="font-size: {css}">"#).into());
-                ("size", start, span_end)
+                (Slot::Size, start, span_end)
             }
             "shape" => {
-                let start = match value(key).to_ascii_lowercase().as_str() {
+                let start = match value.to_ascii_lowercase().as_str() {
                     "slanted" => Some(Cow::Borrowed(r#"<span style="font-style: oblique">"#)),
                     "smallcaps" => {
                         Some(Cow::Borrowed(r#"<span style="font-variant: small-caps">"#))
                     }
                     _ => None,
                 };
-                ("shape", start, span_end)
+                (Slot::Shape, start, span_end)
             }
             _ => return,
         };

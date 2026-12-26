@@ -254,17 +254,6 @@ pub(crate) fn font_size_css(size: &str) -> Option<&'static str> {
     })
 }
 
-pub(crate) const SKIP_LAYOUT_PROPS: &[&str] = &[
-    "align",
-    "noindent",
-    "indent",
-    "start_of_appendix",
-    "leftindent",
-    "paragraph_spacing",
-    "labelwidthstring",
-    "labeling_width",
-];
-
 pub(crate) const AUTHOR_COLOR_COUNT: u32 = 8;
 
 // The renderer may switch to a child document during an inset. Copy the

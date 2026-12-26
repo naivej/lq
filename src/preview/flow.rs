@@ -1,9 +1,9 @@
 //! Flow flatten, lists, abstract, environments.
 
+use super::inline::Inline;
 use super::styles::{Group, Label, LayoutRole};
 use super::{FlowItem, RenderCtx, insets, mapping};
 use crate::ast::{NodeId, Syntax};
-use crate::text_utils::TraversalState;
 use std::fmt::Write;
 
 pub(crate) fn section_id(number: &str, text: &str) -> String {
@@ -79,7 +79,7 @@ fn flatten_into(ctx: &RenderCtx<'_>, nodes: &[NodeId], depth: i32, out: &mut Vec
 pub(crate) fn render_flow_items(
     items: &[FlowItem],
     ctx: &mut RenderCtx<'_>,
-    outer_state: Option<&TraversalState>,
+    outer_state: Option<&Inline<'_>>,
 ) -> String {
     let mut html = String::new();
     write_flow(items, ctx, outer_state, &mut html);
@@ -89,7 +89,7 @@ pub(crate) fn render_flow_items(
 pub(super) fn write_flow(
     items: &[FlowItem],
     ctx: &mut RenderCtx<'_>,
-    outer_state: Option<&TraversalState>,
+    outer_state: Option<&Inline<'_>>,
     html: &mut String,
 ) {
     let mut i = 0;

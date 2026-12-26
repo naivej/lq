@@ -3,15 +3,12 @@
 
 use super::fonts::Fonts;
 use super::insets::render_inset;
-use super::mapping::{
-    self, AUTHOR_COLOR_COUNT, SKIP_LAYOUT_PROPS, TokenOwner, emit_token, mapping_attrs,
-};
+use super::mapping::{self, AUTHOR_COLOR_COUNT, TokenOwner, emit_token, mapping_attrs};
 use super::{LiveChangeType, RenderCtx};
 use crate::ast::{NodeId, Syntax};
 use crate::html_escape::push_escaped;
 use crate::text_utils::{
-    TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
-    is_change_marker_key, special_char, special_char_spans,
+    ChangeContext, change_fields, is_change_marker_key, special_char, special_char_spans,
 };
 
 /// Keep the first 80 characters after collapsing whitespace, even when
@@ -54,9 +51,10 @@ struct Change {
     snippet: Snippet,
 }
 
-struct Inline {
+pub(crate) struct Inline<'a> {
     html: String,
-    fonts: Fonts,
+    pub(super) fonts: Fonts<'a>,
+    pub(super) changes: ChangeContext,
     change: Option<Change>,
 }
 
@@ -70,12 +68,9 @@ pub(super) struct Paragraph {
 pub(super) fn paragraph(
     layout: NodeId,
     ctx: &mut RenderCtx<'_>,
-    outer: Option<&TraversalState>,
+    outer: Option<&Inline<'_>>,
 ) -> Paragraph {
-    let mut state = outer
-        .map(enter_traversal_state)
-        .unwrap_or_else(create_traversal_state);
-    render(layout, &mut state, ctx, None)
+    render(layout, outer, ctx, None)
 }
 
 enum Split<'a> {
@@ -87,7 +82,7 @@ enum Split<'a> {
 // them so neither formatting nor HTML entities move the combining mark.
 pub(super) fn render_tied_text(
     parent: NodeId,
-    state: &mut TraversalState,
+    outer: Option<&Inline<'_>>,
     ctx: &mut RenderCtx<'_>,
     mark: char,
 ) -> String {
@@ -100,7 +95,7 @@ pub(super) fn render_tied_text(
         .sum();
     render(
         parent,
-        state,
+        outer,
         ctx,
         Some(Split::Tie {
             remaining: len / 2,
@@ -112,26 +107,21 @@ pub(super) fn render_tied_text(
 
 pub(super) fn render_children(
     parent: NodeId,
-    state: &mut TraversalState,
+    outer: Option<&Inline<'_>>,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
-    render(parent, state, ctx, None).html
+    render(parent, outer, ctx, None).html
 }
 
 pub(super) fn render_description(layout: NodeId, ctx: &mut RenderCtx<'_>) -> (String, String) {
     let mut term = String::new();
-    let body = render(
-        layout,
-        &mut create_traversal_state(),
-        ctx,
-        Some(Split::Description(&mut term)),
-    );
+    let body = render(layout, None, ctx, Some(Split::Description(&mut term)));
     (term, body.html)
 }
 
 fn render(
     parent: NodeId,
-    state: &mut TraversalState,
+    outer: Option<&Inline<'_>>,
     ctx: &mut RenderCtx<'_>,
     mut split: Option<Split<'_>>,
 ) -> Paragraph {
@@ -143,13 +133,16 @@ fn render(
     let mut has_content = false;
     let mut out = Inline {
         html: String::new(),
-        fonts: Fonts::inherited(state),
+        fonts: outer
+            .map(|parent| parent.fonts.inherited())
+            .unwrap_or_default(),
+        changes: outer.map_or(ChangeContext::CURRENT, |parent| parent.changes.enter()),
         change: None,
     };
     for &child in doc.children(parent) {
         match doc.kind(child) {
             kind if let Some(text) = kind.prose_text() => {
-                has_content |= state.deleted_depth == 0 && !text.trim().is_empty();
+                has_content |= !out.changes.locally_deleted() && !text.trim().is_empty();
                 out.fonts.open(&mut out.html);
                 if let Some(Split::Tie { remaining, mark }) = &mut split {
                     let length = text.chars().count();
@@ -167,7 +160,7 @@ fn render(
                         split = None;
                     }
                 } else if matches!(split, Some(Split::Description(_)))
-                    && state.deleted_depth == 0
+                    && !out.changes.locally_deleted()
                     && let Some((cut, skip)) = description_boundary(text)
                     && let Some(Split::Description(term)) = split.take()
                 {
@@ -183,29 +176,23 @@ fn render(
                 }
             }
             Syntax::Property { key, value } => {
-                if SKIP_LAYOUT_PROPS.contains(&key) {
-                    continue;
-                }
                 if key == "SpecialChar" {
-                    has_content |= state.deleted_depth == 0;
+                    has_content |= !out.changes.locally_deleted();
                     out.fonts.open(&mut out.html);
                     out.special(value.unwrap_or(""));
                 } else if key == "backslash" {
-                    has_content |= state.deleted_depth == 0;
+                    has_content |= !out.changes.locally_deleted();
                     out.fonts.open(&mut out.html);
                     out.text("\\");
+                } else if is_change_marker_key(key) {
+                    out.change_marker(key, value, ctx);
+                    has_deletion |= out.changes.locally_deleted();
                 } else {
-                    advance_traversal_state(state, key, value);
-                    if is_change_marker_key(key) {
-                        has_deletion |= state.deleted_depth > 0;
-                        out.change_marker(state, ctx);
-                    } else {
-                        out.fonts.update(key, state, &mut out.html);
-                    }
+                    out.fonts.update(key, value, &mut out.html);
                 }
             }
             Syntax::Block { tag, args, .. } => {
-                if state.deleted_depth == 0
+                if !out.changes.locally_deleted()
                     && tag == "inset"
                     && matches!(
                         args.and_then(|s| s.split_whitespace().next()),
@@ -217,9 +204,9 @@ fn render(
                     out.split_term(term, ctx);
                 }
                 out.fonts.open(&mut out.html);
-                let html = render_inset(child, state, ctx);
+                let html = render_inset(child, &out, ctx);
                 // A label occupies a destination, but draws no content.
-                has_content |= state.deleted_depth == 0
+                has_content |= !out.changes.locally_deleted()
                     && !html.is_empty()
                     && args.map(str::trim) != Some("CommandInset label");
                 out.html.push_str(&html);
@@ -264,7 +251,7 @@ fn description_boundary(text: &str) -> Option<(usize, usize)> {
     None
 }
 
-impl Inline {
+impl Inline<'_> {
     fn split_term(&mut self, term: &mut String, ctx: &RenderCtx<'_>) {
         self.fonts.close(&mut self.html);
         *term = std::mem::take(&mut self.html);
@@ -333,23 +320,17 @@ impl Inline {
         self.html.push_str(end);
     }
 
-    fn change_marker(&mut self, state: &TraversalState, ctx: &mut RenderCtx<'_>) {
-        let (type_, author_id, ts) = if state.deleted_depth > 0 {
-            (
-                LiveChangeType::Deleted,
-                state.deleted_author,
-                &state.deleted_ts,
-            )
-        } else if state.inserted_depth > 0 {
-            (
-                LiveChangeType::Inserted,
-                state.inserted_author,
-                &state.inserted_ts,
-            )
-        } else {
-            self.end_change(ctx, None);
-            return;
+    fn change_marker(&mut self, key: &str, value: Option<&str>, ctx: &mut RenderCtx<'_>) {
+        self.changes.advance(key);
+        let type_ = match key {
+            "change_deleted" => LiveChangeType::Deleted,
+            "change_inserted" => LiveChangeType::Inserted,
+            _ => {
+                self.end_change(ctx, None);
+                return;
+            }
         };
+        let (author_id, ts) = change_fields(value);
         if self.change.as_ref().is_some_and(|run| {
             run.author_id == author_id && ctx.changes.rows[run.index].type_ == type_
         }) {
