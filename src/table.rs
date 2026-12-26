@@ -176,46 +176,36 @@ fn is_layout(doc: &Document, id: NodeId) -> bool {
 }
 
 fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> {
-    let mut xml_lines = Vec::new();
-    let mut insets = Vec::new();
-    for &c in &doc.node(tabular).children {
-        match &doc.node(c).kind {
-            NodeKind::Text { text } => xml_lines.push(text.clone()),
-            NodeKind::Block { tag, args, .. } if tag == "inset" => {
-                let name = args.as_deref().unwrap_or("").trim();
-                if name == "Text" {
-                    insets.push(c);
-                }
-            }
-            _ => {}
-        }
-    }
-    let xml = xml_lines.join("\n");
-    let tabular_open = xml_lines
+    // The CST already separates XML lines from Text insets. Keep both
+    // iterators borrowed so a large grid never needs a second XML document.
+    let children = &doc.node(tabular).children;
+    let mut insets = children.iter().copied().filter(|&id| {
+        matches!(&doc.node(id).kind, NodeKind::Block { tag, args: Some(name), .. }
+            if tag == "inset" && name.trim() == "Text")
+    });
+    let lines = children
         .iter()
-        .find(|l| l.starts_with("<lyxtabular") || l.starts_with("<Tabular"))
-        .cloned()
-        .ok_or_else(|| {
-            TableError::new(
-                "INVALID_CONTEXT",
-                "This table is missing its <lyxtabular> header. Open it in LyX and save, then retry.",
-            )
-        })?;
-    let features = xml_lines
-        .iter()
-        .find(|l| l.starts_with("<features"))
-        .cloned()
-        .unwrap_or_else(|| "<features tabularvalignment=\"middle\">".into());
-    let columns: Vec<String> = xml_lines
-        .iter()
-        .filter(|l| l.starts_with("<column"))
-        .cloned()
-        .collect();
+        .filter_map(|&child| match &doc.node(child).kind {
+            NodeKind::Text { text } => Some(text),
+            _ => None,
+        });
+    let tabular_open = lines.clone().find(|l| l.starts_with("<lyxtabular") || l.starts_with("<Tabular")).cloned().ok_or_else(|| {
+        TableError::new(
+            "INVALID_CONTEXT",
+            "This table is missing its <lyxtabular> header. Open it in LyX and save, then retry.",
+        )
+    })?;
+    let mut features = None;
+    let mut columns = Vec::new();
     let mut rows = Vec::new();
     let mut cur_row: Option<RowModel> = None;
-    let mut pending_cell: Option<String> = None;
-    let mut inset_i = 0usize;
-    for line in xml.split('\n') {
+    let mut pending_cell = None;
+    for line in lines {
+        if line.starts_with("<features") {
+            features.get_or_insert_with(|| line.clone());
+        } else if line.starts_with("<column") {
+            columns.push(line.clone());
+        }
         let t = line.trim_start();
         if t.starts_with("<row") {
             if let Some(row) = cur_row.take() {
@@ -231,13 +221,12 @@ fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> 
             let open = pending_cell.take().unwrap_or_else(|| {
                 "<cell alignment=\"left\" valignment=\"top\" usebox=\"none\">".into()
             });
-            let inset = insets.get(inset_i).copied().ok_or_else(|| {
+            let inset = insets.next().ok_or_else(|| {
                 TableError::new(
                     "INVALID_CONTEXT",
                     "This table's cells do not match its grid. Open it in LyX and save, then retry.",
                 )
             })?;
-            inset_i += 1;
             if let Some(ref mut row) = cur_row {
                 row.cells.push(CellModel { open, inset });
             }
@@ -250,6 +239,7 @@ fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> 
     if let Some(row) = cur_row {
         rows.push(row);
     }
+    let features = features.unwrap_or_else(|| "<features tabularvalignment=\"middle\">".into());
     if rows.is_empty() {
         return Err(TableError::new(
             "INVALID_CONTEXT",
@@ -1094,13 +1084,7 @@ pub(crate) fn delete_row(
     let pending = parse_change_attr(&grid.rows[i].open)
         .is_some_and(|(k, a)| k != "deleted" && !(k == "inserted" && a == aid));
     if i + 1 < nrows {
-        for c in 0..ncols {
-            if row_span(&grid.rows[i].cells[c].open) == RowSpan::Begin
-                && row_span(&grid.rows[i + 1].cells[c].open) == RowSpan::Part
-            {
-                grid.rows[i + 1].cells[c].open = grid.rows[i].cells[c].open.clone();
-            }
-        }
+        grid.promote_span(LineAxis::Row, i, i + 1);
     }
     if track && !own_insert {
         grid.rows[i].open = set_xml_attr(
@@ -1112,7 +1096,6 @@ pub(crate) fn delete_row(
         grid.rows.remove(i);
     }
     write_grid(doc, tabular, &grid);
-    let grid = parse_grid(doc, tabular)?;
     Ok(LineOpResult {
         rows: grid.rows.len(),
         columns: ncols,
@@ -1160,13 +1143,8 @@ pub(crate) fn delete_column(
     let own_insert = parse_change_attr(&col_open).is_some_and(|(k, a)| k == "inserted" && a == aid);
     let pending = parse_change_attr(&col_open)
         .is_some_and(|(k, a)| k != "deleted" && !(k == "inserted" && a == aid));
-    for r in 0..nrows {
-        if i + 1 < ncols
-            && col_span(&grid.rows[r].cells[i].open) == ColSpan::Begin
-            && col_span(&grid.rows[r].cells[i + 1].open) == ColSpan::Part
-        {
-            grid.rows[r].cells[i + 1].open = grid.rows[r].cells[i].open.clone();
-        }
+    if i + 1 < ncols {
+        grid.promote_span(LineAxis::Column, i, i + 1);
     }
     if track && !own_insert {
         if let Some(col) = grid.columns.get_mut(i) {
@@ -1181,7 +1159,6 @@ pub(crate) fn delete_column(
         }
     }
     write_grid(doc, tabular, &grid);
-    let grid = parse_grid(doc, tabular)?;
     Ok(LineOpResult {
         rows: nrows,
         columns: grid.rows[0].cells.len(),
@@ -1209,10 +1186,64 @@ enum LineAxis {
 }
 
 struct LineTarget {
-    axis: LineAxis,
     index: usize,
-    kind: String,
-    prose: String,
+    inserted: bool,
+    label: String,
+}
+
+impl GridModel {
+    /// A merged cell's leading edge moves to the next surviving cell when
+    /// the original leader is removed. This is the same for delete and undo.
+    fn promote_span(&mut self, axis: LineAxis, from: usize, to: usize) {
+        match axis {
+            LineAxis::Row => {
+                let (before, after) = self.rows.split_at_mut(to);
+                for (leader, next) in before[from].cells.iter().zip(&mut after[0].cells) {
+                    if row_span(&leader.open) == RowSpan::Begin
+                        && row_span(&next.open) == RowSpan::Part
+                    {
+                        next.open.clone_from(&leader.open);
+                    }
+                }
+            }
+            LineAxis::Column => {
+                for row in &mut self.rows {
+                    let (before, after) = row.cells.split_at_mut(to);
+                    if col_span(&before[from].open) == ColSpan::Begin
+                        && col_span(&after[0].open) == ColSpan::Part
+                    {
+                        after[0].open.clone_from(&before[from].open);
+                    }
+                }
+            }
+        }
+    }
+
+    fn remove_lines(&mut self, axis: LineAxis, removed: &[bool]) {
+        // Process leaders in the old back-to-front order, then compact each
+        // vector once, including alternating runs of kept and dropped lines.
+        let mut next = None;
+        for (index, &drop) in removed.iter().enumerate().rev() {
+            if !drop {
+                next = Some(index);
+            } else if let Some(to) = next {
+                self.promote_span(axis, index, to);
+            }
+        }
+        fn compact<T>(items: &mut Vec<T>, removed: &[bool]) {
+            let mut mask = removed.iter();
+            items.retain(|_| !mask.next().copied().unwrap_or(false));
+        }
+        match axis {
+            LineAxis::Row => compact(&mut self.rows, removed),
+            LineAxis::Column => {
+                compact(&mut self.columns, removed);
+                for row in &mut self.rows {
+                    compact(&mut row.cells, removed);
+                }
+            }
+        }
+    }
 }
 
 /// Revert this author's row/column `change=` on `tabular`. Never errors: a last-line
@@ -1224,161 +1255,106 @@ pub(crate) fn replay_table_lines(
     substring: Option<&str>,
 ) -> LineReplayOutcome {
     let mut out = LineReplayOutcome::default();
-    let grid = match parse_grid(doc, tabular) {
-        Ok(g) => g,
-        Err(_) => return out,
+    let Ok(mut grid) = parse_grid(doc, tabular) else {
+        return out;
     };
 
-    let mut own_rows = Vec::new();
-    let mut own_cols = Vec::new();
-    for (i, row) in grid.rows.iter().enumerate() {
-        collect_line_target(
-            parse_change_attr(&row.open),
-            row_catalog_prose(doc, row),
-            LineAxis::Row,
-            i,
-            author_id,
-            substring,
-            &mut own_rows,
-            &mut out.other_author_substring,
-        );
-    }
-    for (i, col) in grid.columns.iter().enumerate() {
-        collect_line_target(
-            parse_change_attr(col),
-            column_catalog_prose(doc, &grid, i),
-            LineAxis::Column,
-            i,
-            author_id,
-            substring,
-            &mut own_cols,
-            &mut out.other_author_substring,
-        );
-    }
-
-    if substring.is_some() && !own_rows.is_empty() && !own_cols.is_empty() {
+    // Both axes and all labels refer to the original grid. A substring that
+    // hits both axes is ambiguous, so finish matching before changing either.
+    let mut select = |axis: LineAxis, index: usize, open: &str| {
+        let (kind, aid) = parse_change_attr(open)?;
+        if !matches!(kind.as_str(), "inserted" | "deleted") {
+            return None;
+        }
+        if Some(aid) != author_id && (substring.is_none() || out.other_author_substring) {
+            return None;
+        }
+        let (axis, text) = match axis {
+            LineAxis::Row => ("row", row_catalog_prose(doc, &grid.rows[index])),
+            LineAxis::Column => ("column", column_catalog_prose(doc, &grid, index)),
+        };
+        if substring.is_some_and(|s| !text.contains(s)) {
+            return None;
+        }
+        if Some(aid) != author_id {
+            out.other_author_substring = true;
+            return None;
+        }
+        Some(LineTarget {
+            index,
+            inserted: kind == "inserted",
+            label: format!("{axis}_{kind}{{{}}}", brief_line_prose(&text)),
+        })
+    };
+    let rows: Vec<_> = grid
+        .rows
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, row)| select(LineAxis::Row, i, &row.open))
+        .collect();
+    let cols: Vec<_> = grid
+        .columns
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, col)| select(LineAxis::Column, i, col))
+        .collect();
+    if substring.is_some() && !rows.is_empty() && !cols.is_empty() {
         out.mixed_axis = true;
         return out;
     }
 
-    own_rows.sort_by_key(|t| std::cmp::Reverse(t.index));
-    own_cols.sort_by_key(|t| std::cmp::Reverse(t.index));
-    if let Some(author_id) = author_id {
-        apply_line_targets(doc, tabular, author_id, own_rows, &mut out);
-        apply_line_targets(doc, tabular, author_id, own_cols, &mut out);
+    apply_line_targets(&mut grid, LineAxis::Row, rows, &mut out);
+    apply_line_targets(&mut grid, LineAxis::Column, cols, &mut out);
+    if !out.labels.is_empty() {
+        write_grid(doc, tabular, &grid);
     }
     out.last_line_skipped = out.skipped_last_row || out.skipped_last_column;
     out
 }
 
-#[allow(clippy::too_many_arguments)] // parsed mark + axis/index + substring + two output buckets
-fn collect_line_target(
-    parsed: Option<(String, i32)>,
-    prose: String,
-    axis: LineAxis,
-    index: usize,
-    author_id: Option<i32>,
-    substring: Option<&str>,
-    own: &mut Vec<LineTarget>,
-    other_author_substring: &mut bool,
-) {
-    let Some((kind, aid)) = parsed else {
-        return;
-    };
-    if kind != "inserted" && kind != "deleted" {
-        return;
-    }
-    let matches_sub = substring.is_none_or(|s| prose.contains(s));
-    if substring.is_some() && matches_sub && Some(aid) != author_id {
-        *other_author_substring = true;
-    }
-    if Some(aid) == author_id && matches_sub {
-        own.push(LineTarget {
-            axis,
-            index,
-            kind,
-            prose,
-        });
-    }
-}
-
 fn apply_line_targets(
-    doc: &mut Document,
-    tabular: NodeId,
-    author_id: i32,
+    grid: &mut GridModel,
+    axis: LineAxis,
     targets: Vec<LineTarget>,
     out: &mut LineReplayOutcome,
 ) {
-    for t in targets {
-        let axis_name = match t.axis {
-            LineAxis::Row => "row",
-            LineAxis::Column => "column",
-        };
-        if t.kind == "deleted" {
-            if unmark_line(doc, tabular, t.axis, t.index) {
-                out.labels.push(format!(
-                    "{axis_name}_deleted{{{}}}",
-                    brief_line_prose(&t.prose)
-                ));
-            }
-            continue;
-        }
-        if t.kind != "inserted" {
-            continue;
-        }
-        let last = match t.axis {
-            LineAxis::Row => parse_grid(doc, tabular).map(|g| g.rows.len() <= 1),
-            LineAxis::Column => parse_grid(doc, tabular)
-                .map(|g| g.rows.first().map(|r| r.cells.len() <= 1).unwrap_or(true)),
-        };
-        if last.unwrap_or(true) {
-            mark_last_line_skip(out, t.axis);
-            continue;
-        }
-        let dropped = match t.axis {
-            LineAxis::Row => delete_row(doc, tabular, t.index + 1, false, author_id, ""),
-            LineAxis::Column => delete_column(doc, tabular, t.index + 1, false, author_id, ""),
-        };
-        match dropped {
-            Ok(_) => {
-                out.labels.push(format!(
-                    "{axis_name}_inserted{{{}}}",
-                    brief_line_prose(&t.prose)
-                ));
-            }
-            Err(e) if e.message.contains("last") => mark_last_line_skip(out, t.axis),
-            Err(_) => {}
-        }
+    if targets.is_empty() {
+        return;
     }
-}
-
-fn mark_last_line_skip(out: &mut LineReplayOutcome, axis: LineAxis) {
-    match axis {
-        LineAxis::Row => out.skipped_last_row = true,
-        LineAxis::Column => out.skipped_last_column = true,
-    }
-}
-
-fn unmark_line(doc: &mut Document, tabular: NodeId, axis: LineAxis, index: usize) -> bool {
-    let Ok(mut grid) = parse_grid(doc, tabular) else {
-        return false;
+    let size = match axis {
+        LineAxis::Row => grid.rows.len(),
+        LineAxis::Column => grid.rows[0].cells.len(),
     };
-    match axis {
-        LineAxis::Row => {
-            if index >= grid.rows.len() {
-                return false;
+    let mut removed = vec![false; size];
+    let mut remaining = size;
+    for target in targets {
+        let index = target.index;
+        if !target.inserted {
+            let tag = match axis {
+                LineAxis::Row => &mut grid.rows[index].open,
+                LineAxis::Column => &mut grid.columns[index],
+            };
+            *tag = set_xml_attr(tag, "change", None);
+        } else if remaining == 1 {
+            match axis {
+                LineAxis::Row => out.skipped_last_row = true,
+                LineAxis::Column => out.skipped_last_column = true,
             }
-            grid.rows[index].open = set_xml_attr(&grid.rows[index].open, "change", None);
+            continue;
+        } else if index < size {
+            removed[index] = true;
+            remaining -= 1;
+        } else {
+            // Ignore column metadata beyond the physical width.
+            continue;
         }
-        LineAxis::Column => {
-            if index >= grid.columns.len() {
-                return false;
-            }
-            grid.columns[index] = set_xml_attr(&grid.columns[index], "change", None);
-        }
+        out.labels.push(target.label);
     }
-    write_grid(doc, tabular, &grid);
-    true
+    if remaining != size {
+        grid.remove_lines(axis, &removed);
+    }
 }
 
 /// New Standard layout whose content is a table float with an empty caption (JC1-A).
