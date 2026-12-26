@@ -694,3 +694,6 @@ fn preview_lines_follow_the_saved_files_across_nested_includes_and_recovery() {
         assert!(token["bundle"]["via"].get("line").is_none());
     }
 }
+
+#[path = "properties/locations.rs"]
+mod generated;

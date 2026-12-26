@@ -1,0 +1,136 @@
+use super::*;
+use proptest::prelude::*;
+
+fn lines(path: &Path, tag: &str) -> Vec<usize> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .enumerate()
+        .filter_map(|(i, row)| row.starts_with(tag).then_some(i + 1))
+        .collect()
+}
+
+fn records(rows: &serde_json::Value) -> Vec<usize> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["line"].as_u64().unwrap() as usize)
+        .collect()
+}
+
+fn line_endings(path: &Path, crlf: bool) {
+    if crlf {
+        let contents = fs::read_to_string(path).unwrap();
+        fs::write(path, contents.replace('\n', "\r\n")).unwrap();
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
+
+    #[test]
+    fn overlapping_union_edits_and_undo_point_at_distinct_saved_lines(
+        pads in prop::collection::vec(0usize..5, 1..8), extra in 1usize..6, crlf in any::<bool>(),
+        reversed in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let mut body = String::new();
+        for (i, count) in pads.iter().enumerate() {
+            body.push_str(&format!("{}\\begin_layout Standard\nbefore {i}\n\\end_layout\n", "\n".repeat(*count)));
+        }
+        let file = env.write_lyx("overlap.lyx", &body, "\\textclass article\n");
+        line_endings(&file, crlf);
+        let path = path_arg(&file);
+        let original = fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+        let selector = if reversed {
+            "layout:last, layout:nth-match(even), layout:first, layout:nth-match(odd)"
+        } else { "layout:nth-match(odd), layout:nth-match(even), layout:last" };
+        let expected = lines(&file, "\\begin_layout Standard");
+        let read = env.run(&["read", path, selector]);
+        prop_assert_eq!(records(&read["data"]), expected.clone());
+        // Structural reads merge arms in saved order. Edits and their
+        // same-depth snapshots retain the first occurrence in selector order.
+        let n = pads.len();
+        let odds = (0..n).step_by(2);
+        let evens = (1..n).step_by(2);
+        let order: Vec<_> = if reversed {
+            std::iter::once(n-1).chain(evens.chain(odds).filter(|&i| i != n-1)).collect()
+        } else {
+            odds.chain(evens).collect()
+        };
+        let report = |lines: &[usize]| order.iter().map(|&i| lines[i]).collect::<Vec<_>>();
+        let replacement = format!("Changed\n{}", "second line\n".repeat(extra).trim_end());
+        let edit = env.run(&["set", path, selector, "--replace-all", &replacement]);
+        prop_assert_eq!(&edit["modified_nodes"], pads.len());
+        prop_assert_eq!(records(&edit["changes"]), report(&lines(&file, "\\begin_layout Standard")));
+        let restored = env.run(&["undo", path]);
+        prop_assert_eq!(&restored["method"], "snapshot");
+        prop_assert_eq!(records(&restored["changes"]), report(&expected));
+        prop_assert_eq!(fs::read_to_string(&file).unwrap().replace("\r\n", "\n"), original);
+    }
+
+    #[test]
+    fn change_markers_and_replay_keep_their_surviving_owners(
+        selected in 1usize..6, after in 0usize..6, crlf in any::<bool>(),
+        word in "[A-Z]{1,20}",
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true, "trackChanges":true, "authorName":"Alice"}));
+        let body = "\\begin_layout Standard\nold\n\\end_layout\n".repeat(selected + after);
+        let path = env.write_lyx("changes.lyx", &body, "\\textclass article\n");
+        line_endings(&path, crlf);
+        let file = path_arg(&path);
+        let owner = format!("layout:nth-match({selected})");
+        let set = env.run(&["set", file, &format!("{owner} text"), &word]);
+        prop_assert_eq!(&set["modified_nodes"], 1);
+        prop_assert!(set["changes"][0].get("line").is_none());
+        let changes = env.run(&["outline", file, "change"]);
+        let markers: Vec<_> = ["\\change_deleted ", "\\change_inserted "].iter()
+            .flat_map(|tag| lines(&path, tag)).collect();
+        prop_assert_eq!(markers.len(), 2);
+        prop_assert_eq!(records(&changes["items"]), markers);
+        let undo = env.run(&["undo",file,&owner]);
+        prop_assert_eq!(&undo["method"], "replay");
+        let line = lines(&path, "\\begin_layout Standard")[selected-1];
+        prop_assert_eq!(records(&undo["changes"]), vec![line, line]);
+        let inserted = env.run(&["insert",file,&owner,"before","--layout","Standard","--text","inserted"]);
+        let shifted = lines(&path, "\\begin_layout Standard")[selected];
+        prop_assert_eq!(&inserted["changes"][0]["line"], shifted);
+    }
+
+    #[test]
+    fn aligned_row_starts_can_share_a_line_and_labels_keep_their_own_lines(
+        splits in prop::collection::vec((any::<bool>(), any::<bool>()), 2..9),
+        crlf in any::<bool>(), pads in 0usize..8,
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let head = "\\begin_inset Formula \\begin{align}";
+        let mut body = format!("{}\\begin_layout Standard\n{head}\n", "\n".repeat(pads));
+        for (i, &(label_break, row_break)) in splits.iter().enumerate() {
+            body.push_str(&format!("x_{{{i}}}&={i}"));
+            if label_break { body.push('\n'); }
+            body.push_str(&format!("\\label{{eq:r{i}}}"));
+            if i + 1 < splits.len() {
+                body.push_str("\\\\");
+                if row_break { body.push('\n'); }
+            }
+        }
+        body.push_str("\n\\end{align}\n\\end_inset\n\\end_layout\n");
+        let path = env.write_lyx("align.lyx", &body, "\\textclass article\n");
+        line_endings(&path, crlf);
+        let saved = fs::read_to_string(&path).unwrap();
+        let locate = |key: &str| saved.lines().position(|line| line.contains(key)).unwrap()+1;
+        let file = path_arg(&path);
+        let equations = env.run(&["outline",file,"equation"]);
+        prop_assert_eq!(&equations["items"][0]["line"], locate(head));
+        let rows = records(&equations["items"][0]["children"]);
+        prop_assert_eq!(rows.len(), splits.len());
+        let audit = env.run(&["outline",file,"label"]);
+        let labels = audit["labels"].as_array().unwrap();
+        for (i, line) in rows.into_iter().enumerate() {
+            let key = format!("eq:r{i}");
+            prop_assert_eq!(line, locate(&format!("x_{{{i}}}")));
+            let label = labels.iter().find(|l| l["key"] == key).unwrap();
+            prop_assert_eq!(&label["line"], locate(&key));
+        }
+    }
+}

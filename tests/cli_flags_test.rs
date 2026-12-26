@@ -299,3 +299,6 @@ fn init_max_cache_entries_space_minus_one_is_range_error() {
     assert_eq!(err_code(&out), "INVALID_FLAG");
     assert!(err_message(&out).contains("max-cache-entries"));
 }
+
+#[path = "properties/flags.rs"]
+mod generated;
