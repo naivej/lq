@@ -10,7 +10,7 @@ use crate::ast::{Document, NodeId, Syntax};
 use crate::bib::{bibliography_filenames, for_each_citation};
 use crate::latex_math::literal_commands;
 use crate::paths::{TextReadError, read_text_file};
-use crate::text_utils::{ChangeContext, inset_param, is_non_output_inset};
+use crate::text_utils::{ChangeContext, hidden_inset, inset_param};
 use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
@@ -173,7 +173,7 @@ fn walk_index(
             walk_index(children, ctx, current, scope, state);
             continue;
         }
-        if is_non_output_inset(doc, id, ctx.branches())
+        if hidden_inset(doc, id, kind, ctx.branches())
             || index_generated_inset(ctx, id, kind, state)
         {
             continue;
@@ -439,7 +439,7 @@ impl<'a> Bibliography<'a> {
                     let shown = active
                         && match tag {
                             "layout" => !matches!(ctx.style(kind).role, LayoutRole::Omit),
-                            "inset" => !is_non_output_inset(doc, id, ctx.branches()),
+                            "inset" => !hidden_inset(doc, id, kind, ctx.branches()),
                             _ => true,
                         };
                     self.scan(ctx, node.children, shown);
@@ -532,7 +532,7 @@ fn index_child_lists(
                     continue;
                 }
                 if tag == "inset"
-                    && (is_non_output_inset(doc, id, ctx.branches())
+                    && (hidden_inset(doc, id, kind, ctx.branches())
                         || index_generated_inset(ctx, id, kind, state))
                 {
                     continue;

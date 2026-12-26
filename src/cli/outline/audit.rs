@@ -10,8 +10,8 @@ use crate::latex_math::{LiteralCommand, literal_commands, plan_formula_lines};
 use crate::paths::{read_text_file, resolve_document_asset};
 use crate::prose::{MarkerExcerpts, Prose, ert_source_parts};
 use crate::text_utils::{
-    document_branches, external_references, formula_source_parts, inset_args, inset_param,
-    is_non_output_inset, listing_param, split_keys, tex_source_node_at,
+    document_branches, external_references, formula_source_parts, hidden_inset, inset_param,
+    listing_param, split_keys, tex_source_node_at,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -315,7 +315,9 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         let mut environment = crate::counters::Environment::default();
         for &node in nodes {
             let data = source.doc.view(node);
-            let output = output && !is_non_output_inset(source.doc, node, file.branches);
+            let inset = data.kind.inset_args();
+            let output = output
+                && !inset.is_some_and(|kind| hidden_inset(source.doc, node, kind, file.branches));
             let active = output && !source.deleted(node);
             if self.report == Report::Labels
                 && let Syntax::Block { tag, args, .. } = data.kind
@@ -335,7 +337,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                     }
                 }
             }
-            let Some(inset) = inset_args(source.doc, node) else {
+            let Some(inset) = inset else {
                 self.walk(file, data.children, context, owner, output);
                 continue;
             };

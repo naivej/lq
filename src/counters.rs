@@ -10,8 +10,8 @@ use crate::latex_math::plan_formula_lines;
 use crate::paths::resolve_document_asset;
 use crate::schema::{CounterFormats, CounterLayout, OutlineLayout, default_heading_hierarchy};
 use crate::text_utils::{
-    ChangeContext, TraversalState, formula_source, header_value, inset_args, inset_param,
-    is_non_output_inset,
+    ChangeContext, TraversalState, formula_source, header_value, hidden_inset, inset_args,
+    inset_param,
 };
 use crate::tracked_changes::get_header;
 use std::collections::{HashMap, HashSet};
@@ -334,13 +334,17 @@ fn has_numbered_caption(doc: &Document, node: NodeId, branches: &HashMap<String,
     ) -> bool {
         let mut state = inherited.enter();
         for &child in nodes {
-            if let Syntax::Property { key, .. } = doc.kind(child) {
+            let data = doc.view(child);
+            if let Syntax::Property { key, .. } = data.kind {
                 state.advance(key);
             }
-            if is_non_output_inset(doc, child, branches) || state.deleted() {
+            if state.deleted() {
                 continue;
             }
-            if let Some(inset) = inset_args(doc, child) {
+            if let Some(inset) = data.kind.inset_args() {
+                if hidden_inset(doc, child, inset, branches) {
+                    continue;
+                }
                 if is_caption(inset) {
                     if inset != "Caption Unnumbered" {
                         return true;
@@ -351,7 +355,7 @@ fn has_numbered_caption(doc: &Document, node: NodeId, branches: &HashMap<String,
                     continue;
                 }
             }
-            if find(doc, doc.children(child), branches, state) {
+            if find(doc, data.children, branches, state) {
                 return true;
             }
         }
@@ -620,10 +624,10 @@ impl Pass<'_> {
                 state.advance(key);
                 continue;
             }
-            if is_non_output_inset(self.doc, node, self.branches) {
+            let inset = data.kind.inset_args();
+            if inset.is_some_and(|kind| hidden_inset(self.doc, node, kind, self.branches)) {
                 continue;
             }
-            let inset = inset_args(self.doc, node);
             let listing_input = inset.is_some_and(|s| s.starts_with("CommandInset include"))
                 && include_is_listings(self.doc, node);
             if !state.deleted()

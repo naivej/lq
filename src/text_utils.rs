@@ -186,9 +186,15 @@ pub(crate) fn is_non_output_inset(
     node: NodeId,
     branches: &HashMap<String, bool>,
 ) -> bool {
-    let Some(kind) = inset_args(doc, node) else {
-        return false;
-    };
+    inset_args(doc, node).is_some_and(|name| hidden_inset(doc, node, name, branches))
+}
+
+pub(crate) fn hidden_inset(
+    doc: &Document,
+    node: NodeId,
+    kind: &str,
+    branches: &HashMap<String, bool>,
+) -> bool {
     if let Some(name) = kind.strip_prefix("Branch ") {
         let selected = branches.get(name.trim()).copied().unwrap_or(false);
         let inverted = inset_param(doc, node, "inverted").is_some_and(lyx_bool);
@@ -217,26 +223,43 @@ impl NonOutputIndex {
         fn walk(
             doc: &Document,
             node: NodeId,
-            mut boundary: Option<NodeId>,
+            boundary: Option<NodeId>,
             branches: &HashMap<String, bool>,
             index: &mut NonOutputIndex,
         ) {
-            if is_non_output_inset(doc, node, branches) {
-                if let Some(outer) = boundary {
-                    index.outer.insert(node, outer);
-                }
-                boundary = Some(node);
-            }
-            if let Some(inset) = boundary {
-                index.closest.insert(node, inset);
-            }
-            for &child in doc.children(node) {
+            let data = doc.view(node);
+            let hidden = data
+                .kind
+                .inset_args()
+                .is_some_and(|name| hidden_inset(doc, node, name, branches));
+            let boundary = index.record(node, boundary, hidden);
+            for &child in data.children {
                 walk(doc, child, boundary, branches, index);
             }
         }
         let mut index = Self::default();
         walk(doc, root, None, branches, &mut index);
         index
+    }
+
+    /// Record the boundary in the same preorder pass as source addresses
+    /// when the caller needs both. Return the context for the children.
+    pub(crate) fn record(
+        &mut self,
+        node: NodeId,
+        mut boundary: Option<NodeId>,
+        hidden: bool,
+    ) -> Option<NodeId> {
+        if hidden {
+            if let Some(outer) = boundary {
+                self.outer.insert(node, outer);
+            }
+            boundary = Some(node);
+        }
+        if let Some(inset) = boundary {
+            self.closest.insert(node, inset);
+        }
+        boundary
     }
 
     pub(crate) fn is_visible(&self, node: NodeId) -> bool {
@@ -291,13 +314,19 @@ pub(crate) fn find_body(ast: &Document) -> Vec<NodeId> {
     search.to_vec()
 }
 
-pub(crate) fn inset_args(doc: &Document, node: NodeId) -> Option<&str> {
-    match doc.kind(node) {
-        Syntax::Block {
-            tag: "inset", args, ..
-        } => Some(args.unwrap_or("").trim()),
-        _ => None,
+impl<'a> Syntax<'a> {
+    pub(crate) fn inset_args(self) -> Option<&'a str> {
+        match self {
+            Syntax::Block {
+                tag: "inset", args, ..
+            } => Some(args.unwrap_or("").trim()),
+            _ => None,
+        }
     }
+}
+
+pub(crate) fn inset_args(doc: &Document, node: NodeId) -> Option<&str> {
+    doc.kind(node).inset_args()
 }
 
 pub(crate) fn inset_kind(args: &str) -> &str {
@@ -784,6 +813,65 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
+        #[test]
+        fn address_and_scope_walks_preserve_each_enclosing_private_inset(
+            choices in prop::collection::vec((any::<u8>(), 0..7usize), 1..80),
+            reverse in any::<bool>(),
+        ) {
+            use crate::ast::{alloc_block, alloc_text};
+            let mut doc = parse(
+                "#LyX\n\\begin_document\n\\begin_header\n\\branch Draft\n\\selected 1\n\\end_branch\n\\end_header\n\\end_document",
+                false,
+            ).unwrap();
+            let mut nodes = vec![doc.root()];
+            let mut expected = vec![Vec::new()];
+            let mut leaves = Vec::new();
+            for (parent, choice) in choices {
+                let at = usize::from(parent) % nodes.len();
+                let (kind, private) = match choice {
+                    0 => ("Note Note", true),
+                    1 => ("Note Comment", true),
+                    2 => ("Note Greyedout", false),
+                    3 => ("Branch Draft", false),
+                    4 => ("Branch Draft", true),
+                    5 => ("Branch Missing", true),
+                    _ => ("Foot", false),
+                };
+                let inset = alloc_block(&mut doc, "inset", Some(kind));
+                if choice == 4 {
+                    let inverted = alloc_text(&mut doc, "inverted 1");
+                    doc.push_child(inset, inverted);
+                }
+                let layout = alloc_block(&mut doc, "layout", Some("Plain Layout"));
+                let text = alloc_text(&mut doc, "word");
+                doc.push_child(layout, text);
+                doc.push_child(inset, layout);
+                doc.push_child(nodes[at], inset);
+                let mut path = expected[at].clone();
+                if private {
+                    path.insert(0, inset);
+                }
+                nodes.push(layout);
+                expected.push(path);
+                leaves.push((inset, layout, text));
+            }
+            if reverse {
+                for &node in &nodes {
+                    doc.node_mut(node).children.reverse();
+                }
+            }
+            let addresses = crate::address::build_query_index(&doc, doc.root());
+            let scope = NonOutputIndex::new(&doc, doc.root());
+            for ((inset, layout, text), path) in leaves.into_iter().zip(&expected[1..]) {
+                for node in [inset, layout, text] {
+                    for index in [&scope, &addresses.visibility] {
+                        prop_assert_eq!(index.is_visible(node), path.is_empty());
+                        prop_assert!(index.enclosing(node).eq(path.iter().copied()));
+                    }
+                }
+            }
+        }
+
         #[test]
         fn nested_marker_visibility_matches_the_full_edit_state(
             actions in prop::collection::vec(0..8usize, 1..180),

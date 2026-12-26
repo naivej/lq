@@ -3,7 +3,7 @@
 mod blocks;
 
 use crate::ast::{Document, NodeId, Syntax};
-use crate::text_utils::{NonOutputIndex, args_match_selector};
+use crate::text_utils::{NonOutputIndex, args_match_selector, document_branches, hidden_inset};
 pub(crate) use blocks::{BlockId, SourceAddresses};
 use std::collections::HashMap;
 use std::fmt::{self, Write};
@@ -100,14 +100,26 @@ impl fmt::Display for Selector {
 }
 
 pub(crate) fn build_query_index(doc: &Document, root: NodeId) -> QueryIndex {
-    fn walk(doc: &Document, node: NodeId, parent: NodeId, index: &mut QueryIndex, next: &mut u32) {
+    fn walk(
+        doc: &Document,
+        node: NodeId,
+        parent: NodeId,
+        boundary: Option<NodeId>,
+        branches: &HashMap<String, bool>,
+        index: &mut QueryIndex,
+        next: &mut u32,
+    ) {
         let start = *next;
         *next += 1;
-        if let Some((tag, args)) = doc.name(node) {
+        let data = doc.view(node);
+        let mut hidden = false;
+        if let Some((tag, args)) = Tag::parse(data.kind) {
             index.record(tag, args, start);
+            hidden = tag == Tag::Inset && hidden_inset(doc, node, args, branches);
         }
-        for &child in doc.children(node) {
-            walk(doc, child, node, index, next);
+        let boundary = index.visibility.record(node, boundary, hidden);
+        for &child in data.children {
+            walk(doc, child, node, boundary, branches, index, next);
         }
         index.links[node.index()] = Link {
             parent,
@@ -116,7 +128,7 @@ pub(crate) fn build_query_index(doc: &Document, root: NodeId) -> QueryIndex {
         };
     }
     let mut index = QueryIndex {
-        visibility: NonOutputIndex::new(doc, root),
+        visibility: NonOutputIndex::default(),
         links: vec![
             Link {
                 parent: root,
@@ -127,7 +139,15 @@ pub(crate) fn build_query_index(doc: &Document, root: NodeId) -> QueryIndex {
         ],
         candidates: HashMap::new(),
     };
-    walk(doc, root, root, &mut index, &mut 0);
+    walk(
+        doc,
+        root,
+        root,
+        None,
+        &document_branches(doc),
+        &mut index,
+        &mut 0,
+    );
     index
 }
 
