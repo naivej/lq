@@ -401,4 +401,55 @@ proptest! {
         prop_assert_eq!(response.html.matches("class=\"standard\"").count(), 2);
         prop_assert_eq!(response.html.matches(&text).count(), 2);
     }
+
+    // The same paragraph may cross several output batches. Its size must
+    // not affect any surrounding styles, sibling text, counters or owners.
+    #[test]
+    fn large_nested_bodies_preserve_sibling_text_and_owner_order(
+        kinds in prop::collection::vec(
+            prop::sample::select(vec![
+                "Box Frameless",
+                "Note Note",
+                "Note Greyedout",
+                "Box Boxed",
+                "Marginal",
+                "Foot",
+                "Phantom Phantom",
+            ]),
+            1..7,
+        ),
+        size in prop_oneof![1..75000usize, Just(16384), Just(65536)],
+        styled in any::<bool>(),
+        siblings in any::<bool>(),
+    ) {
+        let mut body = if styled {
+            "\\emph on\nReplaceHere\n\\emph default\n".to_string()
+        } else {
+            "ReplaceHere\n".to_string()
+        };
+        for (i, kind) in kinds.iter().enumerate() {
+            let inner = plain_inset(kind, &body);
+            body = if siblings {
+                format!("Before{i}\n{inner}After{i}\n")
+            } else {
+                inner
+            };
+        }
+        let source = layout("Standard", &body) + &layout("Standard", "End");
+        let value = "x".repeat(size) + "🌿 <字> &";
+        let escaped = "x".repeat(size) + "🌿 &lt;字&gt; &amp;";
+        let (_, small) = render("", &source);
+        let (_, large) = render("", &source.replace("ReplaceHere", &value));
+        prop_assert_eq!(small.html.matches("ReplaceHere").count(), 1);
+        prop_assert!(
+            small.html.replace("ReplaceHere", &escaped) == large.html,
+            "size = {}, kinds = {:?}",
+            size,
+            kinds
+        );
+        prop_assert_eq!(
+            serde_json::to_value(small.tokens).unwrap(),
+            serde_json::to_value(large.tokens).unwrap()
+        );
+    }
 }

@@ -5,6 +5,7 @@ param(
     [ValidateRange(1,100)] [int] $Samples = 6,
     [string] $Filter = '.',
     [switch] $LongRanges,
+    [switch] $DeepPreview,
     [switch] $KeepInputs,
     [Alias('InstalledCitations')]
     [switch] $InstalledLyX
@@ -80,12 +81,22 @@ Set-Content -LiteralPath $nested -Encoding utf8NoBOM -Value $sample.Replace($bod
 # Save one large paragraph below 20 nested containers. Deleting every
 # layout used to serialize the same text once per selected ancestor.
 $deepDelete = Join-Path $dir 'deep-delete.lyx'
-if ('20 untracked boxes' -match $Filter -or '20 untracked boxes undo' -match $Filter) {
+if ('20 untracked boxes' -match $Filter -or '20 untracked boxes undo' -match $Filter -or '20 boxes preview pipe' -match $Filter) {
     $open = "\begin_inset Box Frameless`nstatus open`n`n\begin_layout Plain Layout`n" * 20
     $close = "\end_layout`n`n\end_inset`n" * 20
     $text = 'prose with repeated words. ' * 40000
     $deepBody = "\begin_layout Standard`n$open$text`n$($close)\end_layout`n\begin_layout Section`nsentinel`n\end_layout`n"
     Set-Content -LiteralPath $deepDelete -Encoding utf8NoBOM -Value $sample.Replace($body, $deepBody)
+}
+# The byte count grows only by the markup for each additional box.
+# This exposes a renderer that copies its entire body in each wrapper.
+$boxedText = Join-Path $dir 'boxed-prose.lyx'
+if ($DeepPreview) {
+    $open = "\begin_inset Box Frameless`nstatus open`n`n\begin_layout Plain Layout`n" * 80
+    $close = "\end_layout`n`n\end_inset`n" * 80
+    $text = 'prose with repeated words. ' * 200000
+    $nestedBody = "\begin_layout Standard`n$open$text`n$($close)\end_layout`n"
+    Set-Content -LiteralPath $boxedText -Encoding utf8NoBOM -Value $sample.Replace($body, $nestedBody)
 }
 # A search through nested boxes should inspect the innermost prose once,
 # even when each enclosing layout excludes paragraphs containing a word.
@@ -583,6 +594,7 @@ $cases = [ordered]@{
     '3k list breaks' = 'preview', $lists
     '20k list items' = 'preview', $enumeration
     '16 nested list breaks' = 'preview', $nested
+    '20 boxes preview pipe' = 'preview', $deepDelete
     '4k preamble paragraphs' = 'preview', $preamble
     '3k insert after' = 'insert', $edit, 'layout[Standard]', 'after', '--layout', 'Standard', '--text', 'Inserted'
     '400k untracked hits' = 'set', $edit, 'layout', 'fresh', '--find', 'old'
@@ -654,6 +666,11 @@ if ('1k toolbar icons' -match $Filter -and $InstalledLyX) {
     Set-Content -LiteralPath $icons -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
     $cases['1k toolbar icons'] = 'preview', $icons
     $cases['1k toolbar icons pipe'] = 'preview', $icons
+}
+# The original CLI did not reserve a stack for deeply nested documents.
+if ($DeepPreview) {
+    $cases['80 boxes preview'] = 'preview', $boxedText
+    $cases['80 boxes preview pipe'] = 'preview', $boxedText
 }
 # The original CLI would enumerate nearly 36 billion paths. Only use
 # this extra workload with builds that already share sibling ranges.
