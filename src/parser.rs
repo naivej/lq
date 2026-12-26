@@ -3,6 +3,22 @@
 use crate::ast::{Document, NodeId, Syntax};
 use std::fmt;
 
+// Rendering, editing and undo walk nested blocks recursively. Reject a
+// deeper tree in the shared scanner, before a command can report partial
+// results or write an edit that it cannot later undo.
+pub(crate) const MAX_BLOCK_DEPTH: usize = 256;
+
+fn check_opener(depth: usize, line: usize) -> Result<(), ParseError> {
+    if depth >= MAX_BLOCK_DEPTH {
+        return Err(ParseError {
+            message: format!(
+                "More than {MAX_BLOCK_DEPTH} nested blocks at line {line}. Reduce the nesting in LyX or check for missing end markers."
+            ),
+        });
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     pub message: String,
@@ -125,7 +141,13 @@ impl TreeBuilder {
     pub fn push(&mut self, depth: usize, line: u32, node: Syntax<'_>) -> NodeId {
         let id = self.doc.alloc_at(node.into_owned(), line);
         self.doc.push_child(self.parents[depth], id);
-        if matches!(node, Syntax::Block { .. }) {
+        if let Syntax::Block { tag, args, .. } = node {
+            self.doc.source_depth = self.doc.source_depth.max(depth + 1);
+            self.doc.includes_children |= tag == "inset"
+                && matches!(
+                    args.map(str::trim),
+                    Some("CommandInset include" | "CommandInset input")
+                );
             self.parents.truncate(depth + 1);
             self.parents.push(id);
         }
@@ -236,6 +258,7 @@ fn scan<'a>(
         }
 
         if let Some((tag, args)) = parse_begin(line) {
+            check_opener(depth, line_number)?;
             opaque_end = match (tag, args.map(str::trim)) {
                 ("preamble", _) => Some(r"\end_preamble"),
                 ("inset", Some("Formula" | "ERT")) => Some(r"\end_inset"),
@@ -283,6 +306,7 @@ fn scan<'a>(
 
         if let Some((key, value)) = parse_prop(line) {
             if key == "index" || key == "branch" || key == "modules" {
+                check_opener(depth, line_number)?;
                 visit(
                     depth,
                     source_line,

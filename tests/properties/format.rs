@@ -302,4 +302,94 @@ proptest! {
             prop_assert_eq!(fs::read(&file).unwrap(), bytes.clone());
         }
     }
+
+    // The source scanner serves both the streaming commands and editable
+    // trees. It must stop before any command walks an unsafe nesting depth.
+    #[test]
+    fn excessive_nesting_is_rejected_before_any_walk_or_save(
+        depth in 257..3200usize,
+        tag in prop::sample::select(vec![
+            "\\begin_deeper",
+            "\\branch Draft",
+            "\\begin_inset Box Frameless",
+        ]),
+    ) {
+        let env = MutationSession::new();
+        let close = match tag {
+            "\\begin_deeper" => "\\end_deeper",
+            "\\branch Draft" => "\\end_branch",
+            _ => "\\end_inset",
+        };
+        let body = format!(
+            "{}\\begin_layout Standard\nkept\n\\end_layout\n{}",
+            format!("{tag}\n").repeat(depth),
+            format!("{close}\n").repeat(depth)
+        );
+        let file = env.write_lyx("deep.lyx", &body, "");
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        for args in [
+            vec!["read", path, "layout", "--count"],
+            vec!["preview", path],
+            vec!["delete", path, "layout"],
+        ] {
+            let result = env.run(&args);
+            prop_assert_eq!(&result["code"], "PARSE_ERROR", "{:?} {}", args, result);
+            prop_assert!(result["message"].as_str().unwrap().contains("nested"));
+            prop_assert_eq!(&fs::read(&file).unwrap(), &before);
+        }
+    }
+
+    #[test]
+    fn deep_but_supported_previews_render_the_innermost_paragraph(
+        depth in 32..127usize,
+        word in "[a-z]{8,14}",
+    ) {
+        let env = MutationSession::new();
+        let body = format!(
+            "\\begin_layout Standard\n{}{word}\n{}\\end_layout\n",
+            "\\begin_inset Box Frameless\nstatus open\n\n\\begin_layout Plain Layout\n"
+                .repeat(depth),
+            "\\end_layout\n\n\\end_inset\n".repeat(depth)
+        );
+        let file = env.write_lyx("many.lyx", &body, "");
+        let result = env.run(&["preview", path_arg(&file)]);
+        prop_assert!(
+            result["html"].as_str().is_some_and(|s| s.contains(&word)),
+            "{}",
+            result["message"]
+        );
+    }
+
+    #[test]
+    fn never_save_a_footnote_that_would_make_the_paragraph_unreadable(
+        text in "[a-zé字]{1,15}",
+        tracking in any::<bool>(),
+        position in prop::sample::select(vec!["append", "prepend"]),
+    ) {
+        let env = if tracking {
+            MutationSession::tracked("Alice")
+        } else {
+            MutationSession::new()
+        };
+        // Document, body, Standard and 126 box/paragraph pairs make 255.
+        let body = format!(
+            "\\begin_layout Standard\n{}inside\n{}\\end_layout\n",
+            "\\begin_inset Box Frameless\nstatus open\n\n\\begin_layout Plain Layout\n".repeat(126),
+            "\\end_layout\n\n\\end_inset\n".repeat(126)
+        );
+        let file = env.write_lyx("limit.lyx", &body, "");
+        let path = path_arg(&file);
+        let original = fs::read(&file).unwrap();
+        let set = env.run(&["set", path, "layout:last", "kept"]);
+        prop_assert_eq!(&set["modified_nodes"], 1, "{}", set);
+        let before = fs::read(&file).unwrap();
+        let result = env.run(&["insert", path, "layout:last", position, "--footnote", &text]);
+        prop_assert_eq!(&result["code"], "WRITE_ERROR", "{}", result);
+        prop_assert!(result["message"].as_str().unwrap().contains("nested"));
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
+        let restored = env.run(&["undo", path]);
+        prop_assert_eq!(&restored["method"], "snapshot", "{}", restored);
+        prop_assert_eq!(fs::read(&file).unwrap(), original);
+    }
 }

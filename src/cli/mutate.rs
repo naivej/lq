@@ -328,6 +328,9 @@ pub(super) fn commit_and_refresh(
         env.previous_hash,
     )
     .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            return CliError::new("WRITE_ERROR", error.to_string());
+        }
         CliError::new(
             "WRITE_ERROR",
             format!("Failed to write file: {error}. Check the file path and write permissions."),

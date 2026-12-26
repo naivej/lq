@@ -139,7 +139,7 @@ impl StoredNode<'_> {
 }
 
 fn restore(doc: &mut Document, children: &RawValue, depth: usize) -> Option<Vec<NodeId>> {
-    if depth > 256 {
+    if depth > crate::parser::MAX_BLOCK_DEPTH {
         return None;
     }
     let rows: Vec<StoredNode<'_>> = serde_json::from_str(children.get()).ok()?;
@@ -148,6 +148,9 @@ fn restore(doc: &mut Document, children: &RawValue, depth: usize) -> Option<Vec<
         let nested = row.children;
         let kind = row.kind()?;
         let block = matches!(kind, NodeKind::Document | NodeKind::Block { .. });
+        if block && depth == crate::parser::MAX_BLOCK_DEPTH {
+            return None;
+        }
         let id = doc.alloc(kind);
         if let Some(nested) = nested.filter(|_| block) {
             let contents = restore(doc, nested, depth + 1)?;

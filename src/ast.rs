@@ -128,6 +128,8 @@ pub struct Document {
     lines: Vec<u32>,
     root: NodeId,
     originals: OriginalNodes,
+    pub(crate) source_depth: usize,
+    pub(crate) includes_children: bool,
 }
 
 /// A CLI edit needs one pre-edit view until its undo file is written.
@@ -155,6 +157,8 @@ impl Document {
             lines: Vec::new(),
             root: NodeId(0),
             originals: OriginalNodes::default(),
+            source_depth: 0,
+            includes_children: false,
         };
         doc.root = doc.alloc(NodeKind::Document);
         doc
@@ -224,6 +228,8 @@ impl Document {
     /// consumed all references to the previous subtree.
     pub(crate) fn clear_parsed_nodes(&mut self) {
         debug_assert!(self.originals.slots.is_empty());
+        self.source_depth = 0;
+        self.includes_children = false;
         self.nodes[0].children.clear();
         self.discard_appended_nodes(1);
     }

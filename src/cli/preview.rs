@@ -8,7 +8,7 @@ use crate::paths::StatePaths;
 use crate::preview::{
     COLUMN_FORMAT, DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions,
     PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewChanges, PreviewSourceOptions,
-    PreviewTokens, build_live_response_with_options,
+    PreviewTokens, build_live_response_with_options, with_render_stack,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -30,57 +30,59 @@ pub fn run_preview(
         .filter(|dir| dir.is_absolute() && dir.is_dir());
     let columns =
         asset_dir.is_some() && env::var("LQ_PREVIEW_FORMAT").as_deref() == Ok(COLUMN_FORMAT);
-    match build_live_response_with_options::<PreviewTokens, PreviewChanges>(
-        Path::new(file_path),
-        &ast,
-        text.into(),
-        Some(&text_hash),
-        LiveRenderOptions {
-            overlay_layouts_dir: config.layouts_dir.as_ref().map(PathBuf::from),
-            raster_dir: Some(state.cache.join("raster")),
-            ..Default::default()
-        },
-        PreviewSourceOptions {
-            share_icons: columns,
-            source_lines: config.source_lines.unwrap_or_default(),
-            structure_recovered,
-        },
-        asset_dir.as_deref().map_or(
-            PreviewAssetOutput::LegacyCache(&state.cache),
-            PreviewAssetOutput::Directory,
-        ),
-    ) {
-        Ok(mut result) => {
-            if structure_recovered {
-                push_warning(PREVIEW_INCOMPLETE_WARNING);
-                if !result
-                    .response
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.code == DIAG_PREVIEW_RECOVERED)
-                {
-                    result.response.diagnostics.insert(
-                        0,
-                        LiveDiagnostic {
-                            code: DIAG_PREVIEW_RECOVERED.into(),
-                            message: PREVIEW_INCOMPLETE_WARNING.into(),
-                        },
-                    );
-                }
+    let rendered = with_render_stack(&ast, || {
+        let mut result = build_live_response_with_options::<PreviewTokens, PreviewChanges>(
+            Path::new(file_path),
+            &ast,
+            text.into(),
+            Some(&text_hash),
+            LiveRenderOptions {
+                overlay_layouts_dir: config.layouts_dir.as_ref().map(PathBuf::from),
+                raster_dir: Some(state.cache.join("raster")),
+                ..Default::default()
+            },
+            PreviewSourceOptions {
+                share_icons: columns,
+                source_lines: config.source_lines.unwrap_or_default(),
+                structure_recovered,
+            },
+            asset_dir.as_deref().map_or(
+                PreviewAssetOutput::LegacyCache(&state.cache),
+                PreviewAssetOutput::Directory,
+            ),
+        )?;
+        if structure_recovered {
+            push_warning(PREVIEW_INCOMPLETE_WARNING);
+            if !result
+                .response
+                .diagnostics
+                .iter()
+                .any(|d| d.code == DIAG_PREVIEW_RECOVERED)
+            {
+                result.response.diagnostics.insert(
+                    0,
+                    LiveDiagnostic {
+                        code: DIAG_PREVIEW_RECOVERED.into(),
+                        message: PREVIEW_INCOMPLETE_WARNING.into(),
+                    },
+                );
             }
-            for warning in result.warnings {
-                push_warning(warning);
-            }
-            if asset_dir.is_some() {
-                if columns {
-                    result.response.use_columns();
-                }
-                print_compact_json(result.response);
-            } else {
-                print_json(result.response);
-            }
-            Ok(())
         }
+        for warning in result.warnings {
+            push_warning(warning);
+        }
+        if asset_dir.is_some() {
+            if columns {
+                result.response.use_columns();
+            }
+            print_compact_json(result.response);
+        } else {
+            print_json(result.response);
+        }
+        Ok(())
+    });
+    match rendered {
+        Ok(()) => Ok(()),
         Err(err) if err.code == "LAYOUT_NOT_FOUND" || err.code == "NO_TEXTCLASS" => {
             Err(CliError::new(err.code, err.message))
         }

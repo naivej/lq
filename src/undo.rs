@@ -412,8 +412,8 @@ pub(crate) fn commit_mutation_with_lines(
     source_lines: bool,
     before: Option<&str>,
 ) -> std::io::Result<(CommitResult, SavedLines)> {
+    let (new_file_text, lines) = serialize_for_save(doc, source_lines)?;
     let pending = PendingSnapshot::prepare(doc, file_path, pre_snapshots, state).ok();
-    let (new_file_text, lines) = serialize_for_save(doc, source_lines);
     let post_hash = hash_text(&new_file_text);
     fs::write(file_path, new_file_text)?;
     let snapshot_ok =

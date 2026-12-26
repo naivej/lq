@@ -598,16 +598,40 @@ pub struct LiveHtml<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>> {
     pub tokens: T,
 }
 
+// Ordinary pages stay on the caller's stack. Deep documents and child
+// files can nest a whole flow renderer inside one paragraph. Reserve a
+// larger stack for that render, keeping its non-Send state on one thread.
+pub(crate) fn with_render_stack<T: Send>(
+    ast: &Document,
+    render: impl FnOnce() -> Result<T, PreviewError> + Send,
+) -> Result<T, PreviewError> {
+    if ast.source_depth <= 40 && !ast.includes_children {
+        return render();
+    }
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, render)
+            .map_err(|err| PreviewError::new("PREVIEW_ERROR",
+                format!("Could not start a renderer for this document ({err}). Close unused applications and try again.")))?;
+        worker
+            .join()
+            .unwrap_or_else(|err| std::panic::resume_unwind(err))
+    })
+}
+
 pub fn render_live_html(
     ast: &Document,
     options: LiveRenderOptions,
 ) -> Result<LiveHtml, PreviewError> {
-    render_html(
-        ast,
-        options,
-        PreviewSourceOptions::default(),
-        PreviewAssetOutput::Embedded,
-    )
+    with_render_stack(ast, || {
+        render_html(
+            ast,
+            options,
+            PreviewSourceOptions::default(),
+            PreviewAssetOutput::Embedded,
+        )
+    })
 }
 
 #[derive(Default)]
@@ -786,19 +810,21 @@ pub fn build_live_response(
     system_layouts_dir: Option<&Path>,
     disk_hash: Option<&str>,
 ) -> Result<LiveRenderResult, PreviewError> {
-    build_live_response_with_options(
-        file_path,
-        ast,
-        text.into(),
-        disk_hash,
-        LiveRenderOptions {
-            overlay_layouts_dir: overlay_layouts_dir.map(Path::to_path_buf),
-            system_layouts_dir: system_layouts_dir.map(Path::to_path_buf),
-            ..Default::default()
-        },
-        PreviewSourceOptions::default(),
-        PreviewAssetOutput::Embedded,
-    )
+    with_render_stack(ast, || {
+        build_live_response_with_options(
+            file_path,
+            ast,
+            text.into(),
+            disk_hash,
+            LiveRenderOptions {
+                overlay_layouts_dir: overlay_layouts_dir.map(Path::to_path_buf),
+                system_layouts_dir: system_layouts_dir.map(Path::to_path_buf),
+                ..Default::default()
+            },
+            PreviewSourceOptions::default(),
+            PreviewAssetOutput::Embedded,
+        )
+    })
 }
 
 pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>, C: From<PreviewChanges>>(

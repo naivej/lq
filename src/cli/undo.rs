@@ -497,7 +497,8 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
                     env.file_path
                 ));
             }
-            let (new_text, lines) = serialize_for_save(doc, env.source_lines);
+            let (new_text, lines) = serialize_for_save(doc, env.source_lines)
+                .map_err(|error| CliError::new("WRITE_ERROR", error.to_string()))?;
             if let Err(e) = std::fs::write(env.file_path, &new_text) {
                 return Err(CliError::new(
                     "WRITE_ERROR",
