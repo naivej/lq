@@ -1,10 +1,11 @@
 //! The on-disk snapshot is independent of arena IDs and source lines.
-//! Write directly from the pre-edit tree. Read into typed nodes before
-//! allocating any of them in the document, so invalid input has no effect.
+//! Write directly from the pre-edit tree and restore detached nodes into
+//! the document only for a complete snapshot of the expected file.
 use super::{SnapshotEntry, SnapshotFile};
 use crate::annotated::OutputNode;
 use crate::ast::{Document, NodeId, NodeKind};
 use serde::{Deserialize, Serialize, Serializer};
+use serde_json::value::RawValue;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
@@ -82,55 +83,79 @@ pub(super) fn owner(path: &Path) -> io::Result<String> {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-enum StoredNode {
-    Document {
-        children: Vec<Self>,
-    },
-    Block {
-        tag: String,
-        args: Option<String>,
-        #[serde(rename = "isBeginVariant")]
-        is_begin_variant: bool,
-        #[serde(default)]
-        children: Vec<Self>,
-    },
-    Property {
-        key: String,
-        value: Option<String>,
-    },
-    Text {
-        text: String,
-    },
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Document,
+    Block,
+    Property,
+    Text,
 }
 
-impl StoredNode {
-    fn restore(self, doc: &mut Document) -> NodeId {
-        let (kind, children) = match self {
-            Self::Document { children } => (NodeKind::Document, children),
-            Self::Block {
-                tag,
-                args,
-                is_begin_variant,
-                children,
-            } => (
-                NodeKind::Block {
-                    tag,
-                    args,
-                    is_begin_variant,
-                },
-                children,
-            ),
-            Self::Property { key, value } => return doc.alloc(NodeKind::Property { key, value }),
-            Self::Text { text } => return doc.alloc(NodeKind::Text { text }),
-        };
-        let id = doc.alloc(kind);
-        for child in children {
-            let child = child.restore(doc);
-            doc.push_child(id, child);
-        }
-        id
+// Adjacent levels of a LyX box are separated by four JSON containers.
+// Borrow each child array from the input. serde_json skips a RawValue
+// iteratively, so its recursion budget never limits the LyX tree.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredNode<'a> {
+    #[serde(rename = "type")]
+    kind: Kind,
+    tag: Option<String>,
+    args: Option<String>,
+    is_begin_variant: Option<bool>,
+    key: Option<String>,
+    value: Option<String>,
+    text: Option<String>,
+    #[serde(borrow, default, deserialize_with = "present_children")]
+    children: Option<&'a RawValue>,
+}
+
+// A legacy block may omit children. An explicit null, number or other
+// non-array value is malformed and must fail validation in restore.
+fn present_children<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<&'de RawValue>, D::Error> {
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+impl StoredNode<'_> {
+    fn kind(self) -> Option<NodeKind> {
+        Some(match self.kind {
+            Kind::Document => {
+                self.children?;
+                NodeKind::Document
+            }
+            Kind::Block => NodeKind::Block {
+                tag: self.tag?,
+                args: self.args,
+                is_begin_variant: self.is_begin_variant?,
+            },
+            Kind::Property => NodeKind::Property {
+                key: self.key?,
+                value: self.value,
+            },
+            Kind::Text => NodeKind::Text { text: self.text? },
+        })
     }
+}
+
+fn restore(doc: &mut Document, children: &RawValue, depth: usize) -> Option<Vec<NodeId>> {
+    if depth > 256 {
+        return None;
+    }
+    let rows: Vec<StoredNode<'_>> = serde_json::from_str(children.get()).ok()?;
+    let mut ids = Vec::with_capacity(rows.len());
+    for row in rows {
+        let nested = row.children;
+        let kind = row.kind()?;
+        let block = matches!(kind, NodeKind::Document | NodeKind::Block { .. });
+        let id = doc.alloc(kind);
+        if let Some(nested) = nested.filter(|_| block) {
+            let contents = restore(doc, nested, depth + 1)?;
+            doc.set_children(id, contents);
+        }
+        ids.push(id);
+    }
+    Some(ids)
 }
 
 pub(super) fn read(
@@ -138,25 +163,26 @@ pub(super) fn read(
     path: &Path,
     expected: Option<&str>,
 ) -> Option<SnapshotFile> {
-    type Data = FileData<String, Vec<Entry<Vec<usize>, Vec<StoredNode>>>>;
     let bytes = std::fs::read(path).ok()?;
-    let saved: Data = serde_json::from_slice(&bytes).ok()?;
-    drop(bytes);
+    let saved: FileData<String, Vec<Entry<Vec<usize>, &RawValue>>> =
+        serde_json::from_slice(&bytes).ok()?;
     if expected.is_some_and(|file| !super::same_snapshot_file(&saved.file_path, file)) {
         return None;
     }
-    let entries = saved
-        .entries
-        .into_iter()
-        .map(|entry| SnapshotEntry {
+    // Only append detached nodes. Incomplete or corrupt snapshots must
+    // leave no changes behind, even if the last entry fails validation.
+    let checkpoint = doc.node_count();
+    let mut entries = Vec::with_capacity(saved.entries.len());
+    for entry in saved.entries {
+        let Some(children) = restore(doc, entry.children, entry.path.len()) else {
+            doc.discard_appended_nodes(checkpoint);
+            return None;
+        };
+        entries.push(SnapshotEntry {
             path: entry.path,
-            children: entry
-                .children
-                .into_iter()
-                .map(|node| node.restore(doc))
-                .collect(),
-        })
-        .collect();
+            children,
+        });
+    }
     Some(SnapshotFile {
         file_path: saved.file_path,
         entries,

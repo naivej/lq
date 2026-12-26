@@ -224,9 +224,14 @@ impl Document {
     /// consumed all references to the previous subtree.
     pub(crate) fn clear_parsed_nodes(&mut self) {
         debug_assert!(self.originals.slots.is_empty());
-        self.nodes.truncate(1);
         self.nodes[0].children.clear();
-        self.lines.truncate(1);
+        self.discard_appended_nodes(1);
+    }
+
+    /// Roll back detached nodes appended since the given arena length.
+    pub(crate) fn discard_appended_nodes(&mut self, checkpoint: usize) {
+        self.nodes.truncate(checkpoint);
+        self.lines.truncate(checkpoint);
     }
 
     pub fn push_child(&mut self, parent: NodeId, child: NodeId) {

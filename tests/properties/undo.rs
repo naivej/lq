@@ -477,6 +477,82 @@ proptest! {
         prop_assert_eq!(new, legacy);
     }
 
+    // No part of a corrupt snapshot may reach the arena, even when
+    // earlier entries and siblings are entirely valid.
+    #[test]
+    fn a_corrupt_final_entry_never_leaves_detached_nodes_in_the_document(
+        count in 1..9usize,
+        damage in 0..6usize,
+        depth in 300..2000usize,
+        secret in "[a-zé字🙂]{1,18}",
+    ) {
+        let env = MutationSession::new();
+        let root = env.work.path().join(".lq");
+        fs::create_dir_all(&root).unwrap();
+        let state = lq::resolve_state_paths(env.work.path(), None).unwrap();
+        prop_assert_eq!(&state.root, &root);
+        fs::create_dir_all(&state.undo).unwrap();
+        let prefix = json!({"type":"text","text":secret}).to_string();
+        let invalid = match damage {
+            0 => r#"{"type":"text"}"#.to_string(),
+            1 => r#"{"type":"block","tag":"inset","isBeginVariant":true,"children":null}"#
+                .to_string(),
+            2 => r#"{"type":"property","key":null}"#.to_string(),
+            3 => r#"{"type":"block","tag":"layout","children":[]}"#.to_string(),
+            4 => r#"{"type":"document","children":17}"#.to_string(),
+            _ => format!(
+                "{}{}{}",
+                r#"{"type":"block","tag":"layout","isBeginVariant":true,"children":["#
+                    .repeat(depth),
+                prefix,
+                "]}".repeat(depth)
+            ),
+        };
+        let first = json!({"path":[0],"children":[{"type":"text","text":"previous"}]}).to_string();
+        let children = format!("{},{}", vec![prefix; count].join(","), invalid);
+        let json = format!(
+            r#"{{"filePath":"owner","entries":[{first},{{"path":[1],"children":[{children}]}}]}}"#
+        );
+        fs::write(state.undo.join("invalid.json"), json).unwrap();
+        let mut doc = parse("#LyX\n\\begin_document\n\\end_document\n", false).unwrap();
+        let baseline = doc.clone();
+        prop_assert!(lq::load_snapshot(&mut doc, "invalid", &state).is_none());
+        prop_assert_eq!(doc, baseline);
+    }
+
+    // A box and its paragraph add four levels of JSON. At 31 boxes
+    // snapshots used to exceed the JSON reader's recursion limit.
+    #[test]
+    fn undo_restores_deleted_subtrees_deeper_than_the_json_recursion_limit(
+        depth in 30..127usize,
+        text in "[a-zé字🙂\\\\\"]{1,20}",
+        all in any::<bool>(),
+    ) {
+        let env = MutationSession::new();
+        let body = format!(
+            "\\begin_layout Standard\n{}inside {text}\n{}\\end_layout\n\
+             \\begin_layout Section\nsentinel\n\\end_layout\n",
+            "\\begin_inset Box Frameless\nstatus open\n\n\\begin_layout Plain Layout\n"
+                .repeat(depth),
+            "\\end_layout\n\n\\end_inset\n".repeat(depth),
+        );
+        let file = env.write_lyx("nested.lyx", &body, "");
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let selector = if all { "layout" } else { "layout[Standard]" };
+        let output = env.run(&["delete", path, selector]);
+        prop_assert_eq!(
+            output["deleted_nodes"].as_u64(),
+            Some(if all { depth as u64 + 2 } else { 1 }),
+            "{}",
+            output
+        );
+        prop_assert!(!fs::read_to_string(&file).unwrap().contains("inside"));
+        let undo = env.run(&["undo", path]);
+        prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
     // A snapshot of the body and one of a nested paragraph can cover the
     // same nodes. Neither may reflect later edits to the other or the header.
     #[test]
