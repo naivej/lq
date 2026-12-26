@@ -357,4 +357,48 @@ proptest! {
         let (_, r) = render("", &layout("Standard", &text));
         prop_assert!(r.html.contains(&expected), "{}", r.html);
     }
+
+    // LyX 2.5.1 XHTML keeps the Standard paragraph around a footnote,
+    // greyed-out note or box even when its text contains "word wrap".
+    #[test]
+    fn only_a_standalone_wrap_can_replace_the_parent_paragraph(
+        kind in prop::sample::select(vec![
+            "Note Note",
+            "Note Greyedout",
+            "Foot",
+            "Marginal",
+            "Box Frameless",
+            "Float figure",
+        ]),
+        start in "[A-Za-z]{1,16}",
+        ending in prop::sample::select(vec!["wrap", "wrapping", "wrapped", "wrapper"]),
+        reverse in any::<bool>(),
+    ) {
+        let text = format!("{start} {ending}");
+        let ordinary = plain_inset(kind, &text);
+        let wrap = plain_inset("Wrap figure", "Wrapped figure");
+        let pair = if reverse {
+            format!("{ordinary}{wrap}")
+        } else {
+            format!("{wrap}{ordinary}")
+        };
+        let source =
+            layout("Standard", &ordinary) + &layout("Standard", &wrap) + &layout("Standard", &pair);
+        let (_, response) = render("", &source);
+        let owners = response
+            .tokens
+            .iter()
+            .map(|token| token.bundle.selector.as_str())
+            .filter(|s| s.starts_with("layout[Standard]"))
+            .collect::<Vec<_>>();
+        prop_assert_eq!(
+            owners,
+            vec![
+                "layout[Standard]:nth-match(1)",
+                "layout[Standard]:nth-match(3)"
+            ]
+        );
+        prop_assert_eq!(response.html.matches("class=\"standard\"").count(), 2);
+        prop_assert_eq!(response.html.matches(&text).count(), 2);
+    }
 }

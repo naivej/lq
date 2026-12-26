@@ -255,6 +255,7 @@ pub(super) fn write_flow(
             let super::inline::Paragraph {
                 html: inner,
                 deleted_only,
+                standalone_wrap,
             } = super::inline::paragraph(item.node, ctx, outer_state);
             let trimmed = inner.trim();
             if trimmed.is_empty() || (lists.is_open() && is_break_chrome_only(trimmed)) {
@@ -263,7 +264,7 @@ pub(super) fn write_flow(
                 return;
             }
             lists.close_from(0, html);
-            if is_bare_figure(trimmed) {
+            if standalone_wrap {
                 html.push_str(&inner);
                 return;
             }
@@ -291,13 +292,6 @@ pub(super) fn write_flow(
     if appendix_open {
         html.push_str("</div>");
     }
-}
-
-fn is_bare_figure(trimmed: &str) -> bool {
-    (trimmed.starts_with("<figure") && trimmed.ends_with("</figure>"))
-        || (trimmed.starts_with("<details")
-            && trimmed.contains(" wrap")
-            && trimmed.ends_with("</details>"))
 }
 
 const ENUM_CLASS: [&str; 4] = ["enumi", "enumii", "enumiii", "enumiv"];

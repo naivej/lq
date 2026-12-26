@@ -63,6 +63,7 @@ pub(crate) struct Inline<'a> {
 pub(super) struct Paragraph {
     pub html: String,
     pub deleted_only: bool,
+    pub standalone_wrap: bool,
 }
 
 pub(super) fn paragraph(
@@ -131,6 +132,7 @@ fn render(
     let doc = child_source.as_ref().map_or(ctx.ast, |s| &s.doc);
     let mut has_deletion = false;
     let mut has_content = false;
+    let mut wrap_end = None;
     let mut out = Inline {
         html: String::new(),
         fonts: outer
@@ -209,7 +211,16 @@ fn render(
                 has_content |= !out.changes.locally_deleted()
                     && !html.is_empty()
                     && args.map(str::trim) != Some("CommandInset label");
+                // A standalone Wrap floats beside the next paragraph. The
+                // contents of other insets never determine that placement.
+                let wrap = tag == "inset"
+                    && args.is_some_and(|a| a.trim().starts_with("Wrap "))
+                    && out.html.trim().is_empty()
+                    && !html.is_empty();
                 out.html.push_str(&html);
+                if wrap {
+                    wrap_end = Some(out.html.len());
+                }
                 if tag == "inset"
                     && let Some(run) = &mut out.change
                 {
@@ -229,6 +240,11 @@ fn render(
         *term = std::mem::take(&mut out.html);
     }
     Paragraph {
+        standalone_wrap: wrap_end.is_some_and(|end| {
+            out.html
+                .get(end..)
+                .is_some_and(|rest| rest.trim().is_empty())
+        }),
         html: out.html,
         deleted_only: has_deletion && !has_content,
     }
