@@ -150,7 +150,12 @@ pub fn run_undo(
                             new_children.push(alloc_prop(doc, "change_unchanged", None));
                             open_deleted = false;
                         }
-                        new_children.extend_from_slice(&children[i + 1..region_end]);
+                        // LyX merges adjacent deletions by this reviewer even
+                        // when their timestamps differ. Revert every opener
+                        // in that run or it will delete the following text.
+                        new_children.extend(children[i + 1..region_end].iter().copied().filter(|&id| {
+                            !matches!(&doc.node(id).kind, NodeKind::Property { key, .. } if is_change_opener(key))
+                        }));
                     }
                     if marker_type == "change_inserted" {
                         if open_deleted {

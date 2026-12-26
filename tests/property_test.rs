@@ -13,3 +13,5 @@ mod find;
 mod preview;
 #[path = "properties/selectors.rs"]
 mod selectors;
+#[path = "properties/undo.rs"]
+mod undo;
