@@ -14,86 +14,52 @@ fn parse_cd_group(line: &str, mut i: usize) -> (&str, usize) {
     (&line[start..i], i)
 }
 
-fn labeled_arrow(ch: &str, over: &str, under: &str) -> String {
-    let mut inner = format!("<mo>{ch}</mo>");
-    let top = if over.is_empty() {
-        String::new()
-    } else {
-        latex_to_mathml(over, None, 0)
-    };
-    let bot = if under.is_empty() {
-        String::new()
-    } else {
-        latex_to_mathml(under, None, 0)
-    };
-    if !top.is_empty() && !bot.is_empty() {
-        inner = format!("<munderover>{inner}{bot}{top}</munderover>");
-    } else if !top.is_empty() {
-        inner = format!("<mover>{inner}{top}</mover>");
-    } else if !bot.is_empty() {
-        inner = format!("<munder>{inner}{bot}</munder>");
-    }
-    inner
-}
-
-fn parse_cd_arrow(line: &str, mut i: usize) -> (String, usize) {
-    let b = line.as_bytes();
-    if i >= b.len() || b[i] != b'@' {
-        return (String::new(), i);
-    }
-    i += 1;
-    if i >= b.len() {
-        return (String::new(), i);
-    }
-    match b[i] {
-        b'.' => (String::new(), i + 1),
-        b'=' => ("<mo>=</mo>".into(), i + 1),
-        b'|' => ("<mo>∥</mo>".into(), i + 1),
-        b'>' | b'<' => {
-            let dir = b[i];
-            let mark = dir;
-            i += 1;
-            let (a, ni) = parse_cd_group(line, i);
-            i = ni;
-            if i >= b.len() || b[i] != mark {
-                return (
-                    labeled_arrow(if dir == b'>' { "→" } else { "←" }, a, ""),
-                    i,
-                );
-            }
-            i += 1;
-            let (bb, ni) = parse_cd_group(line, i);
-            i = ni;
-            if i < b.len() && b[i] == mark {
-                i += 1;
-            }
-            (
-                labeled_arrow(if dir == b'>' { "→" } else { "←" }, a, bb),
-                i,
-            )
-        }
-        b'A' | b'V' => {
-            let mark = b[i];
-            let ch = if mark == b'A' { "↑" } else { "↓" };
-            i += 1;
-            let (a, ni) = parse_cd_group(line, i);
-            i = ni;
-            if i >= b.len() || b[i] != mark {
-                return (labeled_arrow(ch, a, ""), i);
-            }
-            i += 1;
-            let (bb, ni) = parse_cd_group(line, i);
-            i = ni;
-            if i < b.len() && b[i] == mark {
-                i += 1;
-            }
-            (labeled_arrow(ch, a, bb), i)
-        }
-        _ => (String::new(), i),
+fn arrow_with_scripts(ch: &str, top: &str, bottom: &str) -> String {
+    let arrow = format!("<mo>{ch}</mo>");
+    match (top.is_empty(), bottom.is_empty()) {
+        (false, false) => format!("<munderover>{arrow}{bottom}{top}</munderover>"),
+        (false, true) => format!("<mover>{arrow}{top}</mover>"),
+        (true, false) => format!("<munder>{arrow}{bottom}</munder>"),
+        (true, true) => arrow,
     }
 }
 
-fn expand_chem_expr(tex: &str) -> String {
+fn labeled_arrow(ch: &str, over: &str, under: &str, work: &mut MathWork) -> String {
+    let mut label = |text: &str| {
+        if text.is_empty() {
+            String::new()
+        } else {
+            mathml_with_work(text, None, 0, work)
+        }
+    };
+    arrow_with_scripts(ch, &label(over), &label(under))
+}
+
+fn parse_cd_arrow(line: &str, at: usize, work: &mut MathWork) -> (String, usize) {
+    let after = at + 1; // '@'
+    let Some(&mark) = line.as_bytes().get(after) else {
+        return (String::new(), after);
+    };
+    let glyph = match mark {
+        b'.' => return (String::new(), after + 1),
+        b'=' => return ("<mo>=</mo>".into(), after + 1),
+        b'|' => return ("<mo>∥</mo>".into(), after + 1),
+        b'>' => "→",
+        b'<' => "←",
+        b'A' => "↑",
+        b'V' => "↓",
+        _ => return (String::new(), after),
+    };
+    let (over, next) = parse_cd_group(line, after + 1);
+    if line.as_bytes().get(next) != Some(&mark) {
+        return (labeled_arrow(glyph, over, "", work), next);
+    }
+    let (under, end) = parse_cd_group(line, next + 1);
+    let next = end + usize::from(line.as_bytes().get(end) == Some(&mark));
+    (labeled_arrow(glyph, over, under, work), next)
+}
+
+fn expand_chem_expr(tex: &str, work: &mut MathWork) -> String {
     let s = tex.trim();
     let b = s.as_bytes();
     let mut parts: Vec<String> = Vec::new();
@@ -109,7 +75,7 @@ fn expand_chem_expr(tex: &str) -> String {
             i += 2;
             let over = take_group(s, &mut i, '[', ']').unwrap_or_default();
             let under = take_group(s, &mut i, '[', ']').unwrap_or_default();
-            parts.push(labeled_arrow(arrow, over, under));
+            parts.push(labeled_arrow(arrow, over, under, work));
             continue;
         }
         if matches!(b[i], b'^' | b'_') {
@@ -119,7 +85,7 @@ fn expand_chem_expr(tex: &str) -> String {
             let prev = parts.pop().unwrap_or_else(|| "<mrow/>".into());
             parts.push(format!(
                 "<{tag}>{prev}{}</{tag}>",
-                latex_to_mathml(script, None, 0)
+                mathml_with_work(script, None, 0, work)
             ));
             continue;
         }
@@ -165,7 +131,7 @@ fn expand_chem_expr(tex: &str) -> String {
             continue;
         }
         if b[i] == b'\\' {
-            parts.push(latex_to_mathml(&s[i..], None, 0));
+            parts.push(mathml_with_work(&s[i..], None, 0, work));
             break;
         }
         let ch = take_scalar(s, &mut i);
@@ -183,7 +149,7 @@ struct Parser<'a> {
     i: usize,
     macros: Option<&'a MathMacroMap>,
     macro_depth: usize,
-    work: &'a mut MacroWork,
+    work: &'a mut MathWork,
     font: MathFontState,
 }
 
@@ -192,7 +158,7 @@ impl<'a> Parser<'a> {
         s: &'a str,
         macros: Option<&'a MathMacroMap>,
         macro_depth: usize,
-        work: &'a mut MacroWork,
+        work: &'a mut MathWork,
     ) -> Self {
         Self {
             s,
@@ -360,6 +326,18 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_nucleus(&mut self) -> String {
+        if self.work.too_deep || self.work.depth > MAX_MATH_NESTING {
+            self.work.too_deep = true;
+            self.i = self.s.len();
+            return String::new();
+        }
+        self.work.depth += 1;
+        let atom = self.parse_atom();
+        self.work.depth -= 1;
+        atom
+    }
+
+    fn parse_atom(&mut self) -> String {
         self.skip_space();
         if self.i >= self.s.len() {
             return String::new();
@@ -411,582 +389,6 @@ impl<'a> Parser<'a> {
         self.emit_ident(&ch.to_string())
     }
 
-    fn parse_command(&mut self) -> String {
-        let start = self.i;
-        self.i += 1;
-        if self.i >= self.s.len() {
-            return String::new();
-        }
-        let next = self.peek().unwrap();
-        if !next.is_ascii_alphabetic() {
-            self.bump();
-            if matches!(next, ',' | ':' | ';' | ' ') {
-                return "<mspace width='0.16em'/>".into();
-            }
-            if next == '\\' {
-                return "<mspace linebreak='newline'/>".into();
-            }
-            if next == '{' || next == '}' {
-                return format!("<mo>{next}</mo>");
-            }
-            if next == '_' || next == '%' {
-                return format!("<mi>{}</mi>", escape_live_html(&next.to_string()));
-            }
-            return format!("<mo>{}</mo>", escape_live_html(&next.to_string()));
-        }
-        let mut name = String::new();
-        while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
-            name.push(self.bump().unwrap());
-        }
-        self.skip_space();
-        if let Some(macros) = self.macros
-            && let Some(macro_) = macros.get(&name)
-        {
-            return self.expand_macro(start, &name, macro_);
-        }
-        if let Some(patch) = math_font_cmd(&name) {
-            return self.with_font(patch, |p| p.parse_group_or_atom());
-        }
-        if name == "left" {
-            let open = self.read_delimiter();
-            let mut parts: Vec<String> = Vec::new();
-            while self.i < self.s.len() && self.peek() != Some('}') {
-                self.skip_space();
-                if self.at_fence_break() {
-                    break;
-                }
-                if self.starts_command("right") {
-                    self.i += 1 + "right".len();
-                    let close = self.read_delimiter();
-                    let inner = match parts.len() {
-                        1 => parts.remove(0),
-                        0 => String::new(),
-                        _ => format!("<mrow>{}</mrow>", parts.join("")),
-                    };
-                    return self.wrap_fences(&open, &inner, Some(&close));
-                }
-                parts.push(self.parse_with_scripts());
-            }
-            let inner = match parts.len() {
-                1 => parts.remove(0),
-                0 => String::new(),
-                _ => format!("<mrow>{}</mrow>", parts.join("")),
-            };
-            return self.wrap_fences(&open, &inner, None);
-        }
-        if name == "right" {
-            return fence_mo(&self.read_delimiter());
-        }
-        if matches!(
-            name.as_str(),
-            "frac" | "dfrac" | "tfrac" | "cfrac" | "nicefrac" | "unitfrac"
-        ) {
-            if self.peek() == Some('[') {
-                self.i += 1;
-                self.parse_expr_until(']');
-                if self.peek() == Some(']') {
-                    self.i += 1;
-                }
-            }
-            let a = self.parse_group_or_atom();
-            let b = self.parse_group_or_atom();
-            return format!("<mfrac>{a}{b}</mfrac>");
-        }
-        if matches!(name.as_str(), "binom" | "dbinom" | "tbinom") {
-            let a = self.parse_group_or_atom();
-            let b = self.parse_group_or_atom();
-            return format!("<mfrac linethickness=\"0\">{a}{b}</mfrac>");
-        }
-        if name == "sqrt" {
-            if self.peek() == Some('[') {
-                self.i += 1;
-                let idx = self.parse_expr_until(']');
-                if self.peek() == Some(']') {
-                    self.i += 1;
-                }
-                return format!("<mroot>{}{idx}</mroot>", self.parse_group_or_atom());
-            }
-            return format!("<msqrt>{}</msqrt>", self.parse_group_or_atom());
-        }
-        if is_text_plain(&name) || text_font_style(&name).is_some() {
-            let inner = self.read_group_text();
-            return if let Some(css) = text_font_style(&name) {
-                format!(
-                    "<mtext style=\"{css}\">{}</mtext>",
-                    escape_live_html(inner)
-                )
-            } else {
-                format!("<mtext>{}</mtext>", escape_live_html(inner))
-            };
-        }
-        if name == "mbox" {
-            return self.parse_group_or_atom();
-        }
-        if name == "makebox" {
-            while self.peek() == Some('[') {
-                self.i += 1;
-                self.parse_expr_until(']');
-                if self.peek() == Some(']') {
-                    self.i += 1;
-                }
-            }
-            return self.parse_group_or_atom();
-        }
-        if name == "parbox" {
-            if self.peek() == Some('[') {
-                self.i += 1;
-                self.parse_expr_until(']');
-                if self.peek() == Some(']') {
-                    self.i += 1;
-                }
-            }
-            if self.peek() == Some('{') {
-                self.read_group_text();
-            }
-            return self.parse_group_or_atom();
-        }
-        if name == "genfrac" {
-            let left = self.read_group_text();
-            let right = self.read_group_text();
-            let bar = self.read_group_text();
-            self.read_group_text();
-            let a = self.parse_group_or_atom();
-            let b = self.parse_group_or_atom();
-            let frac = if matches!(bar, "0pt" | "0" | "0mm") {
-                format!("<mfrac linethickness=\"0\">{a}{b}</mfrac>")
-            } else {
-                format!("<mfrac>{a}{b}</mfrac>")
-            };
-            if left.is_empty() && right.is_empty() {
-                return frac;
-            }
-            return format!(
-                "<mrow>{}{frac}{}</mrow>",
-                if left.is_empty() {
-                    String::new()
-                } else {
-                    format!("<mo>{}</mo>", escape_live_html(left))
-                },
-                if right.is_empty() {
-                    String::new()
-                } else {
-                    format!("<mo>{}</mo>", escape_live_html(right))
-                }
-            );
-        }
-        if matches!(
-            name.as_str(),
-            "scriptstyle" | "scriptscriptstyle" | "textstyle" | "displaystyle"
-        ) {
-            let rest = self.parse_expr();
-            if name == "scriptstyle" {
-                return format!("<mstyle mathsize=\"75%\">{rest}</mstyle>");
-            }
-            if name == "scriptscriptstyle" {
-                return format!("<mstyle mathsize=\"60%\">{rest}</mstyle>");
-            }
-            return rest;
-        }
-        if name == "raisebox" {
-            let height = self.read_group_text();
-            let height = height.trim();
-            let inner = self.parse_group_or_atom();
-            return format!(
-                "<mpadded voffset=\"{}\">{inner}</mpadded>",
-                escape_live_html(height)
-            );
-        }
-        if name == "textcolor" {
-            let color = self.read_group_text();
-            let inner = self.parse_group_or_atom();
-            return format!(
-                "<mstyle mathcolor=\"{}\">{inner}</mstyle>",
-                escape_live_html(&math_color(color.trim()))
-            );
-        }
-        if name == "color" {
-            let color = if self.peek() == Some('{') {
-                self.read_group_text()
-            } else {
-                self.read_color_word()
-            };
-            let rest = self.parse_expr();
-            return format!(
-                "<mstyle mathcolor=\"{}\">{rest}</mstyle>",
-                escape_live_html(&math_color(color.trim()))
-            );
-        }
-        if name == "boxed" {
-            return format!(
-                "<menclose notation=\"box\">{}</menclose>",
-                self.parse_group_or_atom()
-            );
-        }
-        if name == "colorbox" {
-            let color = self.read_group_text();
-            let inner = self.parse_group_or_atom();
-            return format!(
-                "<mstyle mathbackground=\"{}\">{inner}</mstyle>",
-                escape_live_html(&math_color(color.trim()))
-            );
-        }
-        if name == "fcolorbox" {
-            let frame = self.read_group_text();
-            let fill = self.read_group_text();
-            let inner = self.parse_group_or_atom();
-            let border = math_color(frame.trim());
-            let bg = math_color(fill.trim());
-            return format!(
-                "<menclose notation=\"box\" style=\"border:2px solid {};padding:0.15em\"><mstyle mathbackground=\"{}\">{inner}</mstyle></menclose>",
-                escape_live_html(&border),
-                escape_live_html(&bg)
-            );
-        }
-        if name == "underline" || name == "underbar" {
-            return format!(
-                "<menclose notation=\"bottom\">{}</menclose>",
-                self.parse_group_or_atom()
-            );
-        }
-        if name == "fbox" || name == "framebox" {
-            if self.peek() == Some('[') {
-                self.i += 1;
-                self.parse_expr_until(']');
-                if self.peek() == Some(']') {
-                    self.i += 1;
-                }
-            }
-            return format!(
-                "<menclose notation=\"box\">{}</menclose>",
-                self.parse_group_or_atom()
-            );
-        }
-        if name == "pmod" {
-            let inner = self.parse_group_or_atom();
-            return format!("<mrow><mo>(</mo><mtext>mod </mtext>{inner}<mo>)</mo></mrow>");
-        }
-        if name == "pod" {
-            let inner = self.parse_group_or_atom();
-            return format!("<mrow><mo>(</mo>{inner}<mo>)</mo></mrow>");
-        }
-        if name == "Bra" {
-            return format!(
-                "<mrow><mo>⟨</mo>{}<mo>|</mo></mrow>",
-                self.parse_group_or_atom()
-            );
-        }
-        if name == "Ket" {
-            return format!(
-                "<mrow><mo>|</mo>{}<mo>⟩</mo></mrow>",
-                self.parse_group_or_atom()
-            );
-        }
-        if name == "Braket" {
-            return format!(
-                "<mrow><mo>⟨</mo>{}<mo>⟩</mo></mrow>",
-                self.parse_group_or_atom()
-            );
-        }
-        if name == "cancel" {
-            return format!(
-                "<menclose notation=\"updiagonalstrike\">{}</menclose>",
-                self.parse_group_or_atom()
-            );
-        }
-        if name == "bcancel" {
-            return format!(
-                "<menclose notation=\"downdiagonalstrike\">{}</menclose>",
-                self.parse_group_or_atom()
-            );
-        }
-        if name == "xcancel" {
-            return format!(
-                "<menclose notation=\"updiagonalstrike downdiagonalstrike\">{}</menclose>",
-                self.parse_group_or_atom()
-            );
-        }
-        if name == "cancelto" {
-            let to = self.parse_group_or_atom();
-            let inner = self.parse_group_or_atom();
-            return format!(
-                "<msup><menclose notation=\"updiagonalstrike\">{inner}</menclose>{to}</msup>"
-            );
-        }
-        if name == "sideset" {
-            let left = self.read_group_text();
-            let right = self.read_group_text();
-            let op = self.parse_with_scripts();
-            let left_scripts = self.parse_side_scripts(left);
-            let right_scripts = self.parse_side_scripts(right);
-            return format!(
-                "<mmultiscripts>{op}{}{}<mprescripts/>{}{}</mmultiscripts>",
-                right_scripts.0, right_scripts.1, left_scripts.0, left_scripts.1
-            );
-        }
-        if name == "smashoperator" {
-            if self.peek() == Some('[') {
-                self.i += 1;
-                self.parse_expr_until(']');
-                if self.peek() == Some(']') {
-                    self.i += 1;
-                }
-            }
-            return self.parse_group_or_atom();
-        }
-        if name == "splitfrac" || name == "splitdfrac" {
-            let a = self.parse_group_or_atom();
-            let b = self.parse_group_or_atom();
-            return format!("<mfrac>{a}{b}</mfrac>");
-        }
-        if name == "substack" {
-            let raw = self.read_group_text();
-            let rows: Vec<String> = raw
-                .split("\\\\")
-                .map(|row| {
-                    format!(
-                        "<mtr><mtd>{}</mtd></mtr>",
-                        latex_to_mathml(row.trim(), None, 0)
-                    )
-                })
-                .collect();
-            return format!("<mtable>{}</mtable>", rows.join(""));
-        }
-        if name == "intertext" || name == "shortintertext" {
-            let inner = self.read_group_text();
-            return format!("<mtext>{}</mtext>", escape_live_html(inner));
-        }
-        if name == "varliminf" {
-            return "<munder><mi>lim</mi><mo>―</mo></munder>".into();
-        }
-        if name == "varlimsup" {
-            return "<mover><mi>lim</mi><mo>―</mo></mover>".into();
-        }
-        if name == "varprojlim" {
-            return "<munder><mi>lim</mi><mo>←</mo></munder>".into();
-        }
-        if name == "varinjlim" {
-            return "<munder><mi>lim</mi><mo>→</mo></munder>".into();
-        }
-        if name == "relax" {
-            return String::new();
-        }
-        if name == "footnotesize" || name == "scriptsize" {
-            return self.parse_with_scripts();
-        }
-        if name == "unit" {
-            let inner = if self.peek() == Some('{') {
-                self.read_group_text()
-            } else {
-                self.read_color_word()
-            };
-            return format!("<mtext>{}</mtext>", escape_live_html(inner));
-        }
-        if name == "uptau" {
-            return "<mi>τ</mi>".into();
-        }
-        if name == "uppi" {
-            return "<mi>π</mi>".into();
-        }
-        if name == "upmu" {
-            return "<mi>μ</mi>".into();
-        }
-        if name == "upnu" {
-            return "<mi>ν</mi>".into();
-        }
-        if matches!(
-            name.as_str(),
-            "hfill" | "negmedspace" | "negthickspace" | "negthinspace"
-        ) {
-            return "<mspace width='0.2em'/>".into();
-        }
-        if name == "hdotsfor" || name == "dotfill" {
-            if self.peek() == Some('{') {
-                self.read_group_text();
-            }
-            return "<mo>⋯</mo>".into();
-        }
-        if name == "hrulefill" {
-            return "<mo>─</mo>".into();
-        }
-        if matches!(name.as_str(), "lefteqn" | "shoveleft" | "oldstylenums") {
-            return self.parse_group_or_atom();
-        }
-        if name == "ensuremath" {
-            if self.peek() == Some('{') {
-                let inner = self.read_group_text();
-                return latex_to_mathml(inner, None, 0);
-            }
-            return self.parse_with_scripts();
-        }
-        if name == "ce" {
-            if self.peek() == Some('{') {
-                return expand_chem_expr(self.read_group_text());
-            }
-            return self.parse_with_scripts();
-        }
-        if is_skip_next(&name) {
-            return self.parse_with_scripts();
-        }
-        if is_skip_group(&name) {
-            if self.peek() == Some('[') {
-                self.i += 1;
-                self.parse_expr_until(']');
-                if self.peek() == Some(']') {
-                    self.i += 1;
-                }
-            }
-            if self.peek() == Some('{') {
-                self.read_group_text();
-            }
-            return String::new();
-        }
-        if name == "quad" {
-            return "<mspace width='1em'/>".into();
-        }
-        if name == "qquad" {
-            return "<mspace width='2em'/>".into();
-        }
-        if name == "," || name == "thinspace" {
-            return "<mspace width='0.16em'/>".into();
-        }
-        if matches!(name.as_str(), "phantom" | "hphantom" | "vphantom") {
-            let inner = self.parse_group_or_atom();
-            return format!("<mphantom>{inner}</mphantom>");
-        }
-        if name == "not" {
-            let next = self.parse_with_scripts();
-            if next == "<mo>=</mo>" {
-                return "<mo>≠</mo>".into();
-            }
-            return format!("<menclose notation=\"updiagonalstrike\">{next}</menclose>");
-        }
-        if matches!(name.as_str(), "underset" | "overset" | "stackrel") {
-            let acc = self.parse_group_or_atom();
-            let base = self.parse_group_or_atom();
-            return if name == "underset" {
-                format!("<munder>{base}{acc}</munder>")
-            } else {
-                format!("<mover>{base}{acc}</mover>")
-            };
-        }
-        if name.starts_with('x') && (name.contains("arrow") || name.contains("harpoon") || name.contains("hook"))
-        {
-            let mut under = String::new();
-            let mut over = String::new();
-            if self.peek() == Some('[') {
-                self.i += 1;
-                under = self.parse_expr_until(']');
-                if self.peek() == Some(']') {
-                    self.i += 1;
-                }
-            }
-            if self.peek() == Some('{') {
-                over = self.parse_group_or_atom();
-            }
-            let rest = name.strip_prefix('x').unwrap_or(name.as_str());
-            let core = rest.strip_prefix("long").unwrap_or(rest);
-            let ch = lookup_sym_mo(core)
-                .or_else(|| lookup_sym_mo(&name))
-                .unwrap_or(if name.to_ascii_lowercase().contains("left") {
-                    "←"
-                } else {
-                    "→"
-                });
-            let arrow = format!("<mo>{ch}</mo>");
-            if !under.is_empty() && !over.is_empty() {
-                return format!("<munderover>{arrow}{under}{over}</munderover>");
-            }
-            if !over.is_empty() {
-                return format!("<mover>{arrow}{over}</mover>");
-            }
-            if !under.is_empty() {
-                return format!("<munder>{arrow}{under}</munder>");
-            }
-            return arrow;
-        }
-        if let Some(acc) = lookup_accent_over(&name) {
-            let inner = self.parse_group_or_atom();
-            return format!(
-                "<mover>{inner}<mo>{}</mo></mover>",
-                escape_live_html(acc)
-            );
-        }
-        if let Some(acc) = lookup_accent_under(&name) {
-            let inner = self.parse_group_or_atom();
-            return format!(
-                "<munder>{inner}<mo>{}</mo></munder>",
-                escape_live_html(acc)
-            );
-        }
-        if matches!(
-            name.as_str(),
-            "overbrace" | "underbrace" | "overbracket" | "underbracket"
-        ) {
-            if self.peek() == Some('[') {
-                self.i += 1;
-                self.parse_expr_until(']');
-                if self.peek() == Some(']') {
-                    self.i += 1;
-                }
-            }
-            let inner = self.parse_group_or_atom();
-            let over = name.starts_with("over");
-            let bar = if over {
-                if name.contains("bracket") {
-                    "⎴"
-                } else {
-                    "⏞"
-                }
-            } else if name.contains("bracket") {
-                "⎵"
-            } else {
-                "⏟"
-            };
-            let brace = if over {
-                format!("<mover>{inner}<mo>{bar}</mo></mover>")
-            } else {
-                format!("<munder>{inner}<mo>{bar}</mo></munder>")
-            };
-            return self.attach_brace_limits(brace);
-        }
-        if is_big_cmd(&name) {
-            return format!(
-                "<mo>{}</mo>",
-                escape_live_html(&self.read_delimiter())
-            );
-        }
-        if name == "begin" {
-            let env = self.read_group_text();
-            if env == "CD" {
-                return self.parse_cd();
-            }
-            if matrix_fences(env).is_some() {
-                return self.parse_matrix(env);
-            }
-            return String::new();
-        }
-        if name == "end" {
-            self.read_group_text();
-            return String::new();
-        }
-        if let Some(ch) = largeop_char(&name) {
-            return format!("<mo largeop=\"true\">{ch}</mo>");
-        }
-        if is_opname(&name) {
-            return format!("<mi>{name}</mi>");
-        }
-        if let Some(ch) = lookup_sym_mo(&name) {
-            return format!("<mo>{ch}</mo>");
-        }
-        if let Some(ch) = lookup_sym_mi(&name) {
-            return self.emit_ident(ch);
-        }
-        if self.peek() == Some('{') {
-            self.read_group_text();
-        }
-        format!("<mi>{}</mi>", escape_live_html(&format!("\\{name}")))
-    }
-
     fn parse_cd(&mut self) -> String {
         let rest = &self.s[self.i..];
         let end_at = rest.find("\\end{CD}");
@@ -1022,10 +424,10 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn parse_cd_line(&self, line: &str) -> Vec<String> {
+    fn parse_cd_line(&mut self, line: &str) -> Vec<String> {
         let mut cells = Vec::new();
         let mut i = 0usize;
-        let take_text = |i: &mut usize| -> String {
+        let take_text = |i: &mut usize, work: &mut MathWork| -> String {
             let start = *i;
             while *i < line.len() && line.as_bytes()[*i] != b'@' {
                 *i += 1;
@@ -1034,22 +436,22 @@ impl<'a> Parser<'a> {
             if raw.is_empty() {
                 String::new()
             } else {
-                latex_to_mathml(raw, None, 0)
+                mathml_with_work(raw, None, 0, work)
             }
         };
         if !line.starts_with('@') {
-            cells.push(take_text(&mut i));
+            cells.push(take_text(&mut i, self.work));
         }
         while i < line.len() {
             if line.as_bytes()[i] != b'@' {
-                cells.push(take_text(&mut i));
+                cells.push(take_text(&mut i, self.work));
                 continue;
             }
-            let (html, next) = parse_cd_arrow(line, i);
+            let (html, next) = parse_cd_arrow(line, i, self.work);
             i = next;
             cells.push(html);
             if i < line.len() && line.as_bytes()[i] != b'@' {
-                cells.push(take_text(&mut i));
+                cells.push(take_text(&mut i, self.work));
             }
         }
         if line.starts_with('@') {
@@ -1262,9 +664,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_side_scripts(&self, tex: &str) -> (String, String) {
-        let mut work = MacroWork::new(tex);
-        let mut p = Parser::new(tex, None, 0, &mut work);
+    fn parse_side_scripts(&mut self, tex: &str) -> (String, String) {
+        let mut p = Parser::new(tex, None, 0, self.work);
         let mut sub = "<none/>".to_string();
         let mut sup = "<none/>".to_string();
         while p.i < p.s.len() {
@@ -1395,7 +796,7 @@ impl<'a> Parser<'a> {
             .is_some_and(|c| c.is_ascii_alphabetic())
     }
 
-    fn read_color_word(&mut self) -> &'a str {
+    fn read_word(&mut self) -> &'a str {
         self.skip_space();
         let start = self.i;
         while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {

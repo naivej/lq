@@ -441,3 +441,54 @@ proptest! {
         prop_assert_eq!(signs, expected, "{}", result);
     }
 }
+
+proptest! {
+    #![proptest_config(crate::common::property_cases(12))]
+
+    // Check the CLI process too. Its stack can be smaller than the test
+    // thread's. A fallback must leave both the document and next formula
+    // available, even for commands that start a parser on their arguments.
+    #[test]
+    fn deeply_nested_commands_fall_back_to_escaped_tex_and_resume_after_the_formula(
+        levels in 500..3000usize,
+        wrappers in prop::collection::vec(
+            prop::sample::select(vec![
+                ("{", "}"),
+                ("\\sqrt{", "}"),
+                ("\\textcolor{red}{", "}"),
+                ("\\frac{", "}{1}"),
+                ("\\left(", "\\right)"),
+                ("\\displaystyle ", ""),
+                ("\\ensuremath{", "}"),
+                ("\\phantom{", "}"),
+                ("\\substack{", "}"),
+            ]),
+            1..5,
+        ),
+    ) {
+        use crate::common::{MutationSession, path_arg};
+        let terms = wrappers.iter().cycle().take(levels).collect::<Vec<_>>();
+        let shallow = &terms[..8];
+        let mut short = shallow.iter().map(|t| t.0).collect::<String>();
+        short.push('x');
+        short.extend(shallow.iter().rev().map(|t| t.1));
+        prop_assert!(latex_to_mathml(&short, None, 0).contains("<mi>x</mi>"), "{}", short);
+        let mut source = terms.iter().map(|t| t.0).collect::<String>();
+        source.push_str("x<y");
+        source.extend(terms.iter().rev().map(|t| t.1));
+        let body = format!(
+            "\\begin_layout Standard\n\\begin_inset Formula ${source}$\n\\end_inset\nFollowing\n\
+             \\begin_inset Formula $Z$\n\\end_inset\n\\end_layout\n"
+        );
+        let session = MutationSession::new();
+        let file = session.write_lyx("depth.lyx", &body, "\\textclass article\n");
+        let result = session.run(&["preview", path_arg(&file)]);
+        let html = result["html"].as_str().unwrap();
+        let escaped = source.replace('<', "&lt;");
+        let literal = format!("<mtext>{escaped}</mtext>");
+        let annotation = format!("application/x-tex\">{escaped}</annotation>");
+        prop_assert!(html.contains(&literal), "{} bytes of source", source.len());
+        prop_assert!(html.contains(&annotation));
+        prop_assert!(html.contains("Following") && html.contains("<mi>Z</mi>"));
+    }
+}

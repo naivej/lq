@@ -1,11 +1,16 @@
 //! TeX-to-MathML for Preview formula insets (Deno `latex_math.ts`).
 
+mod commands;
+
 use crate::html_escape::escape_live_html;
 use crate::math_alphanum::{MathAlphanumVariant, math_alphanum};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
 const MAX_MACRO_EXPANSION_DEPTH: usize = 64;
+// Count all nested atoms, including commands that parse their arguments
+// separately. Leave enough stack for the terminal command of a macro chain.
+const MAX_MATH_NESTING: usize = 64;
 const MAX_MACRO_ARGS: usize = 9;
 
 include!(concat!(
@@ -1017,14 +1022,18 @@ impl FormulaLinePlan<'_> {
 // Charge the whole expansion tree. A depth limit alone does not bound
 // branching definitions or the size of a substituted argument. The floor
 // accommodates ordinary preambles even when the invocation is very short.
-struct MacroWork {
+struct MathWork {
+    depth: usize,
+    too_deep: bool,
     remaining: Option<usize>,
     active: Vec<String>,
 }
 
-impl MacroWork {
+impl MathWork {
     fn new(source: &str) -> Self {
         Self {
+            depth: 0,
+            too_deep: false,
             remaining: Some((64 * 1024).max(source.len().saturating_mul(16))),
             active: Vec::new(),
         }
@@ -1072,18 +1081,27 @@ impl MacroWork {
 }
 
 pub fn latex_to_mathml(source: &str, macros: Option<&MathMacroMap>, macro_depth: usize) -> String {
-    mathml_with_work(source, macros, macro_depth, &mut MacroWork::new(source))
+    let mut work = MathWork::new(source);
+    let html = mathml_with_work(source, macros, macro_depth, &mut work);
+    if work.too_deep {
+        format!("<mtext>{}</mtext>", escape_live_html(source))
+    } else {
+        html
+    }
 }
 
 fn mathml_with_work(
     source: &str,
     macros: Option<&MathMacroMap>,
     macro_depth: usize,
-    work: &mut MacroWork,
+    work: &mut MathWork,
 ) -> String {
     let mut p = Parser::new(source, macros, macro_depth, work);
     let body = p.parse_expr();
-    if body.is_empty() {
+    if work.too_deep {
+        // The outermost call preserves the complete formula once.
+        String::new()
+    } else if body.is_empty() {
         format!("<mtext>{}</mtext>", escape_live_html(source))
     } else {
         body
