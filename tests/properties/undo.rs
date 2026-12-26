@@ -411,4 +411,223 @@ proptest! {
         prop_assert_eq!(undo["method"].as_str(), Some("snapshot"), "{}", undo);
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
+
+    // DL87 F5, DL94, DL102 and DL103. A no-op needs a specific next step.
+    // It must leave both the file and the previous snapshot untouched.
+    #[test]
+    fn replay_distinguishes_wrong_owner_wrong_level_and_absent_changes(
+        kind in 0..7usize,
+        count in 1..6usize,
+        token in "[a-z字]{2,10}",
+        registered in any::<bool>(),
+        deleted in any::<bool>(),
+    ) {
+        let env = MutationSession::tracked(if registered { "Alice" } else { "Visitor" });
+        let change = if deleted { "deleted" } else { "inserted" };
+        let mark = format!("\\change_{change} 2 99\n{token}\n\\change_unchanged\n");
+        let nested = format!(
+            "\\begin_inset Foot\nstatus collapsed\n\\begin_layout Plain Layout\n{mark}\\end_layout\n\\end_inset\n"
+        );
+        let (inside, selector, sub, phrase) = match kind {
+            0 => ("", "layout[Standard]", None, "No tracked changes"),
+            1 => (&mark[..], "layout[Standard]", None, "none belong to author"),
+            2 => (
+                &mark[..],
+                "layout[Standard]",
+                Some(token.as_str()),
+                "another author",
+            ),
+            3 => (
+                &mark[..],
+                "layout[Standard]",
+                Some("ABSENT"),
+                "No tracked change matching",
+            ),
+            4 => (&nested[..], "layout[Standard]", None, "nested inside"),
+            5 => (
+                &mark[..],
+                "layout[Standard] text",
+                None,
+                "only text/property",
+            ),
+            _ => (
+                &mark[..],
+                "layout[Standard] property[emph]",
+                None,
+                "only text/property",
+            ),
+        };
+        let body = format!(
+            "\\begin_layout Standard\n\\emph on\nKEEP\n\\emph default\n{inside}\\end_layout\n"
+        )
+        .repeat(count);
+        let file = env.write_lyx(
+            "diagnostics.lyx",
+            &body,
+            &format!("{AUTHORS}\\language english\n"),
+        );
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let set = env.run(&["set", path, "header property[language]", "german"]);
+        prop_assert_eq!(&set["modified_nodes"], 1, "{}", set);
+        let changed = fs::read(&file).unwrap();
+        let mut args = vec!["undo", path, selector];
+        args.extend(sub);
+        let result = env.run(&args);
+        prop_assert_eq!(&result["undone_changes"], 0, "{}", result);
+        prop_assert_eq!(&result["method"], "replay");
+        prop_assert_eq!(result["changes"].as_array().unwrap().len(), 0);
+        let warning = json_warnings(&result).join(" ");
+        prop_assert!(warning.contains(phrase), "{}", result);
+        if kind == 1 || kind == 2 {
+            prop_assert!(
+                warning.contains(if registered { "Alice" } else { "Visitor" }),
+                "{}",
+                result
+            );
+        }
+        prop_assert_eq!(fs::read(&file).unwrap(), changed);
+        let snapshot = env.run(&["undo", path]);
+        prop_assert_eq!(&snapshot["method"], "snapshot", "{}", snapshot);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
+
+    // DL102 and DL103 F1. The blast-radius warning counts paragraphs with
+    // actual reverts separately from the number of reverted change regions.
+    #[test]
+    fn replay_reports_matched_blocks_affected_blocks_and_complete_labels(
+        n in 2..8usize,
+        m in 1..5usize,
+        needle in proptest::sample::select(vec!["run", "字", "🙂", "é"]),
+        repeat in 1..85usize,
+        filtered in any::<bool>(),
+    ) {
+        let env = MutationSession::tracked("Alice");
+        let mut body = String::new();
+        let mut labels = Vec::new();
+        for p in 0..n {
+            body.push_str("\\begin_layout Standard\n");
+            let mine = p % 2 == 0;
+            for i in 0..m {
+                let token = if i % 2 == 0 {
+                    needle.repeat(repeat)
+                } else {
+                    "SPARE".to_owned()
+                };
+                let kind = if (p + i) % 2 == 0 {
+                    "deleted"
+                } else {
+                    "inserted"
+                };
+                let text = format!("{token}({p},{i})");
+                body.push_str(&format!(
+                    "\\change_{kind} {} 100\n{text}\n\\change_unchanged\n|\n",
+                    if mine { 1 } else { 2 }
+                ));
+                if mine && (!filtered || i % 2 == 0) {
+                    let mut short = text;
+                    if short.len() > 60 {
+                        while short.len() > 60 {
+                            short.pop();
+                        }
+                        short.push_str("...");
+                    }
+                    labels.push(format!("change_{kind}{{{short}}}"));
+                }
+            }
+            body.push_str("\\end_layout\n");
+        }
+        let file = env.write_lyx("report.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let mut args = vec!["undo", path, "layout"];
+        if filtered {
+            args.push(needle);
+        }
+        let replay = env.run(&args);
+        prop_assert_eq!(
+            replay["undone_changes"].as_u64(),
+            Some(labels.len() as u64),
+            "{}",
+            replay
+        );
+        let actual = replay["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["label"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        prop_assert_eq!(actual, labels);
+        let warnings = json_warnings(&replay).join(" ");
+        prop_assert!(
+            warnings.contains(&format!("matches {n} nodes")),
+            "{}",
+            warnings
+        );
+        prop_assert!(
+            warnings.contains(&format!("in {} of them", n.div_ceil(2))),
+            "{}",
+            warnings
+        );
+        prop_assert!(warnings.contains("lq undo"), "{}", warnings);
+        let unchanged = fs::read(&file).unwrap();
+        let repeated = env.run(&args);
+        prop_assert_eq!(&repeated["undone_changes"], 0, "{}", repeated);
+        prop_assert_eq!(fs::read(&file).unwrap(), unchanged);
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
+
+    // DL127 F1. Rejecting the second author's deletion makes the first
+    // replacement current text before the first author's remaining deletion.
+    #[test]
+    fn rejecting_an_edit_to_another_authors_insertion_follows_the_lyx_reject_chain(
+        original in "[a-fé]{1,12}",
+        first in "[g-z字]{1,12}",
+        second in "[A-Z🙂]{1,12}",
+        flip in any::<bool>(),
+        text in any::<bool>(),
+    ) {
+        let (a, b) = if flip {
+            ("Bob", "Alice")
+        } else {
+            ("Alice", "Bob")
+        };
+        let one = MutationSession::tracked(a);
+        let two = MutationSession::tracked(b);
+        let body = format!("\\begin_layout Standard\n<{original}>\n\\end_layout\n");
+        let file = one.write_lyx("reject.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let selector = if text { "layout text" } else { "layout" };
+        let edit = one.run(&["set", path, selector, &first, "--find", &original]);
+        prop_assert_eq!(&edit["modified_nodes"], 1, "{}", edit);
+        let edit = two.run(&["set", path, selector, &second, "--find", &first]);
+        prop_assert_eq!(&edit["modified_nodes"], 1, "{}", edit);
+        let undo = two.run(&["undo", path, "layout"]);
+        prop_assert_eq!(&undo["undone_changes"], 2, "{}", undo);
+        let saved = fs::read_to_string(&file).unwrap();
+        let expected = format!("\\change_deleted {} ", if flip { 2 } else { 1 });
+        prop_assert!(saved.contains(&expected), "{}", saved);
+        prop_assert!(!saved.contains(&format!("\n{second}\n")), "{}", saved);
+        prop_assert!(
+            saved
+                .split_once(&expected)
+                .unwrap()
+                .0
+                .contains(&format!("\n{first}\n")),
+            "{}",
+            saved
+        );
+        let undo = one.run(&["undo", path, "layout"]);
+        prop_assert_eq!(&undo["undone_changes"], 1, "{}", undo);
+        let saved = fs::read_to_string(file).unwrap();
+        let after = saved
+            .split_once("\\begin_layout Standard\n")
+            .unwrap()
+            .1
+            .split_once("\\end_layout")
+            .unwrap()
+            .0;
+        prop_assert_eq!(after, format!("<\n{first}\n{original}\n>\n"));
+    }
 }
