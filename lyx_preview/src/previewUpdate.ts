@@ -9,7 +9,11 @@ export function decodePreviewText(text: string): string {
   return text.replace(/&(?:amp|lt|gt|quot|#39);/g, entity => entities[entity]);
 }
 
-export interface PageEdit {
+export interface PageUpdate {
+  edits: PageEdit[];
+}
+
+interface PageEdit {
   image?: true;
   id: string;
   path?: number[];
@@ -62,7 +66,7 @@ function fileImages(html: string) {
 /** Reuse a loaded page only when its controls, diagnostics and markup
  * agree. Send leaf text and file paths as data. Structural changes and
  * larger batches replace the full page. */
-export function pageEdits(previous: LiveRender, next: LiveRender): PageEdit[] | undefined {
+export function pageUpdate(previous: LiveRender, next: LiveRender): PageUpdate | undefined {
   let a = previous.html, b = next.html;
   if (previous.diagnostics.length !== next.diagnostics.length ||
       previous.diagnostics.some(({code, message}, i) =>
@@ -86,7 +90,7 @@ export function pageEdits(previous: LiveRender, next: LiveRender): PageEdit[] | 
     a = old.body;
     b = fresh.body;
   }
-  if (a === b) return edits;
+  if (a === b) return {edits};
   let left = 0, right = 0;
   while (left < a.length && right < b.length) {
     if (a.charCodeAt(left) === b.charCodeAt(right)) {
@@ -141,5 +145,5 @@ export function pageEdits(previous: LiveRender, next: LiveRender): PageEdit[] | 
       }
     }
   }
-  return left === a.length && right === b.length ? edits : undefined;
+  return left === a.length && right === b.length ? {edits} : undefined;
 }

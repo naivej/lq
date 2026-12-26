@@ -1,6 +1,6 @@
 import type { LiveRender } from "./previewSession";
 import type { AuthorFilter, ChangeViewMode } from "./changeView";
-import { changesByAuthor } from "./previewChanges";
+import { changeAnchors, changesByAuthor } from "./previewChanges";
 import { script, style } from "./webviewAssets";
 
 export function liveWebviewCsp(imgSrc = "'none'", scriptSrc = "'none'"): string {
@@ -61,12 +61,7 @@ export function renderWebviewHtml(options: {
   const changes = options.render?.changes ?? [];
   const groups = changesByAuthor(changes);
   const authorRows = Array.from(groups, ([name, entries]) => {
-    // Most anchors are change-N. Preserve custom IDs from other live-1 producers.
-    const anchors = escapeHostText(JSON.stringify(entries.map(index => {
-      if (!Array.isArray(changes)) return index + 1;
-      const { anchorId, ordinal } = changes[index];
-      return anchorId === "change-" + ordinal ? ordinal : anchorId;
-    })));
+    const anchors = escapeHostText(JSON.stringify(changeAnchors(changes, entries)));
     const checked = selected === null || selected.has(name);
     return `<label><input type="checkbox" name="author" value="${escapeHostText(name)}" data-anchors="${anchors}"${checked ? " checked" : ""}> ${escapeHostText(name)} (${entries.length})</label>`;
   }).join("");

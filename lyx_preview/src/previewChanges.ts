@@ -105,3 +105,12 @@ export function changesByAuthor(changes: LiveChanges): Map<string, number[]> {
   });
   return groups;
 }
+
+// Preserve the exact anchor for producers that use custom live-1 IDs.
+export function changeAnchors(changes: LiveChanges, entries: number[]): (number | string)[] {
+  return entries.map(index => {
+    if (!Array.isArray(changes)) return index + 1;
+    const { anchorId, ordinal } = changes[index];
+    return anchorId === "change-" + ordinal ? ordinal : anchorId;
+  });
+}

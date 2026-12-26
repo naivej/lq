@@ -7,7 +7,7 @@ const assert = require("node:assert/strict");
 const { JSDOM } = require("../lyx_preview/node_modules/jsdom");
 const { renderWebviewHtml } = require("../lyx_preview/out/webview");
 const { runLivePreview } = require("../lyx_preview/out/lqRunner");
-const { pageEdits } = require("../lyx_preview/out/previewUpdate");
+const { pageUpdate } = require("../lyx_preview/out/previewUpdate");
 
 const binary = resolve(process.argv[2] || "target/release/lq");
 const paragraphs = 5000;
@@ -69,7 +69,7 @@ async function measure() {
           current = replacement;
           old.window.close();
         } else {
-          const edits = pageEdits(previous, next)?.map(edit =>
+          const edits = pageUpdate(previous, next)?.edits.map(edit =>
             edit.image ? {...edit, src: require("node:url").pathToFileURL(edit.after).href} : edit);
           assert.equal(edits?.length, 1 + Number(graphic));
           const data = {type:"refreshText", base: String(page-1), page: String(page), edits, stale:false};

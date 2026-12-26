@@ -2,7 +2,7 @@ import fc from "fast-check";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { JSDOM } from "jsdom";
-import { pageEdits } from "./previewUpdate";
+import { pageUpdate } from "./previewUpdate";
 import { escapeHostText, renderWebviewHtml } from "./webview";
 import { parseChangeViewMessage, type AuthorFilter, type ChangeViewMode } from "./changeView";
 import type { LiveChangeEntry, LiveRender } from "./previewSession";
@@ -85,11 +85,11 @@ describe("Changes menu", () => {
       }
       const page = (html:string) => ({html, diagnostics:[], changes:[]} as unknown as LiveRender);
       const left = body(before, "Old"), right = body(after, "New");
-      const edits = pageEdits(page(left),page(right));
+      const edits = pageUpdate(page(left),page(right))?.edits;
       assert.ok(edits);
       assert.equal(edits.length, 2);
       for (const changed of [right.replace("32px","33px"), right.replace('alt="art"', 'alt="bad"'), right.replace("tok-2","tok-4")]) {
-        assert.equal(pageEdits(page(left), page(changed)), undefined);
+        assert.equal(pageUpdate(page(left), page(changed)), undefined);
       }
       const src = "https://mapped.example/" + encodeURIComponent(after);
       const mapped = edits.map(edit => "image" in edit ? {...edit,src} : edit);
@@ -135,9 +135,9 @@ describe("Changes menu", () => {
       };
       const before = body("before"), after = body("after");
       const page = (html: string) => ({html, diagnostics:[], changes:[]} as unknown as LiveRender);
-      const edits = pageEdits(page(before),page(after));
+      const edits = pageUpdate(page(before),page(after))?.edits;
       assert.ok(edits);
-      assert.equal(pageEdits(page(before),page(after.replace("</", '<u></u></'))),undefined);
+      assert.equal(pageUpdate(page(before),page(after.replace("</", '<u></u></'))),undefined);
       const ui = controls(before, [], null, "tracked", 5);
       try {
         const original = Array.from(ui.$("#"+id).children);

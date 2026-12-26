@@ -9,10 +9,10 @@ import type { LiveSelectionStore } from "./liveSelection";
 import { discoverLqBinary, ensureCompanionLq } from "./lqClient";
 import { runLivePreview } from "./lqRunner";
 import { PreviewSession } from "./previewSession";
-import { pageEdits, type PageEdit } from "./previewUpdate";
+import { pageUpdate, type PageUpdate } from "./previewUpdate";
 
 type Update = "attached" | "pending" | "stale" | "rendered" | "failed";
-type Listener = (event: Update, first: boolean, edits?: PageEdit[]) => void;
+type Listener = (event: Update, first: boolean, update?: PageUpdate) => void;
 
 const DISK_DEBOUNCE_MS = 150;
 
@@ -122,11 +122,11 @@ export class PreviewDocument {
     removeAssets(this.renderCount || this.listeners.size ? directory : this.root);
   }
 
-  private notify(event: Update, edits?: PageEdit[]): void {
+  private notify(event: Update, update?: PageUpdate): void {
     // Exactly one panel updates the shared outline and persisted selection.
     let first = true;
     for (const listener of this.listeners) {
-      listener(event, first, edits);
+      listener(event, first, update);
       first = false;
     }
   }
@@ -190,7 +190,7 @@ export class PreviewDocument {
       directory = previous;
       this.session.stale = this.document.isDirty;
       this.abort = undefined;
-      this.notify("rendered", prior && pageEdits(prior, render));
+      this.notify("rendered", prior && pageUpdate(prior, render));
     } catch (error) {
       if (abort.signal.aborted || !this.session.applyFailure(generation)) return;
       this.abort = undefined;

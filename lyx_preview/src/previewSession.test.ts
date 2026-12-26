@@ -1,4 +1,4 @@
-import { pageEdits } from "./previewUpdate";
+import { pageUpdate } from "./previewUpdate";
 import { buildNavigateRoots } from "./outlineNest";
 import { changeById } from "./previewChanges";
 import { escapeHostText, renderWebviewHtml } from "./webview";
@@ -467,9 +467,9 @@ describe("Preview column transport", () => {
       const view = (render: LiveRender) => renderWebviewHtml({title:"Preview", stale:false, pending:false, render});
       assert.equal(view(compact),view(classic));
       assert.deepEqual(buildNavigateRoots([],undefined,compact.changes),buildNavigateRoots([],undefined,classic.changes));
-      assert.deepEqual(pageEdits(compact,parse(columns)),[]);
+      assert.deepEqual(pageUpdate(compact,parse(columns))?.edits,[]);
       if (changes.length) {
-        assert.equal(pageEdits(compact,parse({...columns, authors: input.map(e => e.name + "2")})),undefined);
+        assert.equal(pageUpdate(compact,parse({...columns, authors: input.map(e => e.name + "2")})),undefined);
         for (const overrides of [
           {authors: []}, {authors: [false]}, {by: []}, {snippets: []}, {ts: []},
           ...[0, null, "1", 0.5, -1-input.length].map(n => ({by:[n,...columns.by.slice(1)]})),
@@ -528,7 +528,7 @@ describe("text-only page revisions", () => {
       const before = page(rows.map(([text,,tag], i) => paragraph(i,text,tag)).join(""));
       const after = page(rows.map(([,text,tag], i) => paragraph(i,text,tag)).join(""));
       const expected = rows.flatMap(([a,b], i) => a === b ? [] : [{id:"tok-"+i,before:a,after:b}]);
-      assert.deepEqual(pageEdits(before,after), expected);
+      assert.deepEqual(pageUpdate(before,after)?.edits, expected);
     }), {numRuns: 500});
   });
 
@@ -545,14 +545,14 @@ describe("text-only page revisions", () => {
         page(prefix+paragraph(i,b)+"<div>unmapped</div>"),
         page(prefix+paragraph(i,"x".repeat(65537))),
         {...old, diagnostics:[{code:"TEXTCLASS_FALLBACK",message:"changed"}]},
-      ]) assert.equal(pageEdits(old, candidate), undefined);
+      ]) assert.equal(pageUpdate(old, candidate), undefined);
       const img = '<img data-filepath="changed.png">';
-      assert.equal(pageEdits(page(prefix+img),page(paragraph(0,b)+img)), undefined);
+      assert.equal(pageUpdate(page(prefix+img),page(paragraph(0,b)+img)), undefined);
       const change = {anchorId:"change-1",ordinal:1,author:"Alice",ts:"1",snippet:a,type:"inserted" as const};
       const tracked = {...old, changes:[change]};
-      assert.equal(pageEdits(tracked, {...old, changes:[{...change, author:"Bob"}]}), undefined);
-      assert.equal(pageEdits(tracked, {...old, changes:[{...change, anchorId:"other"}]}), undefined);
-      assert.deepEqual(pageEdits(tracked, {...old, changes:[{...change, snippet:b}]}), []);
+      assert.equal(pageUpdate(tracked, {...old, changes:[{...change, author:"Bob"}]}), undefined);
+      assert.equal(pageUpdate(tracked, {...old, changes:[{...change, anchorId:"other"}]}), undefined);
+      assert.deepEqual(pageUpdate(tracked, {...old, changes:[{...change, snippet:b}]})?.edits, []);
     }));
   });
 });
