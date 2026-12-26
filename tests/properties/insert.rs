@@ -753,4 +753,119 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(file).unwrap(), original);
     }
+
+    // DL19 B1/B2, DL84 F4, DL124 B1–B6. Generated commands follow LyX's
+    // parameter order and blank lines. Raw input keeps its own layout.
+    #[test]
+    fn command_arguments_are_escaped_once_and_raw_insets_keep_their_own_spacing(
+        tracked in any::<bool>(),
+        token in "[a-zZ字é]{1,9}",
+        quote in prop::sample::select(vec!["", "\"", "\\", "\\\"", "\"\\", "\\\\", " % # "]),
+        cite in prop::sample::select(vec![
+            "cite",
+            "citet",
+            "citep",
+            "citeauthor",
+            "citeyear",
+            "citeyearpar",
+            "citebyear",
+            "footcite",
+            "autocite",
+            "citetitle",
+            "fullcite",
+            "footfullcite",
+            "nocite",
+            "keyonly",
+        ]),
+        reference in prop::sample::select(vec![
+            "ref",
+            "eqref",
+            "pageref",
+            "vpageref",
+            "vref",
+            "nameref",
+            "formatted",
+            "labelonly",
+        ]),
+        command in 0..5usize,
+        blanks in 0..4usize,
+    ) {
+        let env = session(tracked);
+        let file = env.write_lyx(
+            "canonical.lyx",
+            "\\begin_layout Standard\nhere\n\\end_layout\n",
+            "\\author 1 \"Alice\"\n",
+        );
+        let path = path_arg(&file);
+        let original = fs::read(&file).unwrap();
+        let value = format!("{token}{quote}key");
+        let escaped = value.chars().fold(String::new(), |mut s, c| {
+            if matches!(c, '"' | '\\') {
+                s.push('\\');
+            }
+            s.push(c);
+            s
+        });
+        let raw = format!(
+            "\\begin_inset CommandInset citation\nLatexCommand {cite}\nkey \"{escaped}\"\nliteral \"false\"\n{}\\end_inset\n",
+            "\n".repeat(blanks)
+        );
+        let snippet = env.write_file("custom.raw", &raw);
+        let (flags, expected) = match command {
+            0 => (
+                vec!["--cite", &value, "--cite-cmd", cite],
+                format!(
+                    "\\begin_inset CommandInset citation\nLatexCommand {cite}\nkey \"{escaped}\"\nliteral \"false\"\n\n\\end_inset\n"
+                ),
+            ),
+            1 => (
+                vec!["--ref", &value, "--ref-cmd", reference],
+                format!(
+                    "\\begin_inset CommandInset ref\nLatexCommand {reference}\nreference \"{escaped}\"\nplural \"false\"\ncaps \"false\"\nnoprefix \"false\"\nnolink \"false\"\ntuple \"list\"\n\n\\end_inset\n"
+                ),
+            ),
+            2 => (
+                vec!["--label", value.as_str()],
+                format!(
+                    "\\begin_inset CommandInset label\nLatexCommand label\nname \"{escaped}\"\n\n\\end_inset\n"
+                ),
+            ),
+            3 => (
+                vec!["--footnote", token.as_str()],
+                format!(
+                    "\\begin_inset Foot\nstatus collapsed\n\n\\begin_layout Plain Layout\n{token}\n\\end_layout\n\n\\end_inset\n"
+                ),
+            ),
+            _ => (vec!["--raw-file", path_arg(&snippet)], raw),
+        };
+        let mut args = vec!["insert", path, "layout", "append"];
+        args.extend(flags);
+        let result = env.run(&args);
+        prop_assert_eq!(result["inserted_blocks"].as_u64(), Some(1), "{}", result);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert!(
+            saved.contains(&expected),
+            "expected {} in {}",
+            expected,
+            saved
+        );
+        let (before, after) = saved.split_once(&expected).unwrap();
+        if tracked {
+            prop_assert!(
+                before
+                    .lines()
+                    .last()
+                    .unwrap()
+                    .starts_with("\\change_inserted 1 "),
+                "{}",
+                saved
+            );
+            prop_assert!(after.starts_with("\\change_unchanged\n"), "{}", saved);
+        } else {
+            prop_assert!(before.ends_with("here\n"));
+            prop_assert!(after.starts_with("\\end_layout\n"));
+        }
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), original);
+    }
 }
