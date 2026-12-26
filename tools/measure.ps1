@@ -153,6 +153,7 @@ $cases = [ordered]@{
     '20k dump shallow' = 'dump', $large, '--depth', '2'
     '20k count' = 'read', $large, 'layout[Standard]', '--count'
     '20k read' = 'read', $large, 'layout'
+    '20k prose' = 'read', $large, 'layout', '--text-only'
     '20k find' = 'find', $large, 'repeated'
     '3k sibling chain' = 'read', $lists, 'layout[Itemize] ~ layout[Standard] ~ layout:last', '--count'
     '300 sibling ordinal' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(5)', '--count'

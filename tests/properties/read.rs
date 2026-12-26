@@ -94,6 +94,11 @@ proptest! {
         let count = env.run(&["read", path_arg(&file), &selector, "--count"]);
         prop_assert_eq!(&count["count"], &tally(data));
         prop_assert!(count.get("data").is_none());
+        let mut partial = vec!["read", path_arg(&file), &selector, "--text-only"];
+        if crlf { partial.push("--count"); }
+        let actual = env.run(&partial);
+        partial[2] = &full;
+        prop_assert_eq!(actual, env.run(&partial), "{}", selector);
     }
 
     #[test]
@@ -121,6 +126,8 @@ proptest! {
             vec!["dump", path],
             vec!["read", path, "layout"],
             vec!["read", path, "layout", "--count"],
+            vec!["read", path, "layout", "--text-only"],
+            vec!["read", path, "body, layout", "--count", "--text-only"],
             vec!["dump", path, "--depth", "bad"],
         ] {
             let result = env.run(&args);
