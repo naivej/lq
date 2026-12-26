@@ -215,13 +215,31 @@ pub(crate) fn section_id(number: &str, text: &str) -> String {
     format!("sec-{}", if slug.is_empty() { "x" } else { &slug })
 }
 
-pub(crate) fn heading_plain_text(ast: &Document, layout: NodeId) -> String {
-    let short = mapping::argument_text(ast, layout, "1");
-    if !short.is_empty() {
-        return collapse_ws(&short);
+pub(crate) fn heading_plain_text(ctx: &RenderCtx<'_>, layout: NodeId, name: &str) -> String {
+    let ast = ctx.doc();
+    let style = ctx.numbering.styles.get(name);
+    let mut short = None;
+    let mut state = create_traversal_state();
+    for &node in &ast.node(layout).children {
+        if let NodeKind::Property { key, value } = &ast.node(node).kind {
+            advance_traversal_state(&mut state, key, value.as_deref());
+        } else if let Some(slot) =
+            crate::text_utils::inset_args(ast, node).and_then(|kind| kind.strip_prefix("Argument "))
+            && traversal_region(&state) != TextRegion::Deleted
+            && style.map_or(slot == "1", |s| {
+                s.arguments.get(slot).is_some_and(|a| a.is_toc_caption)
+            })
+        {
+            short = Some(node);
+        }
     }
     let mut out = String::new();
-    walk_heading_text(ast, layout, &mut out);
+    if let Some(id) = short {
+        walk_heading_text(ast, id, &mut out);
+    }
+    if out.trim().is_empty() {
+        walk_heading_text(ast, layout, &mut out);
+    }
     collapse_ws(&out)
 }
 
@@ -409,7 +427,7 @@ pub(super) fn write_flow(
                         ctx.outline[row].id.clone_from(&id);
                         id
                     } else {
-                        let text = heading_plain_text(ctx.doc(), item.node);
+                        let text = heading_plain_text(ctx, item.node, &item.layout);
                         mapping::take_owner_id(ctx, Some(&section_id(&number, &text)))
                     };
                     mapping::emit_token(ctx, &id, owner);

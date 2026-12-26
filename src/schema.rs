@@ -150,10 +150,47 @@ pub(crate) struct OutlineLayout {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LayoutArgument {
+    pub label: Option<String>,
+    pub is_toc_caption: bool,
+}
+
+impl LayoutArgument {
+    fn parse(lines: &[&str]) -> Self {
+        let mut arg = Self::default();
+        for (key, mut value) in layout_fields(lines) {
+            if key.eq_ignore_ascii_case("IsTocCaption") {
+                arg.is_toc_caption = layout_true(&value);
+            } else if key.eq_ignore_ascii_case("LabelString") {
+                // LyX removes translation context before InsetArgument
+                // strips the accelerator (e.g. "Label[[Form]]|L").
+                if value.contains("[[") {
+                    let mut label = String::new();
+                    let mut rest = value.as_str();
+                    while let Some((head, context)) = rest.split_once("[[")
+                        && let Some((_, tail)) = context.split_once("]]")
+                    {
+                        label.push_str(head);
+                        rest = tail;
+                    }
+                    label.push_str(rest);
+                    value = label;
+                }
+                if let Some(pos) = value.rfind('|').filter(|&pos| pos > 0) {
+                    value.truncate(pos);
+                }
+                arg.label = Some(value);
+            }
+        }
+        arg
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct OutlineStyle {
     pub level: Option<i32>,
     pub counter: Option<String>,
-    pub arguments: HashMap<String, bool>,
+    pub arguments: HashMap<String, LayoutArgument>,
     pub add_to_toc: Option<String>,
     pub is_toc_caption: Option<bool>,
     pub latex_type: Option<String>,
@@ -565,14 +602,11 @@ fn parse_style_body(
         }
         if let Some(name) = strip_keyword_ci(body_line, "Argument") {
             let end = skip_until(lines, i, "EndArgument");
-            let is_toc =
-                layout_fields(lines.get(i + 1..end).unwrap_or_default()).any(|(key, value)| {
-                    key.eq_ignore_ascii_case("IsTocCaption") && layout_true(&value)
-                });
+            let argument = LayoutArgument::parse(lines.get(i + 1..end).unwrap_or_default());
             style
                 .outline
                 .arguments
-                .insert(strip_wrapping_quotes(name), is_toc);
+                .insert(strip_wrapping_quotes(name), argument);
             i = end;
             continue;
         }
@@ -613,6 +647,7 @@ fn parse_style_body(
                 "labelstring" => style.html.label_string = Some(value.to_string()),
                 "labelcounter" => style.html.label_counter = Some(value.to_string()),
                 "addtotoc" => style.outline.add_to_toc = Some(value.to_string()),
+                "resetargs" if layout_true(value) => style.outline.arguments.clear(),
                 "istoccaption" => style.outline.is_toc_caption = Some(layout_true(value)),
                 "latextype" => style.outline.latex_type = Some(value.to_ascii_lowercase()),
                 "resumecounter" => style.outline.resume_counter = Some(layout_true(value)),

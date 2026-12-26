@@ -540,7 +540,7 @@ impl<'a> Source<'a> {
                 self.same_output(owner, node)
                     && style
                         .and_then(|style| style.arguments.get(argument))
-                        .copied()
+                        .map(|arg| arg.is_toc_caption)
                         .unwrap_or(!self.layout.loaded && argument == "1")
             })
     }

@@ -99,7 +99,7 @@ fn walk_index(
                         .number_at(id)
                         .map_or_else(String::new, |number| number.display.clone());
                     *current_heading = current;
-                    *current_heading_title = flow::heading_plain_text(ctx.doc(), id).into();
+                    *current_heading_title = flow::heading_plain_text(ctx, id, &layout).into();
                     if at_body {
                         let text = current_heading_title.to_string();
                         let sid = flow::section_id(current_heading, &text);

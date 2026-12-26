@@ -183,11 +183,13 @@ fn render_inset_body(
         if ctx.in_nomencl {
             return render_nomencl_argument(block, kind, parent_state, ctx, owner_parent);
         }
-        if let Some(label) = graphicbox_argument_label(ctx, owner_parent, kind) {
+        let label = argument_label(ctx, owner_parent, kind);
+        if let Some(label) = label.filter(|&s| s != "Short Title") {
+            let label = label.to_owned();
             let inner = render_inset_layouts(block, parent_state, ctx);
-            return wrap_disclosure(ctx, "argument", label, &inner, None);
+            return wrap_disclosure(ctx, "argument", &label, &inner, None);
         }
-        if kind == "Argument 1" {
+        if kind == "Argument 1" || label.is_some() {
             let text = {
                 let ast = ctx.doc();
                 let n = mapping::nomencl_text(ast, block);
@@ -393,18 +395,9 @@ fn render_inset_body(
         } else {
             "2".into()
         };
-        let preface = argument_text(ctx.doc(), block, "2");
         let body = render_inset_layouts(block, parent_state, ctx);
-        let head = if preface.is_empty() {
-            String::new()
-        } else {
-            format!(
-                r#"<div class="multicol-preface">{}</div>"#,
-                escape_live_html(&preface)
-            )
-        };
         let box_html = format!(
-            r#"{head}<div class="{}" style="column-count: {}">{body}</div>"#,
+            r#"<div class="{}" style="column-count: {}">{body}</div>"#,
             flex_native_class(kind),
             escape_live_html(&n)
         );
@@ -442,7 +435,12 @@ fn render_inset_body(
             flex_native_class(kind),
             render_inset_layouts(block, parent_state, ctx)
         );
-        return wrap_disclosure(ctx, "flex-container minipage", "Minipage", &box_html, None);
+        let label = if kind == "Flex Minipage (Var. Width)" {
+            "Minipage (var.)"
+        } else {
+            "Minipage"
+        };
+        return wrap_disclosure(ctx, "flex-container minipage", label, &box_html, None);
     }
     if kind == "Flex Only" || kind.starts_with("Flex Only ") {
         return format!(
@@ -1015,34 +1013,52 @@ fn graphicbox_label(kind: &str) -> Option<&'static str> {
     }
 }
 
-fn graphicbox_argument_label(
-    ctx: &RenderCtx<'_>,
+fn argument_label<'a>(
+    ctx: &'a RenderCtx<'_>,
     owner_parent: Option<NodeId>,
     arg_kind: &str,
-) -> Option<&'static str> {
-    let owner = owner_parent?;
-    let parent = inset_kind(ctx.doc(), owner);
-    let slot = arg_kind.strip_prefix("Argument").unwrap_or(arg_kind).trim();
-    if parent.starts_with("Flex Rotatebox") {
-        match slot {
-            "1" => Some("Origin"),
-            "2" => Some("Angle"),
+) -> Option<&'a str> {
+    let slot = arg_kind.strip_prefix("Argument ")?.trim();
+    let ast = ctx.doc();
+    let parent = owner_parent.and_then(|id| crate::text_utils::inset_args(ast, id));
+    let layout = ctx
+        .current_layout
+        .as_ref()
+        .and_then(|owner| owner.node)
+        .and_then(|id| match &ast.node(id).kind {
+            NodeKind::Block { args, .. } => args.as_deref(),
             _ => None,
-        }
-    } else if parent.starts_with("Flex Scalebox") {
-        match slot {
-            "1" => Some("H-Factor"),
-            "2" => Some("V-Factor"),
-            _ => None,
-        }
-    } else if parent.starts_with("Flex Resizebox") {
-        match slot {
-            "1" => Some("Width"),
-            "2" => Some("Height"),
-            _ => None,
-        }
-    } else {
-        None
+        });
+    // Initial already places the letter and the remainder of the word
+    // in the paragraph. Don't expose their source arguments twice.
+    if layout == Some("Initial") && matches!(slot, "2" | "3") {
+        return None;
+    }
+    // InsetArgument::init prefers the paragraph's arguments, then the
+    // enclosing inset's if the paragraph has none.
+    let style = layout
+        .and_then(|name| ctx.numbering.styles.get(name))
+        .filter(|s| !s.arguments.is_empty())
+        .or_else(|| parent.and_then(|name| ctx.numbering.inset_style(name)));
+    if let Some(argument) = style.and_then(|s| s.arguments.get(slot))
+        && let Some(label) = argument.label.as_deref().filter(|s| !s.is_empty())
+    {
+        return Some(label);
+    }
+    // Keep built-in module controls usable without a layout installation.
+    match (parent?, slot) {
+        ("Flex Rotatebox", "1") => Some("Origin"),
+        ("Flex Rotatebox", "2") => Some("Angle"),
+        ("Flex Scalebox", "1") => Some("H-Factor"),
+        ("Flex Scalebox", "2") => Some("V-Factor"),
+        ("Flex Resizebox", "1") => Some("Width"),
+        ("Flex Resizebox", "2") => Some("Height"),
+        ("Flex Minipage (Var. Width)", "1") => Some("Vert. Adjustment"),
+        ("Flex Minipage (Var. Width)", "2") => Some("Max. Width"),
+        ("Flex Multiple Columns", "1") => Some("Number of Columns"),
+        ("Flex Multiple Columns", "2") => Some("Preface"),
+        ("Flex Multiple Columns", "3") => Some("Space Before Page Break"),
+        _ => None,
     }
 }
 
