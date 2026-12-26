@@ -114,26 +114,26 @@ struct StatusInset {
 }
 
 #[derive(Clone, Debug)]
-struct CellModel {
-    open: String,
+struct CellModel<S = String> {
+    open: S,
     inset: NodeId,
 }
 
 #[derive(Clone, Debug)]
-struct RowModel {
-    open: String,
-    cells: Vec<CellModel>,
+struct RowModel<S = String> {
+    open: S,
+    cells: Vec<CellModel<S>>,
 }
 
 #[derive(Clone, Debug)]
-struct GridModel {
-    tabular_open: String,
-    features: String,
-    columns: Vec<String>,
-    rows: Vec<RowModel>,
+struct GridModel<S = String> {
+    tabular_open: S,
+    features: S,
+    columns: Vec<S>,
+    rows: Vec<RowModel<S>>,
 }
 
-impl GridModel {
+impl<S> GridModel<S> {
     fn dimensions(&self) -> (usize, usize) {
         (self.rows.len(), self.rows[0].cells.len())
     }
@@ -175,7 +175,12 @@ fn is_layout(doc: &Document, id: NodeId) -> bool {
     matches!(&doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "layout")
 }
 
-fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> {
+// Reads and cell edits borrow all XML lines. Adding, deleting, or
+// replaying rows and columns changes the lines and needs owned strings.
+fn parse_grid<'a, S: From<&'a str>>(
+    doc: &'a Document,
+    tabular: NodeId,
+) -> Result<GridModel<S>, TableError> {
     // The CST already separates XML lines from Text insets. Keep both
     // iterators borrowed so a large grid never needs a second XML document.
     let children = &doc.node(tabular).children;
@@ -186,10 +191,10 @@ fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> 
     let lines = children
         .iter()
         .filter_map(|&child| match &doc.node(child).kind {
-            NodeKind::Text { text } => Some(text),
+            NodeKind::Text { text } => Some(text.as_str()),
             _ => None,
         });
-    let tabular_open = lines.clone().find(|l| l.starts_with("<lyxtabular") || l.starts_with("<Tabular")).cloned().ok_or_else(|| {
+    let tabular_open = lines.clone().find(|l| l.starts_with("<lyxtabular") || l.starts_with("<Tabular")).map(S::from).ok_or_else(|| {
         TableError::new(
             "INVALID_CONTEXT",
             "This table is missing its <lyxtabular> header. Open it in LyX and save, then retry.",
@@ -198,13 +203,13 @@ fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> 
     let mut features = None;
     let mut columns = Vec::new();
     let mut rows = Vec::new();
-    let mut cur_row: Option<RowModel> = None;
+    let mut cur_row: Option<RowModel<S>> = None;
     let mut pending_cell = None;
     for line in lines {
         if line.starts_with("<features") {
-            features.get_or_insert_with(|| line.clone());
+            features.get_or_insert_with(|| S::from(line));
         } else if line.starts_with("<column") {
-            columns.push(line.clone());
+            columns.push(S::from(line));
         }
         let t = line.trim_start();
         if t.starts_with("<row") {
@@ -212,14 +217,14 @@ fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> 
                 rows.push(row);
             }
             cur_row = Some(RowModel {
-                open: line.to_string(),
+                open: S::from(line),
                 cells: Vec::new(),
             });
         } else if t.starts_with("<cell") {
-            pending_cell = Some(line.to_string());
+            pending_cell = Some(S::from(line));
         } else if t.starts_with("</cell") {
             let open = pending_cell.take().unwrap_or_else(|| {
-                "<cell alignment=\"left\" valignment=\"top\" usebox=\"none\">".into()
+                S::from("<cell alignment=\"left\" valignment=\"top\" usebox=\"none\">")
             });
             let inset = insets.next().ok_or_else(|| {
                 TableError::new(
@@ -239,7 +244,7 @@ fn parse_grid(doc: &Document, tabular: NodeId) -> Result<GridModel, TableError> 
     if let Some(row) = cur_row {
         rows.push(row);
     }
-    let features = features.unwrap_or_else(|| "<features tabularvalignment=\"middle\">".into());
+    let features = features.unwrap_or_else(|| S::from("<features tabularvalignment=\"middle\">"));
     if rows.is_empty() {
         return Err(TableError::new(
             "INVALID_CONTEXT",
@@ -280,7 +285,7 @@ pub(crate) fn read_grid(
     addresses: &QueryIndex,
     source_lines: bool,
 ) -> Result<GridRead, TableError> {
-    let grid = parse_grid(doc, tabular)?;
+    let grid = parse_grid::<&str>(doc, tabular)?;
     let (rows, columns) = grid.dimensions();
     let mut data = Vec::new();
     let mut merges = Vec::new();
@@ -289,27 +294,25 @@ pub(crate) fn read_grid(
     for (row_index, row) in grid.rows.iter().enumerate() {
         let mut fields = Vec::new();
         for (column_index, cell) in row.cells.iter().enumerate() {
-            if merge_part(&cell.open) {
+            if merge_part(cell.open) {
                 fields.push(Value::String(String::new()));
                 continue;
             }
             let (r, c) = (row_index + 1, column_index + 1);
-            let cols = (col_span(&cell.open) == ColSpan::Begin)
+            let cols = (col_span(cell.open) == ColSpan::Begin)
                 .then(|| {
                     row.cells[c..]
                         .iter()
-                        .take_while(|next| col_span(&next.open) == ColSpan::Part)
+                        .take_while(|next| col_span(next.open) == ColSpan::Part)
                         .count()
                         + 1
                 })
                 .filter(|&span| span > 1);
-            let rows = (row_span(&cell.open) == RowSpan::Begin)
+            let rows = (row_span(cell.open) == RowSpan::Begin)
                 .then(|| {
                     grid.rows[r..]
                         .iter()
-                        .take_while(|next| {
-                            row_span(&next.cells[column_index].open) == RowSpan::Part
-                        })
+                        .take_while(|next| row_span(next.cells[column_index].open) == RowSpan::Part)
                         .count()
                         + 1
                 })
@@ -355,8 +358,8 @@ pub(crate) fn read_grid(
         columns,
         data,
         merges: nonempty(merges),
-        row_changes: line_changes(grid.rows.iter().map(|row| row.open.as_str())),
-        column_changes: line_changes(grid.columns.iter().take(columns).map(String::as_str)),
+        row_changes: line_changes(grid.rows.iter().map(|row| row.open)),
+        column_changes: line_changes(grid.columns.iter().take(columns).copied()),
         cell_changes: nonempty(cell_changes),
         insets_with_status,
     })
@@ -449,7 +452,7 @@ pub(crate) fn prepare_set(
     nth: usize,
 ) -> Result<SetEdit, TableError> {
     let value = json_data(input, GRID_EXAMPLE)?;
-    let grid = parse_grid(doc, tabular)?;
+    let grid = parse_grid::<&str>(doc, tabular)?;
     let (rows, columns) = grid.dimensions();
     let mut edit = SetEdit {
         rows,
@@ -499,7 +502,7 @@ pub(crate) fn prepare_set(
             }
             error.in_cell(row + 1, column + 1)
         };
-        if merge_part(&cell.open) {
+        if merge_part(cell.open) {
             if sparse || value.as_str() != Some("") {
                 return Err(context(TableError::new(
                     "INVALID_DATA",
@@ -515,7 +518,7 @@ pub(crate) fn prepare_set(
             cell.inset,
             &source,
             runs,
-            allows_multi_par(&cell.open),
+            allows_multi_par(cell.open),
             tracking,
         )
         .map_err(context)?;
@@ -908,7 +911,7 @@ pub(crate) fn add_row(
     aid: i32,
     ts: &str,
 ) -> Result<LineOpResult, TableError> {
-    let mut grid = parse_grid(doc, tabular)?;
+    let mut grid = parse_grid::<String>(doc, tabular)?;
     let (nrows, ncols) = grid.dimensions();
     let at = match index {
         None => nrows + 1,
@@ -982,7 +985,7 @@ pub(crate) fn add_column(
     aid: i32,
     ts: &str,
 ) -> Result<LineOpResult, TableError> {
-    let mut grid = parse_grid(doc, tabular)?;
+    let mut grid = parse_grid::<String>(doc, tabular)?;
     let (nrows, ncols) = grid.dimensions();
     let at = match index {
         None => ncols + 1,
@@ -1062,7 +1065,7 @@ pub(crate) fn delete_row(
     aid: i32,
     ts: &str,
 ) -> Result<LineOpResult, TableError> {
-    let mut grid = parse_grid(doc, tabular)?;
+    let mut grid = parse_grid::<String>(doc, tabular)?;
     let (nrows, ncols) = grid.dimensions();
     if index < 1 || index > nrows {
         return Err(TableError::new(
@@ -1122,7 +1125,7 @@ pub(crate) fn delete_column(
     aid: i32,
     ts: &str,
 ) -> Result<LineOpResult, TableError> {
-    let mut grid = parse_grid(doc, tabular)?;
+    let mut grid = parse_grid::<String>(doc, tabular)?;
     let (nrows, ncols) = grid.dimensions();
     if index < 1 || index > ncols {
         return Err(TableError::new(
@@ -1264,7 +1267,7 @@ pub(crate) fn replay_table_lines(
     substring: Option<&str>,
 ) -> LineReplayOutcome {
     let mut out = LineReplayOutcome::default();
-    let Ok(mut grid) = parse_grid(doc, tabular) else {
+    let Ok(mut grid) = parse_grid::<String>(doc, tabular) else {
         return out;
     };
 
