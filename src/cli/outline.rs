@@ -12,11 +12,13 @@ use crate::ast::{Document, NodeId, NodeKind};
 use crate::counters::{DocumentNumbers, IncludeMode, float_kind, heading_levels, number_document};
 use crate::traversal::TraversalIndex;
 
-use crate::excerpt::extract_all_text;
+use crate::excerpt::inset_excerpt;
 use crate::schema::{
     OutlineLayout, OutlineStyle, extract_document_layout_context, get_outline_layout,
 };
-use crate::text_utils::{NonOutputIndex, document_branches, find_body, inset_args, inset_param};
+use crate::text_utils::{
+    NonOutputIndex, document_branches, find_body, inset_args, inset_param, push_display,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -624,13 +626,23 @@ impl<'a> Source<'a> {
                 continue;
             }
             match &self.doc.node(node).kind {
-                NodeKind::Text { text: part } if !layout_only => text.push_str(part),
+                kind @ (NodeKind::Property { .. } | NodeKind::Text { .. }) if !layout_only => {
+                    push_display(text, kind.syntax())
+                }
                 NodeKind::Block { tag, args, .. } if tag == "inset" && !layout_only => {
                     let kind = args.as_deref().unwrap_or("");
                     if kind.starts_with("Branch ") {
                         self.write_title(owner, &self.doc.node(node).children, text, true);
                     } else if kind != "CommandInset label" && !kind.starts_with("Argument ") {
-                        text.push_str(&extract_all_text(self.doc, node, usize::MAX, false));
+                        // A script or a table cell can hold its own changes.
+                        // Apply the same output filter inside the marker.
+                        text.push_str(&inset_excerpt(
+                            self.doc,
+                            node,
+                            kind,
+                            usize::MAX,
+                            |_, id, _| self.title(id),
+                        ));
                     }
                 }
                 NodeKind::Block { tag, .. } if tag == "layout" => {

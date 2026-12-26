@@ -252,15 +252,9 @@ fn quick_find_special_char(name: &str) -> &str {
     match name {
         "hyphenation" | "softhyphen" | "allowbreak" | "ligaturebreak" | "noboundary"
         | "noboundry" => "",
-        "endofsentence" => ".",
-        "ldots" | "dots" => "…",
         "menuseparator" | "menu-separator" => "->",
         "slash" | "breakableslash" => "/",
-        "nobreakdash" => "‑",
-        "endash" => "–",
-        "emdash" => "—",
-        "LaTeX2e" => "LaTeX2ε",
-        _ => name,
+        _ => crate::text_utils::special_char(name),
     }
 }
 

@@ -4,7 +4,7 @@
 use super::{RenderCtx, mapping, quotes};
 use crate::ast::{NodeId, NodeKind};
 use crate::text_utils::{
-    ChangeContext, formula_source, inset_args, inset_param, is_non_output_inset,
+    ChangeContext, formula_source, inset_args, inset_param, is_non_output_inset, push_display,
 };
 use std::fmt::Write;
 
@@ -61,24 +61,18 @@ impl Projection {
         let mut lang = None;
         for &child in &doc.node(id).children {
             match &doc.node(child).kind {
-                NodeKind::Property { key, value } => {
+                kind @ NodeKind::Property { key, value } => {
                     state.advance(key);
                     if key == "lang" {
                         lang = value.as_deref();
                     } else if paragraph && !state.deleted() {
-                        match key.as_str() {
-                            "SpecialChar" => {
-                                out.push_str(mapping::special_char(value.as_deref().unwrap_or("")))
-                            }
-                            "backslash" => out.push('\\'),
-                            _ => {}
-                        }
+                        push_display(out, kind.syntax());
                     }
                 }
                 // Skip the entire subtree, even if it contains a nested
                 // change_unchanged or locally inserted text.
                 _ if state.deleted() => {}
-                NodeKind::Text { text } if paragraph => mapping::push_special_text(out, text),
+                kind @ NodeKind::Text { .. } if paragraph => push_display(out, kind.syntax()),
                 NodeKind::Block { tag, args, .. } if tag == "inset" => {
                     let kind = args.as_deref().unwrap_or("").trim();
                     if is_non_output_inset(doc, child, ctx.branches()) {
@@ -116,6 +110,8 @@ fn in_toc(ctx: &RenderCtx<'_>, kind: &str) -> bool {
     let name = if let Some(flex) = kind.strip_prefix("Flex ") {
         key = format!("Flex:{flex}");
         key.as_str()
+    } else if kind.starts_with("script ") {
+        "Script"
     } else {
         kind.split_once(' ').map_or(kind, |(name, _)| name)
     };

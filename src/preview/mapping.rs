@@ -4,7 +4,7 @@ use super::quotes::Language;
 use super::{FlowItem, ForeignInclude, RenderCtx, escape_live_html};
 use crate::address::{QueryIndex, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::text_utils::{header_value, special_char_spans};
+use crate::text_utils::header_value;
 
 pub(crate) fn inset_kind(ast: &Document, block: NodeId) -> String {
     crate::text_utils::inset_args(ast, block)
@@ -153,49 +153,6 @@ pub(crate) fn xml_id(name: &str) -> String {
 /// can start with any parameter name (for example, "range of values").
 pub(crate) fn is_paragraph(ast: &Document, id: NodeId) -> bool {
     matches!(&ast.node(id).kind, NodeKind::Block {tag, ..} if tag == "layout")
-}
-
-const SPECIAL_CHAR: &[(&str, &str)] = &[
-    ("LyX", "LyX"),
-    ("TeX", "TeX"),
-    ("LaTeX", "LaTeX"),
-    ("LaTeX2e", "LaTeX2ε"),
-    ("lyx", "lyx"),
-    ("tex", "tex"),
-    ("latex", "latex"),
-    ("ldots", "…"),
-    ("dots", "…"),
-    ("endash", "–"),
-    ("emdash", "—"),
-    ("slash", "/"),
-    ("breakableslash", "\u{2044}"),
-    ("hyphenation", "\u{00ad}"),
-    ("softhyphen", "\u{00ad}"),
-    ("noboundry", ""),
-    ("noboundary", ""),
-    ("allowbreak", "\u{200b}"),
-    ("ligaturebreak", "\u{200c}"),
-    ("endofsentence", "."),
-    ("menuseparator", "\u{21d2}"),
-    ("menu-separator", "\u{21d2}"),
-    ("nobreakdash", "\u{2011}"),
-];
-
-pub(crate) fn special_char(name: &str) -> &str {
-    SPECIAL_CHAR
-        .iter()
-        .find(|(k, _)| *k == name)
-        .map_or(name, |(_, v)| *v)
-}
-
-pub(crate) fn push_special_text(out: &mut String, text: &str) {
-    let mut last = 0;
-    for (start, end, name) in special_char_spans(text) {
-        out.push_str(&text[last..start]);
-        out.push_str(special_char(name));
-        last = end;
-    }
-    out.push_str(&text[last..]);
 }
 
 pub(crate) fn is_omitted_inset_kind(kind: &str) -> bool {

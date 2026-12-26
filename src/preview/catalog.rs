@@ -5,7 +5,7 @@
 use super::{RenderCtx, mapping};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::html_escape::push_escaped;
-use crate::text_utils::is_non_output_inset;
+use crate::text_utils::{is_non_output_inset, push_display};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -134,11 +134,10 @@ impl Term {
     ) {
         for &child in &doc.node(node).children {
             match &doc.node(child).kind {
-                NodeKind::Property { key, value } if key == "SpecialChar" => {
-                    text.push_str(mapping::special_char(value.as_deref().unwrap_or("")));
-                }
-                NodeKind::Text { text: value } if mapping::is_paragraph(doc, node) => {
-                    mapping::push_special_text(text, value);
+                kind @ (NodeKind::Property { .. } | NodeKind::Text { .. })
+                    if mapping::is_paragraph(doc, node) =>
+                {
+                    push_display(text, kind.syntax());
                 }
                 NodeKind::Block { tag, args, .. } if tag == "inset" => {
                     let kind = args.as_deref().unwrap_or("").trim();

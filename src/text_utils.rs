@@ -6,6 +6,8 @@ use std::ops::Range;
 
 pub(crate) mod branches;
 pub(crate) mod direct;
+mod special;
+pub(crate) use special::{push_display, special_char, special_char_spans};
 
 /// LyX stores reference targets and citation keys as comma-separated lists.
 pub(crate) fn split_keys(keys: &str) -> impl Iterator<Item = &str> {
@@ -328,25 +330,6 @@ pub(crate) fn has_status_param(doc: &Document, inset: NodeId) -> bool {
         }
     }
     false
-}
-
-pub(crate) fn special_char_spans(text: &str) -> impl Iterator<Item = (usize, usize, &str)> {
-    let needle = "\\SpecialChar";
-    let mut i = 0;
-    std::iter::from_fn(move || {
-        loop {
-            let start = i + text[i..].find(needle)?;
-            let after = start + needle.len();
-            if !text[after..].chars().next()?.is_whitespace() {
-                i = after;
-                continue;
-            }
-            let rest = text[after..].trim_start();
-            let len = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            i = text.len() - rest.len() + len;
-            return Some((start, i, &rest[..len]));
-        }
-    })
 }
 
 pub(crate) fn formula_source(doc: &Document, node: NodeId) -> String {

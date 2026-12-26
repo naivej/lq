@@ -130,7 +130,15 @@ proptest! {
             "Flex Child",
             &(token.clone() + "\n" + &plain_inset("Foot", "Aside")),
         );
-        let title = "Heading\n".to_owned() + &flex + &plain_inset("Script superscript", "Top");
+        let title = "Heading\n".to_owned()
+            + &flex
+            + &inset(
+                "script superscript",
+                &layout(
+                    "Plain Layout",
+                    "Top\n\\change_deleted 1 10000\nOld\n\\change_unchanged",
+                ),
+            );
         let (_, r) = render(&header, &layout("Section", &title));
         let shown = if override_value.unwrap_or(base) {
             token.as_str()

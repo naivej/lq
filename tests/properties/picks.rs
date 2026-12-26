@@ -244,4 +244,56 @@ proptest! {
         let wanted = pick_group(&report["items"], n);
         prop_assert_eq!(&selected["items"], &json!(wanted), "{} in {}", report, body);
     }
+
+    // LyX 2.5 plain text shows "Top" for the surviving superscript.
+    // CLI titles keep the inset name and its accepted content together.
+    #[test]
+    fn toc_and_label_titles_filter_changes_inside_statusless_insets(
+        word in "[A-Za-zé字]{2,10}",
+        script in prop::sample::select(vec!["script superscript", "script subscript"]),
+        symbol in prop::sample::select(vec![
+            ("ldots", "…"),
+            ("LaTeX", "LaTeX"),
+            ("endofsentence", "."),
+        ]),
+        inline in any::<bool>(),
+        short in any::<bool>(),
+    ) {
+        let session = MutationSession::new();
+        let separator = if inline { "" } else { "\n" };
+        let up = layout(
+            "Plain Layout",
+            &format!(
+                "Top\n\\change_deleted 1 10000\nOld\n\\change_inserted 1 10001\n{word}\n\\change_unchanged\n"
+            ),
+        );
+        let title = format!(
+            "Head{separator}\\SpecialChar {}\n\\backslash\nFile\n{}",
+            symbol.0,
+            inset(script, &up)
+        );
+        let expected = format!("Head{}\\File inset[{script}] (Top{word})", symbol.1);
+        let title = if short {
+            inset("Argument 1", &layout("Plain Layout", &title)) + "Long heading\n"
+        } else {
+            title
+        };
+        let body = layout("Section", &(title + &label("sec:1")))
+            + &layout("Standard", &reference("sec:1"));
+        let file = session.write_lyx(
+            "script.lyx",
+            &body,
+            "\\textclass article\n\\author 1 \"Editor\"\n",
+        );
+        let toc = outline(&session, &file, &[]);
+        prop_assert_eq!(&toc["items"][0]["text"], &expected);
+        let report = outline(&session, &file, &["label"]);
+        prop_assert_eq!(&report["labels"][0]["caption"], &expected);
+        let scoped = outline(
+            &session,
+            &file,
+            &["label", "--scope", "layout[Standard]:last"],
+        );
+        prop_assert_eq!(&scoped["references"][0]["target"]["caption"], &expected);
+    }
 }

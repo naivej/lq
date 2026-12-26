@@ -11,7 +11,7 @@ use crate::ast::{NodeId, NodeKind};
 use crate::html_escape::push_escaped;
 use crate::text_utils::{
     TraversalState, advance_traversal_state, create_traversal_state, is_change_marker_key,
-    special_char_spans,
+    special_char, special_char_spans,
 };
 
 /// Keep the first 80 characters after collapsing whitespace, even when
@@ -270,7 +270,7 @@ impl Inline {
     }
 
     fn special(&mut self, name: &str) {
-        let glyph = mapping::special_char(name);
+        let glyph = special_char(name);
         self.snippet(glyph);
         self.html
             .push_str(r#"<span class="specialchar" data-lq-text="\SpecialChar "#);
