@@ -318,18 +318,39 @@ pub(crate) fn for_each_citation(
     wanted: impl Fn(&str) -> bool,
     mut emit: impl FnMut(Citation),
 ) {
-    visit_entries(content, |kind, key, body| {
-        if !wanted(key) {
-            return true;
+    for_each_record(content, |record| {
+        if wanted(record.key) {
+            emit(record.citation());
         }
+    });
+}
+
+/// Boundaries and keys are enough to decide which record wins. Defer
+/// interpreting fields until a reader actually needs this entry.
+#[derive(Clone, Copy)]
+pub(crate) struct Record<'a> {
+    pub key: &'a str,
+    kind: &'a str,
+    body: &'a str,
+}
+
+pub(crate) fn for_each_record<'a>(content: &'a str, mut emit: impl FnMut(Record<'a>)) {
+    visit_entries(content, |kind, key, body| {
+        emit(Record { key, kind, body });
+        true
+    });
+}
+
+impl Record<'_> {
+    pub fn citation(self) -> Citation {
         let mut entry = Citation {
-            key: key.to_owned(),
-            type_: Some(kind.to_ascii_lowercase()),
+            key: self.key.to_owned(),
+            type_: Some(self.kind.to_ascii_lowercase()),
             ..Citation::default()
         };
         let mut date = None;
         let mut journal_title = None;
-        let complete = visit_fields(body, |name, raw| {
+        visit_fields(self.body, |name, raw| {
             let slot = match name.to_ascii_lowercase().as_str() {
                 "title" => &mut entry.title,
                 "author" => &mut entry.author,
@@ -354,12 +375,14 @@ pub(crate) fn for_each_citation(
             .and_then(first_year)
             .or_else(|| date.as_deref().and_then(first_year));
         entry.journal = entry.journal.or(journal_title);
-        emit(entry);
-        complete
-    });
+        entry
+    }
 }
 
-fn visit_entries(content: &str, mut entry_fields: impl FnMut(&str, &str, &str) -> bool) -> bool {
+fn visit_entries<'a>(
+    content: &'a str,
+    mut entry_fields: impl FnMut(&'a str, &'a str, &'a str) -> bool,
+) -> bool {
     let mut complete = true;
     let mut rest = content;
     while let Some(at) = rest.find(['@', '%']) {

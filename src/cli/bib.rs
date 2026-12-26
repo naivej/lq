@@ -1,8 +1,8 @@
 //! `lq bib` (Deno `cli.ts` bib branches).
 
-use super::common::{CliError, ParsedArgs, print_json};
+use super::common::{CliError, ParsedArgs, Sequence, print_json};
 use crate::Document;
-use crate::bib::{Citation, bibliography_filenames, for_each_citation};
+use crate::bib::{Citation, bibliography_filenames, for_each_record};
 use crate::paths::resolve_document_asset;
 use crate::query::query;
 use crate::text_utils::inset_param;
@@ -12,30 +12,21 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn parse_bib_flags(flags: &ParsedArgs) -> Option<String> {
-    flags
-        .str("search")
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-fn filter_search(
-    mut citations: Vec<Citation>,
-    search: Option<&str>,
-) -> Result<Vec<Citation>, CliError> {
-    let Some(search) = search.filter(|search| !search.trim().is_empty()) else {
-        return Ok(citations);
-    };
-    let terms = RegexSetBuilder::new(search.split_whitespace().map(regex::escape))
-        .case_insensitive(true)
-        .build()
+fn search_filter(search: Option<&str>) -> Result<impl Fn(&Citation) -> bool, CliError> {
+    let terms = search
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| RegexSetBuilder::new(s.split_whitespace().map(regex::escape))
+            .case_insensitive(true)
+            .build())
+        .transpose()
         .map_err(|error| {
             CliError::new(
                 "INVALID_FLAG",
                 format!("Could not prepare the bibliography search ({error}). Try a shorter --search value."),
             )
         })?;
-    citations.retain(|c| {
+    Ok(move |c: &Citation| {
+        let Some(terms) = &terms else { return true };
         let haystack = format!(
             "{} {} {} {}",
             c.key,
@@ -44,65 +35,92 @@ fn filter_search(
             c.year.as_deref().unwrap_or_default(),
         );
         terms.matches(&haystack).iter().count() == terms.len()
-    });
-    Ok(citations)
+    })
+}
+
+fn read_database(path: &Path) -> Result<String, CliError> {
+    fs::read_to_string(path).map_err(|error| {
+        let reason = if error.kind() == std::io::ErrorKind::InvalidData {
+            format!(
+                "File exists but is not valid UTF-8: {}. Save the file as UTF-8 and retry.",
+                path.display()
+            )
+        } else {
+            format!(
+                "Could not read or parse bib file '{}': {error}",
+                path.display()
+            )
+        };
+        CliError::new("BIB_READ_ERROR", reason)
+    })
+}
+
+// Later records win without moving the key's first position.
+struct ByKey<K, V> {
+    positions: HashMap<K, usize>,
+    rows: Vec<V>,
+}
+
+impl<K: std::hash::Hash + Eq, V> ByKey<K, V> {
+    fn new() -> Self {
+        Self {
+            positions: HashMap::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    fn into_rows(self) -> Vec<V> {
+        self.rows
+    }
+
+    fn insert(&mut self, key: K, record: V) {
+        let index = *self.positions.entry(key).or_insert(self.rows.len());
+        if index == self.rows.len() {
+            self.rows.push(record);
+        } else {
+            self.rows[index] = record;
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Bibliography<T> {
+    data: T,
 }
 
 fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), CliError> {
-    let mut citations = Vec::new();
-    let mut positions = HashMap::new();
-    for bib_path in bib_paths {
-        let raw = match fs::read(bib_path) {
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(text) => text,
-                Err(_) => {
-                    return Err(CliError::new(
-                        "BIB_READ_ERROR",
-                        format!(
-                            "File exists but is not valid UTF-8: {}. Save the file as UTF-8 and retry.",
-                            bib_path.display()
-                        ),
-                    ));
-                }
-            },
-            Err(error) => {
-                return Err(CliError::new(
-                    "BIB_READ_ERROR",
-                    format!(
-                        "Could not read or parse bib file '{}': {error}",
-                        bib_path.display()
-                    ),
-                ));
-            }
-        };
-        for_each_citation(
-            &raw,
-            |_| true,
-            |citation| {
-                // Later records win without moving the key's first position.
-                if let Some(&slot) = positions.get(&citation.key) {
-                    citations[slot] = citation;
-                } else {
-                    positions.insert(citation.key.clone(), citations.len());
-                    citations.push(citation);
-                }
-            },
-        );
-    }
     if bib_paths.is_empty() {
         return Err(CliError::new(
             "NO_BIBFILE",
             "No .bib files are referenced by the bibliography inset. Add a .bib file in LyX, then rerun 'lq bib'.",
         ));
     }
-    drop(positions);
-    #[derive(Serialize)]
-    struct Bibliography {
-        data: Vec<Citation>,
+    let matches = search_filter(search)?;
+    if let [path] = bib_paths {
+        let raw = read_database(path)?;
+        let mut index = ByKey::new();
+        for_each_record(&raw, |record| index.insert(record.key, record));
+        let rows = index.into_rows();
+        print_json(Bibliography {
+            data: Sequence(|| rows.iter().map(|record| record.citation()).filter(&matches)),
+        });
+    } else {
+        // A later database can replace a matching record with a non-match.
+        // Keep its slot, release the file, and only print after all reads succeed.
+        let mut index = ByKey::new();
+        for path in bib_paths {
+            let raw = read_database(path)?;
+            for_each_record(&raw, |record| {
+                let citation = record.citation();
+                let value = matches(&citation).then(|| Box::new(citation));
+                index.insert(record.key.to_owned(), value);
+            });
+        }
+        let rows = index.into_rows();
+        print_json(Bibliography {
+            data: Sequence(|| rows.iter().flatten()),
+        });
     }
-    print_json(Bibliography {
-        data: filter_search(citations, search)?,
-    });
     Ok(())
 }
 
@@ -147,8 +165,7 @@ fn collect_bib_paths(ast: &Document, file_path: &str) -> Result<Vec<PathBuf>, Cl
 }
 
 pub fn run_direct_bib(file_path: &str, flags: &ParsedArgs) -> Result<(), CliError> {
-    let search = parse_bib_flags(flags);
-    print_bib_files(&[PathBuf::from(file_path)], search.as_deref())
+    print_bib_files(&[PathBuf::from(file_path)], flags.str("search"))
 }
 
 pub fn run_document_bib(
@@ -156,7 +173,6 @@ pub fn run_document_bib(
     file_path: &str,
     flags: &ParsedArgs,
 ) -> Result<(), CliError> {
-    let search = parse_bib_flags(flags);
     let bib_paths = collect_bib_paths(ast, file_path)?;
-    print_bib_files(&bib_paths, search.as_deref())
+    print_bib_files(&bib_paths, flags.str("search"))
 }
