@@ -323,4 +323,209 @@ proptest! {
             prop_assert_eq!(fs::read(&file).unwrap(), before.clone());
         }
     }
+
+    // DL5/9/20/29. The destination is the parent after resolving the
+    // position, even when the selector ended at an inline object.
+    #[test]
+    fn layout_payloads_cannot_nest_paragraphs_by_anchoring_on_a_child(
+        target in prop::sample::select(vec![
+            "layout text:first",
+            "property[series]",
+            "inset[Formula]",
+        ]),
+        before in any::<bool>(),
+        outer_first in any::<bool>(),
+        raw in any::<bool>(),
+        tracked in any::<bool>(),
+        count in 1..6usize,
+    ) {
+        let env = session(tracked);
+        let body = "\\begin_layout Standard\ntext\n\\series bold\n\\begin_inset Formula $x$\n\\end_inset\n\\end_layout\n".repeat(count);
+        let file = env.write_lyx("nest.lyx", &body, "\\author 1 \"Alice\"\n");
+        let original = fs::read(&file).unwrap();
+        let position = if before { "before" } else { "after" };
+        let selector = if outer_first {
+            format!("layout,{target}")
+        } else {
+            format!("{target},layout")
+        };
+        let snippet = env.write_file("new.lyx", "\\begin_layout Standard\nnew\n\\end_layout\n");
+        let mut args = vec!["insert", path_arg(&file), &selector, position];
+        if raw {
+            args.extend(["--raw-file", path_arg(&snippet)]);
+        } else {
+            args.extend(["--layout", "Standard", "--text", "new"]);
+        }
+        let result = env.run(&args);
+        prop_assert_eq!(
+            result["code"].as_str(),
+            Some("INVALID_CONTEXT"),
+            "{}",
+            result
+        );
+        prop_assert_eq!(fs::read(file).unwrap(), original);
+    }
+
+    #[test]
+    fn structural_preflight_rejects_empty_or_wrong_level_payloads_before_writing(
+        space in prop::sample::select(vec!["", "   ", "\t", "\u{3000}", " \n "]),
+        child in prop::sample::select(vec!["append", "prepend"]),
+        peer in prop::sample::select(vec!["before", "after"]),
+        anchor in prop::sample::select(vec!["document", "header", "body"]),
+        inline in prop::sample::select(vec!["--cite", "--footnote", "--label", "--ref"]),
+        n in 1..5usize,
+        tracked in any::<bool>(),
+    ) {
+        let env = session(tracked);
+        let body = "\\begin_layout Standard\nword\n\\end_layout\n".repeat(n);
+        let file = env.write_lyx("guards.lyx", &body, "\\author 1 \"Alice\"\n");
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let both = format!("layout,{anchor}");
+        for (args, code) in [
+            (
+                vec!["insert", path, "layout", peer, inline, "value"],
+                "INVALID_CONTEXT",
+            ),
+            (
+                vec![
+                    "insert", path, "layout", child, "--layout", "Standard", "--text", "extra",
+                ],
+                "INVALID_CONTEXT",
+            ),
+            (
+                vec![
+                    "insert", path, "layout", peer, "--layout", "Standard", "--text", space,
+                ],
+                "MISSING_ARGS",
+            ),
+            (
+                vec!["insert", path, "layout", peer, "--text", "extra"],
+                "TEXT_ONLY_INSERT",
+            ),
+            (
+                vec!["insert", path, &both, child, "--label", "L"],
+                "INVALID_CONTEXT",
+            ),
+            (vec!["delete", path, &both], "INVALID_CONTEXT"),
+            (vec!["set", path, &both, "new"], "INVALID_CONTEXT"),
+            (vec!["set", path, "layout"], "MISSING_ARGS"),
+        ] {
+            let result = env.run(&args);
+            prop_assert_eq!(result["code"].as_str(), Some(code), "{:?} {}", args, result);
+            prop_assert_eq!(fs::read(&file).unwrap(), before.clone());
+        }
+    }
+
+    // LyX 2.5.0 -E latex dropped "After" when an intervening layout
+    // separated the formula and "After" inside this paragraph.
+    #[test]
+    fn raw_layouts_never_cut_off_the_rest_of_a_paragraph(
+        nested_in_snippet in any::<bool>(),
+        tracked in any::<bool>(),
+        status in prop::sample::select(vec!["open", "collapsed"]),
+        line in "[a-zé]{1,8}",
+    ) {
+        let env = session(tracked);
+        let source = format!(
+            "\\begin_layout Standard\n\\begin_inset Foot\nstatus {status}\n\\begin_layout Plain Layout\nBefore{line}\nAfter\n\\end_layout\n\\end_inset\n\\end_layout\n"
+        );
+        let file = env.write_lyx("parent.lyx", &source, "\\author 1 \"Alice\"\n");
+        let original = fs::read(&file).unwrap();
+        let inner = "\\begin_layout Plain Layout\nadded\n\\end_layout\n";
+        let broken = format!(
+            "\\begin_layout Standard\nBefore\n\\begin_inset Formula $x$\n\\end_inset\n{inner}After\n\\end_layout\n"
+        );
+        let raw = env.write_file("block.raw", if nested_in_snippet { &broken } else { inner });
+        let mut args = vec!["insert", path_arg(&file)];
+        let needle = format!("Before{line}");
+        if nested_in_snippet {
+            args.extend(["layout[Standard]", "after"]);
+        } else {
+            args.extend(["inset[Foot]", "split-after", &needle]);
+        }
+        args.extend(["--raw-file", path_arg(&raw)]);
+        let error = env.run(&args);
+        prop_assert_eq!(
+            error["code"].as_str(),
+            Some(if nested_in_snippet {
+                "INVALID_RAW"
+            } else {
+                "INVALID_CONTEXT"
+            }),
+            "{}",
+            error
+        );
+        prop_assert_eq!(fs::read(&file).unwrap(), original);
+    }
+
+    #[test]
+    fn schema_validation_uses_the_actual_destination_of_every_anchor(
+        level in 0..4usize,
+        label in "[A-Z]{2,9}",
+        pos in prop::sample::select(vec!["before", "after"]),
+        tracked in any::<bool>(),
+        quoted in any::<bool>(),
+    ) {
+        let env = session(tracked);
+        fs::write(env.home.path().join(".lq/config.json"),json!({
+            "layoutsDir":env.work.path(), "trackChanges":tracked, "authorName":"Alice", "refresh":"none"
+        }).to_string()).unwrap();
+        let style = format!("Heading {label}");
+        let decl = if quoted {
+            format!("\"{style}\"")
+        } else {
+            style.replace(' ', "_")
+        };
+        env.write_file(
+            "overlay.layout",
+            &format!("Format 111\nStyle Standard\nEnd\nStyle {decl}\n  TocLevel {level}\nEnd\n"),
+        );
+        let body = "\\begin_layout Standard\nfirst\n\\begin_inset Foot\nstatus open\n\\begin_layout Plain Layout\ninner\n\\end_layout\n\\end_inset\n\\end_layout\n";
+        let file = env.write_lyx(
+            "layout.lyx",
+            body,
+            "\\textclass overlay\n\\author 1 \"Alice\"\n",
+        );
+        let original = fs::read(&file).unwrap();
+        let path = path_arg(&file);
+        let schema = env.run(&["schema", path]);
+        prop_assert_eq!(
+            &schema["data"]["headingHierarchy"],
+            &json!([{"layout":style, "tocLevel":level}]),
+            "{}",
+            schema
+        );
+        let missing = format!("Unknown {label}");
+        for (target, layout, code) in [
+            ("layout[Standard]", "Plain Layout", "INVALID_CONTEXT"),
+            ("layout", style.as_str(), "INVALID_CONTEXT"),
+            ("layout[Standard]", missing.as_str(), "INVALID_LAYOUT"),
+        ] {
+            let result = env.run(&[
+                "insert", path, target, pos, "--layout", layout, "--text", "new",
+            ]);
+            prop_assert_eq!(result["code"].as_str(), Some(code), "{}", result);
+            prop_assert_eq!(fs::read(&file).unwrap(), original.clone());
+        }
+        let success = env.run(&[
+            "insert",
+            path,
+            "layout[Standard]",
+            pos,
+            "--layout",
+            &style,
+            "--text",
+            "new",
+        ]);
+        prop_assert_eq!(success["inserted_blocks"].as_u64(), Some(1), "{}", success);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert!(
+            saved.contains(&format!("\\begin_layout {style}\n")),
+            "{}",
+            saved
+        );
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(&file).unwrap(), original);
+    }
 }

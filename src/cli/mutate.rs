@@ -5,7 +5,6 @@ use crate::ast::{Document, NodeId, NodeKind};
 use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::{StatePaths, StateScope};
 use crate::query::{group_non_output_scope, parse_selector, query};
-use crate::registry::validate_inset_type;
 use crate::serializer::SavedLines;
 use crate::text_utils::{
     ConcatOpts, NonOutputIndex, NonOutputScope, TraversalState, args_match_selector,
@@ -143,30 +142,6 @@ fn truncate_excerpt(raw: &str, max_len: usize) -> String {
         let end = text.floor_char_boundary(max_len);
         format!("{}...", &text[..end])
     }
-}
-
-pub fn validate_raw_insets(doc: &Document) -> Vec<String> {
-    let mut warnings = Vec::new();
-    fn walk(doc: &Document, nodes: &[NodeId], warnings: &mut Vec<String>) {
-        for &id in nodes {
-            if let NodeKind::Block {
-                tag,
-                args,
-                is_begin_variant,
-            } = &doc.node(id).kind
-                && tag == "inset"
-                && *is_begin_variant
-                && let Some(w) = validate_inset_type(args.as_deref())
-            {
-                warnings.push(w);
-            }
-            if matches!(doc.node(id).kind, NodeKind::Block { .. }) {
-                walk(doc, &doc.node(id).children, warnings);
-            }
-        }
-    }
-    walk(doc, &doc.node(doc.root()).children, &mut warnings);
-    warnings
 }
 
 const HIDDEN_INSET_PATH_HINT: &str = " Name each enclosing hidden inset in the selector. Use 'inset[Branch <name>]' for inactive branches and ':note' for private notes.";

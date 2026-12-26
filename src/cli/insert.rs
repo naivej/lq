@@ -6,7 +6,7 @@ use super::common::{
 use super::mutate::{
     MutationEnv, OpenRegion, alloc_block, alloc_prop, alloc_text, block_args, block_tag,
     commit_and_refresh, hidden_prose_hint, no_mutation_match, open_region_info, report_edit,
-    set_prop_value, validate_raw_insets,
+    set_prop_value,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::inline_inset::{
@@ -15,6 +15,7 @@ use crate::inline_inset::{
 };
 use crate::parser::parse;
 use crate::query::{ScopePredicate, mutation_scopes};
+use crate::registry::validate_inset_type;
 use crate::schema::{LyxSchema, extract_document_layout_context, get_schema_for_class};
 use crate::text_utils::{
     ConcatOpts, REJECTED_TEXT_HINT, TextRegion, advance_change_depths, concatenate_text_nodes,
@@ -158,11 +159,8 @@ pub fn run_insert(
                 "The --raw-file contains text outside a LyX block. Wrap the text and its inline formatting in a layout, or use split-after with --text to insert prose into a paragraph.",
             ));
         }
-        for w in validate_raw_insets(&temp) {
-            push_warning(w);
-        }
         for &n in &valid {
-            templates.push(copy_subtree(doc, &temp, n));
+            templates.push(copy_snippet(doc, &temp, n)?);
         }
     } else if let Some(layout) = flags.str("layout") {
         if let Some(ref textclass) = layout_ctx.textclass
@@ -343,9 +341,12 @@ pub fn run_insert(
         } else {
             None
         };
+        // A split on a footnote, table or script inserts inside the
+        // paragraph containing the match, not directly in the target.
+        let destination = split.as_ref().map_or(parent, |point| point.owner);
         plan.validate(
             doc,
-            parent,
+            destination,
             context.inside_inset || block_tag(doc, parent) == Some("inset"),
         )?;
         if let Some(split) = split {
@@ -473,12 +474,10 @@ struct InsertPlan<'a> {
 impl InsertPlan<'_> {
     fn validate(&self, doc: &Document, parent: NodeId, inside_inset: bool) -> Result<(), CliError> {
         let Self {
-            position,
-            schema,
-            textclass,
-            ..
+            schema, textclass, ..
         } = *self;
         for &node_to_insert in &self.payload {
+            check_placement(doc, parent, node_to_insert, "INVALID_CONTEXT")?;
             if let Some(schema) = schema
                 && let NodeKind::Block { tag, args, .. } = &doc.node(node_to_insert).kind
                 && tag == "layout"
@@ -530,28 +529,6 @@ impl InsertPlan<'_> {
                         schema.inline_properties.join(", ")
                     ),
                 ));
-            }
-
-            if let NodeKind::Block { tag, args, .. } = &doc.node(node_to_insert).kind {
-                if tag == "layout"
-                    && args.is_some()
-                    && matches!(position, "prepend" | "append" | "split-after")
-                    && block_tag(doc, parent) == Some("layout")
-                {
-                    return Err(CliError::new(
-                        "INVALID_CONTEXT",
-                        format!(
-                            "Cannot insert layout '{}' inside another layout. Use 'before' or 'after' to insert as a sibling.",
-                            args.as_deref().unwrap_or_default()
-                        ),
-                    ));
-                }
-                if tag == "inset" && args.is_some() && block_tag(doc, parent) == Some("body") {
-                    return Err(CliError::new(
-                        "INVALID_CONTEXT",
-                        "Cannot insert inset directly into the document body. Insets must be inside a layout (e.g. Standard).",
-                    ));
-                }
             }
         }
         Ok(())
@@ -912,15 +889,47 @@ fn snippet_blocks(snippet: &Document) -> Vec<NodeId> {
         .collect()
 }
 
-fn copy_subtree(dest: &mut Document, src: &Document, id: NodeId) -> NodeId {
-    let kind = src.node(id).kind.clone();
-    let new_id = dest.alloc(kind);
-    let kids = src.node(id).children.clone();
-    for k in kids {
-        let c = copy_subtree(dest, src, k);
-        dest.push_child(new_id, c);
+/// A paragraph inside another paragraph makes LyX drop the text after
+/// the inner end marker. Check the parent-child pair both at an insertion
+/// point and inside a supplied snippet, independent of the position flag.
+fn check_placement(
+    doc: &Document,
+    parent: NodeId,
+    child: NodeId,
+    code: &str,
+) -> Result<(), CliError> {
+    match (block_tag(doc, parent), block_tag(doc, child)) {
+        (Some("layout"), Some("layout")) => Err(CliError::new(
+            code,
+            "Cannot insert a layout inside another layout. Select the enclosing layout and use 'before' or 'after' to add a paragraph beside it.",
+        )),
+        (Some("body"), Some("inset")) => Err(CliError::new(
+            code,
+            "Cannot insert inset directly into the document body. Insets must be inside a layout (e.g. Standard).",
+        )),
+        _ => Ok(()),
     }
-    new_id
+}
+
+fn copy_snippet(dest: &mut Document, src: &Document, id: NodeId) -> Result<NodeId, CliError> {
+    let node = src.node(id);
+    if let NodeKind::Block {
+        tag,
+        args,
+        is_begin_variant: true,
+    } = &node.kind
+        && tag == "inset"
+        && let Some(warning) = validate_inset_type(args.as_deref())
+    {
+        push_warning(warning);
+    }
+    let new_id = dest.alloc(node.kind.clone());
+    for &child in &node.children {
+        check_placement(src, id, child, "INVALID_RAW")?;
+        let copied = copy_snippet(dest, src, child)?;
+        dest.push_child(new_id, copied);
+    }
+    Ok(new_id)
 }
 
 fn build_footnote(doc: &mut Document, text: &str) -> NodeId {
