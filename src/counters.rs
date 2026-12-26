@@ -316,7 +316,11 @@ fn heading_counter<'a>(layout: &'a OutlineLayout, name: &str) -> Option<&'a str>
     counter.filter(|name| !name.is_empty() && *name != "none")
 }
 
-fn counter_definitions(layout: &OutlineLayout, chapters: bool) -> HashMap<String, CounterLayout> {
+fn counter_definitions(
+    layout: &OutlineLayout,
+    chapters: bool,
+    class: &str,
+) -> HashMap<String, CounterLayout> {
     let mut rules = HashMap::new();
     for (name, within) in [
         ("part", ""),
@@ -336,7 +340,16 @@ fn counter_definitions(layout: &OutlineLayout, chapters: bool) -> HashMap<String
         ("enumii", "enumi"),
         ("enumiii", "enumii"),
         ("enumiv", "enumiii"),
-        ("equation", ""),
+        // scrbook.layout adds Within chapter to the global equation
+        // counter from stdcounters.inc. Local counters still override it.
+        (
+            "equation",
+            if !layout.loaded && class == "scrbook" {
+                "chapter"
+            } else {
+                ""
+            },
+        ),
     ] {
         rules.insert(
             name.to_string(),
@@ -455,7 +468,7 @@ pub(crate) fn number_document(
         .min_by_key(|(level, _)| *level)
         .map(|(_, counter)| counter)
         .unwrap_or(if chapters { "chapter" } else { "section" });
-    let rules = counter_definitions(layout, chapters);
+    let rules = counter_definitions(layout, chapters, class);
     let mut state = NumberingState {
         open_files: file
             .and_then(|path| path.canonicalize().ok())

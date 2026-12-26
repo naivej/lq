@@ -1,4 +1,6 @@
 use super::*;
+#[path = "equations.rs"]
+mod equations;
 #[path = "outline.rs"]
 mod outline_lists;
 #[path = "picks.rs"]
