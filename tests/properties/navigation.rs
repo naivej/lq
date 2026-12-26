@@ -423,4 +423,74 @@ proptest! {
             .collect();
         prop_assert_eq!(annotations, snippets);
     }
+
+    // LyX 2.5.1 InsetRef::xhtml and displayString preserve repeated keys
+    // and use an en dash between the ends of a two-label vref range.
+    #[test]
+    fn a_reference_list_maps_to_one_inset_and_keeps_each_destination(
+        labels in 2..10usize,
+        keys in prop::collection::vec(0..22usize, 2..15),
+        command in prop::sample::select(vec!["ref", "eqref", "vref", "nameref"]),
+        zref in any::<bool>(),
+        list in any::<bool>(),
+        ahead in any::<bool>(),
+    ) {
+        let mut entries = String::new();
+        for n in 1..=labels {
+            entries.push_str(&layout(
+                "Section",
+                &format!("Heading{n}\n{}", label(&format!("topic:{n}"))),
+            ));
+        }
+        let key_list: Vec<_> = keys
+            .iter()
+            .map(|k| format!("topic:{}", k % labels + 1))
+            .collect();
+        let package = if zref { "zref" } else { "refstyle" };
+        let header = format!(
+            "\\crossref_package {package}\n\\begin_local_layout\nFormat 111\nStyle Section\n LabelCounter section\n TocLevel 1\nEnd\n\\end_local_layout\n"
+        );
+        let options = if list { "tuple \"list\"\n" } else { "" };
+        let refs = layout(
+            "Standard",
+            &reference(command, &key_list.join(","), options),
+        );
+        let source = if ahead {
+            refs + &entries
+        } else {
+            entries + &refs
+        };
+        let (doc, r) = render(&header, &source);
+        let mut actual = links(&r.html);
+        let mut run = &r.html[r.html.find("<a class=\"ref").unwrap()..];
+        for (i, k) in keys.iter().enumerate() {
+            let n = k % labels + 1;
+            let expected = match command {
+                "eqref" => format!("({n})"),
+                "nameref" => format!("Heading{n}"),
+                _ => n.to_string(),
+            };
+            let (id, shown, _) = actual.next().unwrap();
+            prop_assert_eq!(id, format!("topic_{n}"));
+            prop_assert_eq!(shown, expected);
+            if i > 0 {
+                let sep = match keys.len() {
+                    2 if command == "vref" && (!zref || !list) => "–",
+                    2 => " and ",
+                    len if i + 1 == len => ", and ",
+                    _ => ", ",
+                };
+                prop_assert!(run.starts_with(&format!("{sep}<a ")), "{}", run);
+            }
+            run = run.split_once("</a>").unwrap().1;
+        }
+        prop_assert!(actual.next().is_none());
+        let owners = query(&doc, "inset[CommandInset ref]").unwrap();
+        let matches = r
+            .tokens
+            .iter()
+            .filter(|t| query(&doc, &t.bundle.selector).unwrap() == owners)
+            .count();
+        prop_assert_eq!(matches, 1);
+    }
 }

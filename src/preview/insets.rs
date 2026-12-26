@@ -23,8 +23,7 @@ use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
 use crate::text_utils::{
     ChangeContext, TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
-    enter_traversal_state, external_references, inset_param, is_non_output_inset, split_keys,
-    traversal_region,
+    enter_traversal_state, is_non_output_inset, split_keys, traversal_region,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2274,66 +2273,6 @@ fn render_bibliography(ctx: &RenderCtx<'_>) -> String {
     html
 }
 
-fn page_reference<'a>(
-    ctx: &RenderCtx<'_>,
-    block: NodeId,
-    command: &str,
-    target: &'a str,
-) -> Option<(&'static str, &'a str, String)> {
-    let prefix = match command {
-        "pageref" => "Page",
-        "vpageref" => "TextPage",
-        "cpageref" => "PrefPage",
-        _ => return None,
-    };
-    // InsetRef::addToToc treats a list as one reference and uses the first
-    // available label. An external file is outside Preview's label index.
-    let external =
-        external_references(inset_param(ctx.doc(), block, "filenames").unwrap_or_default());
-    let known = |key: &str| !external.contains_key(key) && ctx.labels.contains(key);
-    let resolved = split_keys(target).find(|key| known(key));
-    let (class, status) = if resolved.is_some() {
-        ("ref pageref", "")
-    } else if ctx.labels.incomplete
-        || split_keys(target).any(|key| external.contains_key(key) || ctx.labels.ert.contains(key))
-    {
-        ("ref pageref unverified", "UNVERIFIED: ")
-    } else {
-        ("ref pageref broken", "BROKEN: ")
-    };
-    let key = resolved
-        .or_else(|| split_keys(target).next())
-        .unwrap_or(target);
-    if resolved.is_some() && command == "cpageref" && ctx.settings().formatted_refs {
-        // InsetRef::displayString substitutes the original reference text
-        // for each unresolved member of a partially resolved reference.
-        let parts: Vec<_> = split_keys(target)
-            .map(|label| if known(label) { "elsewhere" } else { target })
-            .collect();
-        let text = match parts.as_slice() {
-            [one] => (*one).to_owned(),
-            [a, b] if find_property(ctx.doc(), block, "tuple").as_deref() != Some("list") => {
-                format!("{a}–{b}")
-            }
-            [a, b] => format!("{a} and {b}"),
-            [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
-            [] => unreachable!("resolved references have a label"),
-        };
-        return Some((class, key, text));
-    }
-    let star = if find_property(ctx.doc(), block, "nolink").as_deref() == Some("true") {
-        "*"
-    } else {
-        ""
-    };
-    let mut text = format!("{prefix}{star}: {target}");
-    // LyX truncates the work-area label before adding the broken marker.
-    if text.chars().nth(24).is_some() {
-        text = text.chars().take(23).chain(['…']).collect();
-    }
-    Some((class, key, format!("{status}{text}")))
-}
-
 fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> String {
     let subtype = kind["CommandInset ".len()..].trim();
     let name = find_property(ctx.doc(), block, "name").unwrap_or_default();
@@ -2391,33 +2330,8 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
             | "labelonly"
     ) {
         let target = find_property(ctx.doc(), block, "reference").unwrap_or(name.clone());
-        if let Some((class, destination, text)) = page_reference(ctx, block, &command, &target)
-            .or_else(|| page_reference(ctx, block, subtype, &target))
-        {
-            return format!(
-                r##"<a class="{class}"{} href="#{}" title="{} — Page number available in the typeset document">{}</a>"##,
-                map_cmd(ctx),
-                escape_live_html(&ctx.labels.href(destination)),
-                escape_live_html(&target),
-                escape_live_html(&text)
-            );
-        }
-        let id = ctx.labels.href(&target);
         let attrs = map_cmd(ctx);
-        let text = ctx
-            .labels
-            .text(&target, command == "nameref" || subtype == "nameref");
-        let shown = if command == "eqref" || subtype == "eqref" {
-            format!("({})", escape_live_html(text))
-        } else {
-            escape_live_html(text)
-        };
-        return format!(
-            r##"<a class="ref"{} href="#{}">{}</a>"##,
-            attrs,
-            escape_live_html(&id),
-            shown
-        );
+        return super::references::render(ctx, block, &command, subtype, &target, &attrs);
     }
     if subtype == "bibtex" {
         return render_bibliography(ctx);
