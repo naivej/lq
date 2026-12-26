@@ -198,4 +198,32 @@ proptest! {
         let (expected, actual) = positions(&text, &selector);
         prop_assert_eq!(actual, expected, "{}", selector);
     }
+
+    #[test]
+    fn overlapping_unions_cross_word_and_filter_boundaries(
+        padding in prop::sample::select(vec![
+            0usize, 1, 60, 61, 62, 63, 64, 65, 124, 125, 126, 127, 128, 129,
+        ]),
+        arms in prop_oneof![1..12usize, Just(63), Just(64)],
+        stride in 1..17usize,
+        include_all in any::<bool>(),
+    ) {
+        let body = "w\n".repeat(padding);
+        let text = format!(
+            "#LyX\n\\begin_layout Standard\n{body}\\emph on\nx\n\\begin_inset Foot\n\
+             \\begin_layout Plain Layout\n{body}y\n\\end_layout\n\\end_inset\nz\n\\end_layout\n",
+        );
+        let selector = (0..arms)
+            .map(|i| {
+                if i == 0 && include_all {
+                    return "text".to_string();
+                }
+                let tag = ["text", "text:property(emph)", "layout", "property", "inset"][i % 5];
+                format!("{tag}:nth-match({stride}n+{})", i + 1)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (expected, actual) = positions(&text, &selector);
+        prop_assert_eq!(actual, expected, "{}", selector);
+    }
 }

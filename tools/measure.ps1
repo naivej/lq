@@ -6,6 +6,7 @@ param(
     [string] $Filter = '.',
     [switch] $LongRanges,
     [switch] $DeepPreview,
+    [switch] $LargeReads,
     [switch] $KeepInputs,
     [Alias('InstalledCitations')]
     [switch] $InstalledLyX
@@ -671,6 +672,18 @@ if ('1k toolbar icons' -match $Filter -and $InstalledLyX) {
 if ($DeepPreview) {
     $cases['80 boxes preview'] = 'preview', $boxedText
     $cases['80 boxes preview pipe'] = 'preview', $boxedText
+}
+# A million syntax nodes. Keep this optional for builds that allocate a
+# full document and traversal state even when asked for just one match.
+if ($LargeReads) {
+    $million = Join-Path $dir 'million.lyx'
+    $styled = "\begin_layout Standard`nA`n\emph on`nstyled`n\emph default`ndone`n\series bold`nend`n\end_layout`n"
+    Set-Content -LiteralPath $million -Encoding utf8NoBOM -Value $sample.Replace($body, $styled * 125000)
+    $cases['1M styled count'] = 'read', $million, 'layout:property(emph)', '--count'
+    $cases['1M styled last'] = 'read', $million, 'layout:property(emph):last'
+    $cases['1M styled stride'] = 'read', $million, 'text:property(emph):nth-match(odd)', '--count'
+    $cases['1M structural union'] = 'read', $million, 'layout:first,layout:nth-match(7n+2),layout:last', '--count'
+    $cases['1M mixed union'] = 'read', $million, 'layout:first,property:nth-match(135n+2),layout:last', '--count'
 }
 # The original CLI would enumerate nearly 36 billion paths. Only use
 # this extra workload with builds that already share sibling ranges.
