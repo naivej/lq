@@ -33,6 +33,8 @@ mod navigation;
 mod shortcuts;
 #[path = "tabular.rs"]
 mod tabular;
+#[path = "typography.rs"]
+mod typography;
 
 fn render(header: &str, body: &str) -> (lq::Document, lq::LivePreviewResponse) {
     let work = WorkDir::new();

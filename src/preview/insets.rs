@@ -303,8 +303,19 @@ fn render_inset_body(
     if kind == "Newline" || kind.starts_with("Newline ") {
         return newline_html(kind);
     }
-    if kind.starts_with("Quotes ") {
-        return escape_live_html(&quote_char(kind));
+    if kind == "Quotes" || kind.starts_with("Quotes ") {
+        let local = parent_state
+            .properties
+            .get("lang")
+            .and_then(|v| v.as_deref());
+        let layout = ctx.current_layout.as_ref().and_then(|owner| owner.node);
+        let text = super::quotes::display(
+            ctx,
+            layout,
+            &kind["Quotes".len()..],
+            ctx.settings().language(local),
+        );
+        return escape_live_html(&text);
     }
     if kind.starts_with("space ") || kind == "space" {
         return space_html(ctx.doc(), block, kind);
@@ -3038,37 +3049,6 @@ fn render_flex_from_layout(
         r#"<{raw_tag} class="{}"{style}>{inner}</{raw_tag}>"#,
         escape_live_html(&cls)
     ))
-}
-
-fn quote_char(kind: &str) -> String {
-    let code = kind.strip_prefix("Quotes ").map(str::trim).unwrap_or("");
-    if code.len() != 3 {
-        return "\"".into();
-    }
-    let chars: Vec<char> = code.chars().collect();
-    let marks: [&str; 4] = match chars[0] {
-        'e' => ["\u{201c}", "\u{201d}", "\u{2018}", "\u{2019}"],
-        's' => ["\u{201d}", "\u{201d}", "\u{2019}", "\u{2019}"],
-        'g' => ["\u{201e}", "\u{201c}", "\u{201a}", "\u{2018}"],
-        'p' => ["\u{201e}", "\u{201d}", "\u{201a}", "\u{2019}"],
-        'c' => ["\u{00ab}", "\u{00bb}", "\u{2039}", "\u{203a}"],
-        'a' => ["\u{00bb}", "\u{00ab}", "\u{203a}", "\u{2039}"],
-        'q' => ["\u{0022}", "\u{0022}", "\u{0027}", "\u{0027}"],
-        'b' => ["\u{2018}", "\u{2019}", "\u{201c}", "\u{201d}"],
-        'w' => ["\u{00bb}", "\u{00bb}", "\u{2019}", "\u{2019}"],
-        'f' => ["\u{00ab}", "\u{00bb}", "\u{201c}", "\u{201d}"],
-        'i' => ["\u{00ab}", "\u{00bb}", "\u{00ab}", "\u{00bb}"],
-        'r' => ["\u{00ab}", "\u{00bb}", "\u{201e}", "\u{201c}"],
-        'j' => ["\u{300c}", "\u{300d}", "\u{300e}", "\u{300f}"],
-        'k' => ["\u{300a}", "\u{300b}", "\u{3008}", "\u{3009}"],
-        'h' => ["\u{201e}", "\u{201d}", "\u{00bb}", "\u{00ab}"],
-        'd' => ["\u{201d}", "\u{201e}", "\u{2019}", "\u{201a}"],
-        'x' => ["\u{201c}", "\u{201d}", "\u{2018}", "\u{2019}"],
-        _ => ["\u{201c}", "\u{201d}", "\u{2018}", "\u{2019}"],
-    };
-    let secondary = chars[2] == 's';
-    let closing = chars[1] == 'r';
-    marks[(if secondary { 2 } else { 0 }) + (if closing { 1 } else { 0 })].into()
 }
 
 #[cfg(test)]

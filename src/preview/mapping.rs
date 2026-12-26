@@ -1,5 +1,6 @@
 //! Query-order mapping tokens (DL135).
 
+use super::quotes::Language;
 use super::{FlowItem, ForeignInclude, LiveDiagnostic, RenderCtx, escape_live_html};
 use crate::address::{QueryIndex, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
@@ -357,14 +358,20 @@ pub(crate) fn document_justified(ast: &Document) -> bool {
 /// Paragraph separation and justification belong to the master document.
 #[derive(Clone, Copy)]
 pub(super) struct FileSettings {
-    rtl: bool,
+    language: Language,
     pub formatted_refs: bool,
 }
 
 impl FileSettings {
+    pub fn language(self, local: Option<&str>) -> Language {
+        local
+            .filter(|&l| l != "default")
+            .map_or(self.language, Language::new)
+    }
+
     pub fn read(ast: &Document) -> Self {
         Self {
-            rtl: header_value(ast, "language").is_some_and(is_rtl),
+            language: Language::new(header_value(ast, "language").unwrap_or("english")),
             formatted_refs: header_value(ast, "use_formatted_ref")
                 .is_some_and(crate::text_utils::lyx_bool),
         }
@@ -374,7 +381,7 @@ impl FileSettings {
 /// Paragraph::getParLanguage uses the first character's font language.
 pub(crate) fn paragraph_is_rtl(ctx: &RenderCtx<'_>, node: NodeId) -> bool {
     let ast = ctx.doc();
-    let default = ctx.settings().rtl;
+    let default = ctx.settings().language == Language::Rtl;
     let mut rtl = default;
     for &child in &ast.node(node).children {
         match &ast.node(child).kind {
@@ -396,7 +403,7 @@ pub(crate) fn paragraph_is_rtl(ctx: &RenderCtx<'_>, node: NodeId) -> bool {
     rtl
 }
 
-fn is_rtl(language: &str) -> bool {
+pub(super) fn is_rtl(language: &str) -> bool {
     // RTL languages in official LyX 2.5.1's lib/languages; arabic is a legacy alias.
     matches!(
         language,

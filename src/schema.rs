@@ -198,6 +198,7 @@ pub(crate) struct OutlineStyle {
     pub resume_counter: Option<bool>,
     pub step_parent_counter: Option<bool>,
     pub in_title: Option<bool>,
+    pub pass_thru: Option<bool>,
     pub inset_counter: Option<String>,
 }
 
@@ -652,6 +653,7 @@ fn parse_style_body(
                 "latextype" => style.outline.latex_type = Some(value.to_ascii_lowercase()),
                 "resumecounter" => style.outline.resume_counter = Some(layout_true(value)),
                 "stepparentcounter" => style.outline.step_parent_counter = Some(layout_true(value)),
+                "passthru" => style.outline.pass_thru = Some(layout_true(value)),
                 "intitle" => style.outline.in_title = Some(layout_true(value)),
                 "counter" => style.outline.inset_counter = Some(value.to_string()),
                 _ => break,

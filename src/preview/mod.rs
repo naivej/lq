@@ -15,6 +15,7 @@ mod inline;
 mod insets;
 mod labels;
 pub(crate) mod mapping;
+mod quotes;
 mod tokens;
 pub(crate) use tokens::{COLUMN_FORMAT, PreviewTokens};
 
@@ -735,6 +736,7 @@ fn render_html<T: From<PreviewTokens>>(
             .collect(),
         master_branches,
         master_settings: mapping::FileSettings::read(ast),
+        quote_style: quotes::document_style(ast),
         par_indent: mapping::document_par_indent(ast),
         cite_settings: cite::document_cite_settings(ast),
         cite_engine: None,
@@ -907,6 +909,7 @@ pub(crate) struct RenderCtx<'a> {
     pub bibitem: u32,
     pub include_stack: Vec<PathBuf>,
     master_settings: mapping::FileSettings,
+    quote_style: char,
     pub master_branches: HashMap<String, bool>,
     pub par_indent: bool,
     pub cite_settings: cite::CiteSettings,
