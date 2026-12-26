@@ -3,7 +3,7 @@
 use super::{FlowItem, ForeignInclude, LiveDiagnostic, RenderCtx, escape_live_html};
 use crate::address::{QueryIndex, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::text_utils::special_char_spans;
+use crate::text_utils::{header_value, special_char_spans};
 
 pub(crate) fn inset_kind(ast: &Document, block: NodeId) -> String {
     crate::text_utils::inset_args(ast, block)
@@ -370,42 +370,53 @@ pub(crate) fn find_property(ast: &Document, block: NodeId, key: &str) -> Option<
 
 /// LyX default is indent (`BufferParams::ParagraphIndentSeparation`).
 pub(crate) fn document_par_indent(ast: &Document) -> bool {
-    let Some(header) = crate::tracked_changes::get_header(ast) else {
-        return true;
-    };
     !matches!(
-        find_property(ast, header, "paragraph_separation"),
+        header_value(ast, "paragraph_separation"),
         Some(v) if v.eq_ignore_ascii_case("skip")
     )
 }
 
 /// Stock LyX enables screen justification; a document can explicitly disable it.
 pub(crate) fn document_justified(ast: &Document) -> bool {
-    let Some(header) = crate::tracked_changes::get_header(ast) else {
-        return true;
-    };
     matches!(
-        find_property(ast, header, "justification").as_deref(),
+        header_value(ast, "justification"),
         None | Some("default" | "true")
     )
 }
 
+/// These two settings follow the active file through a nested Include.
+/// Paragraph separation and justification belong to the master document.
+#[derive(Clone, Copy)]
+pub(super) struct FileSettings {
+    rtl: bool,
+    pub formatted_refs: bool,
+}
+
+impl FileSettings {
+    pub fn read(ast: &Document) -> Self {
+        Self {
+            rtl: header_value(ast, "language").is_some_and(is_rtl),
+            formatted_refs: header_value(ast, "use_formatted_ref")
+                .is_some_and(crate::text_utils::lyx_bool),
+        }
+    }
+}
+
 /// Paragraph::getParLanguage uses the first character's font language.
-pub(crate) fn paragraph_is_rtl(ast: &Document, node: NodeId) -> bool {
-    let document_language = crate::tracked_changes::get_header(ast)
-        .and_then(|header| find_property(ast, header, "language"))
-        .unwrap_or_else(|| "english".to_string());
-    let mut language = document_language.as_str();
+pub(crate) fn paragraph_is_rtl(ctx: &RenderCtx<'_>, node: NodeId) -> bool {
+    let ast = ctx.doc();
+    let default = ctx.settings().rtl;
+    let mut rtl = default;
     for &child in &ast.node(node).children {
         match &ast.node(child).kind {
             NodeKind::Property {
                 key,
                 value: Some(value),
             } if key == "lang" => {
-                language = if value == "default" {
-                    document_language.as_str()
+                rtl = if value == "default" {
+                    default
                 } else {
-                    value.as_str()
+                    is_rtl(value)
                 };
             }
             NodeKind::Text { text } if !text.is_empty() => break,
@@ -413,6 +424,10 @@ pub(crate) fn paragraph_is_rtl(ast: &Document, node: NodeId) -> bool {
             _ => {}
         }
     }
+    rtl
+}
+
+fn is_rtl(language: &str) -> bool {
     // RTL languages in official LyX 2.5.1's lib/languages; arabic is a legacy alias.
     matches!(
         language,
@@ -429,14 +444,13 @@ pub(crate) fn paragraph_is_rtl(ast: &Document, node: NodeId) -> bool {
 }
 
 /// Custom `\paragraph_indentation` length, if not `default`.
-pub(crate) fn document_par_indent_css(ast: &Document) -> Option<String> {
-    let header = crate::tracked_changes::get_header(ast)?;
-    let v = find_property(ast, header, "paragraph_indentation")?;
+pub(crate) fn document_par_indent_css(ast: &Document) -> Option<&str> {
+    let v = header_value(ast, "paragraph_indentation")?;
     let v = v.trim();
     if v.is_empty() || v.eq_ignore_ascii_case("default") {
         return None;
     }
-    Some(v.to_string())
+    Some(v)
 }
 
 fn property_from_text(text: &str, key: &str) -> Option<String> {

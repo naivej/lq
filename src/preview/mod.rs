@@ -740,6 +740,7 @@ fn render_html<T: From<PreviewTokens>>(
             .into_iter()
             .collect(),
         master_branches,
+        master_settings: mapping::FileSettings::read(ast),
         par_indent: mapping::document_par_indent(ast),
         cite_settings: cite::document_cite_settings(ast),
         cite_engine: None,
@@ -840,6 +841,7 @@ pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>>(
 }
 
 pub(crate) struct ForeignInclude {
+    settings: mapping::FileSettings,
     pub occurrence: String,
     pub master_line: Option<i32>,
     origin: std::rc::Rc<tokens::Origin>,
@@ -939,6 +941,7 @@ pub(crate) struct RenderCtx<'a> {
     named_ids: HashSet<String>,
     pub bibitem: u32,
     pub include_stack: Vec<PathBuf>,
+    master_settings: mapping::FileSettings,
     pub master_branches: HashMap<String, bool>,
     pub par_indent: bool,
     pub cite_settings: cite::CiteSettings,
@@ -984,6 +987,12 @@ impl RenderCtx<'_> {
             Some(f) => &f.source.doc,
             None => self.ast,
         }
+    }
+
+    fn settings(&self) -> mapping::FileSettings {
+        self.foreign
+            .as_ref()
+            .map_or(self.master_settings, |f| f.settings)
     }
 
     pub(crate) fn branches(&self) -> &HashMap<String, bool> {

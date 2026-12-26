@@ -1,9 +1,8 @@
 //! Work-area citation chips from LyX `.citeengine` CiteFormat (053).
 
-use super::mapping::find_property;
 use crate::ast::Document;
 use crate::bib::{Citation, author_surnames};
-use crate::tracked_changes::get_header;
+use crate::text_utils::header_value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -82,21 +81,15 @@ fn merge_maps(base: &FormatMaps, over: &FormatMaps) -> FormatMaps {
 }
 
 pub(crate) fn document_cite_settings(ast: &Document) -> CiteSettings {
-    let Some(header) = get_header(ast) else {
-        return CiteSettings::default();
-    };
-    let engine = find_property(ast, header, "cite_engine").unwrap_or_else(|| "basic".into());
-    let engine_type =
-        find_property(ast, header, "cite_engine_type").unwrap_or_else(|| "default".into());
-    let biblatex_citestyle = find_property(ast, header, "biblatex_citestyle").unwrap_or_default();
+    let engine = header_value(ast, "cite_engine").filter(|s| !s.is_empty());
     CiteSettings {
-        engine: if engine.is_empty() {
-            "basic".into()
-        } else {
-            engine
-        },
-        engine_type: CiteEngineType::parse(&engine_type),
-        biblatex_citestyle,
+        engine: engine.unwrap_or("basic").into(),
+        engine_type: CiteEngineType::parse(
+            header_value(ast, "cite_engine_type").unwrap_or_default(),
+        ),
+        biblatex_citestyle: header_value(ast, "biblatex_citestyle")
+            .unwrap_or_default()
+            .into(),
     }
 }
 

@@ -60,6 +60,14 @@ for ($i = 0; $i -lt 16; $i++) {
     $boxes = $item + "\begin_layout Standard`n\begin_inset Box Boxed`nstatus collapsed`n`n$boxes`n\end_inset`n\end_layout"
 }
 Set-Content -LiteralPath $nested -Encoding utf8NoBOM -Value $sample.Replace($body, "$item$boxes`n")
+# The document language follows the preamble. Each paragraph needs its
+# direction, even when its own first character overrides that language.
+$preamble = Join-Path $dir 'preamble.lyx'
+$lines = "% Package setup and layout notes.`n" * 4000
+$header = "\begin_preamble`n$($lines)\end_preamble`n\language english`n\end_header"
+$paragraphs = "\begin_layout Standard`nResearch notes.`n\end_layout`n" * 4000
+$paperText = $sample.Replace($body, $paragraphs).Replace('\end_header', $header)
+Set-Content -LiteralPath $preamble -Encoding utf8NoBOM -Value $paperText
 # Repeated inline notation and unique numbered display rows exercise
 # different costs. Navigation and labels belong to individual occurrences.
 $notation = Join-Path $dir 'notation.lyx'
@@ -196,6 +204,7 @@ $cases = [ordered]@{
     '300 sibling ordinal' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(5)', '--count'
     '3k list breaks' = 'preview', $lists
     '16 nested list breaks' = 'preview', $nested
+    '4k preamble paragraphs' = 'preview', $preamble
     '3k insert after' = 'insert', $edit, 'layout[Standard]', 'after', '--layout', 'Standard', '--text', 'Inserted'
     '12k styled replace' = 'set', $edit, 'layout:property(emph)', 'new', '--find', 'old'
     '12k direct text' = 'set', $edit, 'layout text:property(emph)', 'new'

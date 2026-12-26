@@ -37,6 +37,18 @@ pub(crate) fn args_match_selector(node_args: Option<&str>, arg: &str) -> bool {
         .is_some_and(|args| args == arg || args.split(' ').next() == Some(arg))
 }
 
+/// Only direct header properties are document settings. Nested blocks such
+/// as the LaTeX preamble contain their own language and commands.
+pub(crate) fn header_value<'a>(doc: &'a Document, name: &str) -> Option<&'a str> {
+    doc.node(crate::tracked_changes::get_header(doc)?)
+        .children
+        .iter()
+        .find_map(|&id| match &doc.node(id).kind {
+            NodeKind::Property { key, value } if key == name => value.as_deref(),
+            _ => None,
+        })
+}
+
 pub(crate) fn document_branches(doc: &Document) -> HashMap<String, bool> {
     let Some(header) = crate::tracked_changes::get_header(doc) else {
         return HashMap::new();

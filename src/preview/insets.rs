@@ -2699,6 +2699,7 @@ pub(super) fn with_child_document<R>(
     let prev_inset = ctx.current_inset.take();
     let prev_layout = ctx.current_layout.take();
     ctx.foreign = Some(super::ForeignInclude {
+        settings: super::mapping::FileSettings::read(&source.doc),
         origin: std::rc::Rc::new(super::tokens::Origin {
             file: child_file.to_string_lossy().into_owned(),
             disk_hash: source.disk_hash.clone(),
@@ -2990,13 +2991,7 @@ fn page_reference<'a>(
     let key = resolved
         .or_else(|| split_keys(target).next())
         .unwrap_or(target);
-    if resolved.is_some()
-        && command == "cpageref"
-        && crate::tracked_changes::get_header(ctx.doc())
-            .and_then(|header| find_property(ctx.doc(), header, "use_formatted_ref"))
-            .as_deref()
-            .is_some_and(crate::text_utils::lyx_bool)
-    {
+    if resolved.is_some() && command == "cpageref" && ctx.settings().formatted_refs {
         // InsetRef::displayString substitutes the original reference text
         // for each unresolved member of a partially resolved reference.
         let parts: Vec<_> = split_keys(target)

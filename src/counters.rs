@@ -9,7 +9,7 @@ use crate::paths::resolve_document_asset;
 use crate::schema::{CounterLayout, OutlineLayout, default_heading_hierarchy};
 use crate::text_utils::{
     TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
-    formula_source, inset_args, inset_param, is_non_output_inset,
+    formula_source, header_value, inset_args, inset_param, is_non_output_inset,
 };
 use crate::tracked_changes::get_header;
 use regex::Regex;
@@ -246,16 +246,6 @@ fn has_numbered_caption(doc: &Document, node: NodeId, branches: &HashMap<String,
 
 pub(crate) fn is_deleted(state: &TraversalState) -> bool {
     state.deleted_depth > 0 || state.outer_deleted_depth > 0
-}
-
-fn header_value<'a>(doc: &'a Document, name: &str) -> Option<&'a str> {
-    doc.node(get_header(doc)?)
-        .children
-        .iter()
-        .find_map(|&id| match &doc.node(id).kind {
-            NodeKind::Property { key, value } if key == name => value.as_deref(),
-            _ => None,
-        })
 }
 
 pub(crate) fn requires_master(doc: &Document) -> bool {

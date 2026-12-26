@@ -892,7 +892,7 @@ fn paragraph_style_attr(ctx: &RenderCtx<'_>, node: NodeId, layout: &str) -> Stri
         }
     }
     let mut styles = Vec::new();
-    let rtl = mapping::paragraph_is_rtl(ast, node);
+    let rtl = mapping::paragraph_is_rtl(ctx, node);
     let explicit = align
         .as_deref()
         .and_then(LayoutAlignment::parse)
