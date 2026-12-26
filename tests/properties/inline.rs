@@ -1,0 +1,255 @@
+//! Crossed spans must restore the same font LyX uses at each text position.
+//! Read the actual tag stack and compare it with a flat style model.
+use super::*;
+
+const STYLES: [(&str, &str, &str); 12] = [
+    ("emph", "on", "em"),
+    ("series", "bold", "strong"),
+    ("bar", "under", "u"),
+    ("uuline", "on", r#"u class="dline""#),
+    ("uwave", "on", r#"u class="wline""#),
+    ("strikeout", "on", "s"),
+    ("family", "typewriter", r#"span class="typewriter""#),
+    ("noun", "on", r#"span class="noun""#),
+    ("lang", "german", r#"span lang="de""#),
+    ("color", "red", r#"span style="color: red""#),
+    ("size", "small", r#"span style="font-size: small""#),
+    (
+        "shape",
+        "smallcaps",
+        r#"span style="font-variant: small-caps""#,
+    ),
+];
+
+fn inline_stack<'a>(html: &'a str, word: &str) -> Vec<&'a str> {
+    let (before, _) = html.split_once(word).unwrap();
+    let mut tags: Vec<&str> = vec![];
+    for tag in before.split('<').skip(1).filter_map(|s| s.split_once('>')) {
+        if let Some(close) = tag.0.strip_prefix('/') {
+            assert_eq!(tags.pop().unwrap().split_whitespace().next(), Some(close));
+        } else {
+            tags.push(tag.0);
+        }
+    }
+    tags
+}
+
+proptest! {
+    #![proptest_config(crate::common::property_cases(32))]
+
+    // LyX 2.5.0 exports a single inserted run with bold Heavy, bold
+    // emphasized Both, emphasized Italic and ordinary Plain. TextMetrics
+    // resolves displayFont separately for every character in the work area.
+    #[test]
+    fn ending_an_outer_font_preserves_every_inner_font_even_within_one_change(
+        a in 0..STYLES.len(),
+        offset in 1..STYLES.len(),
+        tracking in 0..3usize,
+        tail in prop::collection::vec((0..STYLES.len(), any::<bool>()), 0..18),
+    ) {
+        let b = (a + offset) % STYLES.len();
+        let marker = [
+            "",
+            "\\change_inserted 1 1700000000\n",
+            "\\change_deleted 1 1700000000\n",
+        ][tracking];
+        let mut text = marker.to_owned();
+        let mut letters = String::new();
+        let mut active = [false; STYLES.len()];
+        let mut expected = Vec::new();
+        let sequence = [(a, true), (b, true), (a, false), (b, false)]
+            .into_iter()
+            .chain(tail);
+        for (i, (slot, on)) in sequence.enumerate() {
+            active[slot] = on;
+            let (key, value, _) = STYLES[slot];
+            let value = if on {
+                value
+            } else if key == "lang" {
+                "english"
+            } else {
+                "default"
+            };
+            let word = format!("Z{i}Q");
+            text.push_str(&format!("\\{key} {value}\n{word}\n"));
+            letters.push_str(&word);
+            expected.push((word, active));
+        }
+        text.push_str("\\change_unchanged\nAfterAll");
+        let (_, result) = render("\\author 1 \"Alice\"\n", &layout("Standard", &text));
+        let html = &result.html;
+        for (word, states) in expected {
+            let stack = inline_stack(html, &word);
+            for ((key, _, tag), want) in STYLES.iter().zip(states) {
+                let got = stack.iter().filter(|&s| s == tag).count();
+                prop_assert_eq!(got, usize::from(want), "{} at {} in {}", key, word, html);
+            }
+        }
+        if tracking == 0 {
+            prop_assert!(result.changes.is_empty());
+        } else {
+            prop_assert_eq!(result.changes.len(), 1);
+            prop_assert_eq!(&result.changes[0].snippet, &letters);
+            prop_assert_eq!(result.changes[0].author.as_str(), "Alice");
+            let stack = inline_stack(html, "AfterAll");
+            prop_assert!(
+                !stack
+                    .iter()
+                    .any(|tag| tag.starts_with("ins ") || tag.starts_with("del "))
+            );
+        }
+    }
+
+    #[test]
+    fn every_review_run_uses_the_first_timestamp_and_the_right_ordered_author(
+        actions in prop::collection::vec((0..12usize, any::<bool>(), 1..28usize), 1..25),
+        separator in prop::sample::select(vec!["   ", "\t", "\u{2007}", "\u{3000}"]),
+        glyph in prop::sample::select(vec!["文", "🎓", "R", "é", "x&<"]),
+    ) {
+        let header = (1..=12)
+            .map(|id| format!("\\author {id} \"Reviewer {id}\"\n"))
+            .collect::<String>();
+        let mut states: Vec<(usize, bool, usize, String)> = vec![];
+        let mut text = String::new();
+        for (i, (author, deleted, count)) in actions.iter().copied().enumerate() {
+            let kind = if deleted { "deleted" } else { "inserted" };
+            let part = format!("{separator}{}Y{i}{separator}", glyph.repeat(count));
+            let stamp = 1700000000 + i;
+            text.push_str(&format!("\\change_{kind} {} {stamp}\n{part}\n", author + 1));
+            if let Some((a, d, _, words)) = states.last_mut()
+                && *a == author
+                && *d == deleted
+            {
+                words.push_str(&part);
+            } else {
+                states.push((author, deleted, stamp, part));
+            }
+        }
+        text.push_str("\\change_unchanged");
+        let (doc, result) = render(&header, &layout("Standard", &text));
+        prop_assert_eq!(result.changes.len(), states.len(), "{}", result.html);
+        let mut order = Vec::new();
+        for (i, ((author, deleted, ts, words), change)) in
+            states.into_iter().zip(&result.changes).enumerate()
+        {
+            let id = format!("change-{}", i + 1);
+            let snippet = words
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(80)
+                .collect::<String>();
+            prop_assert_eq!(change.ordinal as usize, i + 1);
+            prop_assert_eq!(&change.snippet, &snippet);
+            prop_assert_eq!(&change.ts, &ts.to_string());
+            prop_assert_eq!(&change.author, &format!("Reviewer {}", author + 1));
+            prop_assert_eq!(&change.anchor_id, &id);
+            prop_assert!(!change.paragraph_break);
+            prop_assert_eq!(change.type_ == lq::LiveChangeType::Deleted, deleted);
+            if !order.contains(&author) {
+                order.push(author);
+            }
+            let color = order.iter().position(|a| *a == author).unwrap() % 8;
+            let wrapper = format!(r#"change-author-{color}" id="{id}" data-ref="{id}""#);
+            prop_assert_eq!(result.html.matches(&wrapper).count(), 1, "{}", result.html);
+            let token = result.tokens.iter().find(|t| t.id == id).unwrap();
+            prop_assert_eq!(
+                query(&doc, &token.bundle.selector).unwrap(),
+                query(&doc, "layout[Standard]").unwrap()
+            );
+        }
+    }
+
+    // The tracked mark at the end of a text has an entry in Changes,
+    // but only adjacent paragraphs in the same text draw a pilcrow.
+    #[test]
+    fn break_glyphs_stop_at_text_boundaries_and_changes_stay_in_source_order(
+        paragraphs in prop::collection::vec((any::<bool>(), any::<bool>(), 1..5usize), 1..6),
+        kind in prop::sample::select(vec!["Foot", "Note Note", "Marginal", "Box Boxed"]),
+        list in any::<bool>(),
+    ) {
+        let mut body = String::new();
+        let mut expected = Vec::new();
+        for (i, &(deleted, marked, count)) in paragraphs.iter().enumerate() {
+            let mut inside = String::new();
+            let m = if deleted { "deleted" } else { "inserted" };
+            for j in 0..count {
+                let word = format!("Inner{i}X{j}End");
+                inside.push_str(&layout(
+                    "Plain Layout",
+                    &format!("\\change_{m} 2 {j}\n{word}"),
+                ));
+                expected.push((word, true, j + 1 < count, "Bob"));
+            }
+            let word = format!("Outer{i}End");
+            let end = if marked { "" } else { "\n\\change_unchanged" };
+            let content = format!(
+                "Lead\n{}\\change_inserted 1 {i}\n{word}{end}",
+                inset(kind, &format!("status open\n{inside}"))
+            );
+            body.push_str(&layout(if list { "Itemize" } else { "Standard" }, &content));
+            expected.push((word, marked, marked && i + 1 < paragraphs.len(), "Alice"));
+        }
+        let (_, result) = render("\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n", &body);
+        prop_assert_eq!(result.changes.len(), expected.len(), "{}", result.html);
+        for (i, ((word, marked, drawn, author), change)) in
+            expected.iter().zip(&result.changes).enumerate()
+        {
+            prop_assert_eq!(change.ordinal as usize, i + 1);
+            prop_assert_eq!(&change.snippet, word);
+            prop_assert_eq!(change.paragraph_break, *marked);
+            prop_assert_eq!(change.author.as_str(), *author);
+            let right = result.html.split_once(word.as_str()).unwrap().1;
+            prop_assert_eq!(
+                right.starts_with("<span class=\"change-paragraph-break\""),
+                *drawn,
+                "{}",
+                result.html
+            );
+        }
+    }
+
+    #[test]
+    fn special_char_source_spellings_and_unicode_labels_survive_inline_runs(
+        names in prop::collection::vec(0..8usize, 1..24),
+        mode in any::<bool>(),
+    ) {
+        let keys = [
+            ("endash", "–"),
+            ("dots", "…"),
+            ("noboundary", ""),
+            ("allowbreak", "\u{200b}"),
+            ("LaTeX2e", "LaTeX2ε"),
+            ("hyphenation", "\u{00ad}"),
+            ("menuseparator", "⇒"),
+            ("other", "other"),
+        ];
+        let mut text = String::from("\\change_inserted 2 9\n");
+        let mut label = String::new();
+        let mut expected = String::new();
+        for (i, index) in names.iter().enumerate() {
+            let (key, glyph) = keys[*index];
+            if i.is_multiple_of(2) == mode {
+                text.push_str("Word&<>\"'");
+                expected.push_str("Word&amp;&lt;&gt;&quot;&#39;");
+                label.push_str("Word&<>\"'");
+            }
+            let source = format!("\\SpecialChar {key}");
+            text.push_str(&format!("{source}\n\\backslash\n"));
+            expected.push_str(&format!(
+                r#"<span class="specialchar" data-lq-text="{source}">{glyph}</span>\"#
+            ));
+            label.push_str(glyph);
+            label.push('\\');
+        }
+        text.push_str("\\change_unchanged");
+        let (_, result) = render("\\author 2 \"Bob\"\n", &layout("Standard", &text));
+        prop_assert!(result.html.contains(&expected), "{}", result.html);
+        prop_assert_eq!(result.changes.len(), 1);
+        prop_assert_eq!(
+            &result.changes[0].snippet,
+            &label.chars().take(80).collect::<String>()
+        );
+    }
+}

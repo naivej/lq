@@ -4740,5 +4740,5 @@ fn preview_expansions_match_the_work_area_and_keep_reference_targets() {
     }));
 }
 
-#[path = "properties/mapping.rs"]
+#[path = "properties/preview.rs"]
 mod generated;

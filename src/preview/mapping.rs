@@ -248,12 +248,11 @@ const SPECIAL_CHAR: &[(&str, &str)] = &[
     ("nobreakdash", "\u{2011}"),
 ];
 
-pub(crate) fn special_char(name: &str) -> String {
+pub(crate) fn special_char(name: &str) -> &str {
     SPECIAL_CHAR
         .iter()
         .find(|(k, _)| *k == name)
-        .map(|(_, v)| (*v).to_string())
-        .unwrap_or_else(|| name.to_string())
+        .map_or(name, |(_, v)| *v)
 }
 
 pub(crate) fn expand_special_in_text(text: &str) -> String {
@@ -261,32 +260,10 @@ pub(crate) fn expand_special_in_text(text: &str) -> String {
     let mut last = 0;
     for (start, end, name) in special_char_spans(text) {
         out.push_str(&text[last..start]);
-        out.push_str(&special_char(&name));
+        out.push_str(special_char(name));
         last = end;
     }
     out.push_str(&text[last..]);
-    out
-}
-
-pub(crate) fn special_char_html(name: &str) -> String {
-    let glyph = special_char(name);
-    let cst = format!("\\SpecialChar {name}");
-    format!(
-        "<span class=\"specialchar\" data-lq-text=\"{}\">{}</span>",
-        escape_live_html(&cst),
-        escape_live_html(&glyph)
-    )
-}
-
-pub(crate) fn text_node_to_live_html(text: &str) -> String {
-    let mut out = String::new();
-    let mut last = 0;
-    for (start, end, name) in special_char_spans(text) {
-        out.push_str(&escape_live_html(&text[last..start]));
-        out.push_str(&special_char_html(&name));
-        last = end;
-    }
-    out.push_str(&escape_live_html(&text[last..]));
     out
 }
 

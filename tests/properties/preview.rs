@@ -1,30 +1,48 @@
-use crate::common::WorkDir;
-use lq::{LivePreviewResponse, build_live_response, parse, query, validate_live_response};
+//! Shared render setup for the generated Preview regressions.
+use super::*;
 use proptest::prelude::*;
 use std::collections::HashSet;
-use std::fs;
 
-fn preview(header: &str, body: &str) -> (lq::Document, LivePreviewResponse) {
+#[path = "inline.rs"]
+mod inline;
+#[path = "mapping.rs"]
+mod mapping;
+
+fn render(header: &str, body: &str) -> (lq::Document, lq::LivePreviewResponse) {
     let work = WorkDir::new();
     fs::write(
         work.path().join("article.layout"),
         "Style Standard\n  Align Block\nEnd\n",
     )
     .unwrap();
-    let input = format!(
-        "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n{header}\\end_header\n\\begin_body\n{body}\\end_body\n\\end_document\n"
-    );
-    let doc = parse(&input, false).unwrap();
+    let source = mini_lyx(&format!("\\textclass article\n{header}"), body);
+    let ast = parse(&source, false).unwrap();
     let result = build_live_response(
-        &work.path().join("paper.lyx"),
-        &doc,
-        &input,
+        &work.path().join("sample.lyx"),
+        &ast,
+        &source,
         None,
         Some(work.path()),
-        Some(&lq::hash_text(&input)),
+        Some(&hash_text(&source)),
     )
     .unwrap();
-    (doc, result.response)
+    validate_live_response(&serde_json::to_value(&result.response).unwrap()).unwrap();
+    (ast, result.response)
+}
+
+fn layout(name: &str, body: &str) -> String {
+    format!("\\begin_layout {name}\n{body}\n\\end_layout\n")
+}
+
+fn inset(kind: &str, body: &str) -> String {
+    format!("\\begin_inset {kind}\n{body}\\end_inset\n")
+}
+
+fn plain_inset(kind: &str, text: &str) -> String {
+    inset(
+        kind,
+        &format!("status collapsed\n\n{}", layout("Plain Layout", text)),
+    )
 }
 
 proptest! {
@@ -46,7 +64,7 @@ proptest! {
             }
             body.push_str(&format!("\\begin_layout Standard\n\\change_{kind} 17 {i}\nword{i}\n\\change_unchanged\n\\begin_inset Formula $x_{i}$\n\\end_inset\n\\end_layout\n"));
         }
-        let (doc, render) = preview("\\author 17 \"Test Reader\"\n", &body);
+        let (doc, render) = render("\\author 17 \"Test Reader\"\n", &body);
         prop_assert_eq!(render.changes.len(), runs.len());
         let mut ids = HashSet::new();
         for token in &render.tokens {
@@ -77,7 +95,7 @@ proptest! {
             body.push_str("\\begin_layout Section\nSame \n\\series bold\nheading\n\\end_layout\n");
             body.push_str(&format!("\\begin_layout Standard\n\\begin_inset CommandInset label\nLatexCommand label\nname \"label-{i}\"\n\\end_inset\n\\end_layout\n"));
         }
-        let (_, response) = preview("", &body);
+        let (_, response) = render("", &body);
         let saved = format!(
             "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n{body}"
         );
@@ -119,7 +137,7 @@ proptest! {
             "\\begin_layout Standard\n\\begin_inset Formula $\\markleftedge{{w}}+\\marker{{{text}}}$\n\
              \\end_inset\n\\end_layout\n"
         );
-        let (_, render) = preview(&header, &body);
+        let (_, render) = render(&header, &body);
         let expected = if left { "<mo>{</mo>" } else { "<mo>}</mo>" };
         prop_assert!(render.html.contains(expected), "{}", render.html);
         prop_assert!(
@@ -164,7 +182,7 @@ proptest! {
             }
             math_count += 3;
         }
-        let (doc, render) = preview("", &body);
+        let (doc, render) = render("", &body);
         let html = &render.html;
         prop_assert_eq!(html.matches("<math ").count(), math_count);
         prop_assert_eq!(

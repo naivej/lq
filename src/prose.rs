@@ -86,7 +86,7 @@ impl ProseProjection {
         let mut cursor = 0;
         for (start, end, name) in special_char_spans(text) {
             self.append_text(node, &text[cursor..start]);
-            self.append_text(node, quick_find_special_char(&name));
+            self.append_text(node, quick_find_special_char(name));
             cursor = end;
         }
         self.append_text(node, &text[cursor..]);

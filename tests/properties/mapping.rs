@@ -1,44 +1,6 @@
 //! Check the link from the innermost rendered element all the way back
 //! through the public selector engine. Repeated owners defeat global ranks.
 use super::*;
-use proptest::prelude::*;
-
-fn render(header: &str, body: &str) -> (lq::Document, lq::LivePreviewResponse) {
-    let work = WorkDir::new();
-    fs::write(
-        work.path().join("article.layout"),
-        "Style Standard\n  Align Block\nEnd\n",
-    )
-    .unwrap();
-    let source = mini_lyx(&format!("\\textclass article\n{header}"), body);
-    let ast = parse(&source, false).unwrap();
-    let result = build_live_response(
-        &work.path().join("sample.lyx"),
-        &ast,
-        &source,
-        None,
-        Some(work.path()),
-        Some(&hash_text(&source)),
-    )
-    .unwrap();
-    validate_live_response(&serde_json::to_value(&result.response).unwrap()).unwrap();
-    (ast, result.response)
-}
-
-fn layout(name: &str, body: &str) -> String {
-    format!("\\begin_layout {name}\n{body}\n\\end_layout\n")
-}
-
-fn inset(kind: &str, body: &str) -> String {
-    format!("\\begin_inset {kind}\n{body}\\end_inset\n")
-}
-
-fn plain_inset(kind: &str, text: &str) -> String {
-    inset(
-        kind,
-        &format!("status collapsed\n\n{}", layout("Plain Layout", text)),
-    )
-}
 
 fn mapped_layout(doc: &lq::Document, render: &lq::LivePreviewResponse, text: &str) -> String {
     let id = closest_data_ref(&render.html, text);

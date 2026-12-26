@@ -517,8 +517,8 @@ fn scan_child(
     };
     match &doc.node(node).kind {
         NodeKind::Text { text } => {
-            let spans = special_char_spans(text);
-            if spans.is_empty() {
+            let mut spans = special_char_spans(text).peekable();
+            if spans.peek().is_none() {
                 push(SourceKind::Text {
                     text: text.clone(),
                     node: Some(node),
@@ -540,7 +540,7 @@ fn scan_child(
                     inline: Some(Inline::new("inset", &kind)),
                     kind,
                     at: at.clone(),
-                    fragment: Some(value),
+                    fragment: Some(value.to_owned()),
                 }));
                 cursor = end;
             }
@@ -697,7 +697,7 @@ fn script_text(doc: &Document, node: NodeId) -> Option<String> {
     let mut text = String::new();
     for &child in &doc.node(layout).children {
         match &doc.node(child).kind {
-            NodeKind::Text { text: part } if special_char_spans(part).is_empty() => {
+            NodeKind::Text { text: part } if special_char_spans(part).next().is_none() => {
                 text.push_str(part)
             }
             NodeKind::Property { key, .. } if key == "backslash" => text.push('\\'),

@@ -1,0 +1,290 @@
+//! Emit one text paragraph. Font and tracked-change markers describe
+//! independent runs. Child insets start a new local change scope.
+
+use super::fonts::Fonts;
+use super::insets::render_inset;
+use super::mapping::{
+    self, AUTHOR_COLOR_COUNT, SKIP_LAYOUT_PROPS, TokenOwner, emit_token, mapping_attrs,
+};
+use super::{LiveChangeEntry, LiveChangeType, RenderCtx};
+use crate::ast::{NodeId, NodeKind};
+use crate::html_escape::push_escaped;
+use crate::text_utils::{
+    TraversalState, advance_traversal_state, create_traversal_state, is_change_marker_key,
+    special_char_spans,
+};
+
+/// Keep the first 80 characters after collapsing whitespace, even when
+/// a single change spans thousands of runs or contains an entire paste.
+#[derive(Default)]
+struct Snippet {
+    text: String,
+    len: usize,
+    space: bool,
+}
+
+impl Snippet {
+    fn push(&mut self, text: &str) {
+        for ch in text.chars() {
+            if self.len == 80 {
+                break;
+            }
+            if ch.is_whitespace() {
+                self.space = self.len != 0;
+                continue;
+            }
+            if self.space {
+                self.text.push(' ');
+                self.len += 1;
+                self.space = false;
+                if self.len == 80 {
+                    break;
+                }
+            }
+            self.text.push(ch);
+            self.len += 1;
+        }
+    }
+}
+
+struct Change {
+    index: usize,
+    author_id: i32,
+    snippet: Snippet,
+}
+
+struct Inline {
+    html: String,
+    fonts: Fonts,
+    change: Option<Change>,
+}
+
+pub(super) fn render_children(
+    parent: NodeId,
+    state: &mut TraversalState,
+    ctx: &mut RenderCtx<'_>,
+) -> String {
+    render(parent, state, ctx, None)
+}
+
+pub(super) fn render_tracked_description(
+    layout: NodeId,
+    ctx: &mut RenderCtx<'_>,
+) -> (String, String) {
+    let mut term = String::new();
+    let body = render(layout, &mut create_traversal_state(), ctx, Some(&mut term));
+    (term, body)
+}
+
+fn render(
+    parent: NodeId,
+    state: &mut TraversalState,
+    ctx: &mut RenderCtx<'_>,
+    mut description_term: Option<&mut String>,
+) -> String {
+    // Hold the source independently of ctx: an inset may temporarily
+    // switch its active document while recursively rendering an Include.
+    let child_source = ctx.foreign.as_ref().map(|f| f.source.clone());
+    let doc = child_source.as_ref().map_or(ctx.ast, |s| &s.doc);
+    let mut out = Inline {
+        html: String::new(),
+        fonts: Fonts::inherited(state),
+        change: None,
+    };
+    for &child in &doc.node(parent).children {
+        match &doc.node(child).kind {
+            kind if let Some(text) = kind.prose_text() => {
+                out.fonts.open(&mut out.html);
+                if description_term.is_some()
+                    && let Some(cut) = text.find([' ', '\t'])
+                    && let Some(term) = description_term.take()
+                {
+                    if out.change.is_some() {
+                        // One review run can span both halves. Keep its
+                        // anchor and author filter together in the body.
+                        out.html.push_str("<strong>");
+                        out.text(&text[..cut]);
+                        out.html.push_str("</strong> ");
+                        out.snippet(" ");
+                    } else {
+                        out.text(&text[..cut]);
+                        out.fonts.close(&mut out.html);
+                        *term = std::mem::take(&mut out.html);
+                        out.fonts.open(&mut out.html);
+                    }
+                    out.text(&text[cut + 1..]);
+                } else {
+                    out.text(text);
+                }
+            }
+            NodeKind::Property { key, value } => {
+                if SKIP_LAYOUT_PROPS.contains(&key.as_str()) {
+                    continue;
+                }
+                let value = value.as_deref();
+                if key == "SpecialChar" {
+                    out.fonts.open(&mut out.html);
+                    out.special(value.unwrap_or(""));
+                } else if key == "backslash" {
+                    out.fonts.open(&mut out.html);
+                    out.text("\\");
+                } else {
+                    advance_traversal_state(state, key, value);
+                    if is_change_marker_key(key) {
+                        out.change_marker(state, ctx);
+                    } else {
+                        out.fonts.update(key, state, &mut out.html);
+                    }
+                }
+            }
+            NodeKind::Block { tag, args, .. } => {
+                out.fonts.open(&mut out.html);
+                out.html.push_str(&render_inset(child, state, ctx));
+                if tag == "inset"
+                    && let Some(run) = &mut out.change
+                {
+                    run.snippet.push("[");
+                    run.snippet.push(args.as_deref().unwrap_or("").trim());
+                    run.snippet.push("]");
+                }
+            }
+            _ => {}
+        }
+    }
+    let paragraph_break = (out.change.is_some()
+        && crate::tracked_changes::paragraph_break_change(doc, parent).is_some())
+    .then_some(parent);
+    out.end_change(ctx, paragraph_break);
+    out.html
+}
+
+impl Inline {
+    fn snippet(&mut self, text: &str) {
+        if let Some(run) = &mut self.change {
+            run.snippet.push(text);
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        let mut last = 0;
+        for (start, end, name) in special_char_spans(text) {
+            self.snippet(&text[last..start]);
+            push_escaped(&mut self.html, &text[last..start]);
+            self.special(name);
+            last = end;
+        }
+        self.snippet(&text[last..]);
+        push_escaped(&mut self.html, &text[last..]);
+    }
+
+    fn special(&mut self, name: &str) {
+        let glyph = mapping::special_char(name);
+        self.snippet(glyph);
+        self.html
+            .push_str(r#"<span class="specialchar" data-lq-text="\SpecialChar "#);
+        push_escaped(&mut self.html, name);
+        self.html.push_str("\">");
+        push_escaped(&mut self.html, glyph);
+        self.html.push_str("</span>");
+    }
+
+    fn end_change(&mut self, ctx: &mut RenderCtx<'_>, paragraph_break: Option<NodeId>) {
+        self.fonts.close(&mut self.html);
+        let Some(run) = self.change.take() else {
+            return;
+        };
+        // Changes includes the final mark in each text, while the work area
+        // draws a pilcrow only between paragraphs (TextMetrics).
+        let glyph =
+            paragraph_break.is_some_and(|layout| mapping::has_following_paragraph(ctx, layout));
+        let entry = &mut ctx.changes[run.index];
+        entry.snippet = run.snippet.text;
+        entry.paragraph_break = paragraph_break.is_some();
+        let (verb, end) = match entry.type_ {
+            LiveChangeType::Inserted => ("Inserted", "</ins>"),
+            LiveChangeType::Deleted => ("Deleted", "</del>"),
+        };
+        if glyph {
+            self.html.push_str(&format!(r#"<span class="change-paragraph-break" role="img" aria-label="{verb} paragraph break">¶</span>"#));
+        }
+        self.html.push_str(end);
+    }
+
+    fn change_marker(&mut self, state: &TraversalState, ctx: &mut RenderCtx<'_>) {
+        let (type_, author_id, ts) = if state.deleted_depth > 0 {
+            (
+                LiveChangeType::Deleted,
+                state.deleted_author,
+                &state.deleted_ts,
+            )
+        } else if state.inserted_depth > 0 {
+            (
+                LiveChangeType::Inserted,
+                state.inserted_author,
+                &state.inserted_ts,
+            )
+        } else {
+            self.end_change(ctx, None);
+            return;
+        };
+        if self
+            .change
+            .as_ref()
+            .is_some_and(|run| run.author_id == author_id && ctx.changes[run.index].type_ == type_)
+        {
+            return;
+        }
+        self.end_change(ctx, None);
+        let authors = ctx
+            .foreign
+            .as_ref()
+            .map_or(&ctx.authors, |f| f.source.authors());
+        let author = authors
+            .get(&author_id)
+            .cloned()
+            .unwrap_or_else(|| format!("Author {author_id}"));
+        let next = ctx.author_slots.len() as u32 % AUTHOR_COLOR_COUNT;
+        let slot = *ctx
+            .author_slots
+            .entry((author_id, author.clone()))
+            .or_insert(next);
+        // Reserve the entry when opening the run, ahead of nested insets.
+        // Closing only fills its snippet and paragraph-break flag.
+        let index = ctx.changes.len();
+        let ordinal = index as u32 + 1;
+        let anchor_id = format!("change-{ordinal}");
+        let (tag, class) = match type_ {
+            LiveChangeType::Inserted => ("ins", "change-inserted"),
+            LiveChangeType::Deleted => ("del", "change-deleted"),
+        };
+        self.html.push_str(&format!(
+            r#"<{tag} class="{class} change-author-{slot}"{}>"#,
+            mapping_attrs(&anchor_id)
+        ));
+        let owner = ctx
+            .current_layout
+            .as_ref()
+            .or(ctx.current_inset.as_ref())
+            .cloned()
+            .unwrap_or_else(|| TokenOwner::fallback("layout:nth-match(1)"));
+        emit_token(ctx, &anchor_id, &owner);
+        ctx.changes.push(LiveChangeEntry {
+            ordinal,
+            type_,
+            author,
+            ts: if ts.is_empty() {
+                "0".into()
+            } else {
+                ts.clone()
+            },
+            anchor_id,
+            snippet: String::new(),
+            paragraph_break: false,
+        });
+        self.change = Some(Change {
+            index,
+            author_id,
+            snippet: Snippet::default(),
+        });
+    }
+}

@@ -224,7 +224,7 @@ fn walk_heading_text(ast: &Document, id: NodeId, out: &mut String) {
                 }
             }
             NodeKind::Property { key, value } if key == "SpecialChar" => {
-                out.push_str(&mapping::special_char(value.as_deref().unwrap_or("")));
+                out.push_str(mapping::special_char(value.as_deref().unwrap_or("")));
             }
             NodeKind::Block { tag, args, .. } => {
                 if tag == "inset" {
@@ -475,7 +475,6 @@ const ENUM_CLASS: [&str; 4] = ["enumi", "enumii", "enumiii", "enumiv"];
 
 struct CounterSnap {
     changes_len: usize,
-    change_seq: u32,
     equations_len: usize,
     footnote: u32,
     title_foot: u32,
@@ -495,7 +494,6 @@ fn snapshot_counters(ctx: &mut RenderCtx<'_>) -> CounterSnap {
     ctx.used_token_ids.begin_probe();
     CounterSnap {
         changes_len: ctx.changes.len(),
-        change_seq: ctx.change_seq,
         equations_len: ctx.nav_equations.len(),
         footnote: ctx.footnote,
         title_foot: ctx.title_foot,
@@ -514,7 +512,6 @@ fn snapshot_counters(ctx: &mut RenderCtx<'_>) -> CounterSnap {
 
 fn restore_counters(ctx: &mut RenderCtx<'_>, snap: CounterSnap) {
     ctx.changes.truncate(snap.changes_len);
-    ctx.change_seq = snap.change_seq;
     ctx.nav_equations.truncate(snap.equations_len);
     ctx.footnote = snap.footnote;
     ctx.title_foot = snap.title_foot;
@@ -814,7 +811,7 @@ fn split_description(layout: NodeId, ctx: &mut RenderCtx<'_>) -> (String, String
         ctx.doc(),
         &ctx.doc().node(layout).children,
     ) {
-        return insets::render_tracked_description(layout, ctx);
+        return super::inline::render_tracked_description(layout, ctx);
     }
     let mut label = String::new();
     let mut rest = String::new();
@@ -838,7 +835,7 @@ fn split_description_walk(
             NodeKind::Property { key, value } => {
                 if *in_rest && key == "SpecialChar" {
                     if traversal_region(state) != TextRegion::Deleted {
-                        rest.push_str(&super::escape_live_html(&mapping::special_char(
+                        rest.push_str(&super::escape_live_html(mapping::special_char(
                             value.as_deref().unwrap_or(""),
                         )));
                     }

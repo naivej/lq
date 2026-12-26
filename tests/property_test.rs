@@ -17,8 +17,6 @@ mod insert;
 mod layouts;
 #[path = "properties/math.rs"]
 mod math;
-#[path = "properties/preview.rs"]
-mod preview;
 #[path = "properties/read.rs"]
 mod read;
 #[path = "properties/selectors.rs"]

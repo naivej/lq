@@ -6,8 +6,10 @@
 mod cite;
 mod compare;
 mod flow;
+mod fonts;
 mod graphics;
 mod index;
+mod inline;
 mod insets;
 pub(crate) mod mapping;
 mod tokens;
@@ -725,7 +727,6 @@ fn render_html<T: From<PreviewTokens>>(
         nav_equations: Vec::new(),
         authors: crate::tracked_changes::document_authors(ast),
         changes: Vec::new(),
-        change_seq: 0,
         author_slots: HashMap::new(),
         tokens: PreviewTokens::default(),
         source_lines: source.source_lines,
@@ -754,8 +755,6 @@ fn render_html<T: From<PreviewTokens>>(
     let inner = flow::render_flow_items(&flow::flatten_flow(ast, &body, 0), &mut ctx, None);
     let inner = ctx.rasters.finish(inner);
     let navigate = index::build_navigate(&ctx);
-    let mut changes = ctx.changes;
-    changes.sort_by_key(|e| e.ordinal);
     Ok(LiveHtml {
         html: format!(
             "<article{}>{inner}</article>",
@@ -765,7 +764,7 @@ fn render_html<T: From<PreviewTokens>>(
         diagnostics: ctx.diagnostics,
         outline: ctx.outline,
         navigate,
-        changes,
+        changes: ctx.changes,
         tokens: ctx.tokens.into(),
     })
 }
@@ -924,7 +923,6 @@ pub(crate) struct RenderCtx<'a> {
     pub nav_equations: Vec<LiveNavEntry>,
     pub authors: HashMap<i32, String>,
     pub changes: Vec<LiveChangeEntry>,
-    pub change_seq: u32,
     pub author_slots: HashMap<(i32, String), u32>,
     pub tokens: PreviewTokens,
     source_lines: bool,

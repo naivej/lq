@@ -251,30 +251,23 @@ pub(crate) fn has_status_param(doc: &Document, inset: NodeId) -> bool {
     false
 }
 
-pub(crate) fn special_char_spans(text: &str) -> Vec<(usize, usize, String)> {
-    let mut out = Vec::new();
+pub(crate) fn special_char_spans(text: &str) -> impl Iterator<Item = (usize, usize, &str)> {
     let needle = "\\SpecialChar";
     let mut i = 0;
-    while let Some(rel) = text[i..].find(needle) {
-        let start = i + rel;
-        let after = start + needle.len();
-        let Some(c) = text[after..].chars().next() else {
-            break;
-        };
-        if !c.is_whitespace() {
-            i = after;
-            continue;
+    std::iter::from_fn(move || {
+        loop {
+            let start = i + text[i..].find(needle)?;
+            let after = start + needle.len();
+            if !text[after..].chars().next()?.is_whitespace() {
+                i = after;
+                continue;
+            }
+            let rest = text[after..].trim_start();
+            let len = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            i = text.len() - rest.len() + len;
+            return Some((start, i, &rest[..len]));
         }
-        let rest = text[after..].trim_start();
-        let name_start = text.len() - rest.len();
-        let name_end = rest
-            .find(|ch: char| ch.is_whitespace())
-            .map(|n| name_start + n)
-            .unwrap_or(text.len());
-        out.push((start, name_end, text[name_start..name_end].to_string()));
-        i = name_end;
-    }
-    out
+    })
 }
 
 pub(crate) fn formula_source(doc: &Document, node: NodeId) -> String {
