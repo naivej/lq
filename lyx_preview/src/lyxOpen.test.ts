@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -11,6 +12,34 @@ const DOC = join(tmpdir(), "a space 文档.lyx");
 const BIN = join(tmpdir(), "LyX.exe");
 
 describe("LyX discovery", () => {
+  it("picks the newest complete installation across valid and malformed version directories", () => {
+    const candidate = fc.record({
+      major: fc.integer({ min: 1, max: 5 }), minor: fc.integer({ min: 0, max: 99 }),
+      patch: fc.integer({ min: 0, max: 20 }), binary: fc.boolean(), layouts: fc.boolean(),
+    });
+    fc.assert(fc.property(fc.constantFrom<NodeJS.Platform>("win32", "darwin"),
+      fc.uniqueArray(candidate, { selector: item => [item.major, item.minor, item.patch].join("."), maxLength: 18 }),
+      (platform, installs) => {
+        const name = (it: typeof installs[number]) => {
+          const v = [it.major, it.minor, it.patch].join(".");
+          return platform === "win32" ? "LyX " + v : "LyX" + v + ".app";
+        };
+        const root = platform === "win32" ? "C:\\PF\\" : "/Applications/";
+        const path = (it: typeof installs[number]) => root + name(it) + (platform === "win32" ? "\\bin\\LyX.exe" : "/Contents/MacOS/lyx");
+        const invalid = platform === "win32" ? ["LyX 9.0rc", "LyX 8..1", "LyX 4294967296"] :
+          ["LyX9.0rc.app", "LyX8..1.app", "LyX4294967296.app"];
+        const result = discoverLyx({
+          platform, env: { PROGRAMFILES: "C:\\PF" }, directories: () => [...invalid, ...installs.map(name)],
+          isDirectory: p => invalid.some(n => p.includes(n)) || installs.some(i => i.layouts &&
+            p === root + name(i) + (platform === "win32" ? "\\Resources\\layouts" : "/Contents/Resources/layouts")),
+          isExecutable: p => invalid.some(n => p.includes(n)) || installs.some(i => i.binary && p === path(i)),
+        });
+        const newest = installs.filter(i => i.binary && i.layouts)
+          .sort((a, b) => b.major - a.major || b.minor - a.minor || b.patch - a.patch)[0];
+        assert.equal(result, newest && path(newest));
+      }));
+  });
+
   it("uses numeric versions, stable base order, and skips incomplete Windows installs", () => {
     const lists: Record<string, string[]> = {
       "C:\\PF": ["LyX 2.9", "LyX 2.10", "LyX 3.0", "LyX beta", "other"],
@@ -79,6 +108,29 @@ function setup(overrides: Partial<LyxOpenDeps> = {}) {
 }
 
 describe("Open in LyX action", () => {
+  it("saves once, honors cancellation, and starts only the chosen document on repeated clicks", async () => {
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean(), fc.integer({ min: 1, max: 9 }),
+      async (explicit, auto, picked, saved, times) => {
+        const log: string[] = [];
+        const opener = new LyxOpener({
+          readSetting: () => explicit ? BIN : "", isExecutable: () => true, resolveSetting: path => path,
+          discover: () => auto ? BIN : undefined, pickExecutable: async () => picked ? BIN : undefined,
+          rememberExecutable: async path => { log.push("remember " + path); },
+          launch: async (exe, file) => { log.push("launch " + exe + " " + file); },
+        });
+        const doc = { uri: { scheme: "file", fsPath: DOC }, isDirty: true,
+          save: async () => { log.push("save"); return saved; } };
+        await Promise.all(Array.from({ length: times }, () => opener.open(doc)));
+        const expected = [];
+        if (!explicit && !auto && picked) expected.push("remember " + BIN);
+        if (explicit || auto || picked) {
+          expected.push("save");
+          if (saved) expected.push("launch " + BIN + " " + DOC);
+        }
+        assert.deepEqual(log, expected);
+      }));
+  });
+
   it("discovers, saves only the requested document, then launches without a picker", async () => {
     const { opener, doc, calls } = setup();
     await opener.open(doc);
@@ -165,6 +217,26 @@ describe("Open in LyX action", () => {
 });
 
 describe("LyX process launch", () => {
+  it("passes arbitrary filenames verbatim and allows the requested LyX window to appear", async () => {
+    await fc.assert(fc.asyncProperty(fc.string(), fc.constantFrom("a & b", "文档", "%PATH%", "x#y", "($)"),
+      fc.boolean(), async (name, punctuation, success) => {
+        const path = join(tmpdir(), punctuation + " " + name + ".lyx");
+        let released = false;
+        const fake = ((exe: string, args: string[], options: object) => {
+          assert.equal(exe, BIN);
+          assert.deepEqual(args, ["-r", path]);
+          assert.deepEqual(options, { detached: true, windowsHide: false, stdio: "ignore" });
+          const child = Object.assign(new EventEmitter(), { unref: () => { released = true; } });
+          queueMicrotask(() => success ? child.emit("spawn") : child.emit("error", new Error("not installed")));
+          return child as unknown as ChildProcess;
+        }) as typeof spawn;
+        const launch = startLyx(BIN, path, fake);
+        if (success) await launch;
+        else await assert.rejects(launch, /not installed/);
+        assert.equal(released, success);
+      }));
+  });
+
   it("uses separate arguments, visible GUI window, no shell, and resolves on spawn", async () => {
     const child = Object.assign(new EventEmitter(), { unref: () => { unrefed = true; } });
     let unrefed = false;

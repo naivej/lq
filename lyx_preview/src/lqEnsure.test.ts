@@ -450,3 +450,74 @@ describe("lqEnsure", () => {
 function createHashHex(data: Buffer): string {
   return createHash("sha256").update(data).digest("hex");
 }
+
+describe("Managed lq in the Preview host", () => {
+  it("runs each managed check once without blocking an available local executable", async () => {
+    const Module = require("node:module") as { _load(request: string, parent: unknown, isMain: boolean): unknown };
+    const original = Module._load;
+    const settings = { unmanagedLqPath: "", lqPath: "" };
+    const checks: string[] = [];
+    const fake = {
+      workspace: { getConfiguration: () => ({ get: (key: keyof typeof settings) => settings[key] }) },
+      ProgressLocation: { Notification: 1 },
+      window: {
+        showInformationMessage() {}, showErrorMessage() {},
+        withProgress: (_: unknown, run: (progress: unknown) => unknown) => run({ report() {} }),
+      },
+    };
+    let gate: Promise<void>;
+    let client: typeof import("./lqClient");
+    try {
+      Module._load = (request, parent, isMain) => {
+        if (request === "vscode") return fake;
+        if (request === "./lqEnsure") return { LqEnsureError, ensureManagedLq: async (target: string) => {
+          checks.push(target);
+          await gate;
+          return { updated: true };
+        } };
+        return original(request, parent, isMain);
+      };
+      client = require("./lqClient");
+    } finally {
+      Module._load = original;
+    }
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 6 }), fc.boolean(), async (repeats, localFirst) => {
+      const dir = mkdtempSync(join(tmpdir(), "lq-settings-"));
+      const local = join(dir, "local"), one = join(dir, "first"), two = join(dir, "second");
+      writeFileSync(local, "developer build");
+      checks.length = 0;
+      let finish!: () => void;
+      gate = new Promise(resolve => { finish = resolve; });
+      const work: Promise<void>[] = [];
+      try {
+        settings.unmanagedLqPath = settings.lqPath = local;
+        await client.ensureCompanionLq();
+        assert.deepEqual(checks, []);
+        let ready = 0;
+        for (const unmanaged of [localFirst, !localFirst]) {
+          settings.unmanagedLqPath = unmanaged ? local : "";
+          settings.lqPath = one;
+          assert.equal(client.discoverLqBinary(), unmanaged ? local : one);
+          for (let i = 0; i < repeats; ++i) {
+            work.push(client.ensureCompanionLq().then(() => { ready++; }));
+          }
+        }
+        settings.unmanagedLqPath = "";
+        settings.lqPath = two;
+        work.push(client.ensureCompanionLq().then(() => { ready++; }));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        assert.equal(ready, repeats);
+        assert.deepEqual(checks, [one, two]);
+        finish();
+        await Promise.all(work);
+        assert.equal(ready, 2 * repeats + 1);
+        await client.ensureCompanionLq();
+        assert.deepEqual(checks, [one, two]);
+      } finally {
+        finish();
+        await Promise.allSettled(work);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }), { numRuns: 10 });
+  });
+});

@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { AdapterError } from "./previewSession";
-import { ensureManagedLq, LqEnsureError } from "./lqEnsure";
+import { fsPathKey } from "./fsPath";
+import { ensureManagedLq } from "./lqEnsure";
 import {
   UNSET_LQ_MESSAGE,
   formatUnmanagedLqLoadedMessage,
@@ -38,65 +39,55 @@ export function discoverLqBinary(documentUri?: vscode.Uri): string {
   return resolved.path;
 }
 
-let ensureFlight: Promise<void> | undefined;
 let unmanagedLoadedToastShown = false;
-/** Managed path last successfully checked this session (DL155: once until lqPath changes). */
-let ensuredPath: string | undefined;
+// Share successful and pending checks per install target. A request in another
+// workspace folder must not satisfy a different target's readiness check.
+const checks = new Map<string, Promise<void>>();
 
-/**
- * When `lqPath` is set, ensure that file matches GitHub latest (hash), even if
- * Preview will spawn the unmanaged binary (DL034 / DL035). Empty `lqPath` → no download.
- * Soft-fail: if ensure fails while spawn would be unmanaged, toast only (preview continues).
- * Single-flight across activate / config / preview; GitHub check once per path per session.
- */
+async function checkManaged(target: string): Promise<void> {
+  await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: "LyX Preview", cancellable: false },
+    async progress => {
+      const result = await ensureManagedLq(target, { onProgress: message => progress.report({ message }) });
+      if (result.updated) void vscode.window.showInformationMessage("lq is ready to use.");
+    },
+  );
+}
+
+function reportFailure(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  void vscode.window.showErrorMessage(`lq update failed: ${message}`);
+}
+
+/** Maintain lqPath even when the local developer build is preferred (DL034).
+ * Only callers that will actually run the managed file need to await it. */
 export async function ensureCompanionLq(documentUri?: vscode.Uri): Promise<void> {
-  if (ensureFlight) return ensureFlight;
-  ensureFlight = (async () => {
-    const lqPath = readLqPathSetting(documentUri);
-    const resolved = resolveLqBinary(lqPath, readUnmanagedLqPathSetting(documentUri));
-
-    if (resolved.kind === "unmanaged" && !unmanagedLoadedToastShown) {
-      unmanagedLoadedToastShown = true;
-      void vscode.window.showInformationMessage(formatUnmanagedLqLoadedMessage(resolved.path));
-    }
-
-    const target = managedEnsureTarget(lqPath);
-    if (!target) return;
-    if (ensuredPath === target) return;
-
+  const lqPath = readLqPathSetting(documentUri);
+  const resolved = resolveLqBinary(lqPath, readUnmanagedLqPathSetting(documentUri));
+  if (resolved.kind === "unmanaged" && !unmanagedLoadedToastShown) {
+    unmanagedLoadedToastShown = true;
+    void vscode.window.showInformationMessage(formatUnmanagedLqLoadedMessage(resolved.path));
+  }
+  const target = managedEnsureTarget(lqPath);
+  if (!target) return;
+  if (resolved.kind === "unmanaged") {
     try {
-      if (resolved.kind === "unmanaged" && sameExecutable(target, resolved.path)) return;
-      await vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: "LyX Preview",
-          cancellable: false,
-        },
-        async (progress) => {
-          const result = await ensureManagedLq(target, {
-            onProgress: (message) => progress.report({ message }),
-          });
-          if (result.updated) {
-            void vscode.window.showInformationMessage("lq is ready to use.");
-          }
-        },
-      );
-      ensuredPath = target;
+      if (sameExecutable(target, resolved.path)) return;
     } catch (error) {
-      const message = error instanceof LqEnsureError
-        ? error.message
-        : error instanceof Error
-        ? error.message
-        : String(error);
-      void vscode.window.showErrorMessage(`lq update failed: ${message}`);
-      if (resolved.kind === "unmanaged") {
-        ensuredPath = target;
-        return;
-      }
-      throw error;
+      // If the identity check fails, leave both paths alone.
+      reportFailure(error);
+      return;
     }
-  })().finally(() => {
-    ensureFlight = undefined;
-  });
-  return ensureFlight;
+  }
+  const key = fsPathKey(target);
+  let check = checks.get(key);
+  if (!check) {
+    check = checkManaged(target);
+    checks.set(key, check);
+    void check.catch((error: unknown) => {
+      checks.delete(key);
+      reportFailure(error);
+    });
+  }
+  if (resolved.kind !== "unmanaged") await check;
 }
