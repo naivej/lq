@@ -2,7 +2,7 @@
 
 mod writer;
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::query::ScopePredicate;
 use crate::registry::is_inline_style_key;
 use crate::text_utils::direct::{
@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use writer::Writer;
 
 pub fn is_change_opener(key: &str) -> bool {
-    key == "change_deleted" || key == "change_inserted"
+    ChangeKind::from_opener(key).is_some()
 }
 
 pub fn is_change_closer(key: &str) -> bool {
@@ -89,20 +89,20 @@ pub fn scan_region_end(
         let open_id = children[start
             .checked_sub(1)
             .expect("invariant: scan_region_end start > 0 when terminate_at_different_type")];
-        let open = match &doc.node(open_id).kind {
-            NodeKind::Property { value, .. } => parse_change_marker(value.as_deref()),
+        let open = match doc.kind(open_id) {
+            Syntax::Property { value, .. } => parse_change_marker(value),
             _ => ChangeMarker {
                 author_id: 0,
                 ts: "0".into(),
             },
         };
         for (j, &id) in children.iter().enumerate().skip(start) {
-            let NodeKind::Property { key, value } = &doc.node(id).kind else {
+            let Syntax::Property { key, value } = doc.kind(id) else {
                 continue;
             };
             if is_change_opener(key) {
-                let cand = parse_change_marker(value.as_deref());
-                if key.as_str() != marker_key || cand.author_id != open.author_id {
+                let cand = parse_change_marker(value);
+                if key != marker_key || cand.author_id != open.author_id {
                     return RegionEnd {
                         closer: None,
                         next_opener: Some(j),
@@ -122,7 +122,7 @@ pub fn scan_region_end(
     }
     let mut depth = 1;
     for (j, &id) in children.iter().enumerate().skip(start) {
-        let NodeKind::Property { key, .. } = &doc.node(id).kind else {
+        let Syntax::Property { key, .. } = doc.kind(id) else {
             continue;
         };
         if is_change_opener(key) {
@@ -144,18 +144,19 @@ pub fn scan_region_end(
 }
 
 pub fn get_header(doc: &Document) -> Option<NodeId> {
-    let document = doc.node(doc.root()).children.iter().copied().find(|&id| {
+    let document = doc.children(doc.root()).iter().copied().find(|&id| {
         matches!(
-            &doc.node(id).kind,
-            NodeKind::Block { tag, .. } if tag == "document"
+            doc.kind(id),
+            Syntax::Block {
+                tag: "document",
+                ..
+            }
         )
     })?;
-    doc.node(document).children.iter().copied().find(|&id| {
-        matches!(
-            &doc.node(id).kind,
-            NodeKind::Block { tag, .. } if tag == "header"
-        )
-    })
+    doc.children(document)
+        .iter()
+        .copied()
+        .find(|&id| matches!(doc.kind(id), Syntax::Block { tag: "header", .. }))
 }
 
 fn parse_author_line(value: &str) -> Option<(i32, Option<&str>)> {
@@ -178,13 +179,13 @@ fn parse_author_line(value: &str) -> Option<(i32, Option<&str>)> {
 }
 
 fn author_records(doc: &Document, header: NodeId) -> impl Iterator<Item = (i32, Option<&str>)> {
-    doc.node(header)
-        .children
+    doc.children(header)
         .iter()
-        .filter_map(|&id| match &doc.node(id).kind {
-            NodeKind::Property { key, value } if key == "author" => {
-                parse_author_line(value.as_deref()?)
-            }
+        .filter_map(|&id| match doc.kind(id) {
+            Syntax::Property {
+                key: "author",
+                value,
+            } => parse_author_line(value?),
             _ => None,
         })
 }
@@ -340,31 +341,27 @@ pub(crate) fn register_author(doc: &mut Document, header: NodeId, id: i32, name:
 
 fn change_uses_author(doc: &Document, parent: NodeId, author_id: i32) -> bool {
     let tabular = crate::table::is_tabular(doc, parent);
-    doc.node(parent)
-        .children
-        .iter()
-        .any(|&id| match &doc.node(id).kind {
-            NodeKind::Block { .. } => change_uses_author(doc, id, author_id),
-            NodeKind::Property { key, value } if is_change_opener(key) => {
-                parse_change_marker(value.as_deref()).author_id == author_id
-            }
-            NodeKind::Text { text } if tabular && is_tabular_line_change_text(text) => {
-                text.lines().any(|line| {
-                    crate::table::parse_change_attr(line)
-                        .is_some_and(|(_, author)| author == author_id)
-                })
-            }
-            _ => false,
-        })
+    doc.children(parent).iter().any(|&id| match doc.kind(id) {
+        Syntax::Block { .. } => change_uses_author(doc, id, author_id),
+        Syntax::Property { key, value } if is_change_opener(key) => {
+            parse_change_marker(value).author_id == author_id
+        }
+        Syntax::Text(text) if tabular && is_tabular_line_change_text(text) => {
+            text.lines().any(|line| {
+                crate::table::parse_change_attr(line).is_some_and(|(_, author)| author == author_id)
+            })
+        }
+        _ => false,
+    })
 }
 
 pub fn ensure_tracking_changes_in_header(doc: &mut Document) {
     let Some(header) = get_header(doc) else {
         return;
     };
-    let children = doc.node(header).children.clone();
+    let children = doc.children(header).to_vec();
     for id in children {
-        if let NodeKind::Property { key, .. } = &doc.node(id).kind
+        if let Syntax::Property { key, .. } = doc.kind(id)
             && key == "tracking_changes"
         {
             if let NodeKind::Property { value, .. } = &mut doc.node_mut(id).kind {
@@ -401,19 +398,18 @@ pub fn annotate_changes_in_place(
     mut inserted_depth: i32,
     out: &mut HashMap<NodeId, &'static str>,
 ) {
-    match &doc.node(node).kind {
-        NodeKind::Text { .. } => {
+    match doc.kind(node) {
+        Syntax::Text(_) => {
             if deleted_depth > 0 {
                 out.insert(node, "deleted");
             } else if inserted_depth > 0 {
                 out.insert(node, "inserted");
             }
         }
-        NodeKind::Block { .. } => {
-            let children = doc.node(node).children.clone();
-            for child in children {
+        Syntax::Block { .. } => {
+            for &child in doc.children(node) {
                 annotate_changes_in_place(doc, child, deleted_depth, inserted_depth, out);
-                if let NodeKind::Property { key, .. } = &doc.node(child).kind
+                if let Syntax::Property { key, .. } = doc.kind(child)
                     && (is_change_opener(key) || is_change_closer(key))
                 {
                     let depths = advance_change_depths(key, deleted_depth, inserted_depth);
@@ -436,10 +432,10 @@ pub(crate) fn is_tabular_line_change_text(text: &str) -> bool {
 
 pub fn has_tracked_changes(doc: &Document, children: &[NodeId]) -> bool {
     for &c in children {
-        match &doc.node(c).kind {
-            NodeKind::Property { key, .. } if is_change_opener(key) => return true,
-            NodeKind::Text { text } if is_tabular_line_change_text(text) => return true,
-            NodeKind::Block { .. } if has_tracked_changes(doc, &doc.node(c).children) => {
+        match doc.kind(c) {
+            Syntax::Property { key, .. } if is_change_opener(key) => return true,
+            Syntax::Text(text) if is_tabular_line_change_text(text) => return true,
+            Syntax::Block { .. } if has_tracked_changes(doc, doc.children(c)) => {
                 return true;
             }
             _ => {}
@@ -449,9 +445,9 @@ pub fn has_tracked_changes(doc: &Document, children: &[NodeId]) -> bool {
 }
 
 pub fn has_direct_tracked_changes(doc: &Document, children: &[NodeId]) -> bool {
-    children.iter().any(|&c| match &doc.node(c).kind {
-        NodeKind::Property { key, .. } if is_change_opener(key) => true,
-        NodeKind::Text { text } if is_tabular_line_change_text(text) => true,
+    children.iter().any(|&c| match doc.kind(c) {
+        Syntax::Property { key, .. } if is_change_opener(key) => true,
+        Syntax::Text(text) if is_tabular_line_change_text(text) => true,
         _ => false,
     })
 }
@@ -463,7 +459,15 @@ pub enum ChangeKind {
 }
 
 impl ChangeKind {
-    fn opener_key(self) -> &'static str {
+    pub(crate) fn from_opener(key: &str) -> Option<Self> {
+        match key {
+            "change_inserted" => Some(Self::Inserted),
+            "change_deleted" => Some(Self::Deleted),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn opener_key(self) -> &'static str {
         match self {
             Self::Inserted => "change_inserted",
             Self::Deleted => "change_deleted",
@@ -506,7 +510,7 @@ pub fn flatten_nested_changes(doc: &mut Document, children: &[NodeId]) -> Vec<No
     let mut i = 0;
     while let Some(&id) = children.get(i) {
         i += 1;
-        let NodeKind::Property { key, value } = &doc.node(id).kind else {
+        let Syntax::Property { key, value } = doc.kind(id) else {
             result.push(id);
             continue;
         };
@@ -515,16 +519,16 @@ pub fn flatten_nested_changes(doc: &mut Document, children: &[NodeId]) -> Vec<No
             continue;
         }
 
-        let mut latest = parse_change_marker(value.as_deref());
+        let mut latest = parse_change_marker(value);
         let opener = result.len();
         result.push(id);
         while let Some(&child) = children.get(i) {
-            if let NodeKind::Property { key, value } = &doc.node(child).kind {
+            if let Syntax::Property { key, value } = doc.kind(child) {
                 if is_change_closer(key) || key == "change_deleted" {
                     break;
                 }
                 if key == "change_inserted" {
-                    let other = parse_change_marker(value.as_deref());
+                    let other = parse_change_marker(value);
                     if other.author_id != latest.author_id {
                         break;
                     }
@@ -560,17 +564,17 @@ pub fn wrap_with_tracking(
     ts: Option<&str>,
 ) -> Vec<NodeId> {
     let tracking_ts = ts.map(str::to_string).unwrap_or_else(now_ts);
-    let nodes = nodes.to_vec();
     let mut result = Vec::new();
     let mut text_buffer: Vec<NodeId> = Vec::new();
 
-    for n in nodes {
-        match &doc.node(n).kind {
+    for &n in nodes {
+        match doc.kind(n) {
             kind if kind.prose_text().is_some() => {
                 text_buffer.push(n);
             }
-            NodeKind::Block { tag, .. } => {
-                let tag = tag.clone();
+            Syntax::Block { tag, .. } => {
+                let layout = tag == "layout";
+                let inset = tag == "inset";
                 if !text_buffer.is_empty() {
                     result.extend(wrap_in_change_markers(
                         doc,
@@ -581,13 +585,13 @@ pub fn wrap_with_tracking(
                     ));
                     text_buffer.clear();
                 }
-                if tag == "layout" {
-                    let inner = doc.node(n).children.clone();
+                if layout {
+                    let inner = doc.children(n).to_vec();
                     let wrapped =
                         wrap_with_tracking(doc, &inner, kind, author_id, Some(&tracking_ts));
                     doc.set_children(n, wrapped);
                     result.push(n);
-                } else if tag == "inset" {
+                } else if inset {
                     result.extend(wrap_in_change_markers(
                         doc,
                         &[n],
@@ -627,9 +631,9 @@ pub fn wrap_with_tracking(
 }
 
 pub fn is_content_node(doc: &Document, n: NodeId) -> bool {
-    match &doc.node(n).kind {
+    match doc.kind(n) {
         kind if kind.prose_text().is_some() => true,
-        NodeKind::Block { tag, .. } => tag == "inset",
+        Syntax::Block { tag, .. } => tag == "inset",
         _ => false,
     }
 }
@@ -665,7 +669,7 @@ impl RegionState {
     }
 
     fn saved_marker(&self, doc: &Document, candidate: Option<NodeId>) -> Option<NodeId> {
-        candidate.filter(|id| doc.node(*id).kind == self.marker_kind())
+        candidate.filter(|id| doc.kind(*id) == self.marker_kind().syntax())
     }
 
     fn marker_kind(&self) -> NodeKind {
@@ -700,9 +704,9 @@ fn last_change(doc: &Document, children: &[NodeId]) -> Option<(NodeId, RegionSta
     children
         .iter()
         .rev()
-        .find_map(|&child| match &doc.node(child).kind {
-            NodeKind::Property { key, value } => {
-                RegionState::from_marker(key, value.as_deref()).map(|state| (child, state))
+        .find_map(|&child| match doc.kind(child) {
+            Syntax::Property { key, value } => {
+                RegionState::from_marker(key, value).map(|state| (child, state))
             }
             _ => None,
         })
@@ -712,9 +716,9 @@ pub(crate) fn paragraph_break_marker(
     doc: &Document,
     layout: NodeId,
 ) -> Option<(NodeId, RegionState)> {
-    let node = doc.node(layout);
-    if matches!(&node.kind, NodeKind::Block { tag, .. } if tag == "layout") {
-        return last_change(doc, &node.children)
+    let node = doc.view(layout);
+    if matches!(node.kind, Syntax::Block { tag: "layout", .. }) {
+        return last_change(doc, node.children)
             .filter(|(_, change)| *change != RegionState::Current);
     }
     None
@@ -735,7 +739,7 @@ pub(crate) fn restore_paragraph_break(
     }
     let marker = change.marker(doc);
     if let Some(last) = children.last_mut()
-        && matches!(&doc.node(*last).kind, NodeKind::Property { key, .. } if is_change_closer(key))
+        && matches!(doc.kind(*last), Syntax::Property { key, .. } if is_change_closer(key))
     {
         *last = marker;
     } else {
@@ -769,13 +773,13 @@ pub fn apply_tracked_delete_to_children(
     let mut out = Vec::with_capacity(children.len());
 
     for &child in children {
-        if let NodeKind::Property { key, value } = &doc.node(child).kind {
-            if let Some(next) = RegionState::from_marker(key, value.as_deref()) {
+        if let Syntax::Property { key, value } = doc.kind(child) {
+            if let Some(next) = RegionState::from_marker(key, value) {
                 input = next;
                 marker = Some(child);
                 continue;
             }
-            if fold_properties && doc.node(child).kind.prose_text().is_none() {
+            if fold_properties && doc.kind(child).prose_text().is_none() {
                 pending.push(child);
                 continue;
             }
@@ -821,22 +825,21 @@ pub fn has_layout_ancestor(doc: &Document, node: NodeId, root: NodeId) -> bool {
     fn walk(doc: &Document, list: &[NodeId], in_layout_text: bool, node: NodeId) -> Option<bool> {
         for &child in list {
             if child == node {
-                if let NodeKind::Block { tag, .. } = &doc.node(child).kind {
+                if let Syntax::Block { tag, .. } = doc.kind(child) {
                     return Some(tag == "layout");
                 }
                 return Some(in_layout_text);
             }
-            if let NodeKind::Block { tag, .. } = &doc.node(child).kind {
+            if let Syntax::Block { tag, .. } = doc.kind(child) {
                 let next_in_layout = tag == "layout";
-                let kids = doc.node(child).children.clone();
-                if let Some(r) = walk(doc, &kids, next_in_layout, node) {
+                if let Some(r) = walk(doc, doc.children(child), next_in_layout, node) {
                     return Some(r);
                 }
             }
         }
         None
     }
-    walk(doc, &doc.node(root).children, false, node).unwrap_or(false)
+    walk(doc, doc.children(root), false, node).unwrap_or(false)
 }
 
 pub(crate) struct TrimmedEdit<'a> {
@@ -902,7 +905,7 @@ pub(crate) fn rewrite_layout_text(
 ) -> (Vec<NodeId>, usize) {
     let old_text = accepted_text(doc, layout, inherited);
     if old_text == new_text {
-        return (doc.node(layout).children.clone(), 0);
+        return (doc.children(layout).to_vec(), 0);
     }
     let edit = trim_common_affixes(&old_text, new_text);
     let middle_start = edit.prefix_bytes;
@@ -923,11 +926,11 @@ pub(crate) fn rewrite_layout_text(
     let mut moved = Vec::new();
     let mut moved_count = 0;
     let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
-    for &child in &doc.node(layout).children {
-        let kind = &doc.node(child).kind;
+    for &child in doc.children(layout) {
+        let kind = doc.kind(child);
         match kind {
-            NodeKind::Property { key, value } if kind.prose_text().is_none() => {
-                advance_traversal_state(&mut state, key, value.as_deref());
+            Syntax::Property { key, value } if kind.prose_text().is_none() => {
+                advance_traversal_state(&mut state, key, value);
                 let obsolete_style = tracking.is_none()
                     && is_inline_style_key(key)
                     && edit.prefix_bytes == 0
@@ -938,14 +941,14 @@ pub(crate) fn rewrite_layout_text(
                 } else if !obsolete_style {
                     let cancelled = tracking.is_none()
                         && is_inline_style_key(key)
-                        && value.as_deref() == Some("default")
+                        && value == Some("default")
                         && writer.cancel_style(key);
                     if !cancelled {
                         writer.property(child);
                     }
                 }
             }
-            NodeKind::Block { .. } => {
+            Syntax::Block { .. } => {
                 let region = region_state(&state);
                 if matches!(region, RegionState::Deleted { .. }) {
                     writer.keep(child, &region);
@@ -967,7 +970,7 @@ pub(crate) fn rewrite_layout_text(
                 }
                 writer.keep(child, &region);
             }
-            NodeKind::Text { .. } | NodeKind::Property { .. } => {
+            Syntax::Text(_) | Syntax::Property { .. } => {
                 let text = kind.prose_text().expect("text or a literal backslash");
                 let region = region_state(&state);
                 if matches!(region, RegionState::Deleted { .. }) || text.is_empty() {
@@ -994,7 +997,7 @@ pub(crate) fn rewrite_layout_text(
                 }
                 offset = end;
             }
-            NodeKind::Document => {}
+            Syntax::Document => {}
         }
     }
     insert_replacement(&mut writer);
@@ -1041,7 +1044,7 @@ pub(crate) fn rewrite_tracked_text_nodes(
         .filter_map(|(index, text, region)| {
             let offset = next;
             next += text.len();
-            selected(doc.node(parent).children[index]).then(|| {
+            selected(doc.children(parent)[index]).then(|| {
                 let trimmed = trim_common_affixes(text, new_value);
                 let (start, end, insert) = if region == TextRegion::Deleted {
                     (offset, next, new_value)
@@ -1062,7 +1065,7 @@ pub(crate) fn rewrite_tracked_text_nodes(
         })
         .peekable();
     if edits.peek().is_none() {
-        return doc.node(parent).children.clone();
+        return doc.children(parent).to_vec();
     }
     let inserted = RegionState::Inserted {
         author: author_id,
@@ -1162,7 +1165,7 @@ pub(crate) fn apply_cross_node_replace_in_selection(
         .peekable();
 
     let new_children = if edits.peek().is_none() {
-        doc.node(parent).children.clone()
+        doc.children(parent).to_vec()
     } else {
         let inserted = if tracked {
             RegionState::Inserted {
@@ -1195,7 +1198,7 @@ pub(crate) fn apply_cross_node_replace_in_selection(
 }
 
 fn is_layout(doc: &Document, parent: NodeId) -> bool {
-    matches!(&doc.node(parent).kind,NodeKind::Block { tag, .. } if tag == "layout")
+    matches!(doc.kind(parent), Syntax::Block { tag: "layout", .. })
 }
 
 // The search and rewrite cursors advance together through the original
@@ -1209,7 +1212,7 @@ fn replace_matched_text<'a>(
     inserted: &RegionState,
     deleted: &RegionState,
 ) -> writer::Plan {
-    let children = &doc.node(parent).children;
+    let children = doc.children(parent);
     let prose = is_layout(doc, parent);
     let tracked = matches!(inserted, RegionState::Inserted { .. });
     let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
@@ -1217,13 +1220,13 @@ fn replace_matched_text<'a>(
     let mut offset = 0;
     let mut seg_idx = 0;
     for (i, &child) in children.iter().enumerate() {
-        let kind = &doc.node(child).kind;
+        let kind = doc.kind(child);
         match kind {
-            NodeKind::Property { key, value } if is_change_opener(key) || is_change_closer(key) => {
-                advance_traversal_state(&mut state, key, value.as_deref());
+            Syntax::Property { key, value } if is_change_opener(key) || is_change_closer(key) => {
+                advance_traversal_state(&mut state, key, value);
                 writer.observe(child);
             }
-            NodeKind::Property { .. } if kind.prose_text().is_none() => {
+            Syntax::Property { .. } if kind.prose_text().is_none() => {
                 let inside_edit = edits
                     .peek()
                     .is_some_and(|e| e.start < offset && offset < e.end);
@@ -1232,8 +1235,8 @@ fn replace_matched_text<'a>(
                     writer.property(child);
                 }
             }
-            NodeKind::Block { .. } => writer.keep(child, &region_state(&state)),
-            NodeKind::Text { .. } | NodeKind::Property { .. } => {
+            Syntax::Block { .. } => writer.keep(child, &region_state(&state)),
+            Syntax::Text(_) | Syntax::Property { .. } => {
                 let text = kind.prose_text().expect("text or a literal backslash");
                 let original = region_state(&state);
                 if searched
@@ -1301,7 +1304,7 @@ fn replace_matched_text<'a>(
                 }
                 offset = end;
             }
-            NodeKind::Document => {}
+            Syntax::Document => {}
         }
     }
     writer.finish(parent)
@@ -1333,7 +1336,7 @@ mod tests {
             source.push_str("\\end_layout\n");
             let mut doc = parse(&source, true).unwrap();
             let layout = crate::query::query(&doc, "layout").unwrap()[0];
-            let original = doc.node(layout).children.clone();
+            let original = doc.children(layout).to_vec();
             let size = doc.node_count();
             let changed = match method {
                 0 => rewrite_tracked_text_nodes(

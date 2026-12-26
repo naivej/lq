@@ -3,7 +3,7 @@
 //! Only the final plan may allocate nodes in the document's arena.
 
 use super::{RegionState, is_layout, js_int_gt, paragraph_break_change, same_region};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, NodeKind, Syntax};
 
 enum Piece {
     Saved(NodeId),
@@ -97,7 +97,7 @@ impl<'a> Writer<'a> {
 
     pub(super) fn cancel_style(&mut self, key: &str) -> bool {
         if let Some(Piece::Saved(id)) = self.plan.pieces.last()
-            && matches!(&self.doc.node(*id).kind, NodeKind::Property {key: prev, ..} if prev == key)
+            && matches!(self.doc.kind(*id), Syntax::Property {key: prev, ..} if prev == key)
         {
             self.plan.pieces.pop();
             return true;
@@ -106,7 +106,7 @@ impl<'a> Writer<'a> {
     }
 
     pub(super) fn keep(&mut self, node: NodeId, region: &RegionState) {
-        if !matches!(&self.doc.node(node).kind, NodeKind::Text { text } if text.is_empty()) {
+        if !matches!(self.doc.kind(node), Syntax::Text(text) if text.is_empty()) {
             self.begin(region);
         }
         self.plan.pieces.push(Piece::Saved(node));
@@ -118,7 +118,7 @@ impl<'a> Writer<'a> {
         range: std::ops::Range<usize>,
         region: &RegionState,
     ) {
-        let value = self.doc.node(node).kind.prose_text().expect("a prose run");
+        let value = self.doc.kind(node).prose_text().expect("a prose run");
         if range.len() == value.len() {
             self.keep(node, region);
         } else if !range.is_empty() {

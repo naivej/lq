@@ -80,9 +80,9 @@ pub(super) fn prepare(
     let new_count = targets.len();
     if new_count != old_count {
         let plain = source.layouts.iter().all(|node| {
-            doc.node(cell_id).children.contains(node)
-                && matches!(&doc.node(*node).kind,
-                    crate::ast::NodeKind::Block { args, .. } if args.as_deref() == Some("Plain Layout"))
+            doc.children(cell_id).contains(node)
+                && matches!(doc.kind(*node),
+                    crate::ast::Syntax::Block { args, .. } if args == Some("Plain Layout"))
         });
         if !plain || (new_count > old_count && !allows_paragraphs) {
             return Err(TableError::new(
@@ -378,9 +378,7 @@ fn edit_paragraph(
                 let cannot_move = match old_atom(source, *position).state {
                     RegionState::Inserted { author: other, .. } => other != author,
                     // LyX restores a deleted inset without rejecting changes inside it.
-                    RegionState::Current => {
-                        has_tracked_changes(doc, &doc.node(inset.node).children)
-                    }
+                    RegionState::Current => has_tracked_changes(doc, doc.children(inset.node)),
                     RegionState::Deleted { .. } => {
                         unreachable!("omitted anchors are in the accepted view")
                     }
@@ -723,7 +721,7 @@ impl CellEdit {
         }
         doc.set_children(layout, children);
         if self.layouts != layouts {
-            let previous = doc.node(cell).children.clone();
+            let previous = doc.children(cell).to_vec();
             let offset = previous
                 .iter()
                 .position(|id| self.layouts.contains(id))

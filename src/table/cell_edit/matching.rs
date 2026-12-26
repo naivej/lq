@@ -287,8 +287,7 @@ fn check_settings(
     if let Some(first) = positions.next()
         && positions.any(|position| {
             old_atom(source, first).state != old_atom(source, position).state
-                || !cell::same_subtree(
-                    doc,
+                || !doc.same_subtree(
                     old_inset(source, first).node,
                     old_inset(source, position).node,
                 )

@@ -1,6 +1,6 @@
 //! Pre-mutation snapshots (Deno `undo.ts`). CLI `undo` command is S10.
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::cache::hash_text;
 use crate::paths::StatePaths;
 use crate::serializer::{SavedLines, serialize_for_save};
@@ -51,7 +51,7 @@ fn same_snapshot_file(a: &str, b: &str) -> bool {
 }
 
 fn is_block(doc: &Document, id: NodeId) -> bool {
-    matches!(doc.node(id).kind, NodeKind::Block { .. })
+    matches!(doc.kind(id), Syntax::Block { .. })
 }
 
 /// Visit block descendants in preorder. The visitor returns true to stop.
@@ -61,7 +61,7 @@ fn walk_node_paths(
     path: &mut Vec<usize>,
     visit: &mut impl FnMut(NodeId, &[usize]) -> bool,
 ) -> bool {
-    for (i, &id) in doc.node(parent).children.iter().enumerate() {
+    for (i, &id) in doc.children(parent).iter().enumerate() {
         path.push(i);
         if visit(id, path) || (is_block(doc, id) && walk_node_paths(doc, id, path, visit)) {
             return true;
@@ -85,7 +85,7 @@ pub fn find_node_path(doc: &Document, target: NodeId) -> Option<Vec<usize>> {
 pub fn node_at_path(doc: &Document, path: &[usize]) -> Option<NodeId> {
     let mut current = doc.root();
     for &i in path {
-        let next = *doc.node(current).children.get(i)?;
+        let next = *doc.children(current).get(i)?;
         if !is_block(doc, next) {
             return None;
         }
@@ -140,7 +140,7 @@ struct Plan {
 
 impl Plan {
     fn collect(&mut self, doc: &Document, parent: NodeId, path: &mut Vec<usize>, mut rank: usize) {
-        let children = &doc.node(parent).children;
+        let children = doc.children(parent);
         let start = self.entries.len();
         for (pos, &id) in children.iter().enumerate() {
             // A library document can share children. Only the first
@@ -174,7 +174,7 @@ impl Plan {
                 rank,
                 SnapshotEntry {
                     path: path.clone(),
-                    children: children.clone(),
+                    children: children.to_vec(),
                 },
             ));
         }

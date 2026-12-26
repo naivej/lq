@@ -6,7 +6,7 @@ mod cell_edit;
 use self::cell::{Cell, CellSource};
 use self::cell_edit::{CellEdit, Tracking};
 use crate::address::{QueryIndex, node_selector};
-use crate::ast::{Document, NodeId, NodeKind, alloc_block, alloc_text};
+use crate::ast::{Document, NodeId, Syntax, alloc_block, alloc_text};
 use crate::text_utils::{advance_change_depths, inset_args};
 use crate::tracked_changes::{is_change_closer, is_change_opener};
 use serde::Serialize;
@@ -172,7 +172,7 @@ pub(crate) fn is_tabular(doc: &Document, id: NodeId) -> bool {
 }
 
 fn is_layout(doc: &Document, id: NodeId) -> bool {
-    matches!(&doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "layout")
+    matches!(doc.kind(id), Syntax::Block { tag: "layout", .. })
 }
 
 // Reads and cell edits borrow all XML lines. Adding, deleting, or
@@ -183,17 +183,15 @@ fn parse_grid<'a, S: From<&'a str>>(
 ) -> Result<GridModel<S>, TableError> {
     // The CST already separates XML lines from Text insets. Keep both
     // iterators borrowed so a large grid never needs a second XML document.
-    let children = &doc.node(tabular).children;
+    let children = doc.children(tabular);
     let mut insets = children.iter().copied().filter(|&id| {
-        matches!(&doc.node(id).kind, NodeKind::Block { tag, args: Some(name), .. }
+        matches!(doc.kind(id), Syntax::Block { tag, args: Some(name), .. }
             if tag == "inset" && name.trim() == "Text")
     });
-    let lines = children
-        .iter()
-        .filter_map(|&child| match &doc.node(child).kind {
-            NodeKind::Text { text } => Some(text.as_str()),
-            _ => None,
-        });
+    let lines = children.iter().filter_map(|&child| match doc.kind(child) {
+        Syntax::Text(text) => Some(text),
+        _ => None,
+    });
     let tabular_open = lines.clone().find(|l| l.starts_with("<lyxtabular") || l.starts_with("<Tabular")).map(S::from).ok_or_else(|| {
         TableError::new(
             "INVALID_CONTEXT",
@@ -749,11 +747,11 @@ fn cell_layout(doc: &Document, text_inset: NodeId) -> NodeId {
 
 fn first_layout(doc: &Document, root: NodeId) -> Option<NodeId> {
     fn walk(doc: &Document, id: NodeId) -> Option<NodeId> {
-        for &c in &doc.node(id).children {
+        for &c in doc.children(id) {
             if is_layout(doc, c) {
                 return Some(c);
             }
-            if matches!(doc.node(c).kind, NodeKind::Block { .. })
+            if matches!(doc.kind(c), Syntax::Block { .. })
                 && let Some(found) = walk(doc, c)
             {
                 return Some(found);
@@ -808,17 +806,17 @@ fn cell_prose(doc: &Document, layout: NodeId) -> String {
     let mut prose = String::new();
     let mut d_depth = 0i32;
     let mut i_depth = 0i32;
-    for &c in &doc.node(layout).children {
-        match &doc.node(c).kind {
-            NodeKind::Text { text } if d_depth == 0 => {
+    for &c in doc.children(layout) {
+        match doc.kind(c) {
+            Syntax::Text(text) if d_depth == 0 => {
                 prose.push_str(text);
             }
-            NodeKind::Property { key, .. } if is_change_opener(key) || is_change_closer(key) => {
+            Syntax::Property { key, .. } if is_change_opener(key) || is_change_closer(key) => {
                 let d = advance_change_depths(key, d_depth, i_depth);
                 d_depth = d.0;
                 i_depth = d.1;
             }
-            NodeKind::Block { .. } => {}
+            Syntax::Block { .. } => {}
             _ => {}
         }
     }

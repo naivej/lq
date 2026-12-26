@@ -5,7 +5,7 @@ use super::mutate::{
     MutationEnv, TextParents, alloc_text, commit_and_refresh, no_mutation_match, node_label,
     report_edit, set_prop_value, set_text,
 };
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::inline_inset::prose_nodes;
 use crate::text_utils::{TextRegion, is_change_marker_key, traversal_region};
 use crate::tracked_changes::{
@@ -23,12 +23,11 @@ mod find;
 // An overlapping selector must not edit newly rejected text or its
 // authors a second time. Independently selected nested layouts still run.
 pub(super) fn remove_covered_runs(doc: &Document, nodes: &mut Vec<NodeId>) {
-    let layout =
-        |id: &NodeId| matches!(&doc.node(*id).kind, NodeKind::Block {tag, ..} if tag == "layout");
+    let layout = |id: &NodeId| matches!(doc.kind(*id), Syntax::Block { tag: "layout", .. });
     let run = |id: &NodeId| {
-        let kind = &doc.node(*id).kind;
+        let kind = doc.kind(*id);
         kind.prose_text().is_some()
-            || matches!(kind, NodeKind::Property {key, ..} if is_change_marker_key(key))
+            || matches!(kind, Syntax::Property {key, ..} if is_change_marker_key(key))
     };
     if !nodes.iter().any(layout) || !nodes.iter().any(run) {
         return;
@@ -36,7 +35,7 @@ pub(super) fn remove_covered_runs(doc: &Document, nodes: &mut Vec<NodeId>) {
 
     let mut covered = vec![false; doc.node_count()];
     for &parent in nodes.iter().filter(|&id| layout(id)) {
-        for &child in &doc.node(parent).children {
+        for &child in doc.children(parent) {
             covered[child.index()] = true;
         }
     }
@@ -142,12 +141,12 @@ fn replace_values(
             replace_text_group(doc, group, env, text_parents, edit);
             continue;
         }
-        match &doc.node(node).kind {
-            NodeKind::Property { key, .. } => {
-                let key = key.clone();
+        match doc.kind(node) {
+            Syntax::Property { key, .. } => {
+                let key = key.to_owned();
                 set_prop_value(doc, node, &key, Some(new_value));
             }
-            NodeKind::Block { tag, .. } => {
+            Syntax::Block { tag, .. } => {
                 if tag == "inset" {
                     if env.track_changes {
                         return Err(inset_tracking_error());
@@ -167,11 +166,11 @@ Use one of:\n  --find <substring>                 surgical replacement of a para
                         vec![alloc_text(doc, new_value)]
                     };
                     let children = if env.track_changes {
-                        let old = doc.node(node).children.clone();
+                        let old = doc.children(node).to_vec();
                         let mut rewritten = apply_tracked_delete_to_children(
                             doc,
                             &old,
-                            |doc, node| !matches!(&doc.node(node).kind, NodeKind::Text { text } if text.is_empty()),
+                            |doc, node| !matches!(doc.kind(node), Syntax::Text(text) if text.is_empty()),
                             tc_aid,
                             tc_ts,
                             true,
@@ -212,8 +211,8 @@ Use one of:\n  --find <substring>                 surgical replacement of a para
                     }
                 }
             }
-            NodeKind::Text { .. } => set_text(doc, node, new_value),
-            NodeKind::Document => {}
+            Syntax::Text(_) => set_text(doc, node, new_value),
+            Syntax::Document => {}
         }
     }
     Ok(())
@@ -244,7 +243,7 @@ fn replace_text_group(
     for group in ordered.chunk_by(|a, b| parent(a) == parent(b)) {
         let owner = parent(&group[0]);
         if !env.track_changes {
-            if matches!(&doc.node(owner).kind,NodeKind::Block { tag, .. } if tag == "layout") {
+            if matches!(doc.kind(owner), Syntax::Block { tag: "layout", .. }) {
                 let ids: HashSet<_> = group.iter().copied().collect();
                 let old = std::mem::take(&mut doc.node_mut(owner).children);
                 let mut children = Vec::with_capacity(old.len());
@@ -318,10 +317,10 @@ fn replace_current_runs(
     let mut updated = Vec::with_capacity(children.len());
     for child in children {
         if selected(child)
-            && let NodeKind::Text { text } = &doc.node(child).kind
+            && let Syntax::Text(text) = doc.kind(child)
             && find.is_none_or(|find| text.contains(find))
         {
-            let text = text.clone();
+            let text = text.to_owned();
             let replacement = build_tracked_direct_text_replacement(
                 doc,
                 &text,

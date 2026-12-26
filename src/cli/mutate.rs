@@ -1,7 +1,7 @@
 //! Shared mutation CLI helpers (Deno `cli.ts` mutation preamble).
 
 use super::common::{CliError, ParsedArgs, Sequence, print_json, push_warning};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::excerpt::brief_text;
 use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::{StatePaths, StateScope};
@@ -40,7 +40,7 @@ impl MutationEnv<'_> {
         if !self.track_changes
             || nodes
                 .iter()
-                .all(|&n| matches!(doc.node(n).kind, NodeKind::Property { .. }))
+                .all(|&n| matches!(doc.kind(n), Syntax::Property { .. }))
         {
             return Ok(None);
         }
@@ -108,7 +108,7 @@ pub fn now_ts() -> String {
 }
 
 pub fn node_label(doc: &Document, node: NodeId) -> String {
-    doc.node(node).kind.syntax().label()
+    doc.kind(node).label()
 }
 
 const HIDDEN_INSET_PATH_HINT: &str = " Name each enclosing hidden inset in the selector. Use 'inset[Branch <name>]' for inactive branches and ':note' for private notes.";
@@ -164,9 +164,9 @@ pub(crate) fn hidden_prose_hint(
         traversal: &TraversalIndex,
         hidden: &mut (bool, bool),
     ) -> bool {
-        let item = doc.node(node);
-        if let NodeKind::Block { tag, .. } = &item.kind {
-            if matches!(tag.as_str(), "header" | "preamble") {
+        let item = doc.view(node);
+        if let Syntax::Block { tag, .. } = item.kind {
+            if matches!(tag, "header" | "preamble") {
                 return false;
             }
             if tag == "layout" && layout_has_phrase(doc, node, phrase, traversal) {
@@ -242,8 +242,8 @@ pub fn count_occurrences(text: &str, find_str: &str) -> usize {
 
 pub fn is_core_node(doc: &Document, node: NodeId) -> bool {
     matches!(
-        &doc.node(node).kind,
-        NodeKind::Block { tag, .. } if tag == "body" || tag == "header" || tag == "document"
+        doc.kind(node),
+        Syntax::Block { tag, .. } if tag == "body" || tag == "header" || tag == "document"
     )
 }
 
@@ -402,15 +402,15 @@ but LyXServer returned no save confirmation. The edit will proceed. If this repe
 }
 
 pub fn block_tag(doc: &Document, id: NodeId) -> Option<&str> {
-    match &doc.node(id).kind {
-        NodeKind::Block { tag, .. } => Some(tag.as_str()),
+    match doc.kind(id) {
+        Syntax::Block { tag, .. } => Some(tag),
         _ => None,
     }
 }
 
 pub fn block_args(doc: &Document, id: NodeId) -> Option<&str> {
-    match &doc.node(id).kind {
-        NodeKind::Block { args, .. } => args.as_deref(),
+    match doc.kind(id) {
+        Syntax::Block { args, .. } => args,
         _ => None,
     }
 }
@@ -422,10 +422,10 @@ pub(super) struct TextParents(Vec<Option<NodeId>>);
 impl TextParents {
     pub(super) fn new(doc: &Document) -> Self {
         fn walk(doc: &Document, owner: NodeId, entries: &mut [Option<NodeId>]) {
-            for &child in &doc.node(owner).children {
-                match doc.node(child).kind {
-                    NodeKind::Text { .. } => entries[child.index()] = Some(owner),
-                    NodeKind::Block { .. } => walk(doc, child, entries),
+            for &child in doc.children(owner) {
+                match doc.kind(child) {
+                    Syntax::Text(_) => entries[child.index()] = Some(owner),
+                    Syntax::Block { .. } => walk(doc, child, entries),
                     _ => {}
                 }
             }

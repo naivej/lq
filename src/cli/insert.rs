@@ -7,7 +7,7 @@ use super::mutate::{
     MutationEnv, alloc_block, alloc_prop, alloc_text, block_args, block_tag, commit_and_refresh,
     hidden_prose_hint, no_mutation_match, report_edit, set_prop_value,
 };
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::inline_inset::{
     CITE_CMDS, DEFAULT_CITE_CMD, DEFAULT_REF_CMD, REF_CMDS, build_citation, build_formula,
     build_label, build_ref, prose_nodes, valid_inset_key, validate_formula,
@@ -151,9 +151,11 @@ pub fn run_insert(
                 "The --raw-file content did not parse into any valid LyX blocks or properties. Expected content like: \\begin_layout Standard\nYour text\n\\end_layout",
             ));
         }
-        if temp.node(temp.root()).children.iter().any(
-            |&id| matches!(&temp.node(id).kind, NodeKind::Text { text } if !text.trim().is_empty()),
-        ) {
+        if temp
+            .children(temp.root())
+            .iter()
+            .any(|&id| matches!(temp.kind(id), Syntax::Text(text) if !text.trim().is_empty()))
+        {
             return Err(CliError::new(
                 "INVALID_RAW",
                 "The --raw-file contains text outside a LyX block. Wrap the text and its inline formatting in a layout, or use split-after with --text to insert prose into a paragraph.",
@@ -270,7 +272,7 @@ pub fn run_insert(
         && nodes.len() > 1
         && nodes
             .iter()
-            .all(|&n| matches!(doc.node(n).kind, NodeKind::Block { .. }))
+            .all(|&n| matches!(doc.kind(n), Syntax::Block { .. }))
     {
         pre_scan_split(
             doc,
@@ -286,7 +288,7 @@ pub fn run_insert(
     let count = templates.len();
     if let Some((author, ts)) = &tracking {
         for &id in &templates {
-            if let NodeKind::Block { tag, .. } = &doc.node(id).kind
+            if let Syntax::Block { tag, .. } = doc.kind(id)
                 && tag != "inset"
             {
                 let children = std::mem::take(&mut doc.node_mut(id).children);
@@ -309,7 +311,7 @@ pub fn run_insert(
         let parent = if matches!(position, "before" | "after") {
             context.parent
         } else {
-            if !matches!(doc.node(target).kind, NodeKind::Block { .. }) {
+            if !matches!(doc.kind(target), Syntax::Block { .. }) {
                 if position == "split-after" {
                     return Err(CliError::new(
                         "INVALID_TARGET",
@@ -354,7 +356,7 @@ pub fn run_insert(
             let index = if position == "prepend" {
                 0
             } else {
-                doc.node(parent).children.len()
+                doc.children(parent).len()
             };
             plan.insert_children(doc, parent, Sites::One(index));
         }
@@ -388,12 +390,12 @@ struct InsertContext {
 fn insertion_contexts(doc: &Document) -> Vec<InsertContext> {
     fn visit(doc: &Document, parent: NodeId, inside_inset: bool, index: &mut [InsertContext]) {
         let inside_inset = inside_inset || block_tag(doc, parent) == Some("inset");
-        for &child in &doc.node(parent).children {
+        for &child in doc.children(parent) {
             index[child.index()] = InsertContext {
                 parent,
                 inside_inset,
             };
-            if !doc.node(child).children.is_empty() {
+            if !doc.children(child).is_empty() {
                 visit(doc, child, inside_inset, index);
             }
         }
@@ -425,7 +427,7 @@ impl InsertPlan<'_> {
         for &node_to_insert in &self.payload {
             check_placement(doc, parent, node_to_insert, "INVALID_CONTEXT")?;
             if let Some(schema) = schema
-                && let NodeKind::Block { tag, args, .. } = &doc.node(node_to_insert).kind
+                && let Syntax::Block { tag, args, .. } = doc.kind(node_to_insert)
                 && tag == "layout"
                 && let Some(layout_name) = args
             {
@@ -465,7 +467,7 @@ impl InsertPlan<'_> {
                     }
                 }
             } else if let Some(schema) = schema
-                && let NodeKind::Property { key, .. } = &doc.node(node_to_insert).kind
+                && let Syntax::Property { key, .. } = doc.kind(node_to_insert)
                 && !schema.inline_properties.iter().any(|s| s == key)
             {
                 return Err(CliError::new(
@@ -504,7 +506,7 @@ impl InsertPlan<'_> {
             }
             if let Some(id) = next {
                 if self.inline.is_some()
-                    && let NodeKind::Property { key, .. } = &doc.node(id).kind
+                    && let Syntax::Property { key, .. } = doc.kind(id)
                     && is_change_marker_key(key)
                 {
                     active = is_change_opener(key).then_some(id);
@@ -529,10 +531,10 @@ impl InsertPlan<'_> {
         // another reviewer's run suspends it just for the new payload.
         let mut resume = None;
         if let (Some((author, ts)), Some(open)) = (&self.inline, active) {
-            let NodeKind::Property { key, value } = &doc.node(open).kind else {
+            let Syntax::Property { key, value } = doc.kind(open) else {
                 unreachable!("active markers are properties")
             };
-            let original = parse_change_marker(value.as_deref());
+            let original = parse_change_marker(value);
             if key == "change_inserted" && original.author_id == *author {
                 // LyX Changes::merge keeps the later timestamp.
                 if ts.parse::<i64>().unwrap_or(0) > original.ts.parse::<i64>().unwrap_or(0) {
@@ -555,9 +557,11 @@ impl InsertPlan<'_> {
                     "change_inserted",
                     Some(&format!("{author} {ts}")),
                 ));
-                let switches = next.is_some_and(|id| matches!(
-                    &doc.node(id).kind, NodeKind::Property { key, .. } if is_change_marker_key(key)
-                ));
+                let switches = next.is_some_and(|id| {
+                    matches!(
+                        doc.kind(id), Syntax::Property { key, .. } if is_change_marker_key(key)
+                    )
+                });
                 if !switches {
                     resume = Some(if moved { open } else { doc.clone_subtree(open) });
                 }
@@ -568,10 +572,11 @@ impl InsertPlan<'_> {
         for &template in &self.payload {
             // Bare --text used with split-after is one logical insertion,
             // even if LyX stores its backslashes as several directives.
-            if let NodeKind::Text { text } = &doc.node(template).kind
+            if let Syntax::Text(text) = doc.kind(template)
                 && text.contains('\\')
             {
-                let content = prose_nodes(doc, &text.clone());
+                let text = text.to_owned();
+                let content = prose_nodes(doc, &text);
                 if let Some((author, ts)) = &self.inline
                     && active.is_none()
                 {
@@ -656,7 +661,7 @@ fn split_paragraph(
     }
     let owner = point.owner;
     let split_text_idx = point.child_index;
-    let text_id = doc.node(owner).children[split_text_idx];
+    let text_id = doc.children(owner)[split_text_idx];
     // A hit may end on the backslash directive itself.
     if let NodeKind::Text { text } = &mut doc.node_mut(text_id).kind
         && point.offset < text.len()
@@ -792,14 +797,13 @@ fn pre_scan_split(
 
 fn snippet_blocks(snippet: &Document) -> Vec<NodeId> {
     snippet
-        .node(snippet.root())
-        .children
+        .children(snippet.root())
         .iter()
         .copied()
         .filter(|&id| {
             matches!(
-                snippet.node(id).kind,
-                NodeKind::Block { .. } | NodeKind::Property { .. }
+                snippet.kind(id),
+                Syntax::Block { .. } | Syntax::Property { .. }
             )
         })
         .collect()
@@ -828,19 +832,19 @@ fn check_placement(
 }
 
 fn copy_snippet(dest: &mut Document, src: &Document, id: NodeId) -> Result<NodeId, CliError> {
-    let node = src.node(id);
-    if let NodeKind::Block {
+    let node = src.view(id);
+    if let Syntax::Block {
         tag,
         args,
         is_begin_variant: true,
-    } = &node.kind
+    } = node.kind
         && tag == "inset"
-        && let Some(warning) = validate_inset_type(args.as_deref())
+        && let Some(warning) = validate_inset_type(args)
     {
         push_warning(warning);
     }
-    let new_id = dest.alloc(node.kind.clone());
-    for &child in &node.children {
+    let new_id = dest.alloc(node.kind.into_owned());
+    for &child in node.children {
         check_placement(src, id, child, "INVALID_RAW")?;
         let copied = copy_snippet(dest, src, child)?;
         dest.push_child(new_id, copied);

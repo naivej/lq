@@ -4,15 +4,16 @@ use super::common::{CliError, push_warning};
 use super::mutate::{
     MutationEnv, alloc_prop, block_tag, commit_and_refresh, report_undo, warn_refresh_post,
 };
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::cache::hash_file;
 use crate::excerpt::brief_children_text;
 use crate::registry::is_inline_style_key;
 use crate::serializer::serialize_for_save;
 use crate::table::{is_tabular, replay_table_lines};
 use crate::tracked_changes::{
-    RegionState, get_header, has_direct_tracked_changes, has_tracked_changes, is_change_opener,
-    paragraph_break_change, parse_change_marker, saved_author_id, scan_region_end,
+    ChangeKind, RegionState, get_header, has_direct_tracked_changes, has_tracked_changes,
+    is_change_opener, paragraph_break_change, parse_change_marker, saved_author_id,
+    scan_region_end,
 };
 use crate::undo::{
     SnapshotMode, begin_snapshots, clear_snapshot_for_file, find_node_path, load_snapshot_for_file,
@@ -70,21 +71,19 @@ pub fn run_undo(
         // Joining paragraphs shifts saved paths throughout the body, including
         // those of selected descendants and unselected following paragraphs.
         let document = doc
-            .node(doc.root())
-            .children
+            .children(doc.root())
             .iter()
             .copied()
             .find(|&id| block_tag(doc, id) == Some("document"))
             .unwrap_or_else(|| doc.root());
         let body = doc
-            .node(document)
-            .children
+            .children(document)
             .iter()
             .copied()
             .find(|&id| block_tag(doc, id) == Some("body"))
             .unwrap_or(document);
         if body == doc.root() {
-            let root_child = doc.node(body).children[0];
+            let root_child = doc.children(body)[0];
             begin_snapshots(doc, &[root_child], SnapshotMode::OnParent)
         } else {
             begin_snapshots(doc, &[body], SnapshotMode::OnNode)
@@ -100,7 +99,7 @@ pub fn run_undo(
     let mut skipped_last_column = false;
 
     for &node in nodes {
-        if !matches!(doc.node(node).kind, NodeKind::Block { .. }) {
+        if !matches!(doc.kind(node), Syntax::Block { .. }) {
             continue;
         }
         let mut node_undone = 0usize;
@@ -116,18 +115,18 @@ pub fn run_undo(
             reverted.extend(line.labels.into_iter().map(|label| (node, label)));
         }
         let mut new_children: Vec<NodeId> = Vec::new();
-        let children = doc.node(node).children.clone();
+        let children = doc.children(node).to_vec();
         let mut i = 0;
         let mut open_inserted = false;
         let mut open_deleted = false;
         while i < children.len() {
             let child = children[i];
-            if let NodeKind::Property { key, value } = &doc.node(child).kind
-                && is_change_opener(key)
+            if let Syntax::Property { key, value } = doc.kind(child)
+                && let Some(change) = ChangeKind::from_opener(key)
             {
-                let marker_type = key.clone();
-                let change_author = parse_change_marker(value.as_deref()).author_id;
-                let scanned = scan_region_end(doc, &children, i + 1, &marker_type, true);
+                let marker_type = change.opener_key();
+                let change_author = parse_change_marker(value).author_id;
+                let scanned = scan_region_end(doc, &children, i + 1, marker_type, true);
                 // LyX can keep a change active up to the paragraph break.
                 let region_end = scanned
                     .closer
@@ -141,7 +140,7 @@ pub fn run_undo(
                     any_contains_other = true;
                 }
                 if will_undo {
-                    if marker_type == "change_deleted" {
+                    if change == ChangeKind::Deleted {
                         if open_inserted {
                             new_children.push(alloc_prop(doc, "change_unchanged", None));
                             open_inserted = false;
@@ -154,10 +153,10 @@ pub fn run_undo(
                         // when their timestamps differ. Revert every opener
                         // in that run or it will delete the following text.
                         new_children.extend(children[i + 1..region_end].iter().copied().filter(|&id| {
-                            !matches!(&doc.node(id).kind, NodeKind::Property { key, .. } if is_change_opener(key))
+                            !matches!(doc.kind(id), Syntax::Property { key, .. } if is_change_opener(key))
                         }));
                     }
-                    if marker_type == "change_inserted" {
+                    if change == ChangeKind::Inserted {
                         if open_deleted {
                             new_children.push(alloc_prop(doc, "change_unchanged", None));
                             open_deleted = false;
@@ -183,10 +182,10 @@ pub fn run_undo(
                 } else {
                     new_children.extend_from_slice(&children[i..next_start]);
                     i = next_start;
-                    if marker_type == "change_inserted" {
+                    if change == ChangeKind::Inserted {
                         open_deleted = false;
                         open_inserted = scanned.closer.is_none();
-                    } else if marker_type == "change_deleted" {
+                    } else {
                         open_inserted = false;
                         open_deleted = scanned.closer.is_none();
                     }
@@ -246,22 +245,22 @@ pub fn run_undo(
     if substring.is_none() && undone_count == 0 && !last_line_skipped {
         let has_block = nodes
             .iter()
-            .any(|&n| matches!(doc.node(n).kind, NodeKind::Block { .. }));
+            .any(|&n| matches!(doc.kind(n), Syntax::Block { .. }));
         if !has_block {
             push_warning(
                 "Replay undo operates on layout/inset blocks; the selector matched only text/property nodes. Use a block selector such as 'layout[Standard]'.",
             );
         } else {
             let has_any = nodes.iter().any(|&n| {
-                matches!(doc.node(n).kind, NodeKind::Block { .. })
-                    && has_tracked_changes(doc, &doc.node(n).children)
+                matches!(doc.kind(n), Syntax::Block { .. })
+                    && has_tracked_changes(doc, doc.children(n))
             });
             if !has_any {
                 push_warning("No tracked changes found in the matched nodes.");
             } else {
                 let has_direct = nodes.iter().any(|&n| {
-                    matches!(doc.node(n).kind, NodeKind::Block { .. })
-                        && has_direct_tracked_changes(doc, &doc.node(n).children)
+                    matches!(doc.kind(n), Syntax::Block { .. })
+                        && has_direct_tracked_changes(doc, doc.children(n))
                 });
                 if !has_direct {
                     push_warning(
@@ -292,16 +291,16 @@ pub fn run_undo(
 
 fn run_text(doc: &Document, run: &[NodeId]) -> String {
     run.iter()
-        .filter_map(|&n| doc.node(n).kind.prose_text())
+        .filter_map(|&n| doc.kind(n).prose_text())
         .collect()
 }
 
 fn terminal_insertion_text(doc: &Document, node: NodeId, author: i32) -> String {
-    let children = &doc.node(node).children;
+    let children = doc.children(node);
     let mut start = children.len();
     for (i, &child) in children.iter().enumerate().rev() {
-        if let NodeKind::Property { key, value } = &doc.node(child).kind
-            && let Some(change) = RegionState::from_marker(key, value.as_deref())
+        if let Syntax::Property { key, value } = doc.kind(child)
+            && let Some(change) = RegionState::from_marker(key, value)
         {
             if !matches!(change, RegionState::Inserted { author: id, .. } if id == author) {
                 break;
@@ -319,7 +318,7 @@ fn collect_paragraph_joins(
     reject_breaks: &HashSet<NodeId>,
     joins: &mut Vec<(NodeId, NodeId)>,
 ) {
-    for &child in &doc.node(container).children {
+    for &child in doc.children(container) {
         match block_tag(doc, child) {
             Some("deeper") => {
                 // LyX stores depth on paragraphs within the same text inset.
@@ -340,17 +339,9 @@ fn collect_paragraph_joins(
 }
 
 fn join_paragraphs(doc: &mut Document, joins: Vec<(NodeId, NodeId)>) -> HashMap<NodeId, NodeId> {
-    let language = get_header(doc)
-        .and_then(|header| {
-            doc.node(header)
-                .children
-                .iter()
-                .find_map(|&child| match &doc.node(child).kind {
-                    NodeKind::Property { key, value } if key == "language" => value.clone(),
-                    _ => None,
-                })
-        })
-        .unwrap_or_else(|| "english".into());
+    let language = crate::text_utils::header_value(doc, "language")
+        .unwrap_or("english")
+        .to_owned();
     let mut survivors = HashMap::with_capacity(joins.len());
     for (left, right) in joins {
         let survivor = survivors.get(&left).copied().unwrap_or(left);
@@ -359,17 +350,17 @@ fn join_paragraphs(doc: &mut Document, joins: Vec<(NodeId, NodeId)>) -> HashMap<
             boundary.push(alloc_prop(doc, "change_unchanged", None));
         }
         let mut styles = Vec::new();
-        for &child in doc.node(left).children.iter().rev() {
-            if let NodeKind::Property { key, value } = &doc.node(child).kind
+        for &child in doc.children(left).iter().rev() {
+            if let Syntax::Property { key, value } = doc.kind(child)
                 && is_inline_style_key(key)
                 && !styles.iter().any(|(seen, _, _)| seen == key)
             {
-                let reset = match key.as_str() {
+                let reset = match key {
                     "lang" => language.as_str(),
                     "color" => "inherit",
                     _ => "default",
                 };
-                styles.push((key.clone(), reset, value.as_deref() != Some(reset)));
+                styles.push((key.to_owned(), reset, value != Some(reset)));
             }
         }
         for (key, reset, needs_reset) in styles {
@@ -378,14 +369,13 @@ fn join_paragraphs(doc: &mut Document, joins: Vec<(NodeId, NodeId)>) -> HashMap<
             }
         }
         let moved: Vec<_> = doc
-            .node(right)
-            .children
+            .children(right)
             .iter()
             .copied()
             .filter(|&child| {
-                !matches!(&doc.node(child).kind, NodeKind::Property { key, .. }
+                !matches!(doc.kind(child), Syntax::Property { key, .. }
                 if matches!(
-                    key.as_str(),
+                    key,
                     "noindent" | "indent" | "indent-toggle" | "leftindent" | "start_of_appendix"
                         | "paragraph_spacing" | "align" | "labelwidthstring"
                 ))
@@ -417,7 +407,7 @@ fn remove_joined_paragraphs(
             // The paragraph depth block may be empty after removing its last paragraph.
             if deeper
                 && removed
-                && !doc.node(child).children.iter().any(|&descendant| {
+                && !doc.children(child).iter().any(|&descendant| {
                     matches!(block_tag(doc, descendant), Some("layout" | "deeper"))
                 })
             {
@@ -429,16 +419,6 @@ fn remove_joined_paragraphs(
     let removed = children.len() != count;
     doc.set_children(container, children);
     removed
-}
-
-// Arena IDs and saved lines differ after loading an undo file. Compare the
-// reachable CST directly, stopping at the first changed node.
-fn same_children(doc: &Document, a: &[NodeId], b: &[NodeId]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(&a, &b)| {
-            let (left, right) = (doc.node(a), doc.node(b));
-            left.kind == right.kind && same_children(doc, &left.children, &right.children)
-        })
 }
 
 fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliError> {
@@ -468,7 +448,7 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
                 missing_count += 1;
                 continue;
             };
-            let changed = !same_children(doc, &doc.node(target).children, &entry.children);
+            let changed = !doc.same_children(doc.children(target), &entry.children);
             doc.set_children(target, entry.children);
             if changed {
                 restored_count += 1;
@@ -484,7 +464,7 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
                             .map(|i| i.to_string())
                             .collect::<Vec<_>>()
                             .join("."),
-                        brief_children_text(doc, &doc.node(target).children, 60)
+                        brief_children_text(doc, doc.children(target), 60)
                     )
                 };
                 restored.push((target, label));
@@ -538,7 +518,7 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
         }
         _ => {}
     }
-    if !has_tracked_changes(doc, &doc.node(doc.root()).children) {
+    if !has_tracked_changes(doc, doc.children(doc.root())) {
         return Err(CliError::new(
             "UNDO_STALE",
             format!(

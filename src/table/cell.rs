@@ -2,7 +2,7 @@
 
 use super::TableError;
 use crate::address::{QueryIndex, node_selector};
-use crate::ast::{Document, NodeId, NodeKind, alloc_block, alloc_text};
+use crate::ast::{Document, NodeId, NodeKind, Syntax, alloc_block, alloc_text};
 use crate::excerpt::{extract_all_text, inset_excerpt};
 use crate::inline_inset::{
     CITE_CMDS, DEFAULT_CITE_CMD, DEFAULT_REF_CMD, REF_CMDS, build_citation, build_formula,
@@ -136,8 +136,8 @@ impl Inline {
                     alloc_block(doc, "inset", Some("Graphics"))
                 };
                 let filename = format!("\tfilename {value}");
-                if let Some(child) = doc.node(inset).children.iter().copied().find(|&child| {
-                    matches!(&doc.node(child).kind, NodeKind::Text { text }
+                if let Some(child) = doc.children(inset).iter().copied().find(|&child| {
+                    matches!(doc.kind(child), Syntax::Text(text)
                         if text.trim_start().starts_with("filename "))
                 }) {
                     doc.set_kind(child, NodeKind::Text { text: filename });
@@ -363,7 +363,7 @@ impl CellSource {
             state = RegionState::Current;
             let atoms = &mut paragraphs.last_mut().unwrap().atoms;
             let leaves = OnceCell::new();
-            for (i, &node) in doc.node(layout).children.iter().enumerate() {
+            for (i, &node) in doc.children(layout).iter().enumerate() {
                 scan_child(doc, addresses, node, &mut state, atoms, |target| {
                     leaves
                         .get_or_init(|| LeafRanks::new(doc, addresses, layout))
@@ -446,7 +446,7 @@ impl CellSource {
                 let group = groups.entry(&old.value.fields).or_insert(Some(*old));
                 if let Some(first) = *group
                     && (first.state != old.state
-                        || !same_subtree(doc, first.inset.node, old.inset.node))
+                        || !doc.same_subtree(first.inset.node, old.inset.node))
                 {
                     *group = None;
                 }
@@ -513,24 +513,10 @@ impl CellSource {
     }
 }
 
-pub(super) fn same_subtree(doc: &Document, a: NodeId, b: NodeId) -> bool {
-    if a == b {
-        return true;
-    }
-    let a = doc.node(a);
-    let b = doc.node(b);
-    a.kind == b.kind
-        && a.children.len() == b.children.len()
-        && a.children
-            .iter()
-            .zip(&b.children)
-            .all(|(&a, &b)| same_subtree(doc, a, b))
-}
-
 fn collect_layouts(doc: &Document, root: NodeId, out: &mut Vec<NodeId>) {
-    for &node in &doc.node(root).children {
-        if let NodeKind::Block { tag, .. } = &doc.node(node).kind {
-            match tag.as_str() {
+    for &node in doc.children(root) {
+        if let Syntax::Block { tag, .. } = doc.kind(node) {
+            match tag {
                 "layout" => out.push(node),
                 "deeper" => collect_layouts(doc, node, out),
                 _ => {}
@@ -553,12 +539,12 @@ fn scan_child(
             kind,
         })
     };
-    match &doc.node(node).kind {
-        NodeKind::Text { text } => {
+    match doc.kind(node) {
+        Syntax::Text(text) => {
             let mut spans = special_char_spans(text).peekable();
             if spans.peek().is_none() {
                 push(SourceKind::Text {
-                    text: text.clone(),
+                    text: text.to_owned(),
                     node: Some(node),
                 });
                 return;
@@ -589,8 +575,8 @@ fn scan_child(
                 });
             }
         }
-        NodeKind::Property { key, value } => {
-            if let Some(region) = RegionState::from_marker(key, value.as_deref()) {
+        Syntax::Property { key, value } => {
+            if let Some(region) = RegionState::from_marker(key, value) {
                 *state = region;
             } else if key == "backslash" {
                 push(SourceKind::Text {
@@ -598,7 +584,7 @@ fn scan_child(
                     node: Some(node),
                 });
             } else if key == "SpecialChar" {
-                let kind = format!("SpecialChar {}", value.as_deref().unwrap_or(""));
+                let kind = format!("SpecialChar {}", value.unwrap_or(""));
                 push(SourceKind::Inset(SeenInset {
                     node,
                     inline: Some(Inline::new("inset", &kind)),
@@ -610,8 +596,10 @@ fn scan_child(
                 push(SourceKind::Property(node));
             }
         }
-        NodeKind::Block { tag, args, .. } if tag == "inset" => {
-            let kind = args.as_deref().unwrap_or("");
+        Syntax::Block {
+            tag: "inset", args, ..
+        } => {
+            let kind = args.unwrap_or("");
             let inline = (!has_status_param(doc, node)).then(|| read_inline(doc, node, kind));
             push(SourceKind::Inset(SeenInset {
                 node,
@@ -642,19 +630,21 @@ impl LeafRanks {
             text: &mut usize,
             special: &mut usize,
         ) -> usize {
-            match &doc.node(node).kind {
-                NodeKind::Text { .. } => {
+            match doc.kind(node) {
+                Syntax::Text(_) => {
                     if visible(node) {
                         *text += 1;
                     }
                     *text
                 }
-                NodeKind::Property { key, .. } if key == "SpecialChar" => {
+                Syntax::Property {
+                    key: "SpecialChar", ..
+                } => {
                     *special += 1;
                     *special
                 }
                 _ => {
-                    for &child in &doc.node(node).children {
+                    for &child in doc.children(node) {
                         count(doc, child, visible, text, special);
                     }
                     0
@@ -668,8 +658,7 @@ impl LeafRanks {
         let visible = |node| scope.permits(doc, &addresses.visibility, node);
         let (mut text, mut special) = (0, 0);
         let ranks = doc
-            .node(layout)
-            .children
+            .children(layout)
             .iter()
             .map(|&child| count(doc, child, &visible, &mut text, &mut special))
             .collect();
@@ -690,33 +679,49 @@ fn read_inline(doc: &Document, node: NodeId, args: &str) -> Inline {
         "CommandInset ref" => param("reference").map(|value| Inline::new("ref", value)),
         "CommandInset citation" => param("key").map(|value| Inline::new("citation", value)),
         "CommandInset label" => param("name").map(|value| Inline::new("label", value)),
-        "Graphics" => inset_param(doc, node, "filename").map(|value| Inline::new("graphics", value)),
-        "script superscript" | "script subscript" => {
-            script_text(doc, node).map(|text| {
-                Inline::new(if args == "script superscript" { "superscript" } else { "subscript" }, text)
-            })
+        "Graphics" => {
+            inset_param(doc, node, "filename").map(|value| Inline::new("graphics", value))
         }
+        "script superscript" | "script subscript" => script_text(doc, node).map(|text| {
+            Inline::new(
+                if args == "script superscript" {
+                    "superscript"
+                } else {
+                    "subscript"
+                },
+                text,
+            )
+        }),
         other if crate::text_utils::inset_kind(other) == "Formula" => {
             Some(Inline::new("formula", formula_source(doc, node)))
         }
         _ => None,
-    }.unwrap_or_else(|| {
+    }
+    .unwrap_or_else(|| {
         let mut inline = Inline::new("inset", args);
         let kind = args.split_whitespace().next().unwrap_or("");
         if !matches!(kind, "Quotes" | "Space" | "space" | "SpecialChar") {
             let excerpt = inset_excerpt(doc, node, args, 512, |doc, node, limit| {
-                doc.node(node).children.iter().filter_map(|&child| {
-                    if matches!(&doc.node(child).kind, NodeKind::Block { tag, .. } if tag == "layout") {
-                        Some(extract_all_text(doc, child, limit, false))
-                    } else {
-                        None
-                    }
-                }).collect::<Vec<_>>().join("\n")
+                doc.children(node)
+                    .iter()
+                    .filter_map(|&child| {
+                        if matches!(doc.kind(child), Syntax::Block { tag: "layout", .. }) {
+                            Some(extract_all_text(doc, child, limit, false))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
             });
-            if let Some(value) = excerpt.trim().strip_prefix(&format!("inset[{args}] ("))
+            if let Some(value) = excerpt
+                .trim()
+                .strip_prefix(&format!("inset[{args}] ("))
                 .and_then(|value| value.strip_suffix(')'))
             {
-                inline.fields.insert("text".into(), Value::String(value.into()));
+                inline
+                    .fields
+                    .insert("text".into(), Value::String(value.into()));
             }
         }
         inline
@@ -739,20 +744,22 @@ fn read_inline(doc: &Document, node: NodeId, args: &str) -> Inline {
 }
 
 fn script_text(doc: &Document, node: NodeId) -> Option<String> {
-    let mut layouts = doc.node(node).children.iter().copied().filter(
-        |&child| matches!(&doc.node(child).kind, NodeKind::Block { tag, .. } if tag == "layout"),
-    );
+    let mut layouts = doc
+        .children(node)
+        .iter()
+        .copied()
+        .filter(|&child| matches!(doc.kind(child), Syntax::Block { tag: "layout", .. }));
     let layout = layouts.next()?;
     if layouts.next().is_some() {
         return None;
     }
     let mut text = String::new();
-    for &child in &doc.node(layout).children {
-        match &doc.node(child).kind {
-            NodeKind::Text { text: part } if special_char_spans(part).next().is_none() => {
-                text.push_str(part)
-            }
-            NodeKind::Property { key, .. } if key == "backslash" => text.push('\\'),
+    for &child in doc.children(layout) {
+        match doc.kind(child) {
+            Syntax::Text(part) if special_char_spans(part).next().is_none() => text.push_str(part),
+            Syntax::Property {
+                key: "backslash", ..
+            } => text.push('\\'),
             _ => return None,
         }
     }

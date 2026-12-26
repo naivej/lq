@@ -2,7 +2,7 @@
 //! reach it through a surrounding block, a layout and individual text nodes.
 
 use super::{Edit, TextParents, inset_tracking_error, replace_current_runs};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::cli::common::{CliError, push_warning};
 use crate::cli::mutate::{
     MutationEnv, count_occurrences, hidden_prose_hint, node_label, set_prop_value, set_text,
@@ -48,11 +48,9 @@ impl Search<'_> {
         runs: &[TextRun<'_>],
         direct: &HashSet<NodeId>,
     ) -> Option<NodeId> {
-        let children = &doc.node(owner).children;
+        let children = doc.children(owner);
         let first = children[runs[0].child_index];
-        if runs.len() > 1
-            && !matches!(&doc.node(owner).kind, NodeKind::Block { tag, .. } if tag == "layout")
-        {
+        if runs.len() > 1 && !matches!(doc.kind(owner), Syntax::Block { tag: "layout", .. }) {
             // Raw TeX and parameters are physical lines, never joined prose.
             return None;
         }
@@ -70,7 +68,7 @@ impl Search<'_> {
                 .iter()
                 .all(|id| {
                     direct.contains(id)
-                        || !matches!(&doc.node(*id).kind, NodeKind::Text { text } if !text.is_empty())
+                        || !matches!(doc.kind(*id), Syntax::Text(text) if !text.is_empty())
                 })
                 .then_some(first);
         }
@@ -138,8 +136,8 @@ pub(super) fn replace(
     for &node in nodes {
         let scope = env.scopes.get(&node);
         let deleted = scope.is_some_and(ScopePredicate::includes_deleted);
-        match &doc.node(node).kind {
-            NodeKind::Block { tag, .. } => {
+        match doc.kind(node) {
+            Syntax::Block { tag, .. } => {
                 let mut owners = prose_owners(doc, node, &branches);
                 if tag == "inset" {
                     if env.track_changes && owners.is_empty() {
@@ -155,7 +153,7 @@ pub(super) fn replace(
                     search.include_deleted |= deleted;
                 }
             }
-            NodeKind::Text { text } => {
+            Syntax::Text(text) => {
                 let parent = parents.get(node).expect("selected text has a parent");
                 let state = env.traversal.get(&node);
                 let region = state.map_or(TextRegion::Current, traversal_region);
@@ -173,7 +171,7 @@ pub(super) fn replace(
                 search.pending |= region != TextRegion::Current;
                 search.include_deleted |= deleted;
             }
-            NodeKind::Property { .. } | NodeKind::Document => {}
+            Syntax::Property { .. } | Syntax::Document => {}
         }
     }
     for owner in plan.order {
@@ -192,10 +190,10 @@ pub(super) fn replace(
                     |id, count| stats.record(id, count),
                 );
             } else {
-                for index in 0..doc.node(owner).children.len() {
-                    let child = doc.node(owner).children[index];
+                for index in 0..doc.children(owner).len() {
+                    let child = doc.children(owner)[index];
                     if plan.direct.contains(&child)
-                        && let NodeKind::Text { text } = &doc.node(child).kind
+                        && let Syntax::Text(text) = doc.kind(child)
                     {
                         let count = count_occurrences(text, needle);
                         if count > 0 {
@@ -238,14 +236,14 @@ pub(super) fn replace(
 
     // Changing a selected property first would alter the scope of the same search.
     for &node in nodes {
-        if let NodeKind::Property {
+        if let Syntax::Property {
             key,
             value: Some(value),
-        } = &doc.node(node).kind
+        } = doc.kind(node)
         {
             let count = count_occurrences(value, needle);
             if count > 0 {
-                let key = key.clone();
+                let key = key.to_owned();
                 let replaced = value.replace(needle, edit.new_value);
                 set_prop_value(doc, node, &key, Some(&replaced));
                 stats.record(node, count);
@@ -268,9 +266,9 @@ fn report(
     let mut find_per_node = Vec::new();
     for &node in nodes {
         if let Some(&count) = stats.hits.get(&node) {
-            match doc.node(node).kind {
-                NodeKind::Property { .. } => add_count(&mut find_per_node, "property", count),
-                NodeKind::Text { .. } => add_count(&mut find_per_node, "text", count),
+            match doc.kind(node) {
+                Syntax::Property { .. } => add_count(&mut find_per_node, "property", count),
+                Syntax::Text(_) => add_count(&mut find_per_node, "text", count),
                 _ => add_count(&mut find_per_node, &node_label(doc, node), count),
             }
         }

@@ -594,7 +594,7 @@ pub(super) fn scoped_nodes(
         visited: &mut HashSet<NodeId>,
     ) {
         if scope.permits(doc, visibility, node) && visited.insert(node) {
-            for &child in &doc.node(node).children {
+            for &child in doc.children(node) {
                 collect(doc, child, visibility, scope, visited);
             }
         }

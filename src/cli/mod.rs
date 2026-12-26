@@ -17,7 +17,7 @@ mod set;
 mod table;
 mod undo;
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::cache::set_max_cache_entries;
 use crate::help::{find_by_alias, find_by_reach, home_page};
 use crate::help_render::{RichMode, render_page};
@@ -393,7 +393,7 @@ or create a local .lq directory and run the command from that project.",
     let text_parents = if (command == "set" || (track_changes && command == "delete"))
         && nodes
             .iter()
-            .any(|&node| matches!(ast.node(node).kind, NodeKind::Text { .. }))
+            .any(|&node| matches!(ast.kind(node), Syntax::Text(_)))
     {
         TextParents::new(&ast)
     } else {
@@ -457,8 +457,8 @@ fn tracking_target_guards(
     text_parents: &TextParents,
 ) -> Result<(), CliError> {
     for &node in nodes {
-        let in_layout = match &ast.node(node).kind {
-            NodeKind::Property { key, .. } => {
+        let in_layout = match ast.kind(node) {
+            Syntax::Property { key, .. } => {
                 if command == "delete" {
                     let in_layout = has_layout_ancestor(ast, node, ast.root());
                     let alternatives = if in_layout {
@@ -479,10 +479,10 @@ Alternatives:\n{alternatives}Run 'lq read {file_path} \"{selector}\" --count' to
                 }
                 continue;
             }
-            NodeKind::Block { tag, .. } if tag == "inset" => continue,
-            NodeKind::Block { tag, .. } if tag == "layout" => {
+            Syntax::Block { tag: "inset", .. } => continue,
+            Syntax::Block { tag: "layout", .. } => {
                 if command == "delete"
-                    && !ast.node(node).children.iter().any(|&c| is_content_node(ast, c))
+                    && !ast.children(node).iter().any(|&c| is_content_node(ast, c))
                 {
                     return Err(CliError::new(
                         "TRACKING_ERROR",
@@ -496,8 +496,8 @@ Run 'lq read {file_path} \"{selector}\" --count' to verify the target.",
                 }
                 continue;
             }
-            NodeKind::Text { .. } => text_parents.get(node).is_some_and(|parent| {
-                matches!(&ast.node(parent).kind, NodeKind::Block { tag, .. } if tag == "layout")
+            Syntax::Text(_) => text_parents.get(node).is_some_and(|parent| {
+                matches!(ast.kind(parent), Syntax::Block { tag: "layout", .. })
             }),
             _ => false,
         };

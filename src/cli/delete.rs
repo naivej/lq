@@ -2,7 +2,7 @@
 
 use super::common::{CliError, print_json, push_warning};
 use super::mutate::{MutationEnv, commit_and_refresh, now_ts, report_edit};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::tracked_changes::{
     ChangeKind, apply_tracked_delete_to_children, ensure_tracking_changes_in_header,
@@ -91,8 +91,8 @@ fn can_mark_deleted(doc: &Document, target: NodeId, env: &MutationEnv<'_>) -> bo
     if already_deleted(target) {
         return false;
     }
-    let node = doc.node(target);
-    if matches!(&node.kind, NodeKind::Block { tag, .. } if tag == "layout") {
+    let node = doc.view(target);
+    if matches!(node.kind, Syntax::Block { tag: "layout", .. }) {
         return node
             .children
             .iter()
@@ -106,10 +106,10 @@ fn can_mark_deleted(doc: &Document, target: NodeId, env: &MutationEnv<'_>) -> bo
 fn affected_parents(doc: &Document, selected: &HashSet<NodeId>) -> Vec<NodeId> {
     fn visit(doc: &Document, parent: NodeId, selected: &HashSet<NodeId>, out: &mut Vec<NodeId>) {
         let mut affected = false;
-        for &id in &doc.node(parent).children {
+        for &id in doc.children(parent) {
             if selected.contains(&id) {
                 affected = true;
-            } else if !doc.node(id).children.is_empty() {
+            } else if !doc.children(id).is_empty() {
                 visit(doc, id, selected, out);
             }
         }
@@ -130,9 +130,9 @@ fn mark_as_deleted(
     ts: &str,
     env: &MutationEnv<'_>,
 ) -> Result<(), CliError> {
-    let in_paragraph = parent == doc.root()
-        || matches!(&doc.node(parent).kind, NodeKind::Block {tag,..} if tag == "layout");
-    let original = doc.node(parent).children.clone();
+    let in_paragraph =
+        parent == doc.root() || matches!(doc.kind(parent), Syntax::Block { tag: "layout", .. });
+    let original = doc.children(parent).to_vec();
     let mut children = if in_paragraph {
         apply_tracked_delete_to_children(
             doc,
@@ -150,8 +150,7 @@ fn mark_as_deleted(
         i -= 1;
         let child = children[i];
         if mark.contains(&child) {
-            if let NodeKind::Block { tag, .. } = &doc.node(child).kind {
-                let tag = tag.clone();
+            if let Syntax::Block { tag, .. } = doc.kind(child) {
                 if tag == "inset" {
                     if !in_paragraph {
                         return Err(CliError::new(
@@ -167,7 +166,7 @@ Run 'lq read {} \"{}\" --count' to verify the target.",
                         ));
                     }
                 } else {
-                    let inner = doc.node(child).children.clone();
+                    let inner = doc.children(child).to_vec();
                     let folded = apply_tracked_delete_to_children(
                         doc,
                         &inner,
@@ -178,14 +177,14 @@ Run 'lq read {} \"{}\" --count' to verify the target.",
                     );
                     doc.set_children(child, folded);
                 }
-            } else if matches!(doc.node(child).kind, NodeKind::Text { .. }) && !in_paragraph {
+            } else if matches!(doc.kind(child), Syntax::Text(_)) && !in_paragraph {
                 let wrapped =
                     wrap_with_tracking(doc, &[child], ChangeKind::Deleted, author_id, Some(ts));
                 children.splice(i..i + 1, wrapped);
             }
         }
     }
-    if children != doc.node(parent).children
+    if children != doc.children(parent)
         && let Some(change) = paragraph_break_change(doc, parent)
     {
         restore_paragraph_break(doc, &mut children, &change);

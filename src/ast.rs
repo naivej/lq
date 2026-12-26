@@ -48,10 +48,6 @@ pub(crate) enum Syntax<'a> {
 }
 
 impl NodeKind {
-    pub(crate) fn prose_text(&self) -> Option<&str> {
-        self.syntax().prose_text()
-    }
-
     pub(crate) fn syntax(&self) -> Syntax<'_> {
         match self {
             Self::Document => Syntax::Document,
@@ -198,6 +194,19 @@ impl Document {
 
     pub(crate) fn children(&self, id: NodeId) -> &[NodeId] {
         self.view(id).children
+    }
+
+    /// Compare reachable content independently of saved lines and arena IDs.
+    pub(crate) fn same_subtree(&self, a: NodeId, b: NodeId) -> bool {
+        if a == b {
+            return true;
+        }
+        let (a, b) = (self.view(a), self.view(b));
+        a.kind == b.kind && self.same_children(a.children, b.children)
+    }
+
+    pub(crate) fn same_children(&self, a: &[NodeId], b: &[NodeId]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| self.same_subtree(a, b))
     }
 
     pub fn node_mut(&mut self, id: NodeId) -> &mut NodeData {
