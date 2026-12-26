@@ -180,7 +180,7 @@ Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($bod
 $rich = Join-Path $dir 'styled-notes.lyx'
 $richWorkloads = @(
     '12k styled notes', '12k text count', '12k raw text', '12k note count', '12k note find', '12k note sparse', '12k note hits',
-    '12k nested filters', '12k filtered text', '12k filtered blocks'
+    '12k nested filters', '12k filtered text', '12k filtered blocks', '12k styled ordinal', '12k last styled'
 )
 if ($richWorkloads -match $Filter) {
     $sheet = @'
@@ -505,6 +505,8 @@ $cases = [ordered]@{
     '12k raw text' = 'read', $rich, 'text'
     '12k styled notes' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)', '--count'
     '12k filtered text' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)'
+    '12k styled ordinal' = 'read', $rich, 'text:property(emph):property(family=sans):change(current):nth-match(7n+3)', '--count'
+    '12k last styled' = 'read', $rich, 'layout:property(emph):nth-match(odd):last', '--text-only'
     '12k filtered blocks' = 'read', $rich, 'layout[Standard]:property(lang=french), inset[Foot]:change(deleted)', '--text-only'
     '120k wrapped phrase' = 'read', $manyLines, 'layout:contains("words. once")', '--count'
     '12k nested filters' = 'read', $rich, 'layout[Standard]:not(inset[Note]):not(text:property(lang=french)):not(:contains("Unknown"))', '--count'
@@ -519,6 +521,8 @@ $cases = [ordered]@{
     '40k replace paragraph' = 'set', $edit, 'layout[Standard]', 'new', '--replace-all'
     '16 nested exclusions' = 'read', $nestedText, 'layout:not(:contains("missing"))', '--count'
     '20k exclusions' = 'read', $large, 'layout:not(inset[Foot]):not(layout[Section]):not(:contains("missing"))', '--count'
+    '20k last' = 'read', $large, 'layout:last'
+    '20k ordinal union' = 'read', $large, 'layout:nth-match(101n+1), layout:nth-match(-n+10), layout:last', '--count'
     '20k count' = 'read', $large, 'layout[Standard]', '--count'
     '20k read' = 'read', $large, 'layout'
     '20k prose' = 'read', $large, 'layout', '--text-only'
