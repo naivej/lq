@@ -436,6 +436,8 @@ proptest! {
         args in any::<bool>(),
         value in any::<bool>(),
         count in 1..8usize,
+        padding in 0..2100usize,
+        pretty in any::<bool>(),
     ) {
         let env = MutationSession::new();
         let workspace = env.work.path();
@@ -455,6 +457,9 @@ proptest! {
         let mut doc = parse(&fs::read_to_string(&file).unwrap(), false).unwrap();
         let layout = query(&doc, "layout").unwrap()[0];
         let path = find_node_path(&doc, layout).unwrap();
+        // The old writer puts the owner at EOF. Include escaped delimiters
+        // and cross both the first and last read buffer boundaries.
+        let text = format!(r#"{text}{}],"filePath":"other.lyx"}}"#, "字🙂".repeat(padding));
         let mut property = json!({"type":"property","key":"series"});
         if value {
             property["value"] = json!("bold");
@@ -468,10 +473,22 @@ proptest! {
         let entries = json!([{"path":path,"children":vec![block;count]}]);
         let legacy = json!({"filePath":path_arg(&file),"entries":entries});
         fs::create_dir_all(&state.undo).unwrap();
-        fs::write(state.undo.join("legacy.json"), legacy.to_string()).unwrap();
+        let encode = |snapshot: &serde_json::Value| {
+            if pretty {
+                serde_json::to_vec_pretty(snapshot).unwrap()
+            } else {
+                serde_json::to_vec(snapshot).unwrap()
+            }
+        };
+        fs::write(state.undo.join("legacy.json"), encode(&legacy)).unwrap();
+        let mut foreign = legacy.clone();
+        foreign["filePath"] = json!(path_arg(&workspace.join("other.lyx")));
+        let other = state.undo.join("other.json");
+        fs::write(&other, encode(&foreign)).unwrap();
         let saved = lq::load_snapshot(&mut doc, "legacy", &state).unwrap();
         lq::save_snapshot(&doc, &file, &saved.entries, "fresh", &state).unwrap();
         prop_assert!(!state.undo.join("legacy.json").exists());
+        prop_assert_eq!(fs::read(&other).unwrap(), encode(&foreign));
         let new: serde_json::Value =
             serde_json::from_slice(&fs::read(state.undo.join("fresh.json")).unwrap()).unwrap();
         prop_assert_eq!(new, legacy);

@@ -7,7 +7,7 @@ use crate::ast::{Document, NodeId, NodeKind};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
 #[derive(Serialize, Deserialize)]
@@ -68,18 +68,40 @@ struct Owner {
 
 pub(super) fn owner(path: &Path) -> io::Result<String> {
     let mut reader = BufReader::new(File::open(path)?);
-    if let Some(rest) = reader.fill_buf()?.strip_prefix(br#"{"filePath":"#) {
+    let first = reader.fill_buf()?;
+    if let Some(rest) = first.strip_prefix(br#"{"filePath":"#) {
         let mut field = serde_json::Deserializer::from_slice(rest).into_iter::<String>();
         if let Some(Ok(owner)) = field.next()
             && rest[field.byte_offset()..].starts_with(br#","entries":"#)
         {
             return Ok(owner);
         }
+    } else if first.starts_with(br#"{"entries":["#) {
+        // Older versions wrote compact JSON with filePath last. Reading
+        // every entry under the undo lock can stall unrelated documents.
+        let size = first.len() as i64;
+        if first.len() == reader.capacity() {
+            reader.seek(SeekFrom::End(-size))?;
+        }
+        if let Some(owner) = legacy_owner(reader.fill_buf()?) {
+            return Ok(owner);
+        }
+        reader.rewind()?;
     }
-    // Legacy JSON has entries first. fill_buf did not consume any input.
+    // Fall back to a streaming read for other field orders, whitespace,
+    // or a path too long to fit into a single buffer.
     serde_json::from_reader::<_, Owner>(reader)
         .map(|entry| entry.path)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn legacy_owner(tail: &[u8]) -> Option<String> {
+    // Quotes in paragraph text and file names are escaped. Require the
+    // entire final value to be a string followed by the outermost brace.
+    const END: &[u8] = br#"],"filePath":"#;
+    let object = tail.strip_suffix(b"}")?;
+    let field = object.windows(END.len()).rposition(|s| s == END)?;
+    serde_json::from_slice(&object[field + END.len()..]).ok()
 }
 
 #[derive(Deserialize)]
