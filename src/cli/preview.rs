@@ -1,6 +1,6 @@
 //! `lq preview` (Deno `cli.ts` preview branch).
 
-use super::common::{CliError, UserConfig, print_json, push_warning};
+use super::common::{CliError, UserConfig, print_compact_json, print_json, push_warning};
 use crate::ast::Document;
 use crate::paths::StatePaths;
 use crate::preview::{
@@ -62,9 +62,11 @@ pub fn run_preview(
             for warning in result.warnings {
                 push_warning(warning);
             }
-            let value = serde_json::to_value(&result.response)
-                .expect("invariant: LivePreviewResponse serializes");
-            print_json(value);
+            if asset_dir.is_some() {
+                print_compact_json(result.response);
+            } else {
+                print_json(result.response);
+            }
             Ok(())
         }
         Err(err) if err.code == "LAYOUT_NOT_FOUND" || err.code == "NO_TEXTCLASS" => {

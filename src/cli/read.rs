@@ -1,15 +1,14 @@
 //! `lq read` (Deno `cli.ts` read branch).
 
-use super::common::{CliError, assert_no_selector_mistakes, print_json, push_warning, with_line};
+use super::common::{CliError, assert_no_selector_mistakes, print_json, push_warning};
+use crate::annotated::Annotated;
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::{build_traversal_state_index, query_in_document_order};
 use crate::text_utils::{
     TextRegion, TraversalState, advance_traversal_state, enter_traversal_state, is_paragraph_block,
     separate_paragraph, traversal_region,
 };
-use crate::tracked_changes::{
-    annotate_changes_with_state, extract_all_text, is_change_closer, is_change_opener,
-};
+use crate::tracked_changes::{extract_all_text, is_change_closer, is_change_opener};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -190,14 +189,17 @@ pub fn run_read(
     }
 
     if text_only {
-        let mut texts = Vec::new();
+        let mut output = String::new();
         for &node in &nodes {
             let text = text_of_node(ast, node, &traversal);
             if !text.is_empty() {
-                texts.push(text);
+                if !output.is_empty() {
+                    output.push_str("\n\n");
+                }
+                output.push_str(&text);
             }
         }
-        let output = format!("{}\n", texts.join("\n\n"));
+        output.push('\n');
         let utf16_len = js_utf16_len(&output);
         if utf16_len > 10 * 1024 {
             let size_kb = (utf16_len as f64 / 1024.0).round() as u64;
@@ -206,7 +208,7 @@ pub fn run_read(
                 nodes.len()
             ));
         }
-        result.insert("text".into(), json!(output));
+        result.insert("text".into(), Value::String(output));
         if source_lines
             && let [node] = nodes.as_slice()
             && let Some(line) = ast.line(*node)
@@ -216,18 +218,26 @@ pub fn run_read(
     }
 
     if !count_only && !text_only {
-        let data: Vec<Value> = nodes
+        #[derive(serde::Serialize)]
+        struct Read<'a> {
+            count: usize,
+            data: Vec<Annotated<'a>>,
+        }
+        let data = nodes
             .iter()
             .map(|&node| {
-                let entry = annotate_changes_with_state(ast, node, traversal.get(&node));
-                with_line(
-                    entry,
-                    source_lines.then_some(ast).and_then(|doc| doc.line(node)),
-                )
+                let region = traversal
+                    .get(&node)
+                    .map_or(TextRegion::Current, traversal_region);
+                let line = source_lines.then_some(ast).and_then(|doc| doc.line(node));
+                Annotated::node(ast, node, region, line)
             })
             .collect();
-        result.insert("data".into(), Value::Array(data));
-        result.insert("count".into(), json!(nodes.len()));
+        print_json(Read {
+            count: nodes.len(),
+            data,
+        });
+        return Ok(());
     }
 
     print_json(Value::Object(result));

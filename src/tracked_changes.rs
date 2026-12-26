@@ -9,7 +9,7 @@ use crate::text_utils::{
     enter_traversal_state, inset_args, inset_excerpt, is_paragraph_block, map_pos_to_segment,
     separate_paragraph, traversal_change, traversal_region,
 };
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -375,85 +375,14 @@ pub fn ensure_tracking_changes_in_header(doc: &mut Document) {
     doc.push_child(header, prop);
 }
 
-fn property_json(key: &str, value: Option<&str>) -> Value {
-    let mut m = Map::new();
-    m.insert("type".into(), json!("property"));
-    m.insert("key".into(), json!(key));
-    if let Some(v) = value {
-        m.insert("value".into(), json!(v));
-    }
-    Value::Object(m)
-}
-
-fn annotate_walk(doc: &Document, node: NodeId, state: &TraversalState) -> Value {
-    match &doc.node(node).kind {
-        NodeKind::Text { text } => {
-            let mut m = Map::new();
-            m.insert("type".into(), json!("text"));
-            m.insert("text".into(), json!(text));
-            if traversal_region(state) == TextRegion::Deleted {
-                m.insert("changeStatus".into(), json!("deleted"));
-            } else if traversal_region(state) == TextRegion::Inserted {
-                m.insert("changeStatus".into(), json!("inserted"));
-            }
-            Value::Object(m)
-        }
-        NodeKind::Property { key, value } => property_json(key, value.as_deref()),
-        NodeKind::Block {
-            tag,
-            args,
-            is_begin_variant,
-        } => {
-            let tag = tag.clone();
-            let args = args.clone();
-            let is_begin_variant = *is_begin_variant;
-            let children = annotate_children(doc, node, state);
-            let mut m = Map::new();
-            m.insert("type".into(), json!("block"));
-            m.insert("tag".into(), json!(tag));
-            if let Some(a) = args {
-                m.insert("args".into(), json!(a));
-            }
-            m.insert("isBeginVariant".into(), json!(is_begin_variant));
-            m.insert("children".into(), Value::Array(children));
-            Value::Object(m)
-        }
-        NodeKind::Document => {
-            let children = annotate_children(doc, node, state);
-            let mut m = Map::new();
-            m.insert("type".into(), json!("document"));
-            m.insert("children".into(), Value::Array(children));
-            Value::Object(m)
-        }
-    }
-}
-
-fn annotate_children(doc: &Document, node: NodeId, inherited: &TraversalState) -> Vec<Value> {
-    let mut state = enter_traversal_state(inherited);
-    let children_ids = doc.node(node).children.clone();
-    let mut children = Vec::with_capacity(children_ids.len());
-    for child in children_ids {
-        children.push(annotate_walk(doc, child, &state));
-        if let NodeKind::Property { key, value } = &doc.node(child).kind
-            && (is_change_opener(key) || is_change_closer(key))
-        {
-            advance_traversal_state(&mut state, key, value.as_deref());
-        }
-    }
-    children
-}
-
-pub(crate) fn annotate_changes_with_state(
-    doc: &Document,
-    root: NodeId,
-    state: Option<&TraversalState>,
-) -> Value {
-    let default_state = create_traversal_state();
-    annotate_walk(doc, root, state.unwrap_or(&default_state))
-}
-
 pub fn annotate_changes(doc: &Document, root: NodeId) -> Value {
-    annotate_changes_with_state(doc, root, None)
+    serde_json::to_value(crate::annotated::Annotated::node(
+        doc,
+        root,
+        TextRegion::Current,
+        None,
+    ))
+    .expect("invariant: annotated nodes serialize")
 }
 
 pub fn annotate_changes_many(doc: &Document, nodes: &[NodeId]) -> Value {

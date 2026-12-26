@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), deny(clippy::print_stdout))]
 
 mod address;
+mod annotated;
 mod ast;
 mod bib;
 mod bind;

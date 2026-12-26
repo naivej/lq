@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Mutex;
@@ -499,17 +500,54 @@ pub(super) fn with_line(mut object: Value, line: Option<u32>) -> Value {
     object
 }
 
-#[allow(clippy::print_stdout)]
-pub fn print_json(mut data: Value) {
-    let warnings = take_warnings();
-    if let Value::Object(ref mut m) = data {
-        m.insert("warnings".into(), json!(warnings));
-    }
-    println!("{}", pretty_json(&data));
+#[derive(Serialize)]
+struct Response<T> {
+    #[serde(flatten)]
+    data: T,
+    warnings: Vec<String>,
 }
 
-fn pretty_json(value: &Value) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into())
+pub fn print_json(data: impl Serialize) {
+    write_response(|out| {
+        serde_json::to_writer_pretty(
+            out,
+            &Response {
+                data,
+                warnings: take_warnings(),
+            },
+        )
+    })
+}
+
+/// Preview's extension host consumes the response over a byte-capped pipe.
+pub fn print_compact_json(data: impl Serialize) {
+    write_response(|out| {
+        serde_json::to_writer(
+            out,
+            &Response {
+                data,
+                warnings: take_warnings(),
+            },
+        )
+    })
+}
+
+fn write_response(
+    serialize: impl FnOnce(&mut BufWriter<io::StdoutLock<'_>>) -> serde_json::Result<()>,
+) {
+    let mut out = BufWriter::with_capacity(64 * 1024, io::stdout().lock());
+    let result = serialize(&mut out)
+        .map_err(io::Error::from)
+        .and_then(|()| out.write_all(b"\n"))
+        .and_then(|()| out.flush());
+    if let Err(error) = result {
+        if error.kind() != io::ErrorKind::BrokenPipe {
+            eprintln!(
+                "Could not write lq output ({error}). Check the output destination and retry."
+            );
+        }
+        process::exit(1);
+    }
 }
 
 pub fn print_error(err: CliError) -> ! {
