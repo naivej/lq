@@ -228,6 +228,7 @@ impl RasterImages {
                 cache: cache.to_path_buf(),
                 identity,
                 images: Vec::new(),
+                published: HashSet::new(),
                 inline_size: 0,
             });
         }
@@ -251,11 +252,9 @@ impl RasterImages {
         if let RasterSource::Deferred(id) = result.source
             && let Some(legacy) = &mut self.legacy
         {
-            let encoded_size = legacy.images[id].png.len().div_ceil(3).saturating_mul(4);
             legacy.inline_size = legacy
                 .inline_size
-                .saturating_add(encoded_size)
-                .saturating_add(PNG_DATA_URI_PREFIX.len());
+                .saturating_add(inline_size(legacy.images[id].png.len()));
         }
         Some(result)
     }
@@ -274,7 +273,7 @@ fn resolve_raster(
     cache_dir: Option<&Path>,
     asset_dir: Option<&Path>,
     max_entries: usize,
-    legacy: Option<&mut LegacyRasters>,
+    mut legacy: Option<&mut LegacyRasters>,
 ) -> Option<RasterImage> {
     if !source.is_file() {
         return None;
@@ -327,6 +326,12 @@ fn resolve_raster(
         {
             return Some(RasterImage::file(path, file.width));
         }
+        if let Some(legacy) = legacy.as_deref_mut()
+            && let Some(name) = &filename
+            && let Some(path) = legacy.store_large(name, &mut file)
+        {
+            return Some(RasterImage::file(path, file.width));
+        }
         (file.bytes().ok()?, file.width)
     } else {
         // No usable on-disk target. Cache-free callers still get inline
@@ -368,6 +373,7 @@ struct LegacyRasters {
     cache: PathBuf,
     identity: String,
     images: Vec<LegacyRaster>,
+    published: HashSet<PathBuf>,
     inline_size: usize,
 }
 
@@ -376,13 +382,38 @@ struct LegacyRaster {
     png: Vec<u8>,
 }
 
+fn inline_size(bytes: usize) -> usize {
+    bytes
+        .div_ceil(3)
+        .saturating_mul(4)
+        .saturating_add(PNG_DATA_URI_PREFIX.len())
+}
+
 impl LegacyRasters {
+    // The HTML length is only known at finish. Once the PNGs alone are
+    // over budget, no later markup can make an inline response possible.
+    fn store_large(&mut self, name: &str, frame: &mut files::RasterFile) -> Option<PathBuf> {
+        let bytes = usize::try_from(frame.len).unwrap_or(usize::MAX);
+        if self.published.is_empty()
+            && self.inline_size.saturating_add(inline_size(bytes)) <= INLINE_PREVIEW_BUDGET
+        {
+            return None;
+        }
+        let (dir, _lock) = self.open_asset_directory(true).ok()?;
+        let path = dir.join(format!("{}.png", hash_bytes(name.as_bytes())));
+        if !self.published.contains(&path) && !frame.refresh_asset(&path) {
+            return None;
+        }
+        self.published.insert(path.clone());
+        Some(path)
+    }
+
     fn finish(self, html: String, body_start: usize) -> String {
-        let use_files = self.inline_size.saturating_add(html.len() - body_start)
-            > INLINE_PREVIEW_BUDGET
-            && !self.images.is_empty();
+        let use_files = !self.published.is_empty()
+            || (self.inline_size.saturating_add(html.len() - body_start) > INLINE_PREVIEW_BUDGET
+                && !self.images.is_empty());
         let assets = self.open_asset_directory(use_files).ok();
-        let mut referenced = HashSet::new();
+        let mut referenced = self.published;
         let now = SystemTime::now();
         let attrs: Vec<_> = self
             .images
@@ -390,18 +421,12 @@ impl LegacyRasters {
             .map(|image| {
                 if use_files && let Some((dir, _lock)) = &assets {
                     let file = dir.join(format!("{}.png", image.identity));
-                    let available = if raster_file_matches(&file, &image.png).unwrap_or(false) {
-                        if let Ok(existing) = fs::OpenOptions::new().write(true).open(&file) {
-                            let _ = existing.set_modified(now);
-                        }
-                        true
-                    } else {
-                        publish_raster(&file, &image.png).is_ok()
-                            // This filename already identifies the source bytes and recipe.
-                            // A Windows reader can deny replacement of a valid older encoding.
-                            || open_cached_raster(&file).is_some()
-                    };
-                    if available {
+                    if files::refresh_asset(
+                        &file,
+                        now,
+                        Cursor::new(&image.png),
+                        image.png.len() as u64,
+                    ) {
                         referenced.insert(file.clone());
                         return graphic_file_attrs(&file);
                     }
@@ -444,23 +469,6 @@ impl LegacyRasters {
         lock.lock()?;
         Ok((dir, lock))
     }
-}
-
-fn raster_file_matches(path: &Path, png: &[u8]) -> io::Result<bool> {
-    let mut file = fs::File::open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() != png.len() as u64 {
-        return Ok(false);
-    }
-    let mut buffer = [0; 16 * 1024];
-    for chunk in png.chunks(buffer.len()) {
-        let bytes = &mut buffer[..chunk.len()];
-        file.read_exact(bytes)?;
-        if bytes != chunk {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 fn asset_subdir(parent: &Path, name: &str, create: bool) -> io::Result<PathBuf> {
@@ -763,6 +771,49 @@ mod tests {
                 prop_assert_eq!(fs::read(&path).unwrap(), previous);
             }
             prop_assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn crossing_the_inline_limit_keeps_files_visible_after_eviction(
+            slack in 0..(PNG_FIXTURE.len() * 2),
+            count in 2..10usize,
+            copies in 1..6usize,
+        ) {
+            let dir = temp_dir("large-legacy");
+            let raster = dir.join("raster");
+            fs::create_dir(&raster).unwrap();
+            let mut images = RasterImages::new(Some(raster.clone()), None);
+            images.enable_legacy_output(&dir, &dir.join("document.lyx"));
+            images.legacy.as_mut().unwrap().inline_size = INLINE_PREVIEW_BUDGET - slack;
+            let mut html = String::new();
+            for index in 0..count {
+                let source = dir.join(format!("{index}.pdf"));
+                fs::write(&source,index.to_string()).unwrap();
+                let cached = raster.join(raster_name(&source).unwrap());
+                publish_raster(&cached,PNG_FIXTURE).unwrap();
+                for _ in 0..copies {
+                    let result = images.get(&source,None).unwrap();
+                    let attrs = match &result.source {
+                        RasterSource::File(path) => graphic_file_attrs(path),
+                        RasterSource::Deferred(id) => format!(r#" data-lq-raster="{id}""#),
+                        RasterSource::Inline(_) => panic!("expected files"),
+                    };
+                    html.push_str(&format!("<img{attrs}>"));
+                }
+                fs::remove_file(cached).unwrap();
+            }
+            // At most the first distinct frame can fit in the remaining budget.
+            prop_assert!(images.legacy.as_ref().unwrap().images.len() <= 1);
+            let output = images.finish(html,0);
+            prop_assert!(!output.contains("data-lq-raster="));
+            let pattern = Regex::new(r#"data-filepath="([^"]+)""#).unwrap();
+            let paths: Vec<_> = pattern.captures_iter(&output).map(|c| PathBuf::from(&c[1])).collect();
+            prop_assert_eq!(paths.len(),count * copies);
+            prop_assert_eq!(paths.iter().collect::<HashSet<_>>().len(),count);
+            for path in paths {
+                prop_assert_eq!(fs::read(path).unwrap(),PNG_FIXTURE);
+            }
             fs::remove_dir_all(dir).unwrap();
         }
 

@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 pub(super) fn validated_png_width(mut png: impl BufRead + Seek, size: u64) -> Option<u32> {
     let mut options = png::DecodeOptions::default();
@@ -48,6 +49,10 @@ impl RasterFile {
 
     pub(super) fn publish(&mut self, dest: &Path) -> io::Result<()> {
         publish_from(dest, |out| copy_raster(&mut self.file, self.len, out))
+    }
+
+    pub(super) fn refresh_asset(&mut self, path: &Path) -> bool {
+        refresh_asset(path, SystemTime::now(), &mut self.file, self.len)
     }
 
     pub(super) fn bytes(&mut self) -> io::Result<Vec<u8>> {
@@ -139,4 +144,44 @@ impl<'a> PendingRaster<'a> {
         let published = self.path.publish(self.dest).is_ok();
         Some((image, published))
     }
+}
+
+// Legacy clients keep using the document's assets across renders. Keep
+// existing readers and modification times in sync even if Windows prevents
+// replacing a file with a newer encoding of the same source and recipe.
+pub(super) fn refresh_asset(
+    path: &Path,
+    now: SystemTime,
+    mut input: impl Read + Seek,
+    len: u64,
+) -> bool {
+    if matches_asset(path, &mut input, len).unwrap_or(false) {
+        if let Ok(existing) = fs::OpenOptions::new().write(true).open(path) {
+            let _ = existing.set_modified(now);
+        }
+        return true;
+    }
+    publish_from(path, |file| copy_raster(&mut input, len, file)).is_ok()
+        || open_cached_raster(path).is_some()
+}
+
+fn matches_asset(path: &Path, input: &mut (impl Read + Seek), mut len: u64) -> io::Result<bool> {
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != len {
+        return Ok(false);
+    }
+    input.rewind()?;
+    let mut expected = [0; 16 * 1024];
+    let mut existing = [0; 16 * 1024];
+    while len > 0 {
+        let size = len.min(existing.len() as u64) as usize;
+        input.read_exact(&mut expected[..size])?;
+        file.read_exact(&mut existing[..size])?;
+        if expected[..size] != existing[..size] {
+            return Ok(false);
+        }
+        len -= size as u64;
+    }
+    Ok(true)
 }
