@@ -57,23 +57,39 @@ export function confirmsParagraph(previous: string, oldId: string, html: string,
   return pos >= 0 && pos === decoded.lastIndexOf(selected);
 }
 
-const mapped = /^<(div|p|li|dt|dd|h[1-6]|ins|del|blockquote)\b[^<>]*? id="([\w-]+)" data-ref="\2"[^<>]*>$/;
-const font = /^<(\/?)(em|strong|s|u|span)(?: [\w-]+="[^"<>]*")*>$/;
+const mapped = /^<(div|p|li|dt|dd|h[1-6]|ins|del|blockquote|span|a)\b[^<>]*? id="([\w-]+)" data-ref="\2"[^<>]*>$/;
+const font = /^<(?:em|strong|s|u|span|code)(?: [\w-]+="[^"<>]*")*>$/;
 
-// Scan back over LyX font tags and inline graphics. The prefix through the opening tag
-// must have been identical since the last completed owner.
-function ownerAt(html: string, diff: number) {
-  let cursor = diff;
-  while (cursor > 0 && diff - cursor < 65536) {
-    const start = html.lastIndexOf("<", cursor - 1);
-    if (start < 0 || diff - start > 65536) return;
-    const content = html.indexOf(">", start) + 1;
-    if (!content || content > cursor || content - start > 2048) return;
-    const tag = html.slice(start, content);
-    const owner = mapped.exec(tag);
-    if (owner) return { name: owner[1], id: owner[2], content };
-    if (!font.test(tag) && !tag.startsWith("<img ")) return;
-    cursor = start;
+// Find a changed text node's child path from its nearest mapped owner.
+// Walk backwards only as far as that owner. An unchanged link, formula
+// or disclosure is a single sibling, however many elements it contains.
+function textOwner(html: string, start: number) {
+  const path = [0];
+  const skip: string[] = [];
+  let cursor = start;
+  while (cursor > 0 && start - cursor < 65536) {
+    const at = html.lastIndexOf("<", cursor - 1);
+    if (at < 0 || cursor - at > 2048) return;
+    const tag = html.slice(at, cursor);
+    const match = /^<(\/?)([\w-]+)\b[^<>]*>$/.exec(tag);
+    if (!match) return;
+    const name = match[2];
+    if (match[1]) {
+      if (skip.length > 64) return;
+      skip.push(name);
+    } else if (tag.endsWith("/>") || /^(br|img|hr|wbr)$/.test(name)) {
+      if (!skip.length) path[0]++;
+    } else if (skip.length) {
+      if (skip.pop() !== name) return;
+      if (!skip.length) path[0]++;
+    } else {
+      const owner = mapped.exec(tag);
+      if (owner) return {name, id:owner[2], path, content:cursor};
+      if (path.length > 32 || !font.test(tag)) return;
+      path.unshift(0);
+    }
+    cursor = html.lastIndexOf(">", at - 1) + 1;
+    if (!skip.length && cursor < at) path[0]++;
   }
   return;
 }
@@ -148,52 +164,27 @@ function textEdits(a: string, b: string, edits: PageEdit[], size: number): PageU
       right++;
       continue;
     }
-    const owner = ownerAt(a, left);
+    // The prefix of this text run was identical. Compare whole runs, then
+    // resume on the next '<' so every byte of markup must still match.
+    const start = a.lastIndexOf(">", left - 1) + 1;
+    const end = a.indexOf("<", left);
+    const next = b.indexOf("<", right);
+    if (!start || end < 0 || next < 0) return;
+    const before = a.slice(start, end);
+    const after = b.slice(right - (left - start), next);
+    size += before.length + after.length;
+    if (size > 65536 || edits.length >= 256 || !plain(before) || !plain(after)) return;
+    const owner = textOwner(a, start);
     if (!owner) return;
-    const begin = owner.content;
-    right -= left - begin;
-    left = begin;
-    // Within a styled owner, unchanged tags and text boundaries give
-    // every text node the same child path on both pages. Never accept
-    // markup, new siblings or removed text nodes as font-run edits.
-    const stack = [owner.name];
-    const path = [0];
-    while (stack.length) {
-      const end = a.indexOf("<", left);
-      const nextEnd = b.indexOf("<", right);
-      if (end < 0 || nextEnd < 0 || end - begin > 65536) return;
-      const stop = a.indexOf(">", end) + 1;
-      if (!stop || stop - end > 2048) return;
-      const tag = a.slice(end, stop);
-      if (!b.startsWith(tag, nextEnd)) return;
-      const before = a.slice(left, end);
-      const after = b.slice(right, nextEnd);
-      if (before !== after) {
-        size += before.length + after.length;
-        if (size > 65536 || edits.length >= 256 || !plain(before) || !plain(after)) return;
-        const edit: PageEdit = {id:owner.id, before:decodePreviewText(before), after:decodePreviewText(after)};
-        if (left !== begin || tag !== "</" + owner.name + ">") {
-          if (!before || !after) return;
-          edit.path = path.slice();
-        }
-        edits.push(edit);
-      }
-      left = stop;
-      right = nextEnd + tag.length;
-      if (tag === "</" + stack.at(-1) + ">") {
-        stack.pop();
-        path.pop();
-        if (path.length) path[path.length - 1]++;
-      } else if (tag.startsWith("<img ")) {
-        path[path.length - 1] += before ? 2 : 1;
-      } else {
-        const open = font.exec(tag);
-        if (!open || open[1] || stack.length > 32) return;
-        if (before) path[path.length - 1]++;
-        path.push(0);
-        stack.push(open[2]);
-      }
+    const edit: PageEdit = {id:owner.id, before:decodePreviewText(before), after:decodePreviewText(after)};
+    if (start !== owner.content || !a.startsWith("</" + owner.name + ">", end)) {
+      // Inserting or removing an entire text node changes later paths.
+      if (!before || !after) return;
+      edit.path = owner.path;
     }
+    edits.push(edit);
+    left = end;
+    right = next;
   }
   return left === a.length && right === b.length ? {edits} : undefined;
 }

@@ -2,7 +2,7 @@
 // Both samples include running the extension's lq adapter. The DOM is
 // jsdom, without Electron IPC, browser layout or painting.
 const { resolve, join } = require("node:path");
-const { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } = require("node:fs");
+const { copyFileSync, cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const assert = require("node:assert/strict");
 const { JSDOM } = require("../lyx_preview/node_modules/jsdom");
 const { renderWebviewHtml } = require("../lyx_preview/out/webview");
@@ -17,6 +17,8 @@ const split = process.argv.includes("--split");
 const review = process.argv.includes("--review");
 const styled = process.argv.includes("--styled");
 const graphic = process.argv.includes("--graphic");
+const guide = process.argv.includes("--guide");
+if (guide) assert.ok(!(review || split || styled || graphic), "Use --guide on its own.");
 const median = xs => +xs.sort((a,b) => a-b)[xs.length >> 1].toFixed(2);
 function open(render, page) {
   const html = renderWebviewHtml({ title:"Saved", render, stale:false, pending:false, page, scriptNonce:"measure" });
@@ -30,17 +32,29 @@ function open(render, page) {
 
 async function measure() {
   const dir = mkdtempSync(resolve(__dirname,"../target/save-"));
-  const file = join(dir, "save.lyx");
+  const file = guide ? join(dir, "fixtures/Help/UserGuide.lyx") : join(dir, "save.lyx");
   let current;
   try {
     mkdirSync(join(dir,".lq"));
     writeFileSync(join(dir,".lq/config.json"), '{"refresh":"none"}');
+    // Keep the manual and its relative references together. Edit inside
+    // a nested list item immediately following a keyboard shortcut.
+    let manual;
+    if (guide) {
+      cpSync(resolve(__dirname,"../tests/fixtures"),join(dir,"fixtures"),{recursive:true});
+      manual = readFileSync(file,"utf8");
+      assert.ok(manual.includes("changed the nesting depth"));
+    }
     const paragraph = s => "\\begin_layout Standard\n" + s + "\n\\end_layout\n";
     const unchanged = paragraph("A saved paragraph in a long document.");
     const image = join(dir, "figure & #1.png");
     if (graphic) copyFileSync(resolve(__dirname,"../tests/fixtures/Synthetic/live-figure.png"),image);
     const figure = graphic ? paragraph("\\begin_inset Graphics\n\tfilename figure & #1.png\n\\end_inset") : "";
     function write(n) {
+      if (guide) {
+        writeFileSync(file, manual.replace("changed the nesting depth", "changed the nesting depth (revision " + n + ")"));
+        return;
+      }
       const changed = styled ? "text <\n\\emph on\n\\series bold\n"+n+"\n\\series default\n\\emph default\n> & more"
         : "text <" + n + "> & more";
       const deletion = review ? "\\change_deleted 1 1700000000\nold\n\\change_unchanged\n" : "";
@@ -81,7 +95,8 @@ async function measure() {
           assert.equal(!!update.paragraphs, review || split);
           const edits = update.edits.map(edit =>
             edit.image ? {...edit, src: require("node:url").pathToFileURL(edit.after).href} : edit);
-          assert.equal(edits.length, Number(!review && !split) + Number(graphic));
+          if (guide) assert.equal(edits.filter(edit => !edit.image).length,1);
+          else assert.equal(edits.length, Number(!review && !split) + Number(graphic));
           const data = {type:"refreshText", base: String(page-1), page: String(page), ...update, edits, stale:false};
           bytes = Buffer.byteLength(JSON.stringify(data));
           const {window} = current;
@@ -91,8 +106,10 @@ async function measure() {
         assert.equal(current.ready(), String(page));
         const doc = current.window.document;
         const extra = Number(split && page%2 === 1);
-        assert.equal(doc.getElementById("tok-"+(paragraphs+Number(graphic)+extra)).textContent,"End");
-        if (review && page%2) {
+        if (!guide) assert.equal(doc.getElementById("tok-"+(paragraphs+Number(graphic)+extra)).textContent,"End");
+        if (guide) {
+          assert.ok(doc.querySelector("article").textContent.includes("changed the nesting depth (revision "+page+")"));
+        } else if (review && page%2) {
           assert.equal(doc.getElementById("lyx-authors"),null);
           assert.equal(doc.querySelector("ins,del"),null);
           assert.equal(doc.getElementById("tok-"+(paragraphs/2+1+Number(graphic))).textContent,split ? "Revised" : "Revisedaccepted");
@@ -110,7 +127,7 @@ async function measure() {
     console.table([true,false].map(full => {
       const samples = rows.filter(row => row.full === full);
       const mid = k => median(samples.map(row=>row[k]));
-      return {paragraphs, split, review, styled, graphic, method:full?"full":"update", pageBytes:mid("bytes"),
+      return {input:guide?"UserGuide":paragraphs, split, review, styled, graphic, method:full?"full":"update", pageBytes:mid("bytes"),
         cliAndParseMs:mid("host"), pageMs:mid("dom"), combinedMs:mid("total")};
     }));
   } finally {

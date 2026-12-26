@@ -159,6 +159,49 @@ describe("Changes menu", () => {
     }), {numRuns:24});
   });
 
+  it("edits repeated prose beside links, formulas and disclosures without rebuilding the insets", () => {
+    const inset = fc.constantFrom(
+      '<a href="#sec-1" class="ref">same</a>',
+      '<span class="formula"><math><mrow><mi>x</mi><mspace width="1em"/><mo>+</mo><mi>y</mi></mrow></math></span>',
+      '<details class="disclose foot"><summary>1</summary><span>same</span></details>',
+      '<span class="specialchar" data-lq-text="LyX">LyX</span>',
+      '<kbd title="depth-decrement">Alt+Shift+Left</kbd>',
+      '<span class="newline"></span><br>',
+      '<code>Inline</code>',
+    );
+    const part = fc.record({inset, before:fc.boolean(), after:fc.boolean(), nested:fc.boolean()});
+    fc.assert(fc.property(fc.array(part,{minLength:1,maxLength:12}),fc.boolean(),(parts, tableCell) => {
+      const page = (html:string) => ({html, diagnostics:[], changes:[]} as unknown as LiveRender);
+      const body = (fresh:boolean) => {
+        const parent = tableCell ? "span" : "div";
+        let text = `<${parent} id="tok-73" data-ref="tok-73">`;
+        for (const [i,p] of parts.entries()) {
+          const left = fresh && p.before ? "字 &amp; &lt;i&gt;"+i : "same";
+          const right = fresh && p.after ? "é &quot;🙂&quot;"+i : "same";
+          text += p.nested ? `<em>${left}</em>${p.inset}<strong>${right}</strong>` : left + p.inset + right;
+        }
+        return text + "</"+parent+">";
+      };
+      const before = body(false), after = body(true);
+      const update = pageUpdate(page(before),page(after));
+      assert.ok(update && !update.paragraphs);
+      const ui = controls(before, [], null, "tracked", 4);
+      try {
+        const parent = ui.$("#tok-73");
+        const children = Array.from(parent.querySelectorAll("*"));
+        const data = {type:"refreshText",base:"4",page:"5",...update};
+        ui.receive(data);
+        assert.deepEqual(ui.messages.at(-1),{type:"ready",page:"5"});
+        const expected = ui.doc.createElement("template");
+        expected.innerHTML = after;
+        assert.ok(parent.isEqualNode(expected.content.firstElementChild));
+        assert.deepEqual(Array.from(parent.querySelectorAll("*")),children);
+        assert.equal(pageUpdate(page(before),page(after.replace("tok-73","tok-74"))),undefined);
+        assert.equal(pageUpdate(page(before),page(after.replace(parts[0].inset, "<a href='x'>x</a>"))),undefined);
+      } finally {ui.window.close();}
+    }), {numRuns:42});
+  });
+
   it("updates adjacent Standard paragraphs like a full paint when a save splits, joins or styles prose", () => {
     const word = fc.array(fc.constantFrom("«", "😄", "字", "é", " ", "#", "$&", "&lt;", "<img src=x>", "</div>"),
       {minLength:1, maxLength:5}).map(parts => parts.join(""));
