@@ -1,10 +1,10 @@
 //! `lq bib` (Deno `cli.ts` bib branches).
 
-use super::common::{CliError, ParsedArgs, Sequence, print_json};
-use crate::Document;
+use super::common::{CliError, ParsedArgs, Sequence, print_json, read_lyx_source};
+use super::projection::visit_selected;
 use crate::bib::{Citation, bibliography_filenames, for_each_record};
 use crate::paths::resolve_document_asset;
-use crate::query::query;
+use crate::query::FlatSelector;
 use crate::text_utils::inset_param;
 use regex::RegexSetBuilder;
 use serde::Serialize;
@@ -136,12 +136,22 @@ fn lyx_dir(file_path: &str) -> PathBuf {
     abs.parent().map(Path::to_path_buf).unwrap_or(abs)
 }
 
-fn collect_bib_paths(ast: &Document, file_path: &str) -> Result<Vec<PathBuf>, CliError> {
-    let nodes = match query(ast, "inset[CommandInset bibtex]") {
-        Ok(nodes) => nodes,
-        Err(error) => return Err(CliError::new("INVALID_SELECTOR", error.message)),
-    };
-    if nodes.is_empty() {
+fn collect_bib_paths(file_path: &str) -> Result<Vec<PathBuf>, CliError> {
+    let source = read_lyx_source(file_path)?;
+    let plan = FlatSelector::parse("inset[CommandInset bibtex]", false)
+        .expect("a structural inset selector");
+    let selected = plan
+        .select(&source)
+        .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
+    let mut found = false;
+    let mut databases = Vec::new();
+    visit_selected(&source, selected, |doc, node, _| {
+        found = true;
+        if let Some(value) = inset_param(doc, node, "bibfiles") {
+            databases.push(value.to_owned());
+        }
+    })?;
+    if !found {
         return Err(CliError::new(
             "NO_BIBLIO",
             format!(
@@ -151,15 +161,13 @@ fn collect_bib_paths(ast: &Document, file_path: &str) -> Result<Vec<PathBuf>, Cl
     }
     let lyx_dir = lyx_dir(file_path);
     let mut bib_paths = Vec::new();
-    for node in nodes {
-        if let Some(value) = inset_param(ast, node, "bibfiles") {
-            bib_paths.extend(
-                bibliography_filenames(value, |name| {
-                    resolve_document_asset(name, [lyx_dir.as_path()]).is_file()
-                })
-                .map(|name| resolve_document_asset(&name, [lyx_dir.as_path()])),
-            );
-        }
+    for value in databases {
+        bib_paths.extend(
+            bibliography_filenames(&value, |name| {
+                resolve_document_asset(name, [lyx_dir.as_path()]).is_file()
+            })
+            .map(|name| resolve_document_asset(&name, [lyx_dir.as_path()])),
+        );
     }
     Ok(bib_paths)
 }
@@ -168,11 +176,7 @@ pub fn run_direct_bib(file_path: &str, flags: &ParsedArgs) -> Result<(), CliErro
     print_bib_files(&[PathBuf::from(file_path)], flags.str("search"))
 }
 
-pub fn run_document_bib(
-    ast: &Document,
-    file_path: &str,
-    flags: &ParsedArgs,
-) -> Result<(), CliError> {
-    let bib_paths = collect_bib_paths(ast, file_path)?;
+pub fn run_document_bib(file_path: &str, flags: &ParsedArgs) -> Result<(), CliError> {
+    let bib_paths = collect_bib_paths(file_path)?;
     print_bib_files(&bib_paths, flags.str("search"))
 }

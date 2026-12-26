@@ -3,9 +3,8 @@
 use super::increment;
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::cli::common::{CliError, print_json, push_warning};
-use crate::cli::projection::visit_regions;
+use crate::cli::projection::visit_selected;
 use crate::excerpt::extract_all_text;
-use crate::parser::TreeBuilder;
 use crate::query::Selection;
 use crate::text_utils::{
     TextRegion, advance_region, is_change_marker_key, is_paragraph_block, separate_paragraph,
@@ -69,38 +68,16 @@ impl TextOutput {
     }
 }
 
-/// Retain only the current outermost matched subtree. Nested matches
-/// share it and are emitted in preorder, before the next sibling.
 pub(super) fn read_selected(
     source: &str,
-    mut selector: Selection<'_>,
+    selector: Selection<'_>,
     count: bool,
     source_lines: bool,
 ) -> Result<(), CliError> {
     let mut output = TextOutput::new(count);
-    let mut tree = TreeBuilder::new();
-    let mut selected_nodes = Vec::new();
-    let mut root = None;
-    visit_regions(source, usize::MAX, |depth, line, kind, region| {
-        if root.is_some_and(|start| depth <= start) {
-            for (id, region) in selected_nodes.drain(..) {
-                output.add(&tree.doc, id, region);
-            }
-            tree.clear();
-            root = None;
-        }
-        let selected = selector.next_matches(kind);
-        if selected || root.is_some() {
-            let start = *root.get_or_insert(depth);
-            let id = tree.push(depth - start, line, kind);
-            if selected {
-                selected_nodes.push((id, region.selected));
-            }
-        }
+    visit_selected(source, selector, |doc, id, region| {
+        output.add(doc, id, region)
     })?;
-    for (id, region) in selected_nodes {
-        output.add(&tree.doc, id, region);
-    }
     // Do not publish a prefix when a trailing delimiter was malformed.
     output.print(source_lines);
     Ok(())

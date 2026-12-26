@@ -304,6 +304,9 @@ or create a local .lq directory and run the command from that project.",
         }
     }
 
+    if command == "bib" {
+        return bib::run_document_bib(file_path, &parsed);
+    }
     if command == "dump" {
         return dump::run_dump(file_path, selector, &parsed, source_lines);
     }
@@ -337,10 +340,6 @@ or create a local .lq directory and run the command from that project.",
     drop(loaded.text);
 
     match command {
-        "bib" => {
-            bib::run_document_bib(&ast, file_path, &parsed)?;
-            return Ok(());
-        }
         "schema" => {
             schema::run_schema(&ast, &user_config)?;
             return Ok(());

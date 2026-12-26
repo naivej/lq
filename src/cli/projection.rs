@@ -3,13 +3,46 @@
 //! selections share the same nodes and each child list is a slice.
 use super::common::{CliError, Sequence};
 use crate::annotated::{ChildCounts, OutputNode};
-use crate::ast::Syntax;
-use crate::parser::visit_document;
+use crate::ast::{Document, NodeId, Syntax};
+use crate::parser::{TreeBuilder, visit_document};
 use crate::query::Selection;
 use crate::text_utils::{TextRegion, advance_region};
 use crate::traversal::collects_text;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use std::collections::HashMap;
+
+/// Retain only the current outermost matched subtree. Nested matches
+/// share it and are emitted in preorder, before the next sibling.
+pub(super) fn visit_selected(
+    source: &str,
+    mut selector: Selection<'_>,
+    mut visit: impl FnMut(&Document, NodeId, TextRegion),
+) -> Result<(), CliError> {
+    let mut tree = TreeBuilder::new();
+    let mut selected_nodes = Vec::new();
+    let mut root = None;
+    visit_regions(source, usize::MAX, |depth, line, kind, region| {
+        if root.is_some_and(|start| depth <= start) {
+            for (id, region) in selected_nodes.drain(..) {
+                visit(&tree.doc, id, region);
+            }
+            tree.clear();
+            root = None;
+        }
+        let selected = selector.next_matches(kind);
+        if selected || root.is_some() {
+            let start = *root.get_or_insert(depth);
+            let id = tree.push(depth - start, line, kind);
+            if selected {
+                selected_nodes.push((id, region.selected));
+            }
+        }
+    })?;
+    for (id, region) in selected_nodes {
+        visit(&tree.doc, id, region);
+    }
+    Ok(())
+}
 
 struct Row<'a> {
     kind: Syntax<'a>,
