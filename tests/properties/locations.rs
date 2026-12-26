@@ -133,4 +133,55 @@ proptest! {
             prop_assert_eq!(&label["line"], locate(&key));
         }
     }
+
+    #[test]
+    fn repeated_input_uses_occurrence_specific_numbers_ids_and_parent_lines(
+        count in 2usize..7, crlf in any::<bool>(), recurse in any::<bool>(), gap in 0usize..5,
+    ) {
+        use std::collections::HashSet;
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let layout = env.write_file("layouts/article.layout",
+            "Style Standard\n Align Block\nEnd\nStyle Section\n LabelType Counter\n LabelCounter section\n TocLevel 1\nEnd\n");
+        env.run(&["init","--global","--layouts-dir",path_arg(layout.parent().unwrap())]);
+        let input = |file: &str| format!("\\begin_layout Standard\n\\begin_inset CommandInset include\nLatexCommand input\nfilename \"{file}\"\n\\end_inset\n\\end_layout\n");
+        let header = "\\textclass article\n";
+        let mut child_body = format!("{}\\begin_layout Section\nShared heading\n\\end_layout\n", "\n".repeat(gap));
+        child_body.push_str("\\begin_layout Standard\nBefore revision\n\\end_layout\n");
+        if recurse { child_body.push_str(&input("master.lyx")); }
+        let child = env.write_lyx("shared.lyx", &child_body, header);
+        line_endings(&child, crlf);
+        let root_body: String = (0..count).map(|i| input(if i%2 == 0 {"shared.lyx"} else {"./shared.lyx"})).collect();
+        let root = env.write_lyx("master.lyx", &root_body, header);
+        line_endings(&root, !crlf);
+        let via = lines(&root, "\\begin_inset CommandInset include");
+        for revision in ["Before revision","After revision"] {
+            let saved = fs::read_to_string(&child).unwrap().replace("Before revision", revision);
+            fs::write(&child, &saved).unwrap();
+            let hash = lq::hash_text(&saved);
+            let result = env.run(&["preview",path_arg(&root)]);
+            validate_live_response(&result).unwrap();
+            let html = result["html"].as_str().unwrap();
+            prop_assert_eq!(html.matches(revision).count(),count);
+            let mut ids = HashSet::new();
+            let mut pointers = Vec::new();
+            for token in result["tokens"].as_array().unwrap() {
+                prop_assert!(ids.insert(token["id"].as_str().unwrap()));
+                let bundle = &token["bundle"];
+                if bundle.get("file").is_none() { continue; }
+                prop_assert_eq!(&bundle["diskHash"], hash.as_str());
+                if bundle["selector"].as_str().unwrap().starts_with("layout[Section]") {
+                    prop_assert_eq!(&bundle["line"], saved_line(&child, "\\begin_layout Section"));
+                    let pos = pointers.len()+1;
+                    let owner = format!("inset[CommandInset include]:nth-match({pos})");
+                    prop_assert_eq!(&bundle["via"]["selector"], owner.as_str());
+                    pointers.push(bundle["via"]["line"].as_u64().unwrap() as usize);
+                }
+            }
+            prop_assert_eq!(&pointers, &via);
+            for number in 1..=count {
+                let numbered = format!("<span class=\"heading-number\">{number} </span>Shared heading");
+                prop_assert!(html.contains(&numbered), "{}", html);
+            }
+        }
+    }
 }

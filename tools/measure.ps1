@@ -33,6 +33,15 @@ $lists = Join-Path $dir 'lists.lyx'
 $alternating = "\begin_layout Itemize`nList item`n\end_layout`n\begin_layout Standard`nBody`n\end_layout`n" * 3000
 $sample = Get-Content -LiteralPath $large -Raw
 Set-Content -LiteralPath $lists -Encoding utf8NoBOM -Value $sample.Replace($body, $alternating)
+# Repeated input of a common subdocument. The same source has a distinct
+# counter context, mapping and set of anchors at each occurrence.
+$master = Join-Path $dir 'master.lyx'
+$child = Join-Path $dir 'shared.lyx'
+$section = "\begin_layout Section`nCommon heading`n\end_layout`n"
+$section += "\begin_layout Standard`nA shared paragraph with some text.`n\end_layout`n" * 149
+$include = "\begin_layout Standard`n\begin_inset CommandInset include`nLatexCommand input`nfilename `"shared.lyx`"`n\end_inset`n\end_layout`n"
+Set-Content -LiteralPath $child -Encoding utf8NoBOM -Value $sample.Replace($body, $section)
+Set-Content -LiteralPath $master -Encoding utf8NoBOM -Value $sample.Replace($body, ($include * 80))
 $chain = Join-Path $dir 'chain.lyx'
 $paragraphs = "\begin_layout Standard`ntext`n\end_layout`n" * 300
 Set-Content -LiteralPath $chain -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraphs)
@@ -128,6 +137,8 @@ $cases = [ordered]@{
     '20k delete one' = 'delete', $edit, 'layout[Standard]:first'
     '20k tracked replace' = $replace
     '20k undo' = 'undo', $edit
+    '80 includes preview' = 'preview', $master
+    '80 includes audit' = 'outline', $master, 'brokenrefs'
     '20k preview' = 'preview', $large
     'guide odd last' = 'read', $guide, 'layout ~ layout:nth-match(odd):last', '--count'
     'guide section ranges' = 'read', $guide, 'layout[Section] ~ layout:until(layout[Section]):nth-match(3n+1):last', '--count'
