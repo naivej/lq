@@ -838,3 +838,6 @@ fn table_picker_skips_custom_outline_entries_without_renumbering_grids() {
     assert_eq!(default, by_position);
     assert_eq!(default["data"], json!([["Grid cell"]]));
 }
+
+#[path = "properties/audit.rs"]
+mod generated;

@@ -51,6 +51,10 @@ $grid = "\begin_layout Standard`n\begin_inset Tabular`n<lyxtabular version=`"3`"
     "</lyxtabular>`n\end_inset`n\end_layout`n"
 $marked = $sample.Replace($body, $grid).Replace('\end_header', "\author 1 `"lq user`"`n\end_header")
 Set-Content -LiteralPath $table -Encoding utf8NoBOM -Value $marked
+$referencesDoc = Join-Path $dir 'references.lyx'
+$reference = "See`n\begin_inset CommandInset ref`nLatexCommand ref`nreference `"sec:missing`"`n\end_inset`n"
+$series = "\begin_layout Standard`n" + ($reference * 2000) + "\end_layout`n"
+Set-Content -LiteralPath $referencesDoc -Encoding utf8NoBOM -Value $sample.Replace($body, $series)
 # A reference audit needs keys and parse coverage, while bib needs entries.
 $paper = Join-Path $dir 'paper.lyx'
 $bib = Join-Path $dir 'refs.bib'
@@ -101,6 +105,7 @@ $cases = [ordered]@{
     'guide find count' = 'find', $guide, 'the', '--count'
     'guide find' = 'find', $guide, 'the'
     'guide outline' = 'outline', $guide
+    '2k reference excerpts' = 'outline', $referencesDoc, 'brokenrefs'
     'guide audit' = 'outline', $guide, 'brokenrefs'
     'guide preview' = 'preview', $guide
     '96MiB cached graphic' = 'preview', $graphic
