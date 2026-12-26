@@ -1,5 +1,7 @@
 //! Generated regression cases for the public CLI and the document library.
 //! Keep slow process properties bounded. PROPTEST_CASES can raise the budget.
+#[path = "properties/authors.rs"]
+mod authors;
 mod common;
 #[path = "properties/dump.rs"]
 mod dump;
