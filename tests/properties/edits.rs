@@ -627,4 +627,236 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read_to_string(file).unwrap(), expected);
     }
+
+    // DL48, DL92, DL103 and DL106. Multiple selector arms can reach one
+    // paragraph through different owners. Count each original hit exactly once.
+    #[test]
+    fn enclosing_and_direct_targets_share_one_search_on_the_saved_text(
+        tracked in any::<bool>(),
+        reverse in any::<bool>(),
+        copies in 1..8usize,
+        lines in 1..6usize,
+        word in prop::sample::select(vec!["word", "é", "字", "🙂"]),
+    ) {
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let original = format!("{}|\n", word.repeat(copies)).repeat(lines);
+        let body = format!("\\begin_layout Standard\n{original}\\end_layout\n");
+        let file = env.write_lyx("once.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let selector = if reverse {
+            "layout text, layout"
+        } else {
+            "layout, layout text"
+        };
+        let replacement = format!("{word}X");
+        let result = env.run(&["set", path, selector, &replacement, "--find", word]);
+        let warnings = json_warnings(&result).join(" ");
+        prop_assert!(
+            warnings.contains(&format!("matched {} occurrence", copies * lines)),
+            "{}",
+            result
+        );
+        prop_assert_eq!(result["modified_nodes"].as_u64(), Some(1), "{}", result);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert_eq!(
+            views(&saved).accepted,
+            original.replace('\n', "").replace(word, &replacement),
+            "{}",
+            saved
+        );
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
+
+    #[test]
+    fn a_union_preserves_each_runs_own_change_and_property_scope(
+        reverse in any::<bool>(),
+        text in any::<bool>(),
+        tracked in any::<bool>(),
+        copies in 1..5usize,
+        property in prop::sample::select(vec!["emph on", "series bold", "shape italic"]),
+    ) {
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let name = property.split_whitespace().next().unwrap();
+        let roles = [
+            ("inserted", true),
+            ("deleted", false),
+            ("current", true),
+            ("inserted", false),
+            ("deleted", true),
+            ("current", false),
+        ];
+        let mut body = "\\begin_layout Standard\n".to_owned();
+        let mut accepted = String::new();
+        for (i, (kind, style)) in roles.into_iter().enumerate() {
+            if style {
+                body.push_str(&format!("\\{property}\n"));
+            }
+            if kind != "current" {
+                body.push_str(&format!("\\change_{kind} 2 {}\n", 200 + i));
+            }
+            let run = "old".repeat(copies);
+            body.push_str(&format!("{run}\n"));
+            if kind != "current" {
+                body.push_str("\\change_unchanged\n");
+            }
+            if style {
+                body.push_str(&format!("\\{name} default\n"));
+            }
+            body.push_str("|\n");
+            if style && (tracked || kind != "deleted") {
+                accepted.push_str(&"New".repeat(copies));
+            } else if kind != "deleted" {
+                accepted.push_str(&run);
+            }
+            accepted.push('|');
+        }
+        body.push_str("\\end_layout\n");
+        let file = env.write_lyx("scopes.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let target = if text { "layout text" } else { "layout" };
+        let mut arms = ["current", "deleted", "inserted"]
+            .map(|region| format!("{target}:property({name}):change({region})"));
+        if reverse {
+            arms.reverse();
+        }
+        let selector = arms.join(", ");
+        let result = env.run(&["set", path, &selector, "New", "--find", "old"]);
+        let saved = fs::read_to_string(&file).unwrap();
+        let warnings = json_warnings(&result).join(" ");
+        prop_assert!(
+            warnings.contains(&format!("matched {} occurrence", 3 * copies)),
+            "{}\n{}",
+            result,
+            saved
+        );
+        prop_assert_eq!(views(&saved).accepted, accepted, "{}", saved);
+        prop_assert_eq!(
+            result["modified_nodes"].as_u64(),
+            Some(if text { 3 } else { 1 }),
+            "{}",
+            result
+        );
+        if tracked {
+            prop_assert_eq!(
+                views(&saved).deleted.matches("old").count(),
+                4 * copies,
+                "{}",
+                saved
+            );
+            prop_assert!(saved.contains("\\change_deleted 2 201"), "{}", saved);
+            prop_assert!(saved.contains("\\change_deleted 2 204"), "{}", saved);
+        } else {
+            prop_assert_eq!(
+                views(&saved).deleted,
+                format!("{}{}", "old".repeat(copies), "New".repeat(copies)),
+                "{}",
+                saved
+            );
+        }
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
+
+    #[test]
+    fn nested_and_direct_scopes_only_grant_access_to_the_runs_they_selected(
+        reverse in any::<bool>(),
+        target in
+            prop::sample::select(vec!["layout[Plain Layout]", "layout[Plain Layout] text"]),
+        deleted in any::<bool>(),
+        tracked in any::<bool>(),
+        copies in 1..6usize,
+    ) {
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let region = if deleted { "deleted" } else { "inserted" };
+        let run = "old".repeat(copies);
+        let body = format!(
+            "\\begin_layout Standard\n\\emph on\nold\n\\emph default\n\\begin_inset Caption Standard\n\\begin_layout Plain Layout\n\\emph on\n{run}\n\\emph default\n\\change_{region} 2 123\n{run}\n\\change_unchanged\n{run}\n\\end_layout\n\\end_inset\n\\end_layout\n"
+        );
+        let file = env.write_lyx("caption.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let mut arms = [
+            "layout[Standard]:property(emph)".to_owned(),
+            format!("{target}:change({region})"),
+        ];
+        if reverse {
+            arms.reverse();
+        }
+        let result = env.run(&["set", path, &arms.join(", "), "NEW", "--find", "old"]);
+        let saved = fs::read_to_string(&file).unwrap();
+        let count = 1 + 2 * copies;
+        let warnings = json_warnings(&result).join(" ");
+        prop_assert!(
+            warnings.contains(&format!("matched {count} occurrence")),
+            "{}\n{}",
+            result,
+            saved
+        );
+        prop_assert_eq!(saved.matches("NEW").count(), count, "{}", saved);
+        prop_assert_eq!(
+            saved.matches("old").count(),
+            if tracked { count + copies } else { copies },
+            "{}",
+            saved
+        );
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
+
+    // DL106 B1, DL120 A3. LyX exports the original deletion under its
+    // original reviewer. The new author can only reject their own revision.
+    #[test]
+    fn a_phrase_across_deleted_and_current_runs_requires_both_scopes(
+        left in "[a-fé]{1,7}",
+        right in "[g-z字]{1,8}",
+        text in any::<bool>(),
+        reverse in any::<bool>(),
+    ) {
+        let env = MutationSession::tracked("Bob");
+        let original = format!(
+            "\\begin_layout Standard\nBEFORE\n\\change_deleted 1 123\n{left}\n\\change_unchanged\n{right}\nAFTER\n\\end_layout\n"
+        );
+        let file = env.write_lyx("both.lyx", &original, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let phrase = format!("{left}{right}");
+        let target = if text { "layout text" } else { "layout" };
+        let mut scopes = ["current", "deleted"].map(|kind| format!("{target}:change({kind})"));
+        for arm in &scopes {
+            let fail = env.run(&["set", path, arm, "NEW", "--find", &phrase]);
+            prop_assert_eq!(fail["code"].as_str(), Some("NO_MATCH"), "{}", fail);
+            prop_assert_eq!(fs::read(&file).unwrap(), before.clone());
+        }
+        if reverse {
+            scopes.reverse();
+        }
+        let ok = env.run(&["set", path, &scopes.join(", "), "NEW", "--find", &phrase]);
+        prop_assert_eq!(ok["modified_nodes"].as_u64(), Some(1), "{}", ok);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert_eq!(views(&saved).accepted, "BEFORENEWAFTER", "{}", saved);
+        prop_assert!(
+            saved.contains(&format!(
+                "\\change_deleted 1 123\n{left}\n\\change_deleted 2 "
+            )),
+            "{}",
+            saved
+        );
+        let replay = env.run(&["undo", path, "layout"]);
+        prop_assert_eq!(replay["undone_changes"].as_u64(), Some(2), "{}", replay);
+        let restored = fs::read_to_string(&file).unwrap();
+        prop_assert_eq!(
+            views(&restored).accepted,
+            format!("BEFORE{right}AFTER"),
+            "{}",
+            restored
+        );
+        prop_assert_eq!(views(&restored).deleted, left, "{}", restored);
+        prop_assert!(restored.contains("\\change_deleted 1 123"), "{}", restored);
+    }
 }

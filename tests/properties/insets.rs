@@ -533,4 +533,60 @@ proptest! {
             }
         }
     }
+
+    // A line of inset metadata, raw TeX or preamble data is not a
+    // continuation of the next line. A match must fit one physical line.
+    #[test]
+    fn replacing_across_adjacent_parameter_lines_never_fuses_them(
+        text in "[a-z字é]{1,10}",
+        kind in 0..4usize,
+    ) {
+        let env = MutationSession::new();
+        let (selector, opening, first, second) = match kind {
+            0 => (
+                "inset[CommandInset ref]",
+                "CommandInset ref",
+                "LatexCommand ref",
+                "reference \"key\"",
+            ),
+            1 => ("inset[Formula]", "Formula", "a+b", "=c"),
+            2 => ("inset[ERT]", "ERT", "alpha", "beta"),
+            _ => ("preamble", "", "left", "right"),
+        };
+        let payload = format!("{first}\n{second}\n");
+        let (body, header) = if kind == 3 {
+            (
+                "\\begin_layout Standard\nx\n\\end_layout\n".to_owned(),
+                format!("\\begin_preamble\n{payload}\\end_preamble\n"),
+            )
+        } else {
+            (
+                format!(
+                    "\\begin_layout Standard\n\\begin_inset {opening}\n{payload}\\end_inset\n\\end_layout\n"
+                ),
+                String::new(),
+            )
+        };
+        let file = env.write_lyx("lines.lyx", &body, &header);
+        let path = path_arg(&file);
+        let before = fs::read_to_string(&file).unwrap();
+        let split = env.run(&[
+            "set",
+            path,
+            selector,
+            &text,
+            "--find",
+            &format!("{first}{second}"),
+        ]);
+        prop_assert_eq!(split["code"].as_str(), Some("NO_MATCH"), "{}", split);
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), before.clone());
+        let joined = env.run(&["set", path, selector, &text, "--find", second]);
+        prop_assert_eq!(joined["modified_nodes"].as_u64(), Some(1), "{}", joined);
+        prop_assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            before.replace(&payload, &format!("{first}\n{text}\n"))
+        );
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
 }

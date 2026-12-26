@@ -9,7 +9,7 @@ use crate::text_utils::{
     enter_traversal_state, traversal_change, traversal_region,
 };
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1271,9 +1271,9 @@ pub fn apply_cross_node_replace(
         tracked,
         author_id,
         ts,
-        scope,
+        scope.is_some_and(ScopePredicate::includes_deleted),
         inherited_state,
-        None,
+        |_, runs| scope.is_none_or(|scope| scope.matches_span(runs)),
     )
 }
 
@@ -1286,11 +1286,10 @@ pub(crate) fn apply_cross_node_replace_in_selection(
     tracked: bool,
     author_id: i32,
     ts: &str,
-    scope: Option<&ScopePredicate>,
+    include_deleted: bool,
     inherited_state: Option<&TraversalState>,
-    selected_text: Option<&HashSet<NodeId>>,
+    mut selected: impl FnMut(&Document, &[TextSegment]) -> bool,
 ) -> CrossNodeReplace {
-    let include_deleted = scope.is_some_and(ScopePredicate::includes_deleted);
     let opts = ConcatOpts {
         include_deleted,
         inherited_state: inherited_state.cloned(),
@@ -1300,21 +1299,7 @@ pub(crate) fn apply_cross_node_replace_in_selection(
     let mut edits = Vec::new();
     let mut crossed_inset_count = 0;
     let trimmed = trim_common_affixes(find_str, new_value);
-    let in_scope = |runs: &[TextSegment]| {
-        scope.is_none_or(|scope| scope.matches_span(runs))
-            && selected_text.is_none_or(|selected| {
-                let has_tracked_text = runs.iter()
-                    .any(|segment| traversal_region(&segment.state) != TextRegion::Current);
-                has_tracked_text
-                    && doc.node(parent).children
-                        [runs[0].child_index..=runs[runs.len()-1].child_index]
-                        .iter()
-                        .all(|node| {
-                            selected.contains(node)
-                                || !matches!(&doc.node(*node).kind, NodeKind::Text { text } if !text.is_empty())
-                        })
-            })
-    };
+    let in_scope = |runs: &[TextSegment]| selected(doc, runs);
     for hit in direct_text_matches(doc, parent, &segments, &full_text, find_str, in_scope) {
         if hit.crossed_block {
             crossed_inset_count += 1;

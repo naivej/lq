@@ -717,15 +717,17 @@ impl ScopePredicate {
         self.groups.iter().any(|group| requests_deleted(group))
     }
 
+    pub(crate) fn matches_state(&self, state: &TraversalState) -> bool {
+        let region = match traversal_region(state) {
+            TextRegion::Current => ScopeState::Current,
+            TextRegion::Inserted => ScopeState::Inserted,
+            TextRegion::Deleted => ScopeState::Deleted,
+        };
+        self.matches(region, &state.properties)
+    }
+
     pub(crate) fn matches_span(&self, runs: &[TextSegment]) -> bool {
-        runs.iter().all(|segment| {
-            let region = match traversal_region(&segment.state) {
-                TextRegion::Current => ScopeState::Current,
-                TextRegion::Inserted => ScopeState::Inserted,
-                TextRegion::Deleted => ScopeState::Deleted,
-            };
-            self.matches(region, &segment.state.properties)
-        })
+        runs.iter().all(|run| self.matches_state(&run.state))
     }
 }
 

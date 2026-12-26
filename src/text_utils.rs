@@ -775,7 +775,7 @@ pub(crate) fn direct_text_matches<'a>(
     segments: &'a [TextSegment],
     text: &'a str,
     needle: &'a str,
-    in_scope: impl Fn(&[TextSegment]) -> bool + 'a,
+    mut in_scope: impl FnMut(&[TextSegment]) -> bool + 'a,
 ) -> impl Iterator<Item = TextMatch<'a>> + 'a {
     let mut pos = 0;
     let mut first = SegmentCursor::default();

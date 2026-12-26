@@ -166,6 +166,8 @@ $cases = [ordered]@{
     '12k direct text' = 'set', $edit, 'layout text:property(emph)', 'new'
     '400 table rows replay' = 'undo', $edit, 'inset[Tabular]'
     '800 pending text' = 'set', $edit, 'layout text:change(inserted)', 'new'
+    '800 mixed find' = 'set', $edit, 'layout text', 'changed', '--find', '.'
+    '800 mixed set' = 'set', $edit, 'layout text', 'changed'
     '20k insert one' = 'insert', $edit, 'layout:last', 'after', '--layout', 'Standard', '--text', 'Inserted'
     '20k delete one' = 'delete', $edit, 'layout[Standard]:first'
     '20k untracked delete' = 'delete', $edit, 'layout[Standard]:last'
@@ -225,7 +227,7 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $styled -Destination $edit
     } elseif ($name -eq '400 table rows replay') {
         Copy-Item -LiteralPath $table -Destination $edit
-    } elseif ($name -eq '800 pending text') {
+    } elseif ($name -like '800 *') {
         Copy-Item -LiteralPath $review -Destination $edit
     } elseif ($name -in '20k tracked replace', '20k undo', '20k delete one', '20k untracked delete', '20k insert one') {
         # Recreate the same isolated input and use this binary's own snapshot.
