@@ -59,10 +59,39 @@ impl DocumentNumbers {
     }
 }
 
+/// A label in a continued theorem or list still refers to that
+/// environment. Leaving the sequence restores the previous target.
+#[derive(Default)]
+pub(crate) struct Environment<'a, T> {
+    saved: Option<(&'a str, T)>,
+}
+
+impl<'a, T: Clone> Environment<'a, T> {
+    pub fn begin(&mut self, layout: &OutlineLayout, name: &'a str, current: &mut T) -> bool {
+        if let Some((previous, _)) = self.saved.as_ref() {
+            if *previous == name {
+                return true;
+            }
+            self.end(current);
+        }
+        if layout.is_environment(name) {
+            self.saved = Some((name, current.clone()));
+        }
+        false
+    }
+
+    pub fn end(&mut self, current: &mut T) {
+        if let Some((_, previous)) = self.saved.take() {
+            *current = previous;
+        }
+    }
+}
+
 /// Counters used while rendering listings, formulas, and disclosed content.
 #[derive(Clone, Default)]
 pub(crate) struct CounterState {
     chapter: String,
+    local_labels: HashMap<String, u32>,
     floats: HashMap<String, u32>,
     subfloats: HashMap<String, u32>,
     equation: u32,
@@ -90,6 +119,14 @@ pub(crate) fn layout_in_title(layout: &OutlineLayout, name: &str) -> bool {
 }
 
 impl CounterState {
+    /// Disclosed notes start with fresh local counters and have no
+    /// entries in the output document's numbering pass.
+    pub(crate) fn local_label(&mut self, name: &str) -> u32 {
+        let count = self.local_labels.entry(name.to_owned()).or_default();
+        *count += 1;
+        *count
+    }
+
     pub(crate) fn footnote(&mut self, title: bool, deleted: bool) -> String {
         let count = if title {
             &mut self.thanks

@@ -477,11 +477,7 @@ pub(super) fn write_flow(
             }
             let first_of_run =
                 i == 0 || items[i - 1].layout != item.layout || items[i - 1].depth != item.depth;
-            let label = if first_of_run {
-                static_layout_label(&item.layout, ctx)
-            } else {
-                String::new()
-            };
+            let label = static_layout_label(item.node, &item.layout, first_of_run, ctx);
             let deleted_only = rendered_tags(&inner)
                 .any(|tag| tag_has_class(tag, "change-deleted"))
                 && !layout_content_kinds(ctx.doc(), item.node, ctx.branches()).non_deleted;
@@ -1014,7 +1010,7 @@ fn spacing_line_height(value: Option<&str>) -> Option<String> {
     }
 }
 
-fn static_layout_label(name: &str, ctx: &mut RenderCtx<'_>) -> String {
+fn static_layout_label(node: NodeId, name: &str, first: bool, ctx: &mut RenderCtx<'_>) -> String {
     let Some(spec) = layout_html_spec(name, ctx.layout_html.as_ref()) else {
         return String::new();
     };
@@ -1026,14 +1022,23 @@ fn static_layout_label(name: &str, ctx: &mut RenderCtx<'_>) -> String {
     {
         return String::new();
     }
+    if !first && (spec.label_counter.is_none() || ctx.number_at(node).is_none()) {
+        return String::new();
+    }
     let mut fmt = spec.label_string.clone().unwrap_or_default();
     if fmt == name {
         return String::new();
     }
     if let Some(counter) = spec.label_counter.as_deref() {
-        let n = ctx.layout_counters.get(counter).copied().unwrap_or(0) + 1;
-        ctx.layout_counters.insert(counter.to_string(), n);
-        fmt = replace_the_counters(&fmt, &n.to_string());
+        let number = match ctx.number_at(node) {
+            Some(n) => n.counter.as_deref().unwrap_or("??").to_owned(),
+            None => ctx.counters.local_label(counter).to_string(),
+        };
+        fmt = if fmt.is_empty() {
+            number
+        } else {
+            replace_the_counters(&fmt, &number)
+        };
     }
     fmt = replace_the_counters(&fmt, "");
     let fmt = collapse_ws(&fmt);

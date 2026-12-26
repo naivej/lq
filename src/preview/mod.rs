@@ -710,7 +710,6 @@ fn render_html<T: From<PreviewTokens>>(
         math_macros: index::extract_math_macros(ast),
         math_cache: Default::default(),
         catalog: catalog::Catalog::default(),
-        layout_counters: HashMap::new(),
         float_caption: None,
         extra_captions: HashMap::new(),
         longtable_number: None,
@@ -909,7 +908,6 @@ pub(crate) struct RenderCtx<'a> {
     pub math_macros: Option<MathMacroMap>,
     pub math_cache: crate::latex_math::MathCache,
     catalog: catalog::Catalog,
-    pub layout_counters: HashMap<String, u32>,
     /// Prefixes keyed by the actual caption in the innermost float.
     float_caption: Option<HashMap<NodeId, String>>,
     extra_captions: HashMap<NodeId, floats::ExtraCaption>,

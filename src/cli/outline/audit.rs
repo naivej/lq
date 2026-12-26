@@ -285,7 +285,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         output: bool,
     ) {
         let source = file.source;
-        let mut environment: Option<(&str, Option<Arc<Value>>)> = None;
+        let mut environment = crate::counters::Environment::default();
         for &node in nodes {
             let data = source.doc.node(node);
             let output = output && !is_non_output_inset(source.doc, node, file.branches);
@@ -296,16 +296,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
             {
                 context.appendix |= starts_appendix(source.doc, node);
                 if let Some(name) = args.as_deref().map(str::trim) {
-                    if environment
-                        .as_ref()
-                        .is_some_and(|(layout, _)| *layout != name)
-                        && let Some((_, previous)) = environment.take()
-                    {
-                        context.target = previous;
-                    }
-                    if environment.is_none() && source.layout.is_environment(name) {
-                        environment = Some((name, context.target.clone()));
-                    }
+                    environment.begin(&source.layout, name, &mut context.target);
                     if source.numbers.get(&node).is_some() {
                         context.target = Some(Arc::new(layout_target(
                             source,
@@ -443,9 +434,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                 self.walk(file, &data.children, context, owner, output);
             }
         }
-        if let Some((_, previous)) = environment {
-            context.target = previous;
-        }
+        environment.end(&mut context.target);
     }
 
     fn include(&mut self, file: &ScannedFile<'_, '_>, node: NodeId, context: &mut CounterContext) {

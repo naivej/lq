@@ -15,6 +15,8 @@ mod diagnostics;
 mod direction;
 #[path = "disclosures.rs"]
 mod disclosures;
+#[path = "environments.rs"]
+mod environments;
 #[path = "flex.rs"]
 mod flex;
 #[path = "floats.rs"]

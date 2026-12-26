@@ -1,21 +1,21 @@
 //! Each navigation row and link must reach its own saved occurrence.
 use super::*;
 
-fn label(key: &str) -> String {
+pub(super) fn label(key: &str) -> String {
     inset(
         "CommandInset label",
         &format!("LatexCommand label\nname \"{key}\"\n"),
     )
 }
 
-fn reference(command: &str, key: &str, options: &str) -> String {
+pub(super) fn reference(command: &str, key: &str, options: &str) -> String {
     inset(
         "CommandInset ref",
         &format!("LatexCommand {command}\nreference \"{key}\"\n{options}"),
     )
 }
 
-fn links(html: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+pub(super) fn links(html: &str) -> impl Iterator<Item = (&str, &str, &str)> {
     html.split("<a class=\"ref").skip(1).map(|part| {
         let (attrs, rest) = part.split_once('>').unwrap();
         let value = rest.split_once("</a>").unwrap().0;

@@ -22,12 +22,36 @@ pub(crate) fn extract_math_macros(ast: &Document) -> Option<MathMacroMap> {
     if map.is_empty() { None } else { Some(map) }
 }
 
-/// Headings carry forward beyond their paragraph. Float targets
-/// live only for the duration of their subtree.
-#[derive(Default)]
-struct Heading {
-    number: String,
-    title: Rc<str>,
+/// Numbered layouts set the destination of following labels. Resolve the
+/// title only if an Outline row or a label needs it. A continuation can
+/// share a counter with the first paragraph and still have its own title.
+#[derive(Clone, Default)]
+struct Target {
+    counter: Option<NodeId>,
+    paragraph: Option<NodeId>,
+    title: Option<Rc<str>>,
+}
+
+impl Target {
+    fn title(&mut self, ctx: &RenderCtx<'_>) -> Option<Rc<str>> {
+        let node = self.paragraph?;
+        let title = self.title.get_or_insert_with(|| {
+            let name = match &ctx.ast.node(node).kind {
+                NodeKind::Block {
+                    args: Some(name), ..
+                } => name.trim(),
+                _ => "",
+            };
+            flow::heading_plain_text(ctx, node, name).into()
+        });
+        (!title.is_empty()).then(|| title.clone())
+    }
+
+    fn number<'a>(&self, ctx: &'a RenderCtx<'_>) -> &'a str {
+        self.counter
+            .and_then(|id| ctx.number_at(id))
+            .map_or("", |n| &n.display)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -43,7 +67,7 @@ pub(crate) fn index_document(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
     walk_index(
         nodes,
         ctx,
-        &mut Heading::default(),
+        &mut Target::default(),
         Scope {
             body: true,
             ..Scope::default()
@@ -59,13 +83,14 @@ pub(crate) fn index_document(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
 fn walk_index(
     nodes: &[NodeId],
     ctx: &mut RenderCtx<'_>,
-    current: &mut Heading,
+    current: &mut Target,
     scope: Scope<'_>,
     inherited: ChangeContext,
 ) {
     // This pass walks the master. Child documents have their own pass
     // below and borrow the corresponding ChildSource during each include.
     let doc = ctx.ast;
+    let mut environment = crate::counters::Environment::default();
     let mut state = inherited.enter();
     for &id in nodes {
         let node = doc.node(id);
@@ -86,26 +111,41 @@ fn walk_index(
                 heading: false,
                 ..scope
             };
-            match flow::role(kind, ctx) {
-                LayoutRole::Omit => continue,
-                LayoutRole::Heading { level, .. } => {
-                    current.number = ctx
-                        .number_at(id)
-                        .map_or_else(String::new, |n| n.display.clone());
-                    current.title = flow::heading_plain_text(ctx, id, kind).into();
-                    if scope.body {
-                        ctx.heading_rows.insert(id, ctx.outline.len());
-                        ctx.outline.push(LiveOutlineEntry {
-                            line: ctx.master_line(id),
-                            level,
-                            number: current.number.clone(),
-                            text: current.title.to_string(),
-                            id: flow::section_id(&current.number, &current.title),
-                        });
-                    }
-                    child.heading = true;
+            let role = flow::role(kind, ctx);
+            if matches!(role, LayoutRole::Omit) {
+                continue;
+            }
+            child.heading = matches!(role, LayoutRole::Heading { .. });
+            if !state.deleted() {
+                let continuation = environment.begin(&ctx.numbering, kind, current);
+                if child.heading || ctx.number_at(id).is_some() {
+                    current.counter = Some(id);
+                    current.paragraph = Some(id);
+                    current.title = None;
+                } else if continuation
+                    && ctx
+                        .numbering
+                        .styles
+                        .get(kind)
+                        .is_some_and(|style| style.counter.is_some())
+                {
+                    current.paragraph = Some(id);
+                    current.title = None;
                 }
-                _ => {}
+            }
+            if scope.body
+                && let LayoutRole::Heading { level, .. } = role
+            {
+                let text = current.title(ctx).unwrap_or_default().to_string();
+                let number = current.number(ctx).to_owned();
+                ctx.heading_rows.insert(id, ctx.outline.len());
+                ctx.outline.push(LiveOutlineEntry {
+                    line: ctx.master_line(id),
+                    level,
+                    id: flow::section_id(&number, &text),
+                    number,
+                    text,
+                });
             }
             walk_index(children, ctx, current, child, state);
             continue;
@@ -233,14 +273,13 @@ fn walk_index(
                 let title = scope
                     .caption
                     .filter(|s| !s.is_empty())
-                    .unwrap_or(&current.title);
-                ctx.labels.define(
-                    id,
-                    name,
-                    scope.number.unwrap_or(&current.number).to_owned(),
-                    kind_hint,
-                    (!title.is_empty()).then(|| title.clone()),
-                );
+                    .cloned()
+                    .or_else(|| current.title(ctx));
+                let number = scope
+                    .number
+                    .unwrap_or_else(|| current.number(ctx))
+                    .to_owned();
+                ctx.labels.define(id, name, number, kind_hint, title);
             }
             continue;
         }
@@ -290,6 +329,7 @@ fn walk_index(
             state,
         );
     }
+    environment.end(current);
 }
 
 // The reading pane also shows citations inside private notes that don't go
