@@ -379,4 +379,82 @@ proptest! {
             usize::from(gap)
         );
     }
+
+    #[test]
+    fn incomplete_width_declarations_do_not_invent_missing_columns(
+        extra in 1usize..300,
+        width in 1usize..10,
+    ) {
+        let body = grid("", &vec!["width=\"1em\""; width], &[""], |r, c| {
+            (String::new(), cell(r, c))
+        });
+        let incomplete = body.replace(
+            &format!("columns=\"{width}\""),
+            &format!("columns=\"{}\"", width + extra),
+        );
+        let (_, normal) = render("", &body);
+        let (_, recovered) = render("", &incomplete);
+        prop_assert_eq!(&recovered.html, &normal.html);
+        prop_assert_eq!(recovered.tokens.len(), normal.tokens.len());
+    }
+
+    #[test]
+    fn nested_grid_text_does_not_shift_outer_cell_ownership(
+        rows in 1usize..5,
+        cols in 2usize..6,
+        position in 0usize..20,
+    ) {
+        let nested = grid("booktabs=\"true\"", &["", ""], &[""], |_, c| {
+            (String::new(), layout("Plain Layout", &format!("inner{c}")))
+        });
+        let outer = grid("", &vec![""; cols], &vec![""; rows], |r, c| {
+            let inner = if r * cols + c == position % (rows * cols) {
+                nested.as_str()
+            } else {
+                ""
+            };
+            (String::new(), cell(r, c) + inner)
+        });
+        let (doc, response) = render("", &outer);
+        prop_assert_eq!(response.html.matches("<table").count(), 2);
+        prop_assert_eq!(response.html.matches("<td ").count(), rows * cols + 2);
+        for r in 0..rows {
+            for c in 0..cols {
+                let marker = format!("r{r}c{c}");
+                let id = closest_data_ref(&response.html, &marker);
+                let token = response.tokens.iter().find(|t| t.id == id).unwrap();
+                let owners = query(&doc, &token.bundle.selector).unwrap();
+                prop_assert_eq!(owners.len(), 1);
+                prop_assert_eq!(lq::extract_all_text(&doc, owners[0], 100, false), marker);
+            }
+        }
+    }
+
+    #[test]
+    fn wrapping_table_attributes_preserves_style_and_row_boundaries(
+        width in 2usize..8,
+        line_breaks in prop::array::uniform4(any::<bool>()),
+        long in any::<bool>(),
+    ) {
+        let table = grid(
+            &format!("booktabs=\"false\" islongtable=\"{long}\""),
+            &vec!["valignment=\"middle\" alignment=\"right\""; width],
+            &["", ""],
+            |r, c| ("topline=\"true\" rightline=\"true\"".into(), cell(r, c)),
+        );
+        let mut wrapped = table.clone();
+        for (wrap, key) in
+            line_breaks
+                .into_iter()
+                .zip(["columns", "islongtable", "alignment", "rightline"])
+        {
+            if wrap {
+                wrapped = wrapped.replace(&format!(" {key}="), &format!("\n {key}="));
+            }
+        }
+        let (_, compact) = render("", &table);
+        let (_, multiple) = render("", &wrapped);
+        prop_assert_eq!(multiple.html, compact.html);
+        prop_assert_eq!(multiple.tokens.len(), compact.tokens.len());
+    }
 }

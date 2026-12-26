@@ -5,78 +5,262 @@ use crate::ast::{Document, NodeId, NodeKind};
 use crate::preview::flow::flatten_flow;
 use crate::preview::inline::render_children;
 use crate::preview::mapping::{
-    self, TokenOwner, collect_blocks, emit_token, inset_kind, mapping_attrs, take_owner_id,
-    token_owner, with_layout,
+    self, TokenOwner, emit_token, mapping_attrs, take_owner_id, token_owner, with_layout,
 };
-use crate::preview::{RenderCtx, escape_live_html};
-use crate::text_utils::{TraversalState, enter_traversal_state};
-use std::collections::HashMap;
+use crate::preview::{FlowItem, RenderCtx, escape_live_html};
+use crate::table::{attributes, xml_attr};
+use crate::text_utils::{TraversalState, enter_traversal_state, inset_args};
+use std::fmt::Write;
 
-fn parse_xml_attrs(raw: &str) -> HashMap<String, String> {
-    let mut attrs = HashMap::new();
-    let mut rest = raw;
-    while let Some(eq) = rest.find("=\"") {
-        let key_area = &rest[..eq];
-        let key = key_area
-            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':' || c == '-'))
-            .next()
-            .unwrap_or("")
-            .to_string();
-        let after = &rest[eq + 2..];
-        if let Some(end) = after.find('"') {
-            if !key.is_empty() {
-                attrs.insert(key, after[..end].to_string());
+// Borrow the metadata from the CST. A cell owns the text of an inset by
+// node ID, so XML inside that inset belongs only to the nested table.
+#[derive(Default)]
+struct Grid<'a> {
+    width: usize,
+    features: &'a str,
+    columns: Vec<Column<'a>>,
+    rows: Vec<Row<'a>>,
+    cells: Vec<Cell<'a>>,
+    double_rules: Vec<bool>,
+}
+
+#[derive(Default)]
+struct Row<'a> {
+    color: Option<&'a str>,
+    top: Option<&'a str>,
+    bottom: Option<&'a str>,
+}
+
+#[derive(Default)]
+struct Column<'a> {
+    style: Style<'a>,
+    decimal: Option<&'a str>,
+    decimal_widths: (usize, usize),
+}
+
+#[derive(Default)]
+struct Style<'a> {
+    color: Option<&'a str>,
+    width: Option<&'a str>,
+    align: Option<&'a str>,
+    valign: Option<&'a str>,
+}
+
+impl<'a> Style<'a> {
+    fn set(&mut self, key: &str, value: &'a str) {
+        match key {
+            "color" => self.color = Some(value),
+            "width" => self.width = Some(value),
+            "alignment" => self.align = Some(value),
+            "valignment" => self.valign = Some(value),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default, PartialEq)]
+enum Span {
+    #[default]
+    Single,
+    First,
+    Covered,
+}
+
+#[derive(Default, Copy, Clone)]
+struct Rule {
+    on: bool,
+    trim_left: bool,
+    trim_right: bool,
+}
+
+#[derive(Default)]
+struct Cell<'a> {
+    node: Option<NodeId>,
+    style: Style<'a>,
+    across: Span,
+    down: Span,
+    top: Rule,
+    bottom: Rule,
+    left: bool,
+    right: bool,
+}
+
+impl<'a> Cell<'a> {
+    fn read(tag: &'a str, node: Option<NodeId>) -> Self {
+        let mut cell = Self {
+            node,
+            ..Self::default()
+        };
+        for attr in attributes(tag) {
+            let on = attr.value == "true";
+            match (attr.key, attr.value) {
+                ("multicolumn", "1") => cell.across = Span::First,
+                ("multicolumn", "2") => cell.across = Span::Covered,
+                ("multirow", "3") => cell.down = Span::First,
+                ("multirow", "4") => cell.down = Span::Covered,
+                ("leftline", _) => cell.left = on,
+                ("rightline", _) => cell.right = on,
+                ("topline", _) => cell.top.on = on,
+                ("bottomline", _) => cell.bottom.on = on,
+                ("toplineltrim", _) => cell.top.trim_left = on,
+                ("toplinertrim", _) => cell.top.trim_right = on,
+                ("bottomlineltrim", _) => cell.bottom.trim_left = on,
+                ("bottomlinertrim", _) => cell.bottom.trim_right = on,
+                (key, value) => cell.style.set(key, value),
             }
-            rest = &after[end + 1..];
+        }
+        cell
+    }
+}
+
+fn tags<'a>(
+    ast: &'a Document,
+    block: NodeId,
+    joined: &'a mut String,
+) -> impl Iterator<Item = &'a str> {
+    let mut lines = ast
+        .node(block)
+        .children
+        .iter()
+        .filter_map(|&id| match &ast.node(id).kind {
+            NodeKind::Text { text } => Some(text.as_str()),
+            _ => None,
+        });
+    // LyX puts complete tags on a line. Keep compatibility with hand-wrapped
+    // attributes without copying the usual (potentially very large) grid.
+    if lines.clone().any(|line| {
+        let line = line.trim_end();
+        !line.is_empty() && !line.ends_with('>')
+    }) {
+        joined.extend(lines.by_ref());
+    }
+    lines
+        .chain((!joined.is_empty()).then_some(joined.as_str()))
+        .flat_map(|line| line.split_terminator('>'))
+        .map(str::trim_start)
+        .filter(|tag| tag.starts_with('<') && !tag.starts_with("</"))
+}
+
+pub(crate) fn tabular_is_longtable(ast: &Document, block: NodeId) -> bool {
+    tags(ast, block, &mut String::new())
+        .find(|t| t.starts_with("<features"))
+        .and_then(|t| xml_attr(t, "islongtable"))
+        == Some("true")
+}
+
+impl<'a> Grid<'a> {
+    fn read(doc: &'a Document, block: NodeId, joined: &'a mut String) -> Self {
+        let mut grid = Self::default();
+        let mut contents = doc
+            .node(block)
+            .children
+            .iter()
+            .copied()
+            .filter(|&id| inset_args(doc, id) == Some("Text"));
+        for tag in tags(doc, block, joined) {
+            match tag.split_ascii_whitespace().next().unwrap_or_default() {
+                "<lyxtabular" | "<Tabular" => {
+                    grid.width = xml_attr(tag, "columns")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or_default();
+                }
+                "<features" => grid.features = tag,
+                "<column" => {
+                    let mut col = Column::default();
+                    let mut point = ".";
+                    for attr in attributes(tag) {
+                        if attr.key == "decimal_point" && !attr.value.is_empty() {
+                            point = attr.value;
+                        } else {
+                            col.style.set(attr.key, attr.value);
+                        }
+                    }
+                    if col.style.align == Some("decimal") {
+                        col.decimal = Some(point);
+                    }
+                    grid.columns.push(col);
+                }
+                "<row" => {
+                    let mut row = Row::default();
+                    for attr in attributes(tag) {
+                        match attr.key {
+                            "color" => row.color = Some(attr.value),
+                            "topspace" => row.top = Some(attr.value),
+                            "bottomspace" => row.bottom = Some(attr.value),
+                            _ => {}
+                        }
+                    }
+                    grid.rows.push(row);
+                }
+                "<cell" => grid.cells.push(Cell::read(tag, contents.next())),
+                _ => {}
+            }
+        }
+        // Preview tolerates incomplete saves. Bound per-column storage by
+        // physical metadata even if a partial header claims more columns.
+        if grid.width == 0 {
+            grid.width = grid
+                .cells
+                .iter()
+                .filter(|cell| cell.node.is_some())
+                .count()
+                .max(1);
         } else {
-            break;
+            grid.width = grid
+                .width
+                .min(grid.cells.len().max(grid.columns.len()).max(1));
+        }
+        grid.columns.resize_with(grid.width, Column::default);
+        let mut previous_bottom = false;
+        for row in grid.cells.chunks(grid.width) {
+            // A double line requires two adjacent full-width rules.
+            let complete = row.len() == grid.width;
+            grid.double_rules
+                .push(previous_bottom && complete && row.iter().all(|cell| cell.top.on));
+            previous_bottom = complete && row.iter().all(|cell| cell.bottom.on);
+        }
+        grid
+    }
+
+    fn measure_decimals(&mut self, ctx: &RenderCtx<'_>) {
+        for (col, spec) in self.columns.iter_mut().enumerate() {
+            let Some(point) = spec.decimal else { continue };
+            let (left, right) = &mut spec.decimal_widths;
+            for node in self
+                .cells
+                .iter()
+                .skip(col)
+                .step_by(self.width)
+                .filter_map(|cell| cell.node)
+            {
+                let plain = collect_visible_text(ctx, node);
+                if let Some(pos) = plain.find(point) {
+                    *left = (*left).max(plain[..pos].chars().count());
+                    *right = (*right).max(plain[pos..].chars().count());
+                }
+            }
         }
     }
-    attrs
-}
 
-fn attr_true(attr: &HashMap<String, String>, key: &str) -> bool {
-    attr.get(key).map(String::as_str) == Some("true")
-}
-
-fn cell_at(
-    cell_attrs: &[HashMap<String, String>],
-    used_cols: usize,
-    row: usize,
-    col: usize,
-) -> Option<&HashMap<String, String>> {
-    if used_cols == 0 || col >= used_cols {
-        return None;
-    }
-    cell_attrs.get(row.saturating_mul(used_cols).saturating_add(col))
-}
-
-/// Adjacent column already paints this same horizontal edge (this row, or the
-/// cell across the row boundary). Used so meeting short rules join.
-fn col_has_h_edge(
-    cell_attrs: &[HashMap<String, String>],
-    used_cols: usize,
-    row: usize,
-    col: usize,
-    at_top: bool,
-    other_row: usize,
-) -> bool {
-    let Some(here) = cell_at(cell_attrs, used_cols, row, col) else {
-        return false;
-    };
-    if at_top {
-        if attr_true(here, "topline") {
-            return true;
+    fn write_columns(&self, html: &mut String) {
+        if !self
+            .columns
+            .iter()
+            .any(|c| !width_to_css(c.style.width).is_empty())
+        {
+            return;
         }
-        return row
-            .checked_sub(1)
-            .and_then(|r| cell_at(cell_attrs, used_cols, r, col))
-            .is_some_and(|a| attr_true(a, "bottomline"));
+        html.push_str("<colgroup>");
+        for col in &self.columns {
+            let width = width_to_css(col.style.width);
+            if width.is_empty() {
+                html.push_str("<col>");
+            } else {
+                write!(html, r#"<col style="width: {}">"#, escape_live_html(&width)).unwrap();
+            }
+        }
+        html.push_str("</colgroup>");
     }
-    if attr_true(here, "bottomline") {
-        return true;
-    }
-    cell_at(cell_attrs, used_cols, other_row, col).is_some_and(|a| attr_true(a, "topline"))
 }
 
 fn lyx_paint_color(name: &str) -> Option<String> {
@@ -98,18 +282,348 @@ fn row_space_css(value: Option<&str>) -> Option<String> {
     Some(v.to_string())
 }
 
-fn tabular_xml_meta(ast: &Document, block: NodeId) -> String {
-    let mut meta = String::new();
-    for &c in &ast.node(block).children {
-        if let NodeKind::Text { text } = &ast.node(c).kind {
-            meta.push_str(text);
-        }
-    }
-    meta
+struct TableStyle<'a> {
+    long: bool,
+    booktabs: bool,
+    line_color: String,
+    valign: &'a str,
+    table_class: &'static str,
+    odd_color: Option<&'a str>,
+    even_color: Option<&'a str>,
+    alt_start: i32,
 }
 
-pub(crate) fn tabular_is_longtable(ast: &Document, block: NodeId) -> bool {
-    tabular_xml_meta(ast, block).contains("islongtable=\"true\"")
+impl<'a> TableStyle<'a> {
+    fn read(features: &'a str) -> Self {
+        let long = xml_attr(features, "islongtable") == Some("true");
+        let table_class = if long {
+            match xml_attr(features, "longtabularalignment") {
+                Some("left") => r#" class="longtable longtable-left""#,
+                Some("right") => r#" class="longtable longtable-right""#,
+                _ => r#" class="longtable""#,
+            }
+        } else {
+            ""
+        };
+        let color = xml_attr(features, "borderColor")
+            .and_then(lyx_paint_color)
+            .unwrap_or_else(|| "black".into());
+        Self {
+            long,
+            booktabs: xml_attr(features, "booktabs") == Some("true"),
+            table_class,
+            line_color: escape_live_html(&color),
+            valign: xml_attr(features, "tabularvalignment")
+                .filter(|v| matches!(*v, "top" | "bottom"))
+                .unwrap_or("middle"),
+            odd_color: xml_attr(features, "oddRowsColor"),
+            even_color: xml_attr(features, "evenRowsColor"),
+            alt_start: xml_attr(features, "startAltRowColors")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn background(
+        &self,
+        index: usize,
+        row: Option<&Row<'_>>,
+        col: &Column<'_>,
+        cell: &Cell<'_>,
+    ) -> Option<String> {
+        let line = index + 1;
+        let alternating = if (line as i32) < self.alt_start {
+            None
+        } else if line.is_multiple_of(2) {
+            self.even_color
+        } else {
+            self.odd_color
+        };
+        [
+            cell.style.color,
+            row.and_then(|r| r.color),
+            col.style.color,
+            alternating,
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(lyx_paint_color)
+    }
+}
+
+// Coordinates always count physical cells, including the covered part of
+// a merge. This keeps neighbors well-defined at the start and end of a row.
+struct Position {
+    row: usize,
+    col: usize,
+    across: usize,
+    down: usize,
+}
+
+impl Grid<'_> {
+    fn position(&self, row: usize, col: usize, cell: &Cell<'_>) -> Position {
+        let index = row * self.width + col;
+        let across = if cell.across == Span::First {
+            1 + self.cells[index + 1..]
+                .iter()
+                .take(self.width - col - 1)
+                .take_while(|next| next.across == Span::Covered)
+                .count()
+        } else {
+            1
+        };
+        let down = if cell.down == Span::First {
+            1 + self.cells[index..]
+                .iter()
+                .step_by(self.width)
+                .skip(1)
+                .take_while(|next| next.down == Span::Covered)
+                .count()
+        } else {
+            1
+        };
+        Position {
+            row,
+            col,
+            across,
+            down,
+        }
+    }
+
+    fn at(&self, row: usize, col: usize) -> Option<&Cell<'_>> {
+        if col >= self.width {
+            return None;
+        }
+        self.cells.get(row * self.width + col)
+    }
+
+    fn borders(&self, p: &Position, cell: &Cell<'_>, table: &TableStyle<'_>, css: &mut CellCss) {
+        let Position {
+            row,
+            col,
+            across,
+            down,
+        } = *p;
+        let above = row.checked_sub(1).and_then(|r| self.at(r, col));
+        let below = self.at(row + down, col);
+        let left = col.checked_sub(1).and_then(|c| self.at(row, c));
+        let right = self.at(row, col + across);
+        let heavy_top = table.booktabs && row == 0;
+        let heavy_bottom = table.booktabs && row + down >= self.double_rules.len();
+
+        // When short rules meet, including from opposite sides of a row
+        // boundary, there is no gap at that end (Embedded Objects 2.15).
+        let trim = |mut rule: Rule, top: bool| {
+            let meets = |c| {
+                let Some(here) = self.at(row, c) else {
+                    return false;
+                };
+                if top {
+                    here.top.on
+                        || row
+                            .checked_sub(1)
+                            .and_then(|r| self.at(r, c))
+                            .is_some_and(|a| a.bottom.on)
+                } else {
+                    here.bottom.on || self.at(row + down, c).is_some_and(|a| a.top.on)
+                }
+            };
+            rule.trim_left = rule.trim_left && (col == 0 || !meets(col - 1));
+            rule.trim_right = rule.trim_right && !meets(col + across);
+            rule
+        };
+        let full = |boundary| self.double_rules.get(boundary).copied().unwrap_or(false);
+        let color = &table.line_color;
+        css.edge(
+            "top",
+            trim(cell.top, true),
+            above.is_some_and(|a| a.bottom.on),
+            heavy_top,
+            full(row),
+            color,
+        );
+        css.edge(
+            "bottom",
+            trim(cell.bottom, false),
+            below.is_some_and(|a| a.top.on),
+            heavy_bottom,
+            full(row + down),
+            color,
+        );
+        // Booktabs suppresses vertical rules. A multicolumn continuation
+        // carries its leader's right edge and cannot add another line.
+        let vertical = |on| Rule {
+            on: !table.booktabs && on,
+            ..Rule::default()
+        };
+        css.edge(
+            "left",
+            vertical(cell.left),
+            !table.booktabs && left.is_some_and(|a| a.right),
+            false,
+            left.is_some_and(|a| a.across != Span::Covered),
+            color,
+        );
+        css.edge(
+            "right",
+            vertical(cell.right),
+            !table.booktabs && right.is_some_and(|a| a.left),
+            false,
+            true,
+            color,
+        );
+    }
+}
+
+#[derive(Default)]
+struct CellCss {
+    styles: Vec<String>,
+    classes: Vec<&'static str>,
+}
+
+impl CellCss {
+    fn edge(
+        &mut self,
+        side: &str,
+        rule: Rule,
+        neighbor: bool,
+        heavy: bool,
+        allow_double: bool,
+        color: &str,
+    ) {
+        let thickness = if heavy { 2 } else { 1 };
+        let css = if rule.on && (rule.trim_left || rule.trim_right) {
+            self.classes.push(if side == "top" {
+                "lyx-trim-top"
+            } else {
+                "lyx-trim-bottom"
+            });
+            if rule.trim_left {
+                self.classes.push("lyx-trim-l");
+            }
+            if rule.trim_right {
+                self.classes.push("lyx-trim-r");
+            }
+            format!("border-{side}: {thickness}px solid {color}")
+        } else if rule.on && neighbor && allow_double {
+            format!("border-{side}: 3px double {color}")
+        } else if rule.on {
+            format!("border-{side}: {thickness}px solid {color}")
+        } else if neighbor {
+            format!("border-{side}: none")
+        } else {
+            format!("border-{side}: 1px dashed #b0c4de")
+        };
+        self.styles.push(css);
+    }
+
+    fn write(&self, html: &mut String) {
+        if !self.classes.is_empty() {
+            write!(html, r#" class="{}""#, self.classes.join(" ")).unwrap();
+        }
+        if !self.styles.is_empty() {
+            write!(html, r#" style="{}""#, self.styles.join("; ")).unwrap();
+        }
+    }
+}
+
+impl Grid<'_> {
+    fn cell_css(
+        &self,
+        p: &Position,
+        cell: &Cell<'_>,
+        table: &TableStyle<'_>,
+        has_decimal: bool,
+    ) -> CellCss {
+        let col = &self.columns[p.col];
+        let row = self.rows.get(p.row);
+        let mut css = CellCss::default();
+        let styles = &mut css.styles;
+        if !has_decimal {
+            let align = cell.style.align.or(col.style.align);
+            if let Some(a) = align.filter(|a| *a != "decimal") {
+                styles.push(format!("text-align: {a}"));
+            } else if col.decimal.is_some() {
+                styles.push("text-align: center".into());
+            }
+        }
+        if let Some(v) = cell.style.valign.or(col.style.valign) {
+            styles.push(format!("vertical-align: {v}"));
+        }
+        let width = width_to_css(cell.style.width.or(col.style.width));
+        if !width.is_empty() {
+            let w = escape_live_html(&width);
+            styles.push(format!("width: {w}"));
+            styles.push(format!("max-width: {w}"));
+            styles.push("overflow-wrap: anywhere".into());
+        }
+        if let Some(pad) = row_space_css(row.and_then(|r| r.top)) {
+            styles.push(format!("padding-top: {pad}"));
+        }
+        if let Some(pad) = row_space_css(row.and_then(|r| r.bottom)) {
+            styles.push(format!("padding-bottom: {pad}"));
+        }
+        if let Some(bg) = table.background(p.row, row, col, cell) {
+            styles.push(format!("background-color: {}", escape_live_html(&bg)));
+        }
+        self.borders(p, cell, table, &mut css);
+        css
+    }
+
+    fn write_cell(
+        &self,
+        p: Position,
+        cell: &Cell<'_>,
+        table: &TableStyle<'_>,
+        parent_state: &TraversalState,
+        ctx: &mut RenderCtx<'_>,
+        html: &mut String,
+    ) {
+        let col = &self.columns[p.col];
+        let decimal = col.decimal.zip(cell.node).and_then(|(point, node)| {
+            let plain = collect_visible_text(ctx, node);
+            let pos = plain.find(point)?;
+            Some((plain, pos))
+        });
+        let css = self.cell_css(&p, cell, table, decimal.is_some());
+        let nested = cell
+            .node
+            .map(|id| flatten_flow(ctx.doc(), &ctx.doc().node(id).children, 0))
+            .unwrap_or_default();
+        let owner = if let Some(node) = nested.first().map(|item| item.node).or(cell.node) {
+            token_owner(ctx, node)
+        } else {
+            ctx.current_inset
+                .clone()
+                .unwrap_or_else(|| TokenOwner::fallback("inset[Tabular]"))
+        };
+        let id = take_owner_id(ctx, None);
+        emit_token(ctx, &id, &owner);
+        html.push_str("<td");
+        if p.across > 1 {
+            write!(html, r#" colspan="{}""#, p.across).unwrap();
+        }
+        if p.down > 1 {
+            write!(html, r#" rowspan="{}""#, p.down).unwrap();
+        }
+        css.write(html);
+        write!(html, "{}>", mapping_attrs(&id)).unwrap();
+        if let Some(node) = cell.node {
+            let inner = render_cell(node, &nested, parent_state, ctx);
+            if let Some((plain, pos)) = decimal
+                && let Some(at) = inner.find(&plain)
+            {
+                let (left_ch, right_ch) = col.decimal_widths;
+                write!(html,
+                    r#"{}<span class="decimal-int" style="min-width: {left_ch}ch">{}</span><span class="decimal-frac" style="min-width: {right_ch}ch">{}</span>{}"#,
+                    &inner[..at],escape_live_html(&plain[..pos]),escape_live_html(&plain[pos..]), &inner[at+plain.len()..]
+                ).unwrap();
+            } else {
+                html.push_str(&inner);
+            }
+        }
+        html.push_str("</td>");
+    }
 }
 
 pub(super) fn render_tabular(
@@ -117,541 +631,66 @@ pub(super) fn render_tabular(
     parent_state: &TraversalState,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
-    let meta = tabular_xml_meta(ctx.doc(), block);
-    let cols = attr_after(&meta, "columns=\"")
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(0);
-    let features = find_tags(&meta, "features")
-        .into_iter()
-        .next()
-        .map(|raw| parse_xml_attrs(&raw))
-        .unwrap_or_default();
-    let col_attrs: Vec<HashMap<String, String>> = find_tags(&meta, "column")
-        .into_iter()
-        .map(|raw| parse_xml_attrs(&raw))
-        .collect();
-    let row_attrs: Vec<HashMap<String, String>> = find_tags(&meta, "row")
-        .into_iter()
-        .map(|raw| parse_xml_attrs(&raw))
-        .collect();
-    let cell_attrs: Vec<HashMap<String, String>> = find_tags(&meta, "cell")
-        .into_iter()
-        .map(|raw| parse_xml_attrs(&raw))
-        .collect();
-    let cells = collect_blocks(
-        ctx.doc(),
-        block,
-        |ast, id| {
-            matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "inset")
-                && inset_kind(ast, id) == "Text"
-        },
-        None,
-    );
-    // Do not allocate unbounded per-column state for an incomplete header.
-    let physical = cell_attrs.len().max(col_attrs.len()).max(1);
-    let used_cols = if cols > 0 {
-        cols.min(physical)
-    } else {
-        cells.len().max(1)
-    };
-    let nrows = cell_attrs.len().div_ceil(used_cols);
-    let is_long = meta.contains("islongtable=\"true\"");
-    let booktabs = features.get("booktabs").map(String::as_str) == Some("true");
-    let line_color = features
-        .get("borderColor")
-        .and_then(|n| lyx_paint_color(n))
-        .unwrap_or_else(|| "black".into());
-    let table_valign = match features
-        .get("tabularvalignment")
-        .map(String::as_str)
-        .unwrap_or("middle")
-    {
-        "top" => "top",
-        "bottom" => "bottom",
-        _ => "middle",
-    };
-    let odd_row_color = features
-        .get("oddRowsColor")
-        .map(String::as_str)
-        .unwrap_or("");
-    let even_row_color = features
-        .get("evenRowsColor")
-        .map(String::as_str)
-        .unwrap_or("");
-    let alt_start = features
-        .get("startAltRowColors")
-        .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(0);
-    let table_class = if is_long {
-        match attr_after(&meta, "longtabularalignment=\"") {
-            Some("left") => r#" class="longtable longtable-left""#,
-            Some("right") => r#" class="longtable longtable-right""#,
-            _ => r#" class="longtable""#,
-        }
-    } else {
-        ""
-    };
+    // The active document may switch while rendering a nested Include.
+    let source = ctx.foreign.as_ref().map(|f| f.source.clone());
+    let doc = source.as_ref().map_or(ctx.ast, |s| &s.doc);
+    let mut joined = String::new();
+    let mut grid = Grid::read(doc, block, &mut joined);
+    let style = TableStyle::read(grid.features);
     let prev_lt = ctx.longtable_number.take();
-    if is_long {
+    if style.long {
         ctx.longtable_number = match ctx.number_at(block) {
             Some(number) => number.counter.clone(),
             None => Some(ctx.counters.float("table", false)),
         };
     }
-    let id_attr = ctx
-        .longtable_number
-        .as_deref()
-        .map(|n| format!(r#" id="float-table-{}""#, n.replace('.', "-")))
-        .unwrap_or_default();
-    let decimal_point_of = |col: usize| -> String {
-        col_attrs
-            .get(col)
-            .and_then(|a| a.get("decimal_point"))
-            .cloned()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| ".".into())
-    };
-    let is_decimal_col = |col: usize| -> bool {
-        col_attrs
-            .get(col)
-            .and_then(|a| a.get("alignment"))
-            .map(String::as_str)
-            == Some("decimal")
-    };
-    let mut decimal_widths: Vec<(usize, usize)> = vec![(0, 0); used_cols];
-    for (col, widths) in decimal_widths.iter_mut().enumerate() {
-        if !is_decimal_col(col) {
-            continue;
+    let mut html = String::new();
+    if !style.long {
+        // LyX pins the table to the surrounding text baseline. The inline
+        // wrapper supplies that baseline, with a zero-height strut for top.
+        write!(
+            html,
+            r#"<span class="lyx-tabular lyx-tabular-{}">"#,
+            style.valign
+        )
+        .unwrap();
+        if style.valign == "top" {
+            html.push_str(r#"<span class="lyx-tabular-strut"></span>"#);
         }
-        let point = decimal_point_of(col);
-        let mut left = 0usize;
-        let mut right = 0usize;
-        for row in 0..nrows {
-            let i = row * used_cols + col;
-            let Some(id) = cells.get(i).copied() else {
-                continue;
-            };
-            let plain = collect_visible_text(ctx, id);
-            if let Some(pos) = plain.find(&point) {
-                left = left.max(plain[..pos].chars().count());
-                right = right.max(plain[pos..].chars().count());
-            }
-        }
-        *widths = (left, right);
     }
-    let mut colgroup = String::new();
-    if col_attrs
-        .iter()
-        .any(|a| !width_to_css(a.get("width").map(String::as_str)).is_empty())
-    {
-        colgroup.push_str("<colgroup>");
-        for col in 0..used_cols {
-            let w = width_to_css(
-                col_attrs
-                    .get(col)
-                    .and_then(|a| a.get("width"))
-                    .map(String::as_str),
-            );
-            if w.is_empty() {
-                colgroup.push_str("<col>");
-            } else {
-                colgroup.push_str(&format!(r#"<col style="width: {}">"#, escape_live_html(&w)));
-            }
-        }
-        colgroup.push_str("</colgroup>");
+    write!(html, "<table{}", style.table_class).unwrap();
+    if let Some(n) = ctx.longtable_number.as_deref() {
+        write!(html, r#" id="float-table-{}""#, n.replace('.', "-")).unwrap();
     }
-    let mut html = format!("<table{table_class}{id_attr}>{colgroup}<tbody>");
-    // Only complete rules across the full width can make a double
-    // horizontal border. Compute the two flags once per physical row.
-    let rules: Vec<_> = cell_attrs
-        .chunks_exact(used_cols)
-        .map(|cells| {
-            (
-                cells.iter().all(|a| attr_true(a, "topline")),
-                cells.iter().all(|a| attr_true(a, "bottomline")),
-            )
-        })
-        .collect();
-    let h_double = |upper: usize, lower: usize| {
-        rules.get(upper).is_some_and(|r| r.1) && rules.get(lower).is_some_and(|r| r.0)
-    };
-    for (row, row_cells) in cell_attrs.chunks(used_cols).enumerate() {
+    html.push('>');
+    grid.measure_decimals(ctx);
+    grid.write_columns(&mut html);
+    html.push_str("<tbody>");
+    for (row, cells) in grid.cells.chunks(grid.width).enumerate() {
         html.push_str("<tr>");
-        for (c, attr) in row_cells.iter().enumerate() {
-            if attr.get("multicolumn").map(String::as_str) == Some("2")
-                || attr.get("multirow").map(String::as_str) == Some("4")
-            {
+        for (col, cell) in cells.iter().enumerate() {
+            if cell.across == Span::Covered || cell.down == Span::Covered {
                 continue;
             }
-            let i = row * used_cols + c;
-            let span = if attr.get("multicolumn").map(String::as_str) == Some("1") {
-                1 + row_cells[c + 1..]
-                    .iter()
-                    .take_while(|a| a.get("multicolumn").map(String::as_str) == Some("2"))
-                    .count()
-            } else {
-                1
-            };
-            let rowspan = if attr.get("multirow").map(String::as_str) == Some("3") {
-                1 + cell_attrs[i..]
-                    .iter()
-                    .step_by(used_cols)
-                    .skip(1)
-                    .take_while(|a| a.get("multirow").map(String::as_str) == Some("4"))
-                    .count()
-            } else {
-                1
-            };
-            let mut styles = Vec::new();
-            let mut classes = Vec::new();
-            let decimal_col = is_decimal_col(c);
-            let point = decimal_point_of(c);
-            let cell = cells.get(i).copied();
-            let plain = cell
-                .map(|id| collect_visible_text(ctx, id))
-                .unwrap_or_default();
-            let has_decimal = decimal_col && plain.contains(&point);
-            let align = if has_decimal {
-                None
-            } else {
-                attr.get("alignment")
-                    .cloned()
-                    .or_else(|| col_attrs.get(c).and_then(|a| a.get("alignment").cloned()))
-            };
-            let valign = attr
-                .get("valignment")
-                .cloned()
-                .or_else(|| col_attrs.get(c).and_then(|a| a.get("valignment").cloned()));
-            let width = width_to_css(attr.get("width").map(String::as_str).or_else(|| {
-                col_attrs
-                    .get(c)
-                    .and_then(|a| a.get("width"))
-                    .map(String::as_str)
-            }));
-            if let Some(a) = align.filter(|a| a != "decimal") {
-                styles.push(format!("text-align: {a}"));
-            } else if decimal_col && !has_decimal {
-                styles.push("text-align: center".into());
-            }
-            if let Some(v) = valign {
-                styles.push(format!("vertical-align: {v}"));
-            }
-            if !width.is_empty() {
-                let w = escape_live_html(&width);
-                styles.push(format!("width: {w}"));
-                styles.push(format!("max-width: {w}"));
-                styles.push("overflow-wrap: anywhere".into());
-            }
-            if let Some(pad) = row_space_css(
-                row_attrs
-                    .get(row)
-                    .and_then(|a| a.get("topspace"))
-                    .map(String::as_str),
-            ) {
-                styles.push(format!("padding-top: {pad}"));
-            }
-            if let Some(pad) = row_space_css(
-                row_attrs
-                    .get(row)
-                    .and_then(|a| a.get("bottomspace"))
-                    .map(String::as_str),
-            ) {
-                styles.push(format!("padding-bottom: {pad}"));
-            }
-            let bg = resolve_cell_bg(
-                attr,
-                row_attrs.get(row),
-                col_attrs.get(c),
-                row,
-                odd_row_color,
-                even_row_color,
-                alt_start,
-            );
-            if let Some(bg) = bg {
-                styles.push(format!("background-color: {}", escape_live_html(&bg)));
-            }
-            let color = escape_live_html(&line_color);
-            let below = cell_attrs.get(i + rowspan * used_cols);
-            let right = if c + span < used_cols {
-                cell_attrs.get(i + span)
-            } else {
-                None
-            };
-            let above = if row > 0 {
-                cell_attrs.get(i.saturating_sub(used_cols))
-            } else {
-                None
-            };
-            let left = if c > 0 { cell_attrs.get(i - 1) } else { None };
-            let last_row = row + rowspan >= nrows;
-            let heavy_top = booktabs && row == 0 && attr_true(attr, "topline");
-            let heavy_bottom = booktabs && last_row && attr_true(attr, "bottomline");
-            // LyX ignores vertical lines on booktabs tables (Tabular::leftLine/rightLine).
-            let vline = |has: bool| !booktabs && has;
-            let top_on = attr_true(attr, "topline");
-            let top_nb = above.is_some_and(|a| attr_true(a, "bottomline"));
-            // Meeting short rules are one line, including when one trim is this
-            // row's bottom and the next is the cell below-right's top (Table 2.15).
-            let top_trim_l = attr_true(attr, "toplineltrim")
-                && !(c > 0 && col_has_h_edge(&cell_attrs, used_cols, row, c - 1, true, row));
-            let top_trim_r = attr_true(attr, "toplinertrim")
-                && !(c + span < used_cols
-                    && col_has_h_edge(&cell_attrs, used_cols, row, c + span, true, row));
-            push_box_edge(
-                &mut styles,
-                &mut classes,
-                "top",
-                top_on,
-                top_nb,
-                heavy_top,
-                top_trim_l,
-                top_trim_r,
-                &color,
-                top_on && top_nb && row > 0 && h_double(row - 1, row),
-            );
-            let bot_on = attr_true(attr, "bottomline");
-            let bot_nb = below.is_some_and(|a| attr_true(a, "topline"));
-            let below_row = row + rowspan;
-            let bot_trim_l = attr_true(attr, "bottomlineltrim")
-                && !(c > 0 && col_has_h_edge(&cell_attrs, used_cols, row, c - 1, false, below_row));
-            let bot_trim_r = attr_true(attr, "bottomlinertrim")
-                && !(c + span < used_cols
-                    && col_has_h_edge(&cell_attrs, used_cols, row, c + span, false, below_row));
-            push_box_edge(
-                &mut styles,
-                &mut classes,
-                "bottom",
-                bot_on,
-                bot_nb,
-                heavy_bottom,
-                bot_trim_l,
-                bot_trim_r,
-                &color,
-                bot_on && bot_nb && h_double(row + rowspan - 1, row + rowspan),
-            );
-            let left_on = vline(attr_true(attr, "leftline"));
-            let left_nb = left.is_some_and(|a| vline(attr_true(a, "rightline")));
-            // A multicolumn dummy stores the span's right line. That is this
-            // cell's left edge, not a second parallel line (LyX
-            // Tabular::interColumnSpace uses the visible cell's rightLine).
-            let left_double = left_on
-                && left_nb
-                && left.is_some_and(|a| a.get("multicolumn").map(String::as_str) != Some("2"));
-            push_box_edge(
-                &mut styles,
-                &mut classes,
-                "left",
-                left_on,
-                left_nb,
-                false,
-                false,
-                false,
-                &color,
-                left_double,
-            );
-            let right_on = vline(attr_true(attr, "rightline"));
-            let right_nb = right.is_some_and(|a| vline(attr_true(a, "leftline")));
-            push_box_edge(
-                &mut styles,
-                &mut classes,
-                "right",
-                right_on,
-                right_nb,
-                false,
-                false,
-                false,
-                &color,
-                right_on && right_nb,
-            );
-            let style = if styles.is_empty() {
-                String::new()
-            } else {
-                format!(r#" style="{}""#, styles.join("; "))
-            };
-            let class_attr = if classes.is_empty() {
-                String::new()
-            } else {
-                format!(r#" class="{}""#, classes.join(" "))
-            };
-            let span_attr = if span > 1 {
-                format!(r#" colspan="{span}""#)
-            } else {
-                String::new()
-            };
-            let row_attr = if rowspan > 1 {
-                format!(r#" rowspan="{rowspan}""#)
-            } else {
-                String::new()
-            };
-            let nested = cell
-                .map(|id| flatten_flow(ctx.doc(), &ctx.doc().node(id).children, 0))
-                .unwrap_or_default();
-            let first = nested.first();
-            let owner = if let Some(first) = first {
-                token_owner(ctx, first.node)
-            } else if let Some(cell) = cell {
-                token_owner(ctx, cell)
-            } else {
-                ctx.current_inset
-                    .clone()
-                    .unwrap_or_else(|| TokenOwner::fallback("inset[Tabular]"))
-            };
-            let id = take_owner_id(ctx, None);
-            emit_token(ctx, &id, &owner);
-            let mut inner = cell
-                .map(|cell| render_cell(cell, parent_state, ctx))
-                .unwrap_or_default();
-            if has_decimal {
-                let (left_ch, right_ch) = decimal_widths[c];
-                inner = wrap_decimal_inner(&inner, &plain, &point, left_ch, right_ch);
-            }
-            html.push_str(&format!(
-                "<td{span_attr}{row_attr}{class_attr}{style}{}>{inner}</td>",
-                mapping_attrs(&id)
-            ));
+            let p = grid.position(row, col, cell);
+            grid.write_cell(p, cell, &style, parent_state, ctx, &mut html);
         }
         html.push_str("</tr>");
     }
     html.push_str("</tbody></table>");
-    if !is_long {
-        // LyX pins the first/last table line to the surrounding text baseline
-        // (Tabular::offsetVAlignment). CSS top/middle/bottom on <table> does
-        // nothing when the tables are the same height. The wrapper is the
-        // inline box; CSS pins its baseline. Top needs a 0-height strut so
-        // that baseline sits at the top of the table, not the bottom.
-        let strut = if table_valign == "top" {
-            r#"<span class="lyx-tabular-strut"></span>"#
-        } else {
-            ""
-        };
-        html =
-            format!(r#"<span class="lyx-tabular lyx-tabular-{table_valign}">{strut}{html}</span>"#);
+    if !style.long {
+        html.push_str("</span>");
     }
     ctx.longtable_number = prev_lt;
     html
 }
 
-fn resolve_cell_bg(
-    cell: &HashMap<String, String>,
-    row: Option<&HashMap<String, String>>,
-    col: Option<&HashMap<String, String>>,
-    row_idx: usize,
-    odd_row_color: &str,
-    even_row_color: &str,
-    alt_start: i32,
-) -> Option<String> {
-    if let Some(c) = cell.get("color").and_then(|n| lyx_paint_color(n)) {
-        return Some(c);
-    }
-    if let Some(c) = row
-        .and_then(|r| r.get("color"))
-        .and_then(|n| lyx_paint_color(n))
-    {
-        return Some(c);
-    }
-    if let Some(c) = col
-        .and_then(|r| r.get("color"))
-        .and_then(|n| lyx_paint_color(n))
-    {
-        return Some(c);
-    }
-    let real = (row_idx as i32) + 1;
-    if alt_start <= real {
-        let name = if real % 2 == 0 {
-            even_row_color
-        } else {
-            odd_row_color
-        };
-        return lyx_paint_color(name);
-    }
-    None
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_box_edge(
-    styles: &mut Vec<String>,
-    classes: &mut Vec<String>,
-    side: &str,
-    on: bool,
-    neighbor_on: bool,
-    heavy: bool,
-    trim_l: bool,
-    trim_r: bool,
-    color: &str,
-    double: bool,
-) {
-    if (trim_l || trim_r) && on && (side == "top" || side == "bottom") {
-        // Real border so the line shares the collapsed edge; CSS covers 10px.
-        let thick = if heavy { "2px" } else { "1px" };
-        styles.push(format!("border-{side}: {thick} solid {color}"));
-        classes.push(format!("lyx-trim-{side}"));
-        if trim_l {
-            classes.push("lyx-trim-l".into());
-        }
-        if trim_r {
-            classes.push("lyx-trim-r".into());
-        }
-        return;
-    }
-    if double {
-        styles.push(format!("border-{side}: 3px double {color}"));
-    } else if on && heavy {
-        styles.push(format!("border-{side}: 2px solid {color}"));
-    } else if on {
-        styles.push(format!("border-{side}: 1px solid {color}"));
-    } else if neighbor_on {
-        styles.push(format!("border-{side}: none"));
-    } else {
-        styles.push(format!("border-{side}: 1px dashed #b0c4de"));
-    }
-}
-
-fn wrap_decimal_inner(
-    inner: &str,
-    plain: &str,
-    point: &str,
-    left_ch: usize,
-    right_ch: usize,
+fn render_cell(
+    block: NodeId,
+    nested: &[FlowItem],
+    parent_state: &TraversalState,
+    ctx: &mut RenderCtx<'_>,
 ) -> String {
-    let Some(pos) = plain.find(point) else {
-        return inner.to_string();
-    };
-    let Some(at) = inner.find(plain) else {
-        return inner.to_string();
-    };
-    format!(
-        r#"{}<span class="decimal-int" style="min-width: {left_ch}ch">{}</span><span class="decimal-frac" style="min-width: {right_ch}ch">{}</span>{}"#,
-        &inner[..at],
-        escape_live_html(&plain[..pos]),
-        escape_live_html(&plain[pos..]),
-        &inner[at + plain.len()..]
-    )
-}
-
-fn attr_after<'a>(meta: &'a str, key: &str) -> Option<&'a str> {
-    let start = meta.find(key)? + key.len();
-    let rest = &meta[start..];
-    rest.split('"').next()
-}
-
-fn find_tags(meta: &str, tag: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let open = format!("<{tag}");
-    let mut rest = meta;
-    while let Some(pos) = rest.find(&open) {
-        let after = &rest[pos + open.len()..];
-        if let Some(end) = after.find('>') {
-            out.push(after[..end].to_string());
-            rest = &after[end + 1..];
-        } else {
-            break;
-        }
-    }
-    out
-}
-
-fn render_cell(block: NodeId, parent_state: &TraversalState, ctx: &mut RenderCtx<'_>) -> String {
-    let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
     if nested.is_empty() {
         let mut state = enter_traversal_state(parent_state);
         return render_children(block, &mut state, ctx);
