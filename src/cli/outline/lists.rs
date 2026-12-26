@@ -46,9 +46,27 @@ struct FloatOwners<'a> {
     figure: Option<usize>,
 }
 
+/// A built-in inset and its layout's AddToToc can refer to the same
+/// list. Remember its last owner even when no row needs to be built.
+#[derive(Default)]
+pub(super) struct Tally {
+    pub count: usize,
+    last: Option<NodeId>,
+}
+
+enum Output<'a> {
+    Discover {
+        eligible: &'a dyn Fn(&str, NodeId) -> bool,
+        totals: &'a mut BTreeMap<String, Tally>,
+    },
+    List {
+        key: &'a str,
+        entries: &'a mut Vec<Entry>,
+    },
+}
+
 struct Catalog<'a> {
-    requested: Option<&'a str>,
-    lists: BTreeMap<String, Vec<Entry>>,
+    output: Output<'a>,
     branches: HashMap<String, bool>,
     authors: HashMap<i32, String>,
 }
@@ -66,11 +84,51 @@ impl Catalog<'_> {
     }
 
     fn wants(&self, key: &str) -> bool {
-        self.requested.is_none_or(|list| list == key)
+        match &self.output {
+            Output::Discover { .. } => true,
+            Output::List { key: requested, .. } => *requested == key,
+        }
     }
 
-    fn push(&mut self, key: &str, mut entry: Entry) -> usize {
-        let entries = self.lists.entry(key.to_owned()).or_default();
+    fn recorded(&self, key: &str, node: NodeId) -> bool {
+        match &self.output {
+            Output::Discover { totals, .. } => {
+                totals.get(key).and_then(|item| item.last) == Some(node)
+            }
+            Output::List { entries, .. } => entries.last().is_some_and(|item| item.node == node),
+        }
+    }
+
+    /// Compute membership exactly once. Discovery only needs the size,
+    /// and does not build selectors, captions, snippets, or JSON values.
+    fn count_only(&mut self, key: &str, node: NodeId, size: usize) -> bool {
+        let Output::Discover { totals, eligible } = &mut self.output else {
+            return false;
+        };
+        let tally = totals.entry(key.to_owned()).or_default();
+        tally.last = Some(node);
+        if eligible(key, node) {
+            tally.count += size;
+        }
+        true
+    }
+
+    fn add(
+        &mut self,
+        key: &str,
+        node: NodeId,
+        build: impl FnOnce(&Self) -> Entry,
+    ) -> Option<usize> {
+        if !self.wants(key) || self.count_only(key, node, 1) {
+            return None;
+        }
+        Some(self.push(build(self)))
+    }
+
+    fn push(&mut self, mut entry: Entry) -> usize {
+        let Output::List { entries, .. } = &mut self.output else {
+            unreachable!("discovery only counts entries")
+        };
         let index = entries.len();
         entry.nth = index + 1;
         entries.push(entry);
@@ -93,30 +151,56 @@ impl Entry {
 }
 
 impl<'a> Source<'a> {
-    pub(super) fn catalog(
+    pub(super) fn discover(
         &self,
         body: &[NodeId],
-        requested: Option<&str>,
-    ) -> BTreeMap<String, Vec<Entry>> {
-        let mut catalog = Catalog {
-            requested,
-            lists: BTreeMap::new(),
-            branches: document_branches(self.doc),
-            authors: if matches!(requested, None | Some("change")) {
-                document_authors(self.doc)
-            } else {
-                HashMap::new()
+        eligible: &impl Fn(&str, NodeId) -> bool,
+    ) -> BTreeMap<String, Tally> {
+        let mut totals = BTreeMap::new();
+        self.collect(
+            body,
+            Output::Discover {
+                eligible,
+                totals: &mut totals,
             },
-        };
-        self.walk(body, FloatOwners::default(), None, &mut catalog);
+        );
+        totals
+    }
+
+    pub(super) fn entries(&self, body: &[NodeId], key: &str) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        self.collect(
+            body,
+            Output::List {
+                key,
+                entries: &mut entries,
+            },
+        );
         if self.source_lines {
-            for entry in catalog.lists.values_mut().flatten() {
+            for entry in &mut entries {
                 if let Some(line) = entry.line_node.and_then(|node| self.doc.line(node)) {
                     entry.value["line"] = json!(line);
                 }
             }
         }
-        catalog.lists
+        entries
+    }
+
+    fn collect(&self, body: &[NodeId], output: Output<'_>) {
+        let mut catalog = Catalog {
+            branches: if matches!(output, Output::List { key: "branch", .. }) {
+                document_branches(self.doc)
+            } else {
+                HashMap::new()
+            },
+            authors: if matches!(output, Output::List { key: "change", .. }) {
+                document_authors(self.doc)
+            } else {
+                HashMap::new()
+            },
+            output,
+        };
+        self.walk(body, FloatOwners::default(), None, &mut catalog);
     }
 
     pub(super) fn known_list(&self, key: &str) -> bool {
@@ -195,17 +279,23 @@ impl<'a> Source<'a> {
                     matches!(&self.doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "layout" || tag == "inset")
                 })
             {
-                let end = scan_region_end(self.doc, nodes, position + 1, key, true);
-                let region = &nodes[position + 1..end.closer.or(end.next_opener).unwrap_or(nodes.len())];
-                let snippet = extract_children_text(self.doc, region.iter().copied(), 200, false);
-                let mut change = catalog.change_value(&key["change_".len()..], value.as_deref(), snippet);
-                if end.closer.is_none() && end.next_opener.is_none()
-                    && paragraph_break_marker(self.doc, host).is_some_and(|(marker, _)| marker == node)
-                {
-                    change["paragraph_break"] = json!(true);
-                }
-                change["at"] = json!(self.at(host));
-                catalog.push("change", Entry::leaf(node, change));
+                catalog.add("change", node, |catalog| {
+                    let end = scan_region_end(self.doc, nodes, position + 1, key, true);
+                    let stop = end.closer.or(end.next_opener).unwrap_or(nodes.len());
+                    let region = nodes[position + 1..stop].iter().copied();
+                    let snippet = extract_children_text(self.doc, region, 200, false);
+                    let mut change = catalog.change_value(
+                        &key["change_".len()..], value.as_deref(), snippet,
+                    );
+                    if end.closer.is_none() && end.next_opener.is_none()
+                        && paragraph_break_marker(self.doc, host)
+                            .is_some_and(|(marker, _)| marker == node)
+                    {
+                        change["paragraph_break"] = json!(true);
+                    }
+                    change["at"] = json!(self.at(host));
+                    Entry::leaf(node, change)
+                });
             }
             if catalog.wants("change")
                 && let Some(table) = table
@@ -215,14 +305,16 @@ impl<'a> Source<'a> {
                 && let Some((kind @ ("inserted" | "deleted"), marker)) =
                     raw.split_once(char::is_whitespace)
             {
-                let mut value = catalog.change_value(
-                    kind,
-                    Some(marker.trim_start()),
-                    format!("Table {axis} {index}"),
-                );
-                value[axis] = json!(index);
-                value["at"] = json!(self.at(table));
-                catalog.push("change", Entry::leaf(node, value));
+                catalog.add("change", node, |catalog| {
+                    let mut value = catalog.change_value(
+                        kind,
+                        Some(marker.trim_start()),
+                        format!("Table {axis} {index}"),
+                    );
+                    value[axis] = json!(index);
+                    value["at"] = json!(self.at(table));
+                    Entry::leaf(node, value)
+                });
             }
             let table = (inset_args(self.doc, node) == Some("Tabular")).then_some(node);
             self.walk(&block.children, child_owners, table, catalog);
@@ -232,37 +324,33 @@ impl<'a> Source<'a> {
     fn collect_layout(&self, node: NodeId, name: &str, catalog: &mut Catalog<'_>) {
         let style = self.layout.styles.get(name);
         let level = self.levels.get(name).copied();
-        if let Some(level) = level
-            && catalog.wants(TOC)
-        {
-            let short = self.short_title(node, style);
-            let labels = self
-                .doc
-                .node(node)
-                .children
-                .iter()
-                .filter_map(|&child| self.label(node, child))
-                .collect();
-            let mut value = json!({"layout": name, "text": self.title(short.unwrap_or(node)), "at": self.at(node)});
+        let entry = |level: Option<i32>| {
+            let owner = self.short_title(node, style).unwrap_or(node);
+            let mut value = json!({"layout": name, "text": self.title(owner), "at": self.at(node)});
             self.add_number(node, &mut value);
-            add_labels(&mut value, labels);
-            catalog.push(
-                TOC,
-                Entry {
-                    level: Some(level),
-                    container: true,
-                    ..Entry::leaf(node, value)
-                },
-            );
+            if level.is_some() {
+                let labels = self
+                    .doc
+                    .node(node)
+                    .children
+                    .iter()
+                    .filter_map(|&child| self.label(node, child))
+                    .collect();
+                add_labels(&mut value, labels);
+            }
+            Entry {
+                level,
+                container: level.is_some(),
+                ..Entry::leaf(node, value)
+            }
+        };
+        if level.is_some() {
+            catalog.add(TOC, node, |_| entry(level));
         }
         if let Some(key) = style.and_then(|style| style.add_to_toc.as_deref())
-            && catalog.wants(key)
             && (key != TOC || level.is_none())
         {
-            let short = self.short_title(node, style);
-            let mut value = json!({"layout": name, "text": self.title(short.unwrap_or(node)), "at": self.at(node)});
-            self.add_number(node, &mut value);
-            catalog.push(key, Entry::leaf(node, value));
+            catalog.add(key, node, |_| entry(None));
         }
     }
 
@@ -278,23 +366,21 @@ impl<'a> Source<'a> {
                 .enclosing
                 .filter(|&(name, _)| name == kind)
                 .map(|(_, index)| index);
-            let index = if catalog.wants(kind) {
+            let index = catalog.add(kind, node, |_| {
                 let entry_kind = match (kind, parent) {
                     (_, None) => "float",
                     ("table", Some(_)) => "subtable",
                     ("figure", Some(_)) => "subfigure",
                     _ => "subfloat",
                 };
-                Some(catalog.push(kind, self.float_entry(node, entry_kind, parent)))
-            } else {
-                None
-            };
+                self.float_entry(node, entry_kind, parent)
+            });
             owners.enclosing = index.map(|index| (kind, index));
             if kind == "figure" {
                 owners.figure = index;
             }
         } else if inset == "Tabular" {
-            if catalog.wants("table") {
+            catalog.add("table", node, |_| {
                 let owner = owners
                     .enclosing
                     .filter(|&(kind, _)| kind == "table")
@@ -306,60 +392,58 @@ impl<'a> Source<'a> {
                 } else {
                     ("inline", None)
                 };
-                catalog.push("table", self.float_entry(node, kind, parent));
-            }
+                self.float_entry(node, kind, parent)
+            });
             if owners.enclosing.is_some_and(|(kind, _)| kind == "table") {
                 owners.enclosing = None;
             }
         } else if inset == "Graphics" && catalog.wants("figure") {
             if let Some(filename) = inset_param(self.doc, node, "filename") {
-                let value = json!({"kind": "graphics", "filename": filename, "number": "", "graphics_at": self.at(node)});
-                catalog.push(
-                    "figure",
+                catalog.add("figure", node, |_| {
+                    let value = json!({
+                        "kind": "graphics", "filename": filename,
+                        "number": "", "graphics_at": self.at(node),
+                    });
                     Entry {
                         parent: owners.figure,
                         ..Entry::leaf(node, value)
-                    },
-                );
+                    }
+                });
             }
         } else if (inset == "Formula" || inset.starts_with("Formula ")) && catalog.wants("equation")
         {
             self.collect_equation(node, catalog);
         }
 
-        if let Some((key, value)) = self.simple_inset(node, inset, catalog) {
+        if let Some(key) = self.simple_key(node, inset) {
+            let record = |catalog: &Catalog<'_>| {
+                Entry::leaf(node, self.simple_value(node, inset, key, catalog))
+            };
+            catalog.add(key, node, record);
             if key == "index" {
                 let shortcut = inset
                     .strip_prefix("Index ")
                     .map(str::trim)
                     .filter(|shortcut| !shortcut.is_empty())
                     .unwrap_or("idx");
-                let key = format!("index:{shortcut}");
-                if catalog.wants(&key) {
-                    catalog.push(&key, Entry::leaf(node, value.clone()));
-                }
-            }
-            if catalog.wants(key) {
-                catalog.push(key, Entry::leaf(node, value));
+                catalog.add(&format!("index:{shortcut}"), node, record);
             }
         }
         if let Some(style) = self.layout.inset_style(inset)
             && let Some(key) = style.add_to_toc.as_deref()
-            && catalog.wants(key)
-            && !catalog
-                .lists
-                .get(key)
-                .and_then(|entries| entries.last())
-                .is_some_and(|entry| entry.node == node)
+            && !catalog.recorded(key, node)
         {
-            let host = if style.is_toc_caption == Some(true) {
-                node
-            } else {
-                self.short_title(node, Some(style)).unwrap_or(node)
-            };
-            let mut value = json!({"inset": inset, "text": self.title(host), "at": self.at(node)});
-            self.add_number(node, &mut value);
-            catalog.push(key, Entry::leaf(node, value));
+            catalog.add(key, node, |_| {
+                let host = if style.is_toc_caption == Some(true) {
+                    node
+                } else {
+                    self.short_title(node, Some(style)).unwrap_or(node)
+                };
+                let mut value =
+                    json!({"inset": inset, "text": self.title(host), "at": self.at(node)});
+                self.add_number(node, &mut value);
+                Entry::leaf(node, value)
+            });
         }
         owners
     }
@@ -368,6 +452,10 @@ impl<'a> Source<'a> {
         let (source, spans) = formula_source_parts(self.doc, node, self.source_lines);
         let plan = plan_formula_lines(&source);
         if !plan.display {
+            return;
+        }
+        let size = plan.lines.len();
+        if catalog.count_only("equation", node, size + usize::from(size != 1)) {
             return;
         }
         let at = self.at(node);
@@ -384,7 +472,7 @@ impl<'a> Source<'a> {
             })
             .collect();
         if rows.len() == 1 {
-            catalog.push("equation", Entry::leaf(node, rows.remove(0)));
+            catalog.push(Entry::leaf(node, rows.remove(0)));
             return;
         }
         let mut numbers = rows
@@ -396,13 +484,10 @@ impl<'a> Source<'a> {
                 .map_or_else(|| first.to_owned(), |last| format!("{first}–{last}")),
             None => String::new(),
         };
-        let parent = catalog.push(
-            "equation",
-            Entry {
-                container: true,
-                ..Entry::leaf(node, json!({"number": "", "text": summary, "at": at}))
-            },
-        );
+        let parent = catalog.push(Entry {
+            container: true,
+            ..Entry::leaf(node, json!({"number": "", "text": summary, "at": at}))
+        });
         for (index, mut value) in rows.into_iter().enumerate() {
             value["row"] = json!(index + 1);
             let row = &plan.lines[index];
@@ -411,23 +496,15 @@ impl<'a> Source<'a> {
             } else {
                 formula_source_node_at(&spans, row.offset)
             };
-            catalog.push(
-                "equation",
-                Entry {
-                    parent: Some(parent),
-                    line_node,
-                    ..Entry::leaf(node, value)
-                },
-            );
+            catalog.push(Entry {
+                parent: Some(parent),
+                line_node,
+                ..Entry::leaf(node, value)
+            });
         }
     }
 
-    fn simple_inset(
-        &self,
-        node: NodeId,
-        inset: &str,
-        catalog: &Catalog<'_>,
-    ) -> Option<(&'static str, Value)> {
+    fn simple_key(&self, node: NodeId, inset: &str) -> Option<&'static str> {
         let listing = inset == "listings"
             || inset.starts_with("listings ")
             || (inset == "CommandInset include" && include_is_listings(self.doc, node));
@@ -448,14 +525,9 @@ impl<'a> Source<'a> {
                 _ => return None,
             }
         };
-        if !catalog.wants(key)
-            && !(key == "index"
-                && catalog
-                    .requested
-                    .is_some_and(|list| list.starts_with("index:")))
-        {
-            return None;
-        }
+        Some(key)
+    }
+    fn simple_value(&self, node: NodeId, inset: &str, key: &str, catalog: &Catalog<'_>) -> Value {
         let param = |name| inset_param(self.doc, node, name);
         let mut value = match key {
             "citation" => {
@@ -491,7 +563,7 @@ impl<'a> Source<'a> {
             _ => json!({"text": self.title(node).chars().take(200).collect::<String>()}),
         };
         value["at"] = json!(self.at(node));
-        Some((key, value))
+        value
     }
 }
 

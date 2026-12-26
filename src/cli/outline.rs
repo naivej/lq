@@ -54,10 +54,7 @@ pub(super) fn table_entries(
 ) -> (QueryIndex, Vec<Entry>) {
     let body = find_body(doc);
     let source = Source::new(doc, file, config, &body, false);
-    let entries = source
-        .catalog(&body, Some("table"))
-        .remove("table")
-        .unwrap_or_default();
+    let entries = source.entries(&body, "table");
     let mut tables = Vec::new();
     let mut positions = vec![None; entries.len()];
     for (index, mut entry) in entries.into_iter().enumerate() {
@@ -121,8 +118,8 @@ pub(super) fn run_outline(
         }
         return Ok(());
     }
-    let mut catalog = source.catalog(&body, (!discover).then_some(list));
     if discover {
+        let catalog = source.discover(&body, &eligible);
         let inventory = audit::Audit::new(&source, &body, file, true);
         let keys = lists::BUILT_INS.iter().map(|&(key, _)| key).chain(
             catalog
@@ -135,12 +132,7 @@ pub(super) fn run_outline(
                 let count = if matches!(key, LABEL | BROKEN_REFS) {
                     inventory.count(key, &|node| eligible(key, node))
                 } else {
-                    catalog
-                        .get(key)
-                        .into_iter()
-                        .flatten()
-                        .filter(|entry| eligible(key, entry.node))
-                        .count()
+                    catalog.get(key).map_or(0, |t| t.count)
                 };
                 (count > 0)
                     .then(|| json!({"key": key, "name": source.list_name(key), "count": count}))
@@ -150,13 +142,13 @@ pub(super) fn run_outline(
         result["lists"] = Value::Array(lists);
         print_json(result);
     } else {
-        if !catalog.contains_key(list) && !source.known_list(list) {
+        let mut entries = source.entries(&body, list);
+        if entries.is_empty() && !source.known_list(list) {
             return Err(CliError::new(
                 "INVALID_LIST",
                 format!("Unknown Outline list '{list}'. Run 'lq outline FILE --lists'."),
             ));
         }
-        let mut entries = catalog.remove(list).unwrap_or_default();
         let visible: Vec<_> = entries
             .iter()
             .map(|entry| eligible(list, entry.node) && pick.accepts_level(entry))
