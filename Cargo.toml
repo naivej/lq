@@ -18,6 +18,7 @@ regex = "1"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Pipes"] }
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 serde_json = "1.0.151"
 syn = { version = "3", features = ["full", "visit"] }
 
