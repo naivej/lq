@@ -132,4 +132,70 @@ proptest! {
         prop_assert_eq!(actual.len(), usize::from(accepted.contains(&needle) || original.contains(&needle)));
         prop_assert_eq!(actual, expected, "{}", query);
     }
+
+    // The closing event for a nested match arrives before its parent.
+    // Apply the ordinal to each arm in opening order before deduplication.
+    #[test]
+    fn each_ordinal_counts_its_own_preorder_including_nested_matches(
+        rows in prop::collection::vec(
+            (
+                0..5usize,
+                0..3usize,
+                0..3usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..13,
+        ),
+        selected in any::<bool>(),
+        arms in prop::collection::vec(
+            (
+                prop::sample::select(vec![
+                    "layout",
+                    "layout[Standard]",
+                    "layout:contains('word')",
+                    "inset[Note]",
+                    "property",
+                    "text",
+                    "text:change(inserted)",
+                    "inset:note",
+                    "layout:not(inset[Note])",
+                    "layout:property(emph)",
+                    "layout:not(:contains(prefix))",
+                    "inset[Branch bar]",
+                    "layout:change(deleted)",
+                ]),
+                prop::collection::vec(
+                    prop::sample::select(vec![
+                        ":first",
+                        ":last",
+                        ":nth-match(-3n+8)",
+                        ":nth-match(even)",
+                        ":nth-match(2n-3)",
+                        ":nth-match(4n+3)",
+                        ":nth-match(2147483647n+1)",
+                        ":nth-match(9)",
+                        ":nth-match(n)",
+                        ":nth-match(odd)",
+                        ":nth-match(-n+6)",
+                    ]),
+                    1..4,
+                ),
+            ),
+            1..7,
+        ),
+        with_plain in any::<bool>(),
+    ) {
+        let text = source(rows, selected);
+        let mut selector = arms
+            .into_iter()
+            .map(|(tag, filters)| format!("{tag}{}", filters.join("")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if with_plain {
+            selector.push_str(", layout[Plain], inset:change(deleted)");
+        }
+        let (expected, actual) = positions(&text, &selector);
+        prop_assert_eq!(actual, expected, "{}", selector);
+    }
 }

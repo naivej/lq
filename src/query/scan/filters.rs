@@ -1,9 +1,11 @@
 //! Compile each single-part selector and its exclusions into tests at
 //! block close. A bit records whether any descendant satisfied that test.
-//! The general matcher handles relations, positions and larger expressions.
+//! The general matcher handles relations and larger expressions.
 use super::{FlatSelector, phrases::Phrase};
 use crate::ast::Syntax;
-use crate::query::{Part, Plan, SelectorPart, Test, parse_selector, part_non_output_insets};
+use crate::query::{
+    Part, Plan, Positions, SelectorPart, Test, is_ordinal, parse_selector, part_non_output_insets,
+};
 use crate::text_utils::{TextRegion, args_match_selector, invisible_inset_type};
 
 pub(super) struct Filter {
@@ -73,6 +75,7 @@ impl FlatSelector {
             if !count_only && groups.len() > 1 && part.syntax.tag.as_deref() == Some("text") {
                 return None;
             }
+            plan.ordered |= part.syntax.pseudos.iter().any(is_ordinal);
             plan.results |= plan.add_filter(part, &[], &mut next_test)?;
         }
         (plan.results != 0).then_some(plan)
@@ -84,7 +87,7 @@ impl FlatSelector {
         enclosing: &[String],
         next_test: &mut u32,
     ) -> Option<u64> {
-        if part.syntax.combinator.is_some() || part.syntax.pseudos.len() != part.tests.len() {
+        if part.syntax.combinator.is_some() || !part.relations.is_empty() {
             return None;
         }
         let bare_text = part.syntax.tag.as_deref() == Some("text") && !part.uses_state;
@@ -144,6 +147,31 @@ impl FlatSelector {
             scope,
         });
         Some(bit)
+    }
+
+    pub(super) fn apply_positions(&self, hits: &mut [u64]) {
+        for filter in &self.filters {
+            let bit = filter.bit;
+            if self.results & bit == 0 || !filter.syntax.pseudos.iter().any(is_ordinal) {
+                continue;
+            }
+            let count = hits.iter().filter(|&&mask| mask & bit != 0).count();
+            let selected = Positions::select(count as u128, &filter.syntax.pseudos)
+                .expect("a flat arm has at most one hit per source node");
+            let mut keep = selected.indices(0..count).peekable();
+            for (rank, mask) in hits.iter_mut().filter(|m| **m & bit != 0).enumerate() {
+                if keep.next_if_eq(&rank).is_none() {
+                    *mask &= !bit;
+                }
+            }
+        }
+    }
+
+    pub(super) fn structural_hits(&self, kind: Syntax<'_>) -> u64 {
+        self.filters
+            .iter()
+            .filter(|filter| filter.syntax.matches_syntax(kind))
+            .fold(0, |mask, filter| mask | filter.bit)
     }
 
     pub(super) fn structural_match(&self, kind: Syntax<'_>) -> bool {

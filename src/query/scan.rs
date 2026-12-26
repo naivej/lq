@@ -19,6 +19,7 @@ pub(crate) struct FlatSelector {
     filters: Vec<Filter>,
     results: u64,
     structural: bool,
+    ordered: bool,
     needs_visibility: bool,
     with_contains: u64,
     phrases: Vec<Phrase>,
@@ -65,17 +66,50 @@ impl Selection<'_> {
 
 impl FlatSelector {
     pub(crate) fn select(&self, text: &str) -> Result<Selection<'_>, ParseError> {
+        if self.ordered {
+            // A block's tests may first be satisfied by its last descendant.
+            // Record in opening order, preserving each matching union arm
+            // until it has had its own position filters applied.
+            let mut hits = Vec::new();
+            self.scan(text, |index, _, mask| {
+                if index >= hits.len() {
+                    hits.resize(index + 1, 0);
+                }
+                hits[index] = mask & self.results;
+            })?;
+            self.apply_positions(&mut hits);
+            let flags: Vec<_> = hits.into_iter().map(|mask| mask != 0).collect();
+            return Ok(Selection::Recorded(flags.into_iter()));
+        }
         if self.structural {
             return Ok(Selection::Direct(self));
         }
         let mut flags = Vec::new();
-        self.visit(text, |index, _| {
+        self.scan(text, |index, _, _| {
             if index >= flags.len() {
                 flags.resize(index + 1, false);
             }
             flags[index] = true;
         })?;
         Ok(Selection::Recorded(flags.into_iter()))
+    }
+
+    pub(crate) fn visit<'a>(
+        &self,
+        text: &'a str,
+        mut emit: impl FnMut(usize, Syntax<'a>),
+    ) -> Result<(), ParseError> {
+        if !self.ordered {
+            return self.scan(text, |index, kind, _| emit(index, kind));
+        }
+        let mut selection = self.select(text)?;
+        let mut index = 0;
+        visit_document(text, |_, _, kind| {
+            if selection.next_matches(kind) {
+                emit(index, kind);
+            }
+            index += 1;
+        })
     }
 
     fn active(&self, state: State) -> u64 {
@@ -87,16 +121,17 @@ impl FlatSelector {
             }
     }
 
-    pub(crate) fn visit<'a>(
+    fn scan<'a>(
         &self,
         text: &'a str,
-        mut emit: impl FnMut(usize, Syntax<'a>),
+        mut emit: impl FnMut(usize, Syntax<'a>, u64),
     ) -> Result<(), ParseError> {
         let mut next = 0;
         if self.structural {
             return visit_document(text, |_, _, kind| {
-                if self.structural_match(kind) {
-                    emit(next, kind);
+                let found = self.structural_hits(kind);
+                if found != 0 {
+                    emit(next, kind, found);
                 }
                 next += 1;
             });
@@ -168,7 +203,7 @@ impl FlatSelector {
             let found = self.matches(kind, direct, 0, parent.visibility);
             parent.descendants |= found;
             if found & self.results != 0 {
-                emit(position, kind);
+                emit(position, kind, found);
             }
             if let Syntax::Property { key, value } = kind {
                 let cursor = &mut parent.cursor;
@@ -192,7 +227,7 @@ impl FlatSelector {
         &self,
         frames: &mut Vec<Frame<'a>>,
         depth: usize,
-        emit: &mut impl FnMut(usize, Syntax<'a>),
+        emit: &mut impl FnMut(usize, Syntax<'a>, u64),
     ) {
         while frames.len() > depth + 1 {
             let mut frame = frames.pop().unwrap();
@@ -204,7 +239,7 @@ impl FlatSelector {
                 frame.visibility,
             );
             if found & self.results != 0 {
-                emit(frame.position, frame.kind);
+                emit(frame.position, frame.kind, found);
             }
             // Only prose propagates. An empty styled inset matches its own
             // property filter but supplies no matching text to its parent.

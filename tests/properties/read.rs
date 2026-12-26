@@ -25,7 +25,7 @@ proptest! {
     #![proptest_config(crate::common::property_cases(22))]
 
     // A selector with :nth-match(n) asks for every position on the same arm.
-    // It exercises the full selector engine, including inherited change state.
+    // The impossible arm keeps that comparison on the full selector engine.
     #[test]
     fn structural_reads_match_all_positions_and_counts_in_file_order(
         choices in prop::collection::vec(
@@ -75,6 +75,7 @@ proptest! {
         let full = choices
             .iter()
             .map(|s| format!("{s}:nth-match(n)"))
+            .chain(std::iter::once("absent[Missing] layout".to_string()))
             .collect::<Vec<_>>()
             .join(", ");
         let out = env.run(&["read", path_arg(&file), &selector]);
@@ -141,6 +142,10 @@ proptest! {
                     ":property(emph):change(deleted)",
                     ":change(inserted):change(deleted)",
                     ":property(family):property(family=roman)",
+                    ":nth-match(odd):property(emph):last",
+                    ":change(deleted):first",
+                    ":nth-match(-2n+9):nth-match(even)",
+                    ":last",
                 ]),
             ),
             1..7,
@@ -404,7 +409,10 @@ proptest! {
         let file = path_arg(&path);
         for extra in [&[][..], &["--count"], &["--text-only", "--count"]] {
             let read = |selector| env.run(&[&["read", file, selector][..], extra].concat());
-            prop_assert_eq!(read("text"), read("text:nth-match(n)"));
+            prop_assert_eq!(
+                read("text"),
+                read("text:nth-match(n), absent[Missing] layout")
+            );
         }
         let full = env.run(&["read", file, "text, property, text:change(deleted)"]);
         let tally = tally(full["data"].as_array().unwrap());
