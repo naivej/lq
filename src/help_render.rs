@@ -25,177 +25,174 @@ pub fn render_page(page: &HelpPage, rich: RichMode) -> String {
 }
 
 pub fn render_page_tty(page: &HelpPage, rich: RichMode, stdout_is_terminal: bool) -> String {
-    let rich_on = match rich {
+    let styled = match rich {
         RichMode::Always => true,
         RichMode::Never => false,
         RichMode::Auto => stdout_is_terminal,
     };
-    if rich_on {
-        render_page_rich(page)
-    } else {
-        render_page_text(page)
-    }
+    HelpWriter::new(styled).page(page)
 }
 
 pub fn render_page_text(page: &HelpPage) -> String {
-    let mut out: Vec<String> = Vec::new();
-    if page.id != "home" {
-        out.push(page.title.to_string());
-        out.push("=".repeat(page.title.len()));
-    }
-    for (i, section) in page.sections.iter().enumerate() {
-        if !(page.id == "home" && i == 0) {
-            out.push(String::new());
-        }
-        if !section.heading.is_empty() {
-            out.push(section.heading.to_string());
-            out.push("-".repeat(section.heading.len()));
-        }
-        out.push(to_plain_text(section.body));
-    }
-    if page.id == "home" {
-        append_home_map(&mut out, |line| line.to_string(), |line| line.to_string());
-    }
-    append_further_reading(
-        &mut out,
-        page,
-        |line| line.to_string(),
-        |line| line.to_string(),
-    );
-    out.join("\n") + "\n"
+    HelpWriter::new(false).page(page)
 }
 
 pub fn render_page_rich(page: &HelpPage) -> String {
-    let mut out: Vec<String> = Vec::new();
-    if page.id == "home" {
-        out.push(SPLASH.to_string());
-    }
-    if page.id != "home" {
-        out.push(format!("{ANSI_HEADING}{}{ANSI_RESET}", page.title));
-        out.push("=".repeat(page.title.len()));
-    }
-    for (i, section) in page.sections.iter().enumerate() {
-        if !(page.id == "home" && i == 0) {
-            out.push(String::new());
-        }
-        if !section.heading.is_empty() {
-            out.push(format!("{ANSI_HEADING}{}{ANSI_RESET}", section.heading));
-            out.push("-".repeat(section.heading.len()));
-        }
-        out.push(to_styled_text(section.body));
-    }
-    if page.id == "home" {
-        append_home_map(&mut out, style_code_span, style_heading);
-    }
-    append_further_reading(&mut out, page, style_code_span, style_heading);
-    out.join("\n") + "\n"
+    HelpWriter::new(true).page(page)
 }
 
-fn append_home_map(
-    out: &mut Vec<String>,
-    emit: fn(&str) -> String,
-    emit_heading: fn(&str) -> String,
-) {
-    out.push(String::new());
-    out.push(emit_heading("Pages"));
-    out.push("-".repeat("Pages".len()));
-    let groups = grouped_pages();
-    let max_reach = groups
-        .iter()
-        .flat_map(|g| g.pages.iter().map(|p| reach_of(p.id).len()))
-        .max()
-        .unwrap_or(0);
-    for group in groups {
-        out.push(emit(&format!("{}/", group.group.as_str())));
-        for p in group.pages {
-            let reach = reach_of(p.id);
-            out.push(emit(&format!("  {reach:<max_reach$}    lq help {reach}")));
+struct HelpWriter {
+    out: String,
+    styled: bool,
+}
+
+impl HelpWriter {
+    fn new(styled: bool) -> Self {
+        Self {
+            out: String::new(),
+            styled,
         }
     }
-}
 
-fn append_further_reading(
-    out: &mut Vec<String>,
-    page: &HelpPage,
-    emit: fn(&str) -> String,
-    emit_heading: fn(&str) -> String,
-) {
-    if page.further_reading.is_empty() {
-        return;
-    }
-    out.push(String::new());
-    out.push(emit_heading("Further reading"));
-    out.push("-".repeat("Further reading".len()));
-    for link in page.further_reading {
-        out.push(emit(&format!(
-            "  lq help {} - {}",
-            reach_of(link.page),
-            link.hint
-        )));
-    }
-}
-
-fn to_plain_text(body: &str) -> String {
-    body.split('\n')
-        .filter(|line| !is_fence(line))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .replace('`', "")
-}
-
-fn is_fence(line: &str) -> bool {
-    line.trim_start().starts_with("```")
-}
-
-fn to_styled_text(body: &str) -> String {
-    let mut out = Vec::new();
-    let mut in_block = false;
-    for raw_line in body.split('\n') {
-        if is_fence(raw_line) {
-            in_block = !in_block;
-            continue;
+    fn page(mut self, page: &HelpPage) -> String {
+        let home = page.id == "home";
+        if !home {
+            self.heading(page.title, '=');
+        } else if self.styled {
+            self.out.push_str(SPLASH);
+            self.out.push('\n');
         }
-        if in_block {
-            out.push(format!("{ANSI_CODE}{raw_line}{ANSI_RESET}"));
-        } else {
-            out.push(style_inline(raw_line));
+        for (i, section) in page.sections.iter().enumerate() {
+            if !home || i > 0 {
+                self.out.push('\n');
+            }
+            if !section.heading.is_empty() {
+                self.heading(section.heading, '-');
+            }
+            self.body(section.body);
+            self.out.push('\n');
+        }
+        if home {
+            self.home_map();
+        }
+        if !page.further_reading.is_empty() {
+            self.out.push('\n');
+            self.heading("Further reading", '-');
+            for link in page.further_reading {
+                self.out.push_str("  ");
+                self.command(reach_of(link.page));
+                self.out.push_str(" - ");
+                self.out.push_str(link.hint);
+                self.out.push('\n');
+            }
+        }
+        self.out
+    }
+
+    fn span(&mut self, style: &str, text: &str) {
+        if self.styled {
+            self.out.push_str(style);
+        }
+        self.out.push_str(text);
+        if self.styled {
+            self.out.push_str(ANSI_RESET);
         }
     }
-    out.join("\n")
-}
 
-fn style_inline(line: &str) -> String {
-    let parts: Vec<&str> = line.split('`').collect();
-    let mut out = String::new();
-    for (i, part) in parts.iter().enumerate() {
-        if i % 2 == 1 {
-            out.push_str(ANSI_CODE);
-            out.push_str(part);
-            out.push_str(ANSI_RESET);
-        } else {
-            out.push_str(part);
+    fn heading(&mut self, text: &str, underline: char) {
+        self.span(ANSI_HEADING, text);
+        self.out.push('\n');
+        self.out.extend(std::iter::repeat_n(underline, text.len()));
+        self.out.push('\n');
+    }
+
+    fn body(&mut self, source: &str) {
+        let mut fenced = false;
+        let mut first = true;
+        for line in source.split('\n') {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if !first {
+                self.out.push('\n');
+            }
+            first = false;
+            if fenced {
+                self.span(ANSI_CODE, line);
+                continue;
+            }
+            for (i, part) in line.split('`').enumerate() {
+                if i % 2 == 1 {
+                    self.span(ANSI_CODE, part);
+                } else {
+                    self.out.push_str(part);
+                }
+            }
         }
     }
-    out
-}
 
-fn style_code_span(line: &str) -> String {
-    let mut out = String::new();
-    let mut rest = line;
-    while let Some(idx) = rest.find("lq help ") {
-        out.push_str(&rest[..idx]);
-        let after = &rest[idx + "lq help ".len()..];
-        let token_len = after.find(char::is_whitespace).unwrap_or(after.len());
-        let frag = &rest[idx..idx + "lq help ".len() + token_len];
-        out.push_str(ANSI_CODE);
-        out.push_str(frag);
-        out.push_str(ANSI_RESET);
-        rest = &rest[idx + frag.len()..];
+    fn command(&mut self, reach: &str) {
+        if self.styled {
+            self.out.push_str(ANSI_CODE);
+        }
+        self.out.push_str("lq help ");
+        self.out.push_str(reach);
+        if self.styled {
+            self.out.push_str(ANSI_RESET);
+        }
     }
-    out.push_str(rest);
-    out
+
+    fn home_map(&mut self) {
+        self.out.push('\n');
+        self.heading("Pages", '-');
+        let groups = grouped_pages();
+        let width = groups
+            .iter()
+            .flat_map(|g| g.pages.iter().map(|p| reach_of(p.id).len()))
+            .max()
+            .unwrap_or(0);
+        for group in groups {
+            self.out.push_str(group.group.as_str());
+            self.out.push_str("/\n");
+            for page in group.pages {
+                let reach = reach_of(page.id);
+                self.out.push_str("  ");
+                self.out.push_str(reach);
+                self.out
+                    .extend(std::iter::repeat_n(' ', width - reach.len() + 4));
+                self.command(reach);
+                self.out.push('\n');
+            }
+        }
+    }
 }
 
-fn style_heading(line: &str) -> String {
-    format!("{ANSI_HEADING}{line}{ANSI_RESET}")
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn fenced_examples_preserve_literal_backticks_and_balance_each_ansi_span(
+            examples in prop::collection::vec(("[a-zA-Z字β 🙂]{1,12}", "[a-zA-Z字β 🙂`#]{1,24}"), 1..8),
+            indent in " {0,4}",
+        ) {
+            let mut body = String::new();
+            let mut plain = String::new();
+            let mut rich = String::new();
+            for (subject, code) in examples {
+                let example = format!("  lq {subject} `{code}");
+                body.push_str(&format!("Read `{subject}`.\n{indent}```powershell\n{example}\n{indent}```\n"));
+                plain.push_str(&format!("Read {subject}.\n{example}\n"));
+                rich.push_str(&format!("Read {ANSI_CODE}{subject}{ANSI_RESET}.\n{ANSI_CODE}{example}{ANSI_RESET}\n"));
+            }
+            for (styled, expected) in [(false, plain), (true, rich)] {
+                let mut writer = HelpWriter::new(styled);
+                writer.body(&body);
+                prop_assert_eq!(writer.out, expected);
+            }
+        }
+    }
 }

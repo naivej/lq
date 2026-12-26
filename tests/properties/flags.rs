@@ -137,4 +137,59 @@ proptest! {
         prop_assert!(err_message(&accidental).contains("--version"));
         prop_assert!(!work.path().join(".lq").exists());
     }
+
+    #[test]
+    fn following_further_reading_preserves_text_or_selected_terminal_style(
+        page in prop::sample::select(lq::HELP_PAGES),
+        steps in prop::collection::vec((0usize..30, any::<bool>(), 0usize..3), 1..6),
+        typo in "[a-zΑ-Ω字]{1,10}",
+    ) {
+        use lq::{
+            RichMode, find_page, reach_of, render_page_rich, render_page_text, render_page_tty,
+        };
+
+        let work = WorkDir::new();
+        let call = |args: &[&str]| run_cli_no_home(args, work.path());
+        let mut current = &page;
+        for (index, inline, mode) in steps {
+            let reach = reach_of(current.id);
+            let flag = ["never", "always", "auto"][mode];
+            let out = if inline {
+                call(&["help", reach, &format!("--rich={flag}")])
+            } else {
+                call(&["--rich", flag, "help", reach])
+            };
+            prop_assert_eq!(out.code, 0);
+            prop_assert!(out.stderr.is_empty());
+            let text = render_page_text(current);
+            let rich = render_page_rich(current);
+            prop_assert_eq!(
+                render_page_tty(current, RichMode::Auto, true),
+                rich.as_str()
+            );
+            prop_assert_eq!(
+                render_page_tty(current, RichMode::Auto, false),
+                text.as_str()
+            );
+            let expected = if mode == 1 { rich } else { text };
+            prop_assert_eq!(out.stdout, expected + "\n");
+
+            let links = current.further_reading;
+            if links.is_empty() {
+                current = &lq::HELP_PAGES[index % lq::HELP_PAGES.len()];
+            } else {
+                let target = links[index % links.len()].page;
+                current = find_page(target).unwrap();
+                prop_assert_eq!(lq::find_by_reach(reach_of(target)).unwrap().id, target);
+            }
+        }
+        let missing = format!("{}-{typo}-?", reach_of(current.id));
+        let bad = call(&["help", &missing]);
+        prop_assert_eq!(err_code(&bad), "UNKNOWN_HELP_PAGE");
+        prop_assert!(err_message(&bad).contains(&missing));
+        let invalid = call(&["help", "--rich", &missing]);
+        prop_assert_eq!(err_code(&invalid), "INVALID_FLAG");
+        prop_assert!(err_message(&invalid).contains("--rich"));
+        prop_assert!(!work.path().join(".lq").exists());
+    }
 }
