@@ -1,10 +1,10 @@
 //! Accepted text with searchable spans and their source nodes.
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::excerpt::inset_excerpt;
 use crate::text_utils::{
-    TextRegion, TraversalState, advance_traversal_state, document_branches, enter_traversal_state,
-    inset_args, is_change_marker_key, is_non_output_inset, special_char_spans, traversal_region,
+    ChangeContext, TextRegion, TraversalState, document_branches, inset_args, is_non_output_inset,
+    special_char_spans, traversal_region,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -81,16 +81,48 @@ impl ProseProjection {
             chars: start..start + text.trim().chars().count(),
         });
     }
+}
 
-    fn append_lyx_text(&mut self, node: NodeId, text: &str) {
-        let mut cursor = 0;
-        for (start, end, name) in special_char_spans(text) {
-            self.append_text(node, &text[cursor..start]);
-            self.append_text(node, quick_find_special_char(name));
-            cursor = end;
+/// Emit the direct prose of one node. A non-text inset separates runs
+/// even when it is deleted and has no visible marker in the excerpt.
+pub(crate) fn search_text<'a>(
+    kind: Syntax<'a>,
+    accepted: bool,
+    mut append: impl FnMut(&'a str),
+) -> Option<&'a str> {
+    match kind {
+        Syntax::Text(text) if accepted => {
+            let mut cursor = 0;
+            for (start, end, name) in special_char_spans(text) {
+                append(&text[cursor..start]);
+                append(quick_find_special_char(name));
+                cursor = end;
+            }
+            append(&text[cursor..]);
         }
-        self.append_text(node, &text[cursor..]);
+        Syntax::Property {
+            key: "SpecialChar",
+            value,
+        } if accepted => {
+            append(quick_find_special_char(value.unwrap_or("")));
+        }
+        Syntax::Property {
+            key: "backslash", ..
+        } if accepted => append("\\"),
+        Syntax::Block {
+            tag: "inset", args, ..
+        } => {
+            let kind = args.unwrap_or("").trim();
+            let Some(character) = quick_find_inset_char(kind) else {
+                return Some(kind);
+            };
+            if accepted {
+                append(character);
+            }
+        }
+        _ => {}
     }
+    None
 }
 
 pub struct Prose<'a> {
@@ -111,78 +143,53 @@ impl<'a> Prose<'a> {
         if traversal_region(inherited) == TextRegion::Deleted {
             return ProseProjection::default();
         }
+        self.accepted(node)
+    }
+
+    /// A visible owner's children start in the accepted region. Inserted
+    /// and unchanged prose have identical search and excerpt semantics.
+    pub(crate) fn accepted(&self, node: NodeId) -> ProseProjection {
         if inset_args(self.doc, node) == Some("ERT") {
             return project_ert(self.doc, node);
         }
         let mut projection = ProseProjection::default();
-        let mut state = enter_traversal_state(inherited);
+        let mut state = ChangeContext::CURRENT;
         for &child in &self.doc.node(node).children {
-            let accepted = traversal_region(&state) != TextRegion::Deleted;
-            match &self.doc.node(child).kind {
-                NodeKind::Text { text } if accepted => projection.append_lyx_text(child, text),
-                NodeKind::Property { key, value } => {
-                    if accepted {
-                        match key.as_str() {
-                            "SpecialChar" => projection.append_text(
-                                child,
-                                quick_find_special_char(value.as_deref().unwrap_or("")),
-                            ),
-                            "backslash" => projection.append_text(child, "\\"),
-                            _ => {}
-                        }
-                    }
-                    if is_change_marker_key(key) {
-                        advance_traversal_state(&mut state, key, value.as_deref());
-                    }
+            let kind = self.doc.node(child).kind.syntax();
+            let accepted = !state.deleted();
+            if let Some(args) = search_text(kind, accepted, |s| projection.append_text(child, s)) {
+                projection.continue_run = false;
+                if accepted {
+                    let hidden = is_non_output_inset(self.doc, child, &self.branches);
+                    projection.append_marker(
+                        child,
+                        &inset_excerpt(self.doc, child, args, usize::MAX, |_, owner, budget| {
+                            if hidden {
+                                String::new()
+                            } else {
+                                self.inset_prose(owner, budget)
+                            }
+                        }),
+                    );
                 }
-                NodeKind::Block { tag, .. } if tag == "inset" => {
-                    let kind = inset_args(self.doc, child).unwrap_or("");
-                    if let Some(character) = quick_find_inset_char(kind) {
-                        if accepted {
-                            projection.append_text(child, character);
-                        }
-                    } else {
-                        projection.continue_run = false;
-                        if !accepted {
-                            continue;
-                        }
-                        let hidden = is_non_output_inset(self.doc, child, &self.branches);
-                        projection.append_marker(
-                            child,
-                            &inset_excerpt(
-                                self.doc,
-                                child,
-                                kind,
-                                usize::MAX,
-                                |_, owner, budget| {
-                                    if hidden {
-                                        String::new()
-                                    } else {
-                                        self.inset_prose(owner, &state, budget)
-                                    }
-                                },
-                            ),
-                        );
-                    }
-                }
-                _ => {}
+            }
+            if let Syntax::Property { key, .. } = kind {
+                state.advance(key);
             }
         }
         projection
     }
 
-    fn inset_prose(&self, inset: NodeId, inherited: &TraversalState, limit: usize) -> String {
+    fn inset_prose(&self, inset: NodeId, limit: usize) -> String {
         let mut text = String::new();
-        let mut state = enter_traversal_state(inherited);
+        let mut state = ChangeContext::CURRENT;
         for &child in &self.doc.node(inset).children {
             if text.len() >= limit {
                 break;
             }
             let layout = match &self.doc.node(child).kind {
-                NodeKind::Property { key, value } => {
-                    if is_change_marker_key(key) {
-                        advance_traversal_state(&mut state, key, value.as_deref());
-                    }
+                NodeKind::Property { key, .. } => {
+                    state.advance(key);
                     continue;
                 }
                 NodeKind::Block { tag, .. } if tag == "layout" || tag == "deeper" => {
@@ -190,13 +197,13 @@ impl<'a> Prose<'a> {
                 }
                 _ => continue,
             };
-            if traversal_region(&state) == TextRegion::Deleted {
+            if state.deleted() {
                 continue;
             }
             let prose = if layout {
-                self.project(child, &state).text
+                self.accepted(child).text
             } else {
-                self.inset_prose(child, &state, limit - text.len())
+                self.inset_prose(child, limit - text.len())
             };
             if !prose.is_empty() {
                 if !text.is_empty() {
@@ -249,24 +256,35 @@ pub(crate) fn ert_text(doc: &Document, node: NodeId) -> String {
 }
 
 fn visit_ert(doc: &Document, node: NodeId, mut append: impl FnMut(NodeId, &str)) {
-    let mut started = false;
-    let mut inside_layout = false;
+    let mut lines = ErtLines::default();
     for &child in &doc.node(node).children {
-        let NodeKind::Text { text } = &doc.node(child).kind else {
-            continue;
-        };
-        if text.starts_with("\\begin_layout ") {
-            if started {
-                append(child, "\n");
-            }
-            started = true;
-            inside_layout = true;
-        } else if text == "\\end_layout" {
-            inside_layout = false;
-        } else if inside_layout {
-            let text = if text == "\\backslash" { "\\" } else { text };
-            append(child, text);
+        if let NodeKind::Text { text } = &doc.node(child).kind
+            && let Some(part) = lines.next(text)
+        {
+            append(child, part);
         }
+    }
+}
+
+/// ERT is opaque to the LyX scanner. Decode the embedded lines here for
+/// all its consumers, including counts that don't need a source map.
+#[derive(Default)]
+pub(crate) struct ErtLines {
+    started: bool,
+    inside_layout: bool,
+}
+
+impl ErtLines {
+    pub(crate) fn next<'a>(&mut self, text: &'a str) -> Option<&'a str> {
+        if text.starts_with("\\begin_layout ") {
+            self.inside_layout = true;
+            return std::mem::replace(&mut self.started, true).then_some("\n");
+        }
+        if text == "\\end_layout" {
+            self.inside_layout = false;
+        }
+        self.inside_layout
+            .then_some(if text == "\\backslash" { "\\" } else { text })
     }
 }
 

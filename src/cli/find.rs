@@ -2,15 +2,13 @@
 
 use super::common::{CliError, ParsedArgs, print_json, scoped_nodes};
 use crate::address::{QueryIndex, build_query_index, node_selector};
-use crate::ast::{Document, NodeId, NodeKind};
-use crate::prose::{Prose, ProseProjection};
-use crate::text_utils::{
-    NonOutputIndex, TextRegion, advance_traversal_state, create_traversal_state,
-    enter_traversal_state, find_body, inset_args, is_change_marker_key, traversal_region,
-};
+use crate::ast::{Document, NodeId, NodeKind, Syntax};
+use crate::prose::{ErtLines, Prose, ProseProjection, search_text};
+use crate::text_utils::{ChangeContext, NonOutputIndex, find_body, inset_args};
 use regex::{Regex, RegexBuilder};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 use serde_json::json;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -95,16 +93,77 @@ fn is_lyx_word_separator(text: &str, index: usize) -> bool {
     !ch.is_alphabetic() && !ch.is_ascii_digit()
 }
 
-/// Each layout belongs to one owner. Yield its accepted prose before visiting
-/// nested owners, so the count and JSON paths never retain previous paragraphs.
+/// Count matching owners without producing markers, Unicode offsets, source
+/// slices or hits. Only join pieces that are part of the same searchable run.
+#[derive(Default)]
+struct Search<'a> {
+    run: Cow<'a, str>,
+    ert: Option<ErtLines>,
+    matched: bool,
+}
+
+impl<'a> Search<'a> {
+    fn new(ert: bool) -> Self {
+        Self {
+            ert: ert.then(ErtLines::default),
+            ..Self::default()
+        }
+    }
+
+    fn push(&mut self, text: &'a str) {
+        if self.run.is_empty() {
+            self.run = Cow::Borrowed(text);
+        } else if !text.is_empty() {
+            self.run.to_mut().push_str(text);
+        }
+    }
+
+    fn node(&mut self, kind: Syntax<'a>, accepted: bool, pattern: &Pattern<'_>, word: bool) {
+        if self.matched {
+            return;
+        }
+        if let Some(lines) = &mut self.ert {
+            if let Syntax::Text(text) = kind
+                && let Some(part) = lines.next(text)
+            {
+                self.push(part);
+            }
+        } else if search_text(kind, accepted, |text| self.push(text)).is_some() {
+            self.finish(pattern, word);
+        }
+    }
+
+    fn finish(&mut self, pattern: &Pattern<'_>, word: bool) -> bool {
+        self.matched |= !self.run.is_empty() && pattern.matches(&self.run, word).next().is_some();
+        self.run = Cow::default();
+        self.matched
+    }
+}
+
+fn matches_owner(doc: &Document, node: NodeId, pattern: &Pattern<'_>, word: bool) -> bool {
+    let mut search = Search::new(inset_args(doc, node) == Some("ERT"));
+    let mut state = ChangeContext::CURRENT;
+    for &child in &doc.node(node).children {
+        let kind = doc.node(child).kind.syntax();
+        search.node(kind, !state.deleted(), pattern, word);
+        if search.matched {
+            return true;
+        }
+        if let Syntax::Property { key, .. } = kind {
+            state.advance(key);
+        }
+    }
+    search.finish(pattern, word)
+}
+
+/// Yield each accepted layout or raw TeX block before its nested owners.
 fn owners<'a>(
     doc: &'a Document,
     body: &'a [NodeId],
     visibility: &'a NonOutputIndex,
     selected: Option<&'a HashSet<NodeId>>,
-) -> impl Iterator<Item = (NodeId, ProseProjection)> + 'a {
-    let mut pending = vec![(body.iter(), create_traversal_state())];
-    let prose = Prose::new(doc);
+) -> impl Iterator<Item = NodeId> + 'a {
+    let mut pending = vec![(body.iter(), ChangeContext::CURRENT)];
     std::iter::from_fn(move || {
         loop {
             let (nodes, state) = pending.last_mut()?;
@@ -113,24 +172,20 @@ fn owners<'a>(
                 continue;
             };
             match &doc.node(node).kind {
-                NodeKind::Property { key, value } if is_change_marker_key(key) => {
-                    advance_traversal_state(state, key, value.as_deref());
-                }
+                NodeKind::Property { key, .. } => state.advance(key),
                 NodeKind::Block { tag, .. }
-                    if traversal_region(state) != TextRegion::Deleted
-                        && !matches!(tag.as_str(), "header" | "preamble") =>
+                    if !state.deleted() && !matches!(tag.as_str(), "header" | "preamble") =>
                 {
                     let ert = inset_args(doc, node) == Some("ERT");
                     let eligible = (tag == "layout" || ert)
                         && selected
                             .map_or_else(|| visibility.is_visible(node), |set| set.contains(&node));
-                    let projection = eligible.then(|| prose.project(node, state));
                     if !ert {
-                        let child_state = enter_traversal_state(state);
+                        let child_state = state.enter();
                         pending.push((doc.node(node).children.iter(), child_state));
                     }
-                    if let Some(projection) = projection {
-                        return Some((node, projection));
+                    if eligible {
+                        return Some(node);
                     }
                 }
                 _ => {}
@@ -211,7 +266,9 @@ impl Serialize for Paragraphs<'_> {
         let mut paragraphs = serializer.serialize_seq(None)?;
         let source = self.source_lines.then_some(self.doc);
         let body = find_body(self.doc);
-        for (node, projection) in owners(self.doc, &body, &self.index.visibility, self.selected) {
+        let prose = Prose::new(self.doc);
+        for node in owners(self.doc, &body, &self.index.visibility, self.selected) {
+            let projection = prose.accepted(node);
             let matches = match_values(&projection, &self.pattern, self.word, source);
             if !matches.is_empty() {
                 paragraphs.serialize_element(&Paragraph {
@@ -260,14 +317,7 @@ pub(super) fn run_find(
     } else {
         let body = find_body(doc);
         let count = owners(doc, &body, visibility, selected.as_ref())
-            .filter(|(_, projection)| {
-                projection.runs.iter().any(|run| {
-                    pattern
-                        .matches(&projection.text[run.bytes.clone()], word)
-                        .next()
-                        .is_some()
-                })
-            })
+            .filter(|&node| matches_owner(doc, node, &pattern, word))
             .count();
         print_json(json!({ "count": count }));
     }
