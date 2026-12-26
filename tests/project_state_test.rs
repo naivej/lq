@@ -501,3 +501,6 @@ fn cli_preview_keeps_rasters_visible_when_the_cache_is_small_or_unavailable() {
     assert_eq!(disabled.matches("data:image/png;base64,").count(), 3);
     assert_eq!(unavailable.matches("data:image/png;base64,").count(), 3);
 }
+
+#[path = "properties/state.rs"]
+mod generated;
