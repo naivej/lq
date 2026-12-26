@@ -34,7 +34,7 @@ const commands = new Map();
 let editor, tree;
 const settings = { unmanagedLqPath: resolve(binary), lqPath: "" };
 const errors = [];
-const saved = event();
+const savedEvent = event();
 const host = {
   EventEmitter: class { event = event().listen; fire() {} },
   TreeItem: class { constructor(label) { this.label = label; } }, ThemeIcon: class {},
@@ -50,7 +50,7 @@ const host = {
   },
   workspace: {
     workspaceFolders: [], textDocuments: [],
-    onDidChangeConfiguration: event().listen, onDidSaveTextDocument: saved.listen,
+    onDidChangeConfiguration: event().listen, onDidSaveTextDocument: savedEvent.listen,
     onDidChangeTextDocument: event().listen,
     getConfiguration: () => ({ get: key => settings[key] }),
     createFileSystemWatcher: () => ({ ...stub, onDidChange() {}, onDidCreate() {}, onDidDelete() {} }),
@@ -94,7 +94,8 @@ async function run() {
       "\\begin_layout Standard", "Sample words", "\\change_inserted 1 1700000000",
       "Edited", "\\change_unchanged", "\\end_layout",
       "\\begin_layout Standard", "\\begin_inset Graphics", "\tfilename figure # & 1.png",
-      "\\end_inset", "\\end_layout", "\\end_body", "\\end_document", "",
+      "\\end_inset", "\\end_layout", "\\begin_layout Standard", "LeftRight", "\\end_layout",
+      "\\begin_layout Standard", "Last paragraph", "\\end_layout", "\\end_body", "\\end_document", "",
     ].join("\n");
     writeFileSync(file, source);
     const document = { uri: Uri.file(file), fileName: file, isDirty: false, getText: () => source };
@@ -144,7 +145,7 @@ async function run() {
     const edited = doc.querySelector("ins.change-unchecked");
     source = source.replace("Edited", "Edited twice <α> & again");
     writeFileSync(file, source);
-    saved.fire(document);
+    savedEvent.fire(document);
     await until(() => doc.body.dataset.page !== revision || webview.html !== first,
       () => "No response to a saved text edit.");
     assert.equal(webview.html === first, true, "replaced the entire page for a tracked text edit");
@@ -160,7 +161,7 @@ async function run() {
     const previous = doc.body.dataset.page;
     source = source.replace("\\change_unchanged", "\\change_deleted 2 1700000001\nRemoved\n\\change_unchanged");
     writeFileSync(file, source);
-    saved.fire(document);
+    savedEvent.fire(document);
     await until(() => doc.body.dataset.page !== previous || webview.html !== first,
       () => "No response when adding another reviewer.");
     assert.equal(webview.html === first,true,"replaced the page after a new tracked change");
@@ -171,10 +172,41 @@ async function run() {
     reviewers[1].click();
     assert.equal(doc.querySelector("del.change-unchecked"),null);
     assert.ok(doc.querySelector("ins.change-unchecked"));
+    // The same visible paragraph and the selection sidecar must follow
+    // the suffix even though both the HTML ID and selector have shifted.
+    const saved = () => JSON.parse(readFileSync(path, "utf8"));
+    const last = doc.querySelector("article .standard:last-child");
+    assert.equal(last.textContent,"Last paragraph");
+    // Simulate clicking back into the document. Programmatic selection
+    // alone leaves focus in the author menu in jsdom.
+    reviewers[1].blur();
+    window.getSelection().selectAllChildren(last);
+    doc.dispatchEvent(new window.Event("selectionchange"));
+    assert.equal(messages.at(-1)?.selectedText,last.textContent, JSON.stringify(messages.slice(-3)));
+    await until(() => saved().selectedText === last.textContent, () => "Missing last paragraph selection. " + JSON.stringify(saved()));
+    const prior = saved();
+    const oldId = last.id;
+    const beforeSplit = doc.body.dataset.page;
+    source = source.replace("LeftRight", "Left\n\\end_layout\n\\begin_layout Standard\nRight");
+    writeFileSync(file, source);
+    savedEvent.fire(document);
+    await until(() => doc.body.dataset.page !== beforeSplit || webview.html !== first,
+      () => "No response when splitting the paragraph.");
+    assert.equal(webview.html === first,true,"replaced the page after a paragraph split");
+    assert.equal(last.isConnected,true);
+    assert.notEqual(last.id,oldId);
+    assert.equal(last.dataset.ref,last.id);
+    await until(() => !saved().stale && saved().diskHash !== prior.diskHash, () => "Stale selection after split.");
+    const fresh = saved();
+    assert.notEqual(fresh.selector,prior.selector);
+    assert.equal(fresh.selectedText,prior.selectedText);
+    const read = JSON.parse(execFileSync(resolve(binary),["read",file,fresh.selector,"--text-only"],
+      { encoding:"utf8", windowsHide:true }));
+    assert.ok(read.text.trimEnd().endsWith(fresh.selectedText), "Saved selector points to a different paragraph.");
     // A changed layout requires a new document and a new script nonce.
     source = source.replace("layout Standard", "layout Section");
     writeFileSync(file, source);
-    saved.fire(document);
+    savedEvent.fire(document);
     await until(() => webview.html !== first, () => "No full paint after a change to the layout.");
     assert.ok(webview.html.includes("Edited twice &lt;α&gt; &amp; again"));
     assert.ok(!webview.html.includes(script.nonce));
@@ -182,7 +214,7 @@ async function run() {
     closed.fire();
     await until(() => !existsSync(path), () => "Selection outlived closed panel.");
     await until(() => !existsSync(assets), () => "Preview files outlived closed panel.");
-    console.log("Verified packaged activation, commands, CLI render, outline, nonce, selection, author filters, text, paragraph and image updates, full repaint and close.");
+    console.log("Verified packaged activation, commands, CLI render, outline, nonce, selection, author filters, text, paragraph and image updates, selection after a split, full repaint and close.");
   } finally {
     closed.fire();
     await extension?.deactivate();
