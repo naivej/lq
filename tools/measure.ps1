@@ -187,8 +187,10 @@ Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($bod
 # to one of two familiar states in each paragraph. The selector asks for
 # two of the styles. Both visible and deleted runs exercise the query plan.
 $rich = Join-Path $dir 'styled-notes.lyx'
+$private = Join-Path $dir 'private-notes.lyx'
 $richWorkloads = @(
     '12k styled notes', '12k text count', '12k raw text', '12k note count', '12k note find', '12k note sparse', '12k note hits',
+    '12k footnote preview pipe', '12k private preview pipe', '12k private note search', '12k private note audit',
     '12k nested filters', '12k filtered text', '12k filtered blocks', '12k styled ordinal', '12k last styled'
 )
 if ($richWorkloads -match $Filter) {
@@ -219,6 +221,10 @@ Body
 '@
     $group = (($sheet + [char]10) * 999) + $sheet.Replace('Detail', 'Detail Remark') + [char]10
     Set-Content -LiteralPath $rich -Encoding utf8NoBOM -Value $sample.Replace($body, ($group * 12))
+    if ('12k private preview pipe' -match $Filter -or '12k private note search' -match $Filter -or '12k private note audit' -match $Filter) {
+        $notes = $group.Replace('\begin_inset Foot', '\begin_inset Note Note') * 12
+        Set-Content -LiteralPath $private -Encoding utf8NoBOM -Value $sample.Replace($body, $notes)
+    }
 }
 $dense = Join-Path $dir 'dense.lyx'
 $manyLines = Join-Path $dir 'lines.lyx'
@@ -542,6 +548,10 @@ $cases = [ordered]@{
     '16 nested count' = 'find', $nestedText, 'missing', '--count'
     '12k note find' = 'find', $rich, 'Removed'
     '12k note hits' = 'find', $rich, 'Detail'
+    '12k footnote preview pipe' = 'preview', $rich
+    '12k private preview pipe' = 'preview', $private
+    '12k private note search' = 'find', $private, 'Remark', '--scope', 'inset[Note Note] layout'
+    '12k private note audit' = 'outline', $private, 'brokenrefs'
     '12k note sparse' = 'find', $rich, 'Remark', '--word'
     '12k note count' = 'find', $rich, 'Detail', '--count'
     '120k wrapped count' = 'find', $manyLines, 'once', '--count'
