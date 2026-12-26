@@ -362,6 +362,57 @@ describe("JSON / path", () => {
     }
   });
 
+  it("keeps at most one complete file through overlapping selection, move, dismiss and close events", async () => {
+    const action = fc.record({
+      folder: fc.boolean(), text: fc.option(fc.string(), { nil: undefined }),
+      multi: fc.boolean(), write: fc.boolean(), awaitWrite: fc.boolean(),
+    });
+    await fc.assert(fc.asyncProperty(fc.array(action, { minLength: 1, maxLength: 12 }), async actions => {
+      const dir = mkdtempSync(join(tmpdir(), "lq-sel-move-"));
+      const paths = ["left", "right"].map(name => join(dir, name, LQSEL_FILENAME));
+      const persister = new LiveSelectionPersister(60_000);
+      let expected: LiveSelectionRecord | undefined;
+      const check = async (path: string) => {
+        await persister.flush();
+        for (const file of paths) {
+          if (file === path && expected) assert.deepEqual(await readLiveSelectionFile(file), expected);
+          else assert.equal(existsSync(file), false);
+        }
+      };
+      try {
+        for (const [i, path] of paths.entries()) {
+          const ctx = { ...baseCtx, file: join(dirname(path), "master.lyx") };
+          expected = resolveSelection(tokens, "tok-1", String(i), false, ctx);
+          persister.persist(path, expected);
+          await check(path);
+        }
+        let last = paths[1];
+        for (const step of actions) {
+          last = paths[Number(step.folder)];
+          const ctx = { ...baseCtx, file: join(dirname(last), "master.lyx") };
+          expected = step.text === undefined ? undefined : resolveSelection(tokens, "tok-1", step.text, step.multi, ctx);
+          persister.persist(last, expected);
+          if (step.write) void persister.flush();
+          if (step.awaitWrite) await check(last);
+        }
+        await check(last);
+        // Start a write and dismiss before the filesystem can complete it.
+        persister.persist(last, resolveSelection(tokens, "tok-1", "new", false, baseCtx));
+        void persister.flush();
+        persister.persist(last, undefined);
+        expected = undefined;
+        await check(last);
+        persister.persist(last, resolveSelection(tokens, "tok-1", "closing", false, baseCtx));
+        void persister.flush();
+        await persister.dispose();
+        await check(last);
+      } finally {
+        await persister.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }), { numRuns: 18 });
+  });
+
   it("compacts the selector for the status bar", () => {
     const record = resolveSelection(tokens, "tok-2", "", true, baseCtx)!;
     assert.equal(

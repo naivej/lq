@@ -136,6 +136,7 @@ class LivePreviewPanel {
         }
         const render = this.session.lastValid;
         if (!render) return;
+        const previous = this.host.selection.get();
         const record = this.host.selection.applySelect(
           render.tokens,
           select.id,
@@ -148,7 +149,8 @@ class LivePreviewPanel {
             mode: this.mode,
           },
         );
-        this.publishSelection(record);
+        // A late event from a replaced webview can refer to an unknown token.
+        if (record !== previous) this.publishSelection(record);
       }
     }, null, this.disposables);
 
@@ -454,6 +456,8 @@ function refreshOutlineForPath(
   outlineTree.clear();
 }
 
+let selectionFiles: LiveSelectionPersister | undefined;
+
 export function activate(context: vscode.ExtensionContext): void {
   const outlineTree = new LyxOutlineTreeProvider();
   const treeView = vscode.window.createTreeView("lyxPreview.outline", {
@@ -464,6 +468,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const selectStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 101);
   const selection = new LiveSelectionStore();
   const persister = new LiveSelectionPersister();
+  selectionFiles = persister;
   const persistSelection = (
     record: LiveSelectionRecord | undefined,
     previewFile: string,
@@ -617,6 +622,8 @@ export function activate(context: vscode.ExtensionContext): void {
   void ensureCompanionLq().catch(() => {});
 }
 
-export function deactivate(): void {
-  // Webview panels dispose through VS Code.
+export function deactivate(): Promise<void> | undefined {
+  const files = selectionFiles;
+  selectionFiles = undefined;
+  return files?.dispose();
 }

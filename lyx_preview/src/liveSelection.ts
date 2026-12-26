@@ -1,6 +1,7 @@
 /** Preview selection record (DL134 / DL059). On-disk JSON only. */
 
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { sameFsPath } from "./fsPath";
 import { isSavedSourceLine, type LiveToken, type LiveTokenBundle, type LiveTokenVia } from "./previewSession";
@@ -284,7 +285,15 @@ export async function writeLiveSelectionFile(
   record: LiveSelectionRecord,
 ): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, formatLiveSelectionJson(record), "utf8");
+  // Readers should see either complete revision, even while a selection is changing.
+  const temporary = path + "." + randomUUID() + ".tmp";
+  try {
+    await writeFile(temporary, formatLiveSelectionJson(record), { encoding: "utf8", flag: "wx" });
+    await rename(temporary, path);
+  } catch (error) {
+    await deleteLiveSelectionFile(temporary);
+    throw error;
+  }
 }
 
 export async function deleteLiveSelectionFile(path: string): Promise<void> {
@@ -296,25 +305,59 @@ export async function deleteLiveSelectionFile(path: string): Promise<void> {
   }
 }
 
-/** Debounced write; immediate delete. Cancelled timer cannot recreate after delete. */
+/** The extension publishes one selection, shared across all open previews.
+ * Only the newest drag is pending, and a dismissal runs after any write in flight. */
 export class LiveSelectionPersister {
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private timer?: ReturnType<typeof setTimeout>;
+  private pending?: { path: string; record: LiveSelectionRecord };
+  private published?: string;
+  private writes = Promise.resolve();
 
   constructor(private readonly delayMs = 200) {}
 
+  private enqueue(operation: () => Promise<void>): void {
+    this.writes = this.writes.then(operation).catch((error: unknown) => {
+      // A read-only directory must not prevent later selections in writable folders.
+      console.warn("LyX Preview could not update lqsel.json. Check the document folder permissions.", error);
+    });
+  }
+
   persist(path: string, record: LiveSelectionRecord | undefined): void {
-    if (this.timer !== undefined) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
+    this.cancelPending();
+    const previous = this.published;
+    if (previous && !sameFsPath(previous, path)) {
+      this.published = undefined;
+      this.enqueue(() => deleteLiveSelectionFile(previous));
     }
     if (!record) {
-      void deleteLiveSelectionFile(path);
+      this.published = undefined;
+      this.enqueue(() => deleteLiveSelectionFile(path));
       return;
     }
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      void writeLiveSelectionFile(path, record);
-    }, this.delayMs);
+    this.pending = { path, record };
+    this.timer = setTimeout(() => { void this.flush(); }, this.delayMs);
+  }
+
+  private cancelPending(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pending = undefined;
+  }
+
+  flush(): Promise<void> {
+    if (this.pending) {
+      const { path, record } = this.pending;
+      this.cancelPending();
+      this.published = path;
+      this.enqueue(() => writeLiveSelectionFile(path, record));
+    }
+    return this.writes;
+  }
+
+  dispose(): Promise<void> {
+    this.cancelPending();
+    if (this.published) this.persist(this.published, undefined);
+    return this.writes;
   }
 }
 

@@ -357,6 +357,25 @@ describe("native Preview provider and commands", () => {
     assert.doesNotMatch(p.webview.html, /id="lyx-banner" class="banner stale"/);
   });
 
+  it("ignores unknown owner IDs without copying another preview's selection", async () => {
+    await fc.assert(fc.asyncProperty(fc.string({ minLength: 1 }), fc.boolean(), async (suffix, other) => {
+      pending = async file => ({ ...render(file), tokens: [{ id: "valid", bundle: { selector: "layout" } }] });
+      const first = panel(true), second = panel();
+      try {
+        await resolve(document(A), first);
+        await resolve(document(B), second);
+        first.message.fire({ type: "select", id: "valid", selectedText: "chosen" });
+        assert.equal(selectionWrites.at(-1)?.record?.file, normalizeFsPath(A));
+        const count = selectionWrites.length;
+        (other ? second : first).message.fire({ type: "select", id: "invalid" + suffix, selectedText: "other" });
+        assert.equal(selectionWrites.length, count);
+      } finally {
+        first.dispose();
+        second.dispose();
+      }
+    }), { numRuns: 6 });
+  });
+
   it("refreshes nested Include locations in the capturing preview's selection file", async () => {
     const root = join(tmpdir(), "lq-host-root", "root.lyx");
     const leaf = join(tmpdir(), "lq-host-child", "leaf.lyx");
