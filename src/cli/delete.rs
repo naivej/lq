@@ -50,9 +50,9 @@ pub fn run_delete(
         let delete_ts = now_ts();
         ensure_tracking_changes_in_header(doc);
         let mark: HashSet<NodeId> = nodes.iter().copied().collect();
-        let root_kids = doc.node(doc.root()).children.clone();
-        let new_root = mark_as_deleted(doc, &root_kids, true, &mark, author_id, &delete_ts, env)?;
-        doc.set_children(doc.root(), new_root);
+        for parent in affected_parents(doc, &mark) {
+            mark_as_deleted(doc, parent, &mark, author_id, &delete_ts, env)?;
+        }
         let lines = commit_and_refresh(doc, &pre, env)?;
         report_edit(
             doc,
@@ -66,9 +66,11 @@ pub fn run_delete(
 
     let pre = begin_snapshots(doc, nodes, SnapshotMode::OnParent);
     let to_delete: HashSet<NodeId> = nodes.iter().copied().collect();
-    let root_kids = doc.node(doc.root()).children.clone();
-    let new_root = filter_deleted(doc, &root_kids, &to_delete);
-    doc.set_children(doc.root(), new_root);
+    for parent in affected_parents(doc, &to_delete) {
+        doc.node_mut(parent)
+            .children
+            .retain(|id| !to_delete.contains(id));
+    }
     commit_and_refresh(doc, &pre, env)?;
     report_edit(
         doc,
@@ -99,46 +101,49 @@ fn can_mark_deleted(doc: &Document, target: NodeId, env: &MutationEnv<'_>) -> bo
     true
 }
 
-fn filter_deleted(
-    doc: &mut Document,
-    children: &[NodeId],
-    to_delete: &HashSet<NodeId>,
-) -> Vec<NodeId> {
-    let mut out = Vec::new();
-    for &child in children {
-        if to_delete.contains(&child) {
-            continue;
+// Only rewrite containers with a direct target. Selecting a whole block
+// subsumes its descendants even if the selector also matched them.
+fn affected_parents(doc: &Document, selected: &HashSet<NodeId>) -> Vec<NodeId> {
+    fn visit(doc: &Document, parent: NodeId, selected: &HashSet<NodeId>, out: &mut Vec<NodeId>) {
+        let mut affected = false;
+        for &id in &doc.node(parent).children {
+            if selected.contains(&id) {
+                affected = true;
+            } else if !doc.node(id).children.is_empty() {
+                visit(doc, id, selected, out);
+            }
         }
-        if matches!(doc.node(child).kind, NodeKind::Block { .. }) {
-            let kids = doc.node(child).children.clone();
-            let filtered = filter_deleted(doc, &kids, to_delete);
-            doc.set_children(child, filtered);
+        if affected {
+            out.push(parent);
         }
-        out.push(child);
     }
-    out
+    let mut parents = Vec::new();
+    visit(doc, doc.root(), selected, &mut parents);
+    parents
 }
 
 fn mark_as_deleted(
     doc: &mut Document,
-    children: &[NodeId],
-    in_paragraph: bool,
+    parent: NodeId,
     mark: &HashSet<NodeId>,
     author_id: i32,
     ts: &str,
     env: &MutationEnv<'_>,
-) -> Result<Vec<NodeId>, CliError> {
+) -> Result<(), CliError> {
+    let in_paragraph = parent == doc.root()
+        || matches!(&doc.node(parent).kind, NodeKind::Block {tag,..} if tag == "layout");
+    let original = doc.node(parent).children.clone();
     let mut children = if in_paragraph {
         apply_tracked_delete_to_children(
             doc,
-            children,
+            &original,
             |_, n| mark.contains(&n),
             author_id,
             ts,
             false,
         )
     } else {
-        children.to_vec()
+        original
     };
     let mut i = children.len();
     while i > 0 {
@@ -178,20 +183,13 @@ Run 'lq read {} \"{}\" --count' to verify the target.",
                     wrap_with_tracking(doc, &[child], ChangeKind::Deleted, author_id, Some(ts));
                 children.splice(i..i + 1, wrapped);
             }
-        } else if matches!(doc.node(child).kind, NodeKind::Block { .. }) {
-            let tag = match &doc.node(child).kind {
-                NodeKind::Block { tag, .. } => tag.clone(),
-                _ => unreachable!("invariant: block"),
-            };
-            let inner = doc.node(child).children.clone();
-            let mut next = mark_as_deleted(doc, &inner, tag == "layout", mark, author_id, ts, env)?;
-            if next != inner
-                && let Some(change) = paragraph_break_change(doc, child)
-            {
-                restore_paragraph_break(doc, &mut next, &change);
-            }
-            doc.set_children(child, next);
         }
     }
-    Ok(children)
+    if children != doc.node(parent).children
+        && let Some(change) = paragraph_break_change(doc, parent)
+    {
+        restore_paragraph_break(doc, &mut children, &change);
+    }
+    doc.set_children(parent, children);
+    Ok(())
 }

@@ -782,6 +782,9 @@ fn dl126_f1a_whole_layout_delete_of_a_props_only_layout_refuses() {
     assert_eq!(crlf(&read(&file)), crlf(&before), "file untouched");
 }
 
+#[path = "properties/deletes.rs"]
+mod generated;
+
 #[test]
 fn dl126_f1b_whole_layout_delete_of_an_empty_region_only_layout_refuses() {
     let env = MutationSession::tracked("Bob");

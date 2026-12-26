@@ -369,7 +369,7 @@ or create a local .lq directory and run the command from that project.",
             return Ok(());
         }
         "table" => {
-            let traversal = TraversalIndex::styles(&ast);
+            let traversal = TraversalIndex::changes(&ast);
             let table_rest = parsed.positional.get(1..).unwrap_or(&[]);
             let env = MutationEnv {
                 file_path,
@@ -409,7 +409,14 @@ or create a local .lq directory and run the command from that project.",
     };
     assert_no_selector_mistakes(selector)?;
 
-    let traversal = TraversalIndex::styles(&ast);
+    let traversal = match command {
+        "set" => TraversalIndex::styles(&ast),
+        "insert" if rest_args.first().map(String::as_str) == Some("split-after") => {
+            TraversalIndex::styles(&ast)
+        }
+        "delete" if track_changes => TraversalIndex::changes(&ast),
+        _ => TraversalIndex::default(),
+    };
 
     let unsafe_nodes = nodes.iter().any(|&n| is_core_node(&ast, n));
     if unsafe_nodes && matches!(command, "set" | "delete" | "insert") {
