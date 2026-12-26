@@ -54,7 +54,7 @@ pub(super) fn table_entries(
     doc: &Document,
     file: &Path,
     config: &UserConfig,
-) -> (QueryIndex, Vec<Entry>) {
+) -> (QueryIndex, TraversalIndex, Vec<Entry>) {
     let body = find_body(doc);
     let source = Source::new(doc, file, config, &body, IncludeMode::Numbers);
     let entries = source.entries(&body, "table", None);
@@ -67,7 +67,7 @@ pub(super) fn table_entries(
             tables.push(entry);
         }
     }
-    (source.addresses, tables)
+    (source.addresses, source.traversal, tables)
 }
 
 pub(super) fn run_outline(

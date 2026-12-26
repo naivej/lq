@@ -23,9 +23,8 @@ use crate::help::{find_by_alias, find_by_reach, home_page};
 use crate::help_render::{RichMode, render_page};
 use crate::lyxserver::RefreshMode;
 use crate::paths::{StateScope, resolve_state_paths};
-use crate::query::{EditScopes, EditSelection, select_edits};
+use crate::query::{EditSelection, select_edits};
 use crate::tracked_changes::{has_layout_ancestor, is_content_node};
-use crate::traversal::TraversalIndex;
 use common::{
     BIB_SPEC, CliError, DUMP_SPEC, EMPTY_SPEC, FIND_SPEC, INIT_SPEC, INSERT_SPEC, OUTLINE_SPEC,
     READ_SPEC, SET_SPEC, TABLE_SPEC, assert_no_selector_mistakes, author_name_problem,
@@ -341,34 +340,17 @@ or create a local .lq directory and run the command from that project.",
     let mut ast = loaded.ast;
     drop(loaded.text);
 
-    match command {
-        "schema" => {
-            schema::run_schema(&ast, &user_config)?;
-            return Ok(());
-        }
-        "table" => {
-            let traversal = TraversalIndex::changes(&ast);
-            let table_rest = parsed.positional.get(1..).unwrap_or(&[]);
-            let env = MutationEnv {
-                file_path,
-                selector: None,
-                rest: table_rest,
-                flags: &parsed,
-                state: &state_paths,
-                track_changes,
-                source_lines,
-                author_name: &author_name,
-                refresh: refresh_mode,
-                traversal: &traversal,
-                scopes: &EditScopes::None,
-            };
-            table::run_table(&mut ast, &env, &user_config)?;
-            return Ok(());
-        }
-        _ => {}
+    if command == "schema" {
+        return schema::run_schema(&ast, &user_config);
     }
-
-    if selector.is_none() && command != "undo" {
+    // Table operations resolve their arguments through the Outline. Their
+    // selector can occupy the same slot as an operation such as "set".
+    let (selector, rest_args) = if command == "table" {
+        (None, &parsed.positional[1..])
+    } else {
+        (selector, rest_args)
+    };
+    if selector.is_none() && !matches!(command, "table" | "undo") {
         return Err(CliError::new(
             "MISSING_SELECTOR",
             "A CSS selector is required for this command. Run 'lq help selectors' for selector syntax.",
@@ -441,6 +423,7 @@ or create a local .lq directory and run the command from that project.",
     };
 
     match command {
+        "table" => table::run_table(&mut ast, &env, &user_config)?,
         "set" => set::run_set(&mut ast, &nodes, &env, &text_parents)?,
         "delete" => delete::run_delete(&mut ast, &nodes, &env)?,
         "insert" => insert::run_insert(&mut ast, &nodes, &env, &user_config)?,

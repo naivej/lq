@@ -16,6 +16,7 @@ use crate::tracked_changes::{
     ensure_tracking_changes_in_header, prepare_author_id, register_author,
 };
 use crate::undo::{SnapshotEntry, SnapshotMode, begin_snapshots};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -36,8 +37,17 @@ struct Request<'a> {
     data: Option<&'a str>,
 }
 
+#[derive(Serialize)]
+struct TableOutput {
+    #[serde(flatten)]
+    summary: Value,
+    #[serde(flatten)]
+    contents: Option<table::GridRead>,
+}
+
 struct ResultEnvelope {
     output: Value,
+    contents: Option<table::GridRead>,
     grid: NodeId,
     snapshots: Option<Vec<SnapshotEntry>>,
     warnings: Vec<String>,
@@ -121,7 +131,10 @@ pub fn run_table(
             .then_some(&*doc)
             .and_then(|doc| doc.line(result.grid)),
     };
-    print_json(with_line(result.output, line));
+    print_json(TableOutput {
+        summary: with_line(result.output, line),
+        contents: result.contents,
+    });
     Ok(())
 }
 
@@ -131,7 +144,7 @@ fn execute(
     config: &UserConfig,
     request: &Request<'_>,
 ) -> Result<ResultEnvelope, CliError> {
-    let (addresses, entries) = table_entries(doc, Path::new(env.file_path), config);
+    let (addresses, traversal, entries) = table_entries(doc, Path::new(env.file_path), config);
     let entry = select_grid(doc, &addresses, &entries, request, env.file_path)?;
     let grid = entry.node;
     let owner = entry
@@ -148,13 +161,8 @@ fn execute(
         let contents =
             table::read_grid(doc, grid, &addresses, env.source_lines).map_err(map_error)?;
         let payload = output.as_object_mut().unwrap();
-        let Value::Object(fields) = serde_json::to_value(contents).expect("grid data is JSON")
-        else {
-            unreachable!("grid data is a JSON object")
-        };
-        payload.extend(fields);
         payload.insert("kind".into(), entry.value["kind"].clone());
-        let region = match env.traversal.get(&grid).map(traversal_region) {
+        let region = match traversal.get(&grid).map(traversal_region) {
             Some(TextRegion::Inserted) => "inserted",
             Some(TextRegion::Deleted) => "deleted",
             _ => "current",
@@ -167,11 +175,15 @@ fn execute(
         }
         return Ok(ResultEnvelope {
             output,
+            contents: Some(contents),
             grid,
             snapshots: None,
             warnings: Vec::new(),
         });
     };
+    let nth = entry.nth;
+    drop(traversal);
+    drop(entries);
     output["op"] = json!(op);
     let (author, new_author_header) = if env.track_changes {
         prepare_author_id(doc, env.author_name).map_err(|err| env.author_error(err))?
@@ -182,20 +194,14 @@ fn execute(
     let mut warnings = Vec::new();
     let snapshots = if op == "set" {
         let tracking = env.track_changes.then_some((author, ts.as_str()));
-        let edit = table::prepare_set(
-            doc,
-            grid,
-            request.data.unwrap(),
-            &addresses,
-            tracking,
-            entry.nth,
-        )
-        .map_err(map_error)?;
+        let edit = table::prepare_set(doc, grid, request.data.unwrap(), &addresses, tracking, nth)
+            .map_err(map_error)?;
         output["rows"] = json!(edit.rows);
         output["columns"] = json!(edit.columns);
         if edit.is_empty() {
             return Ok(ResultEnvelope {
                 output,
+                contents: None,
                 grid,
                 snapshots: None,
                 warnings,
@@ -259,6 +265,7 @@ fn execute(
             ));
             return Ok(ResultEnvelope {
                 output,
+                contents: None,
                 grid,
                 snapshots: None,
                 warnings,
@@ -279,6 +286,7 @@ fn execute(
     }
     Ok(ResultEnvelope {
         output,
+        contents: None,
         grid,
         snapshots: Some(snapshots),
         warnings,
