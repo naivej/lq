@@ -34,6 +34,7 @@ const commands = new Map();
 let editor, tree;
 const settings = { unmanagedLqPath: resolve(binary), lqPath: "" };
 const errors = [];
+const saved = event();
 const host = {
   EventEmitter: class { event = event().listen; fire() {} },
   TreeItem: class { constructor(label) { this.label = label; } }, ThemeIcon: class {},
@@ -49,7 +50,7 @@ const host = {
   },
   workspace: {
     workspaceFolders: [], textDocuments: [],
-    onDidChangeConfiguration: event().listen, onDidSaveTextDocument: event().listen,
+    onDidChangeConfiguration: event().listen, onDidSaveTextDocument: saved.listen,
     onDidChangeTextDocument: event().listen,
     getConfiguration: () => ({ get: key => settings[key] }),
     createFileSystemWatcher: () => ({ ...stub, onDidChange() {}, onDidCreate() {}, onDidDelete() {} }),
@@ -84,7 +85,7 @@ async function run() {
     const file = join(root, "Παράδειγμα % #.lyx");
     mkdirSync(join(root, ".lq"));
     writeFileSync(join(root, ".lq", "config.json"), JSON.stringify({ refresh: "none" }));
-    const source = [
+    let source = [
       "#LyX 2.5", "\\lyxformat 643", "\\begin_document", "\\begin_header",
       "\\textclass article", "\\author 1 \"Alice\"", "\\end_header",
       "\\begin_body", "\\begin_layout Section", "Heading", "\\end_layout",
@@ -96,7 +97,12 @@ async function run() {
     host.workspace.textDocuments.push(document);
     const webview = {
       html: "", cspSource: "vscode-webview:", onDidReceiveMessage: received.listen,
-      asWebviewUri: uri => uri, postMessage: async () => true,
+      asWebviewUri: uri => uri,
+      async postMessage(data) {
+        if (!dom) return false;
+        dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data }));
+        return true;
+      },
     };
     const panel = { active: true, webview, onDidDispose: closed.listen, onDidChangeViewState: event().listen };
     await editor.resolveCustomTextEditor(document, panel, { isCancellationRequested: false, onCancellationRequested: event().listen });
@@ -123,10 +129,30 @@ async function run() {
     assert.match(JSON.parse(readFileSync(path, "utf8")).selectedText, /Edited/);
     doc.querySelector('input[name="author"]').click();
     assert.ok(doc.querySelector("ins.change-unchecked"));
+    const first = webview.html;
+    const revision = doc.body.dataset.page;
+    const edited = doc.querySelector("ins.change-unchecked");
+    source = source.replace("Edited", "Edited twice <α> & again");
+    writeFileSync(file, source);
+    saved.fire(document);
+    await until(() => doc.body.dataset.page !== revision || webview.html !== first,
+      () => "No response to a saved text edit.");
+    assert.equal(webview.html === first, true, "replaced the entire page for a tracked text edit");
+    assert.equal(edited.textContent, "Edited twice <α> & again");
+    assert.equal(edited.childElementCount, 0);
+    assert.equal(doc.querySelector("ins.change-unchecked"), edited);
+    assert.equal(doc.getElementById("lyx-banner")?.classList.contains("pending") ?? false, false);
+    // A changed layout requires a new document and a new script nonce.
+    source = source.replace("layout Standard", "layout Section");
+    writeFileSync(file, source);
+    saved.fire(document);
+    await until(() => webview.html !== first, () => "No full paint after a change to the layout.");
+    assert.ok(webview.html.includes("Edited twice &lt;α&gt; &amp; again"));
+    assert.ok(!webview.html.includes(script.nonce));
     assert.deepEqual(errors, []);
     closed.fire();
     await until(() => !existsSync(path), () => "Selection outlived closed panel.");
-    console.log("Verified packaged activation, commands, CLI render, outline, nonce, selection, author filter and close.");
+    console.log("Verified packaged activation, commands, CLI render, outline, nonce, selection, author filter, text update, full repaint and close.");
   } finally {
     closed.fire();
     await extension?.deactivate();
