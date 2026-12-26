@@ -313,3 +313,81 @@ describe("outline cache identity and access order", () => {
     }));
   });
 });
+
+describe("Outline fallback locations", () => {
+  it("gives each raw heading a stable, distinct ID even for colliding and starred titles", () => {
+    const layouts = ["Part", "Chapter", "Section", "Subsection", "Subsubsection", "Paragraph", "Subparagraph"];
+    fc.assert(fc.property(fc.array(fc.tuple(
+      fc.integer({ min: 0, max: layouts.length - 1 }), fc.boolean(),
+      fc.constantFrom("字", "漢字", "X", "x-2", "X 2", "été", "Été", "!!!", "v".repeat(55)),
+    ), { minLength: 3, maxLength: 80 }), specs => {
+      const lines = ["\\begin_layout constructor", "ignore", "\\end_layout"];
+      const expected = specs.map(([index, starred, text]) => {
+        const line = lines.length;
+        lines.push("\\begin_layout " + layouts[index] + (starred ? "*" : ""),
+          "\\begin_inset Argument 1", "\\begin_layout Plain Layout", "short title",
+          "\\end_layout", "\\end_inset", text, "\\end_layout");
+        return { level: index - 1, line, text };
+      });
+      const scanned = scanLyxHeadingLines(lines);
+      assert.deepEqual(scanned.map(({ level, line, text }) => ({ level, line, text })), expected);
+      assert.equal(new Set(scanned.map(e => e.id)).size, specs.length);
+      for (const eol of ["\n", "\r\n"]) assert.deepEqual(scanLyxHeadingLines(lines.join(eol)), scanned);
+    }));
+  });
+
+  it("finds styled heading layouts in order and respects supplied locations", () => {
+    fc.assert(fc.property(fc.array(fc.boolean(), { minLength: 2, maxLength: 40 }), known => {
+      const lines: string[] = [];
+      const expected: number[] = [];
+      const entries = known.map((located, i) => {
+        const text = "Title " + i;
+        lines.push("\\begin_layout Standard", text + " in body", "\\end_layout");
+        const line = lines.length;
+        expected.push(line);
+        lines.push("\\begin_layout Section", "Title ", "\\series bold", String(i), "\\end_layout");
+        return { text, id: "sec-" + i, level: 1, number: "", line: located ? line : undefined };
+      });
+      assert.deepEqual(attachApproxLines(entries, lines).map(e => e.line), expected);
+    }));
+  });
+
+  it("resolves label and equation keys independently of their display order", () => {
+    fc.assert(fc.property(fc.uniqueArray(fc.integer({ min: 0, max: 500 }), { minLength: 2, maxLength: 40 }), keys => {
+      const lines: string[] = [];
+      const locations = new Map<string, number>();
+      for (const key of keys) {
+        const label = "sec:" + key, eq = "eq:" + key;
+        locations.set(label, lines.length);
+        lines.push("\\begin_inset CommandInset label", "LatexCommand label",
+          'name "' + label + '"', "\\end_inset", "\\begin_inset Formula");
+        locations.set(eq, lines.length);
+        lines.push("\\label{" + eq + "}", "\\end_inset");
+      }
+      const names = [...locations.keys()].sort();
+      const entries = (kind: string, prefix: string) => names.filter(n => n.startsWith(prefix))
+        .map(name => ({ kind, name, id: name, number: "", text: "" }));
+      const nav = attachNavigateLines({
+        labels: entries("label", "sec:"), equations: entries("equation", "eq:"),
+        figures: [], tables: [], listings: [], algorithms: [],
+      }, lines);
+      for (const e of [...nav.labels, ...nav.equations]) assert.equal(e.line, locations.get(e.id));
+    }));
+  });
+
+  it("keeps interrupted captions with their own float even when the next caption repeats", () => {
+    fc.assert(fc.property(fc.array(fc.boolean(), { minLength: 3, maxLength: 45 }), styled => {
+      const lines: string[] = [];
+      const expected: number[] = [];
+      const figures = [true, false, ...styled].map((split, i) => {
+        const text = "Same title";
+        expected.push(lines.length + (split ? 0 : 1));
+        lines.push("\\begin_inset " + (i % 2 ? "Wrap" : "Float") + " figure",
+          ...(split ? ["Same ", "\\series bold", "title"] : [text]), "\\end_inset", text + " in body");
+        return { kind: "figure", id: "fig-" + i, number: "", text };
+      });
+      const nav = attachNavigateLines({ figures, labels: [], equations: [], tables: [], listings: [], algorithms: [] }, lines);
+      assert.deepEqual(nav.figures.map(e => e.line), expected);
+    }));
+  });
+});

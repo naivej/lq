@@ -20,6 +20,16 @@ const lines = entries.flatMap(e => [
   ...Array(30).fill("Body text"),
 ]);
 const nav = { figures: entries, tables: [], equations: [], labels: [], listings: [], algorithms: [] };
+// Labels appear alphabetically in the tree. Putting even keys first in
+// the file used to trigger a full suffix scan for every later even key.
+const labels = Array.from({ length: 1000 }, (_, i) => ({
+  id: String(i), kind: "label", name: "sec:" + String(i).padStart(4, "0"), number: "", text: "",
+}));
+const shuffled = labels.filter((_, i) => !(i % 2)).concat(labels.filter((_, i) => i % 2));
+const labelLines = shuffled.flatMap(e => [
+  "\\begin_inset CommandInset label", "LatexCommand label", 'name "' + e.name + '"', "\\end_inset",
+  ...Array(10).fill("Body text"),
+]);
 for (const pair of dirs) {
   const [dir, binary] = pair.split("=");
   const { attachApproxLines, attachNavigateLines, scanLyxHeadingLines, locateOutline, dedupeNavigateLabels } = require(path.resolve(dir, "outlineNest.js"));
@@ -28,6 +38,7 @@ for (const pair of dirs) {
     "guide headings": () => attachApproxLines(headings, guide),
     "split headings": () => attachApproxLines(entries, lines),
     "split captions": () => attachNavigateLines(nav, lines).figures,
+    "unordered labels": () => attachNavigateLines({ ...nav, figures: [], labels }, labelLines).labels,
   };
   // Supply DIR=BINARY to include the actual host work done for a fresh
   // User Guide render. The timed part starts after lq returns its JSON.
@@ -55,6 +66,9 @@ for (const pair of dirs) {
     const result = work();
     if (name === "split captions") {
       assert.deepEqual(result.map(e => e.line), entries.map((_, i) => i * 37));
+    }
+    if (name === "unordered labels") {
+      console.log(dir, "correct label locations", result.filter((e, i) => e.line === (Math.floor(i / 2) + (i % 2) * 500) * 14).length);
     }
     const samples = Array.from({ length: 11 }, () => {
       const start = performance.now();

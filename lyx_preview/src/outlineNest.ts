@@ -46,90 +46,112 @@ const LAYOUT_LEVEL: Record<string, number> = {
   Part: -1,
   Chapter: 0,
   Section: 1,
-  "Section*": 1,
   Subsection: 2,
-  "Subsection*": 2,
   Subsubsection: 3,
-  "Subsubsection*": 3,
   Paragraph: 4,
   Subparagraph: 5,
 };
 
-/**
- * Scan raw .lyx buffer lines for heading layouts. Used when Preview outline is
- * unavailable (old lq) and to attach real line numbers for the Outline view.
- */
-export function scanLyxHeadingLines(lines: string[]): OutlineEntryLike[] {
-  const out: OutlineEntryLike[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const m = /^\\begin_layout\s+(\S+)\s*$/.exec(lines[i] ?? "");
-    if (!m) {
-      i++;
-      continue;
-    }
-    const layout = m[1];
-    if (!layout) {
-      i++;
-      continue;
-    }
-    const level = LAYOUT_LEVEL[layout];
-    if (level === undefined) {
-      i++;
-      continue;
-    }
-    const startLine = i;
-    i++;
-    const parts: string[] = [];
-    let depth = 0;
-    while (i < lines.length) {
-      const line = lines[i] ?? "";
-      if (/^\\begin_inset\b/.test(line)) depth++;
-      if (/^\\end_inset\s*$/.test(line) && depth > 0) {
-        depth--;
-        i++;
-        continue;
-      }
-      if (depth === 0 && /^\\end_layout\s*$/.test(line)) break;
-      if (depth === 0 && line.trim() && !line.startsWith("\\")) {
-        parts.push(line.trim());
-      }
-      // Short-title Argument text is skipped (inside inset depth).
-      i++;
-    }
-    const text = parts.join(" ").replace(/\s+/g, " ").trim();
-    if (text) {
-      const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
-      out.push({
-        level,
-        number: "",
-        text,
-        id: `sec-${slug || "x"}`,
-        line: startLine,
-      });
-    }
-    i++;
+function headingLevel(line: string): number | undefined {
+  const m = /^\\begin_layout\s+(\w+)\*?\s*$/.exec(line);
+  const level = m && LAYOUT_LEVEL[m[1]];
+  return typeof level === "number" ? level : undefined;
+}
+
+function* sourceLines(source: string | string[]): Iterable<string> {
+  if (typeof source !== "string") {
+    yield* source;
+    return;
   }
+  let start = 0;
+  for (;;) {
+    const end = source.indexOf("\n", start);
+    if (end < 0) {
+      yield source.slice(start);
+      return;
+    }
+    yield source.slice(start, source[end - 1] === "\r" ? end - 1 : end);
+    start = end + 1;
+  }
+}
+
+/** Scan raw headings when no Preview is available. Keep short titles and
+ * other inset bodies out of the title and make repeated tree IDs unique. */
+export function scanLyxHeadingLines(source: string | string[]): OutlineEntryLike[] {
+  const out: OutlineEntryLike[] = [];
+  const ids = new Map<string, number>();
+  let current: { line: number; level: number; parts: string[] } | undefined;
+  const finish = () => {
+    if (!current) return;
+    const { level, line, parts } = current;
+    current = undefined;
+    const text = parts.join(" ").replace(/\s+/g, " ").trim();
+    if (!text) return;
+    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+    const base = "sec-" + (slug || "x");
+    let id = base, n = ids.get(base) ?? 0;
+    while (ids.has(id)) id = base + "-" + (++n);
+    ids.set(base, n || 1);
+    if (id !== base) ids.set(id, 1);
+    out.push({ level, number: "", text, id, line });
+  };
+  let line = -1, depth = 0;
+  for (const raw of sourceLines(source)) {
+    line++;
+    if (!current) {
+      const level = headingLevel(raw);
+      if (level !== undefined) current = { line, level, parts: [] };
+    } else if (/^\\begin_inset\b/.test(raw)) depth++;
+    else if (depth && /^\\end_inset\s*$/.test(raw)) depth--;
+    else if (!depth && /^\\end_layout\s*$/.test(raw)) finish();
+    else if (!depth && !raw.startsWith("\\") && raw.trim()) current.parts.push(raw.trim());
+  }
+  finish();
   return out;
 }
 
-/** Attach approximate 0-based lines by searching for each entry's text in order. */
+function addLocation<K>(locations: Map<K, number[]>, key: K, line: number): void {
+  const existing = locations.get(key);
+  if (existing) existing.push(line);
+  else locations.set(key, [line]);
+}
+
+function nextLocation(locations: number[] | undefined, from: number): number | undefined {
+  if (!locations) return undefined;
+  let low = 0, high = locations.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (locations[mid] < from) low = mid + 1;
+    else high = mid;
+  }
+  return locations[low];
+}
+
+/** Old CLI output has rendered titles, which may span many source lines.
+ * Prefer matching heading layouts over incidental mentions in the body. */
 export function attachApproxLines(
   entries: OutlineEntryLike[],
   lines: string[],
 ): OutlineEntryLike[] {
+  const wanted = new Set(entries.map(e => e.text.trim()));
+  const titles = new Map<string, number[]>(), levels = new Map<number, number[]>();
+  const plain = new Map<string, number[]>();
+  for (const entry of scanLyxHeadingLines(lines)) {
+    addLocation(titles, entry.text, entry.line!);
+    addLocation(levels, entry.level, entry.line!);
+  }
+  lines.forEach((line, i) => {
+    const text = line.trim();
+    if (text && wanted.has(text)) addLocation(plain, text, i);
+  });
   let from = 0;
-  return entries.map((e) => {
-    if (typeof e.line === "number") return e;
+  return entries.map(e => {
     const needle = e.text.trim();
-    if (!needle) return { ...e, line: Math.min(from, Math.max(0, lines.length - 1)) };
-    for (let i = from; i < lines.length; i++) {
-      if ((lines[i] ?? "").includes(needle)) {
-        from = i + 1;
-        return { ...e, line: i };
-      }
-    }
-    return { ...e, line: Math.min(from, Math.max(0, lines.length - 1)) };
+    const at = e.line ?? nextLocation(titles.get(needle), from)
+      ?? nextLocation(levels.get(e.level), from) ?? nextLocation(plain.get(needle), from);
+    if (at === undefined) return { ...e, line: Math.min(from, Math.max(0, lines.length - 1)) };
+    from = Math.max(from, at + 1);
+    return e.line !== undefined ? e : { ...e, line: at };
   });
 }
 
@@ -150,17 +172,6 @@ export interface NavigateLike {
   labels: NavEntryLike[];
   listings: NavEntryLike[];
   algorithms: NavEntryLike[];
-}
-
-function findForward(
-  lines: string[],
-  from: number,
-  pred: (line: string, i: number) => boolean,
-): number {
-  for (let i = from; i < lines.length; i++) {
-    if (pred(lines[i] ?? "", i)) return i;
-  }
-  return -1;
 }
 
 function attachList(
@@ -236,65 +247,60 @@ export function dedupeNavigateLabels(
   return labels.length === navigate.labels.length ? navigate : { ...navigate, labels };
 }
 
-/**
- * Attach 0-based .lyx buffer lines so LyX Outline can jump the text editor
- * for figures/tables/equations/labels (not only Outline headings).
- */
+/** Index older renders by key (labels are sorted) or by the next matching
+ * inset in document order. A caption can only belong to its own float. */
 export function attachNavigateLines(
   navigate: NavigateLike,
   lines: string[],
 ): NavigateLike {
-  const floatLocate = (insetNeedle: string) =>
-    (e: NavEntryLike, from: number) => {
-      const caption = e.text.trim();
-      if (caption) {
-        const byText = findForward(lines, from, (ln) => ln.includes(caption));
-        if (byText >= 0) return byText;
-      }
-      return findForward(
-        lines,
-        from,
-        (ln) => ln.includes(`\\begin_inset Float ${insetNeedle}`) ||
-          ln.includes(`\\begin_inset Wrap ${insetNeedle}`),
-      );
-    };
-
-  const figures = attachList(navigate.figures, floatLocate("figure"));
-  const tables = attachList(navigate.tables, floatLocate("table"));
-  const listings = attachList(navigate.listings, (_e, from) =>
-    findForward(lines, from, (ln) => ln.includes("\\begin_inset listings"))
-  );
-  const algorithms = attachList(navigate.algorithms, floatLocate("algorithm"));
-
-  const equations = attachList(navigate.equations, (e, from) => {
-    if (e.name) {
-      // Prefer the \\label{name} inside Formula, else CommandInset label name.
-      const needleLabel = `\\label{${e.name}}`;
-      const byTex = findForward(lines, from, (ln) => ln.includes(needleLabel));
-      if (byTex >= 0) return byTex;
-      const byInset = findForward(lines, from, (ln, i) => {
-        if (!ln.includes("CommandInset label")) return false;
-        const next = `${lines[i + 1] ?? ""}\n${lines[i + 2] ?? ""}\n${lines[i + 3] ?? ""}`;
-        return next.includes(`name "${e.name}"`);
-      });
-      if (byInset >= 0) return byInset;
+  const labels = new Map<string, number>(), equations = new Map<string, number>();
+  const starts = new Map<string, number[]>(), ends = new Map<number, number>();
+  const stack: (number | undefined)[] = [];
+  let label: number | undefined;
+  lines.forEach((line, i) => {
+    if (line.startsWith("\\begin_inset ")) {
+      label = /^\\begin_inset CommandInset label\s*$/.test(line) ? i : undefined;
+      const match = /^\\begin_inset (?:(?:Float|Wrap) (figure|table|algorithm)\b|(listings|Formula)\b)/.exec(line);
+      if (match) addLocation(starts, match[1] || match[2], i);
+      stack.push(match ? i : undefined);
+    } else if (line.startsWith("\\end_inset")) {
+      label = undefined;
+      const start = stack.pop();
+      if (start !== undefined) ends.set(start, i);
+    } else if (label !== undefined) {
+      const name = /^name\s+"(.*)"\s*$/.exec(line)?.[1];
+      if (name && !labels.has(name)) labels.set(name, label);
     }
-    return findForward(lines, from, (ln) => ln.includes("\\begin_inset Formula"));
-  });
-
-  const labels = attachList(navigate.labels, (e, from) => {
-    const name = e.name?.trim();
-    if (!name) return -1;
-    return findForward(lines, from, (ln, i) => {
-      if (!ln.includes("CommandInset label")) return false;
-      for (let j = i; j < Math.min(i + 8, lines.length); j++) {
-        if ((lines[j] ?? "").includes(`name "${name}"`)) return true;
+    if (line.includes("\\label{")) {
+      for (const m of line.matchAll(/\\label\{([^}]+)\}/g)) {
+        if (!equations.has(m[1])) equations.set(m[1], i);
       }
-      return false;
-    });
+    }
   });
-
-  return { figures, tables, equations, labels, listings, algorithms };
+  const floatLocate = (kind: string) => (e: NavEntryLike, from: number) => {
+    const locations = starts.get(kind);
+    const start = nextLocation(locations, from);
+    if (start === undefined) return -1;
+    const caption = e.text.trim();
+    if (caption) {
+      const end = Math.min(ends.get(start) ?? lines.length, nextLocation(locations, start + 1) ?? lines.length);
+      for (let i = start + 1; i < end; i++) {
+        if (lines[i].includes(caption)) return i;
+      }
+    }
+    return start;
+  };
+  return {
+    figures: attachList(navigate.figures, floatLocate("figure")),
+    tables: attachList(navigate.tables, floatLocate("table")),
+    algorithms: attachList(navigate.algorithms, floatLocate("algorithm")),
+    listings: attachList(navigate.listings, (_, from) => nextLocation(starts.get("listings"), from) ?? -1),
+    equations: attachList(navigate.equations, (e, from) => {
+      const name = e.name?.trim() ?? "";
+      return equations.get(name) ?? labels.get(name) ?? nextLocation(starts.get("Formula"), from) ?? -1;
+    }),
+    labels: attachList(navigate.labels, e => labels.get(e.name?.trim() ?? "") ?? -1),
+  };
 }
 
 function located(entry: NavEntryLike): boolean {
