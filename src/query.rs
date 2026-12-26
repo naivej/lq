@@ -1188,82 +1188,32 @@ struct SiblingCtx {
     index: usize,
 }
 
-fn get_sibling_context(doc: &Document, node: NodeId, parent: NodeId) -> Option<SiblingCtx> {
-    let children = doc.node(parent).children.clone();
-    for (i, &c) in children.iter().enumerate() {
-        if c == node {
-            return Some(SiblingCtx { parent, index: i });
-        }
-        if is_block(doc, c)
-            && let Some(r) = get_sibling_context(doc, node, c)
-        {
-            return Some(r);
+/// One link per reachable node serves both adjacency and :until. A snippet's
+/// top-level nodes are siblings under the synthetic document root, too.
+fn build_parent_index(doc: &Document, root: NodeId) -> Vec<Option<SiblingCtx>> {
+    fn walk(doc: &Document, parent: NodeId, links: &mut [Option<SiblingCtx>]) {
+        for (index, &child) in doc.node(parent).children.iter().enumerate() {
+            links[child.index()] = Some(SiblingCtx { parent, index });
+            walk(doc, child, links);
         }
     }
-    None
-}
-
-fn get_sibling_context_fast(
-    doc: &Document,
-    node: NodeId,
-    root: NodeId,
-    parent_index: Option<&HashMap<NodeId, SiblingCtx>>,
-) -> Option<SiblingCtx> {
-    if let Some(idx) = parent_index {
-        return idx.get(&node).copied();
-    }
-    get_sibling_context(doc, node, root)
-}
-
-fn build_parent_index(doc: &Document, root: NodeId) -> HashMap<NodeId, SiblingCtx> {
-    let mut map = HashMap::new();
-    fn walk(doc: &Document, parent: NodeId, map: &mut HashMap<NodeId, SiblingCtx>) {
-        let children = doc.node(parent).children.clone();
-        for (i, &n) in children.iter().enumerate() {
-            map.insert(n, SiblingCtx { parent, index: i });
-            if is_block(doc, n) {
-                walk(doc, n, map);
-            }
-        }
-    }
-    walk(doc, root, &mut map);
-    map
-}
-
-fn build_parent_map(doc: &Document, root: NodeId) -> HashMap<NodeId, Option<NodeId>> {
-    let mut map = HashMap::new();
-    fn walk(
-        doc: &Document,
-        children: &[NodeId],
-        parent: Option<NodeId>,
-        map: &mut HashMap<NodeId, Option<NodeId>>,
-    ) {
-        for &n in children {
-            map.insert(n, parent);
-            if is_block(doc, n) {
-                let kids = doc.node(n).children.clone();
-                walk(doc, &kids, Some(n), map);
-            }
-        }
-    }
-    let children = doc.node(root).children.clone();
-    walk(doc, &children, None, &mut map);
-    map
+    let mut links = vec![None; doc.node_count()];
+    walk(doc, root, &mut links);
+    links
 }
 
 #[allow(clippy::too_many_arguments)] // Deno :adjacent previous-sibling scan
 fn adjacent_matches(
     doc: &Document,
     n: NodeId,
-    root: NodeId,
     inner: &SelectorPart,
-    parent_index: Option<&HashMap<NodeId, SiblingCtx>>,
+    parent_index: &[Option<SiblingCtx>],
     state_index: &HashMap<NodeId, TraversalState>,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
     default_state: &TraversalState,
 ) -> Result<bool, QueryError> {
-    let Some(ctx) = get_sibling_context_fast(doc, n, root, parent_index) else {
+    let Some(ctx) = parent_index[n.index()] else {
         return Ok(false);
     };
     if ctx.index == 0 {
@@ -1518,17 +1468,9 @@ pub(crate) fn query_groups(
         })
     });
     let parent_index = if needs_index {
-        Some(build_parent_index(doc, root))
+        build_parent_index(doc, root)
     } else {
-        None
-    };
-    let parent_map = if groups.iter().any(|g| {
-        g.iter()
-            .any(|p| p.pseudos.iter().any(|ps| ps.name == PseudoName::Until))
-    }) {
-        Some(build_parent_map(doc, root))
-    } else {
-        None
+        Vec::new()
     };
 
     let mut results = Vec::new();
@@ -1563,9 +1505,7 @@ pub(crate) fn query_groups(
                 let mut scanned_tails = HashMap::new();
                 let mut last_result = None;
                 for &anchor in &current_nodes {
-                    let Some(ctx) =
-                        get_sibling_context_fast(doc, anchor, root, parent_index.as_ref())
-                    else {
+                    let Some(ctx) = parent_index[anchor.index()] else {
                         continue;
                     };
                     let siblings = &doc.node(ctx.parent).children;
@@ -1666,9 +1606,8 @@ pub(crate) fn query_groups(
                         if adjacent_matches(
                             doc,
                             n,
-                            root,
                             &inner,
-                            parent_index.as_ref(),
+                            &parent_index,
                             &state_index,
                             visibility,
                             &inner_scope,
@@ -1682,15 +1621,11 @@ pub(crate) fn query_groups(
                     && let Some(ref arg) = p.arg_raw
                 {
                     let inner = parse_selector_part(arg, true)?;
-                    if !sibling_anchors.is_empty()
-                        && let Some(ref pmap) = parent_map
-                    {
+                    if !sibling_anchors.is_empty() {
                         let inner_scope = inner_non_output_scope(scope, &inner);
                         let mut anchor_groups: HashMap<NodeId, Vec<AnchorEntry>> = HashMap::new();
                         for &anchor in &sibling_anchors {
-                            if let Some(a_ctx) =
-                                get_sibling_context_fast(doc, anchor, root, parent_index.as_ref())
-                            {
+                            if let Some(a_ctx) = parent_index[anchor.index()] {
                                 anchor_groups
                                     .entry(a_ctx.parent)
                                     .or_default()
@@ -1752,11 +1687,9 @@ pub(crate) fn query_groups(
                             if until_keep(
                                 doc,
                                 n,
-                                root,
                                 &inner,
                                 &anchor_groups,
-                                pmap,
-                                parent_index.as_ref(),
+                                &parent_index,
                                 &state_index,
                                 visibility,
                                 &inner_scope,
@@ -1789,39 +1722,20 @@ pub(crate) fn query_groups(
 fn until_keep(
     doc: &Document,
     n: NodeId,
-    root: NodeId,
     inner: &SelectorPart,
     anchor_groups: &HashMap<NodeId, Vec<AnchorEntry>>,
-    parent_map: &HashMap<NodeId, Option<NodeId>>,
-    parent_index: Option<&HashMap<NodeId, SiblingCtx>>,
+    parent_index: &[Option<SiblingCtx>],
     state_index: &HashMap<NodeId, TraversalState>,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
 ) -> Result<bool, QueryError> {
     let mut cur = n;
     let default_state = create_traversal_state();
-    loop {
-        let parent = parent_map.get(&cur).copied().flatten();
-        let Some(parent) = parent else {
-            break;
-        };
-        if let Some(list) = anchor_groups.get(&parent)
-            && let Some(cur_ctx) = get_sibling_context_fast(doc, cur, root, parent_index)
-        {
-            let mut lo = 0isize;
-            let mut hi = list.len() as isize - 1;
-            let mut best = -1isize;
-            while lo <= hi {
-                let mid = (lo + hi) >> 1;
-                if list[mid as usize].index < cur_ctx.index {
-                    best = mid;
-                    lo = mid + 1;
-                } else {
-                    hi = mid - 1;
-                }
-            }
-            if best != -1 {
-                let entry = &list[best as usize];
+    while let Some(cur_ctx) = parent_index[cur.index()] {
+        let parent = cur_ctx.parent;
+        if let Some(list) = anchor_groups.get(&parent) {
+            let before = list.partition_point(|entry| entry.index < cur_ctx.index);
+            if let Some(entry) = list[..before].last() {
                 if entry.first_boundary < cur_ctx.index {
                     return Ok(false);
                 }
