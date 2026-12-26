@@ -375,7 +375,7 @@ or create a local .lq directory and run the command from that project.",
     }
 
     let EditSelection {
-        nodes,
+        mut nodes,
         traversal,
         scopes,
     } = if let Some(sel) = selector {
@@ -398,6 +398,9 @@ or create a local .lq directory and run the command from that project.",
         ));
     }
 
+    if command == "set" && parsed.str("find").is_none() {
+        set::remove_covered_runs(&ast, &mut nodes);
+    }
     let text_parents = if (command == "set" || (track_changes && command == "delete"))
         && nodes
             .iter()

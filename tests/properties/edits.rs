@@ -1221,4 +1221,50 @@ proptest! {
         // Saved files, including undo, use the serializer's LF convention.
         prop_assert_eq!(fs::read_to_string(file).unwrap(), source.replace("\r\n", "\n"));
     }
+
+    #[test]
+    fn whole_value_replacement_subsumes_direct_text_and_change_markers(
+        tracked in any::<bool>(),
+        reverse in any::<bool>(),
+        kind in 0..4usize,
+        repeat in 1..5usize,
+        word in prop::sample::select(vec!["new", "Ω字", "before", "changed"]),
+    ) {
+        let env = MutationSession::with_config(
+            json!({"authorName":"Alice","trackChanges":tracked,"sourceLines":true}),
+        );
+        let old = "before\n\\change_deleted 2 909\npast\n\\change_inserted 2 910\nchanged\n\\change_unchanged\n.\n".repeat(repeat);
+        let body = format!("\\begin_layout Standard\n{old}\\end_layout\n");
+        let other = [
+            "layout text",
+            "layout text:change(inserted)",
+            "layout property[change_inserted]",
+            "layout text, layout property[change_deleted], layout property[change_unchanged]",
+        ][kind];
+        let selector = if reverse {
+            format!("{other}, layout")
+        } else {
+            format!("layout, {other}")
+        };
+        let file = env.write_lyx("overlap.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let result = env.run(&["set", path, &selector, word]);
+        prop_assert_eq!(result["modified_nodes"].as_u64(), Some(1), "{}", result);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert_eq!(views(&saved).accepted, word, "{}", saved);
+        let mut marker = "";
+        let mut past = 0;
+        for line in saved.lines() {
+            if line.starts_with("\\change_") {
+                marker = line;
+            } else if line == "past" {
+                prop_assert_eq!(marker, "\\change_deleted 2 909", "{}", saved);
+                past += 1;
+            }
+        }
+        prop_assert_eq!(past, repeat, "{}", saved);
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
 }

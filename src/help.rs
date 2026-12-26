@@ -1487,7 +1487,11 @@ Save grid creation or dimension changes in LyX before running `set`."#,
             },
             HelpSection {
                 heading: "Safety",
-                body: r#"When a layout rewrite covers the text on both sides of an inset, `set`
+                body: r#"When a selector matches both a layout and its direct text or change
+markers, plain `set` replaces the paragraph once. Separately selected
+paragraphs inside insets still receive their own replacements.
+
+When a layout rewrite covers the text on both sides of an inset, `set`
 moves it to the end of the paragraph and reports a warning.
 
 A default `set` on an inset is rejected because it would destroy the inset's

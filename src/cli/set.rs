@@ -7,7 +7,7 @@ use super::mutate::{
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::inline_inset::prose_nodes;
-use crate::text_utils::{TextRegion, traversal_region};
+use crate::text_utils::{TextRegion, is_change_marker_key, traversal_region};
 use crate::tracked_changes::{
     ChangeKind, apply_tracked_delete_to_children, ensure_tracking_changes_in_header,
     paragraph_break_change, restore_paragraph_break, rewrite_layout_text,
@@ -18,6 +18,30 @@ use serde_json::json;
 use std::collections::HashSet;
 
 mod find;
+
+// Plain set replaces a layout's complete direct prose in one operation.
+// An overlapping selector must not edit newly rejected text or its
+// authors a second time. Independently selected nested layouts still run.
+pub(super) fn remove_covered_runs(doc: &Document, nodes: &mut Vec<NodeId>) {
+    let layout =
+        |id: &NodeId| matches!(&doc.node(*id).kind, NodeKind::Block {tag, ..} if tag == "layout");
+    let run = |id: &NodeId| {
+        let kind = &doc.node(*id).kind;
+        kind.prose_text().is_some()
+            || matches!(kind, NodeKind::Property {key, ..} if is_change_marker_key(key))
+    };
+    if !nodes.iter().any(layout) || !nodes.iter().any(run) {
+        return;
+    }
+
+    let mut covered = vec![false; doc.node_count()];
+    for &parent in nodes.iter().filter(|&id| layout(id)) {
+        for &child in &doc.node(parent).children {
+            covered[child.index()] = true;
+        }
+    }
+    nodes.retain(|id| !(covered[id.index()] && run(id)));
+}
 
 pub fn run_set(
     doc: &mut Document,
