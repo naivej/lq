@@ -56,6 +56,7 @@ pub(super) struct Tally {
 
 enum Output<'a> {
     Discover {
+        skipped: &'a HashMap<NodeId, usize>,
         eligible: &'a dyn Fn(&str, NodeId) -> bool,
         totals: &'a mut BTreeMap<String, Tally>,
     },
@@ -102,7 +103,10 @@ impl Catalog<'_> {
     /// Compute membership exactly once. Discovery only needs the size,
     /// and does not build selectors, captions, snippets, or JSON values.
     fn count_only(&mut self, key: &str, node: NodeId, size: usize) -> bool {
-        let Output::Discover { totals, eligible } = &mut self.output else {
+        let Output::Discover {
+            totals, eligible, ..
+        } = &mut self.output
+        else {
             return false;
         };
         let tally = totals.entry(key.to_owned()).or_default();
@@ -155,11 +159,13 @@ impl<'a> Source<'a> {
         &self,
         body: &[NodeId],
         eligible: &impl Fn(&str, NodeId) -> bool,
+        skipped: &HashMap<NodeId, usize>,
     ) -> BTreeMap<String, Tally> {
         let mut totals = BTreeMap::new();
         self.collect(
             body,
             Output::Discover {
+                skipped,
                 eligible,
                 totals: &mut totals,
             },
@@ -322,6 +328,12 @@ impl<'a> Source<'a> {
     }
 
     fn collect_layout(&self, node: NodeId, name: &str, catalog: &mut Catalog<'_>) {
+        if let Output::Discover { skipped, .. } = &catalog.output
+            && let Some(&n) = skipped.get(&node)
+            && n > 0
+        {
+            catalog.count_only("change", node, n);
+        }
         let style = self.layout.styles.get(name);
         let level = self.levels.get(name).copied();
         let entry = |level: Option<i32>| {

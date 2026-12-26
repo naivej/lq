@@ -1,6 +1,7 @@
 //! The saved document's Outline lists.
 
 mod audit;
+mod discovery;
 mod lists;
 
 use super::common::{
@@ -68,13 +69,24 @@ pub(super) fn table_entries(
 }
 
 pub(super) fn run_outline(
-    doc: &Document,
-    file: &Path,
+    file_path: &str,
     requested: Option<&str>,
     flags: &ParsedArgs,
     config: &UserConfig,
 ) -> Result<(), CliError> {
-    if flags.bool("lists")
+    let file = Path::new(file_path);
+    let text = super::common::read_lyx_source(file_path)?;
+    let discover = flags.bool("lists");
+    let selector = flags.str("scope");
+    let (document, skipped) = if discover && selector.is_none() {
+        discovery::parse(&text)
+    } else {
+        crate::parser::parse(&text, false).map(|doc| (doc, HashMap::new()))
+    }
+    .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
+    drop(text);
+    let doc = &document;
+    if discover
         && (requested.is_some()
             || ["nth", "number", "depth", "filter"]
                 .iter()
@@ -88,10 +100,8 @@ pub(super) fn run_outline(
     let list = requested.unwrap_or(TOC);
     let pick = Selection::parse(flags, list)?;
     let body = find_body(doc);
-    let discover = flags.bool("lists");
     let audit = matches!(list, LABEL | BROKEN_REFS);
     let source = Source::new(doc, file, config, &body, discover || audit);
-    let selector = flags.str("scope");
     let scope = selector
         .map(|selector| scoped_nodes(doc, selector, &source.addresses.visibility))
         .transpose()?;
@@ -119,7 +129,7 @@ pub(super) fn run_outline(
         return Ok(());
     }
     if discover {
-        let catalog = source.discover(&body, &eligible);
+        let catalog = source.discover(&body, &eligible, &skipped);
         let inventory = audit::Audit::new(&source, &body, file, true);
         let keys = lists::BUILT_INS.iter().map(|&(key, _)| key).chain(
             catalog

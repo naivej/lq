@@ -317,6 +317,10 @@ or create a local .lq directory and run the command from that project.",
         );
     }
 
+    if command == "outline" {
+        return outline::run_outline(file_path, selector, &parsed, &user_config);
+    }
+
     let loaded = load_lyx_full(file_path, command == "preview")?;
     if command == "preview" {
         let max_cache_entries = user_config
@@ -339,10 +343,6 @@ or create a local .lq directory and run the command from that project.",
         }
         "find" => {
             find::run_find(&ast, &parsed, source_lines)?;
-            return Ok(());
-        }
-        "outline" => {
-            outline::run_outline(&ast, file_path.as_ref(), selector, &parsed, &user_config)?;
             return Ok(());
         }
         "table" => {

@@ -275,4 +275,78 @@ proptest! {
             .collect::<Vec<_>>();
         prop_assert_eq!(&single["items"], &json!(wanted));
     }
+
+    #[test]
+    fn discovery_keeps_change_state_at_nested_labels_references_and_tex(
+        actions in prop::collection::vec((0..5usize, 0..8usize, any::<bool>()), 3..38),
+        crlf in any::<bool>(),
+    ) {
+        let session = MutationSession::new();
+        let mut body = String::new();
+        let mut changes = 0;
+        let mut current = String::new();
+        for (i, (mark, item, wrap)) in actions.into_iter().enumerate() {
+            current.push_str(match mark {
+                1 => {
+                    changes += 1;
+                    "\\change_inserted 1 101\n"
+                }
+                2 => {
+                    changes += 1;
+                    "\\change_deleted 2 202\n"
+                }
+                3 => "\\change_unchanged\n",
+                _ => "",
+            });
+            current.push_str(&format!("\\emph on\nWords{i}\n\\emph default\n"));
+            let key = format!("key:{}", i % 4);
+            let value = match item {
+                0 => label(&key),
+                1 => reference(&key),
+                2 => inset(
+                    "ERT",
+                    &layout("Plain Layout", &format!("\\backslash\nref{{{key}}}\n")),
+                ),
+                3 => inset(
+                    "Formula",
+                    &format!("\\begin{{equation}}\na=1\\label{{{key}}}\n\\end{{equation}}\n"),
+                ),
+                4 => inset(
+                    "CommandInset citation",
+                    &format!("LatexCommand cite\nkey \"{key}\"\n"),
+                ),
+                5 => {
+                    changes += 1;
+                    inset(
+                        "Foot",
+                        &layout(
+                            "Plain Layout",
+                            "\\change_inserted 2 500\nInner text\n\\change_unchanged\n",
+                        ),
+                    )
+                }
+                _ => String::new(),
+            };
+            current.push_str(&value);
+            if wrap {
+                body.push_str(&layout("Standard", &current));
+                current.clear();
+            }
+        }
+        body.push_str(&layout("Standard", &current));
+        let file = session.write_lyx("evidence.lyx", &body, HEADER);
+        if crlf {
+            let raw = fs::read_to_string(&file).unwrap();
+            fs::write(&file, raw.replace('\n', "\r\n")).unwrap();
+        }
+        let plain = outline(&session, &file, &["--lists"]);
+        let scoped = outline(&session, &file, &["--lists", "--scope", "layout"]);
+        prop_assert_eq!(
+            summary(&plain).get("change").copied().unwrap_or(0),
+            changes,
+            "{}",
+            body
+        );
+        prop_assert_eq!(plain, scoped, "{}", body);
+    }
 }
