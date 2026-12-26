@@ -609,4 +609,137 @@ proptest! {
             tag
         );
     }
+
+    #[test]
+    fn selectors_report_each_visible_grid_once_in_outline_order_or_pick_its_only_match(
+        sizes in prop::collection::vec((0..4usize, any::<bool>()), 1..7),
+        nth in 0usize..15,
+        lines in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines": lines}));
+        let mut body = String::new();
+        let mut visible = Vec::new();
+        let mut index = 0;
+        for (count, note) in sizes {
+            if note {
+                body.push_str(&note_table());
+                index += 1;
+            }
+            body.push_str(PARA);
+            let repeated = ab_cd_table().repeat(count.max(1));
+            if count == 0 {
+                body.push_str(&repeated);
+            } else {
+                index += 1;
+                body.push_str(&numbered_float(&repeated, &format!("Panel {index}")));
+            }
+            for _ in 0..count.max(1) {
+                index += 1;
+                visible.push(index);
+            }
+        }
+        let file = env.write_lyx("tables.lyx", &body, HEADER);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let selected = visible[nth % visible.len()];
+        let direct = env.run(&["table", path, "--nth", &selected.to_string()]);
+        prop_assert_eq!(&direct["nth"], selected, "{}", direct);
+        let at = direct["grid_at"].as_str().unwrap();
+        prop_assert_eq!(env.run(&["table", path, at]), direct.clone());
+        let inner = format!("{at} inset[Text]");
+        prop_assert_eq!(env.run(&["table", path, &inner]), direct.clone());
+        for selector in [
+            "layout[Standard]",
+            "layout, inset[Tabular], inset[Text]",
+            "inset[Caption], layout[Standard], inset[Float table]",
+        ] {
+            let result = env.run(&["table", path, selector]);
+            if visible.len() == 1 {
+                prop_assert_eq!(result, direct.clone(), "{}", selector);
+                continue;
+            }
+            prop_assert_eq!(code(&result), "INVALID_CONTEXT", "{}: {}", selector, result);
+            let candidates = result["candidates"].as_array().unwrap();
+            let actual = candidates
+                .iter()
+                .map(|v| v["nth"].as_u64().unwrap() as usize)
+                .collect::<Vec<_>>();
+            prop_assert_eq!(&actual, &visible, "{}", selector);
+            prop_assert_eq!(
+                candidates[nth % visible.len()]["grid_at"].as_str(),
+                Some(at)
+            );
+            prop_assert!(candidates.iter().all(|v| v["line"].is_number() == lines));
+        }
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
+
+    #[test]
+    fn ambiguous_numbers_and_conflicting_or_unused_grid_flags_never_mutate(
+        count in 2..6usize,
+        name in "Table[A-Za-z]{1,8}",
+        payload in "[a-zéλ]{1,12}",
+        tracked in any::<bool>(),
+        axis in prop::sample::select(vec!["delete-row", "delete-column"]),
+        switch in prop::sample::select(vec!["--data", "--data-file"]),
+        invalid in
+            prop::sample::select(vec!["0", "1.5", "-1", "2x", "99999999999999999999999999"]),
+    ) {
+        let env = MutationSession::new();
+        env.write_file(
+            "fixed.layout",
+            &format!("Format 111\nCounter table\n LabelString \"{name}\"\nEnd\n"),
+        );
+        fs::write(
+            env.home.path().join(".lq/config.json"),
+            json!({
+                "layoutsDir":env.work.path(),"trackChanges":tracked,"refresh":"none"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let body = numbered_float(&ab_cd_table(), &payload).repeat(count);
+        let file = env.write_lyx("duplicate.lyx", &body, "\\textclass fixed\n");
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let ambiguous = env.run(&["table", path, "--number", &name, axis, "--index", "1"]);
+        prop_assert_eq!(code(&ambiguous), "INVALID_CONTEXT", "{}", ambiguous);
+        let candidates = ambiguous["candidates"].as_array().unwrap();
+        prop_assert_eq!(candidates.len(), count * 2);
+        for (i, entry) in candidates.iter().enumerate() {
+            prop_assert_eq!(&entry["nth"], i + 1);
+            prop_assert!(
+                entry[if i % 2 == 0 { "float_at" } else { "grid_at" }].is_string(),
+                "{}",
+                entry
+            );
+        }
+        for (args, expected) in [
+            (vec!["table", path, switch, &payload], "INVALID_FLAG"),
+            (
+                vec![
+                    "table", path, "--nth", "2", axis, "--index", "1", switch, &payload,
+                ],
+                "INVALID_FLAG",
+            ),
+            (
+                vec!["table", path, "--nth", "2", axis, "--index", invalid],
+                "INVALID_FLAG",
+            ),
+            (
+                vec!["table", path, "inset[Tabular]:first", "--nth", "1"],
+                "FLAG_CONFLICT",
+            ),
+            (
+                vec!["table", path, "--nth", "1", "--number", &name],
+                "FLAG_CONFLICT",
+            ),
+            (vec!["table", path, "--nth", "2", axis], "MISSING_ARGS"),
+        ] {
+            let result = env.run(&args);
+            prop_assert_eq!(code(&result), expected, "{:?}: {}", args, result);
+            prop_assert!(json_warnings(&result).is_empty());
+            prop_assert_eq!(&fs::read(&file).unwrap(), &before);
+        }
+    }
 }
