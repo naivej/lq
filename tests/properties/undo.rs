@@ -274,6 +274,7 @@ proptest! {
         value in "[a-z字]{2,6}",
         reverse in any::<bool>(),
         churn in any::<bool>(),
+        external in any::<bool>(),
     ) {
         let env = MutationSession::new();
         let files: Vec<_> = (0..size)
@@ -305,6 +306,12 @@ proptest! {
         for (i, (file, _)) in files.iter().enumerate() {
             prop_assert_eq!(fs::read(file).unwrap(), shared.clone());
             if churn && i % 2 == 0 {
+                if external {
+                    // Simulate an intervening save by LyX. Another file still
+                    // owns the shared bytes used as this edit's starting point.
+                    env.run(&["set", path_arg(file), "layout", &format!("prior-{i}")]);
+                    fs::write(file, &shared).unwrap();
+                }
                 env.run(&["set", path_arg(file), "layout", &format!("new-{i}")]);
             }
         }

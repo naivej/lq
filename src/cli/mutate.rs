@@ -16,6 +16,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct MutationEnv<'a> {
+    pub previous_hash: Option<&'a str>,
     pub file_path: &'a str,
     pub selector: Option<&'a str>,
     pub rest: &'a [String],
@@ -324,6 +325,7 @@ pub(super) fn commit_and_refresh(
         snaps,
         env.state,
         env.source_lines,
+        env.previous_hash,
     )
     .map_err(|error| {
         CliError::new(

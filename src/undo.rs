@@ -48,7 +48,7 @@ fn snapshot_file_identity(file_path: &str) -> PathBuf {
 }
 
 fn same_snapshot_file(a: &str, b: &str) -> bool {
-    snapshot_file_identity(a) == snapshot_file_identity(b)
+    a == b || snapshot_file_identity(a) == snapshot_file_identity(b)
 }
 
 fn is_block(doc: &Document, id: NodeId) -> bool {
@@ -194,7 +194,7 @@ pub fn save_snapshot(
     post_hash: &str,
     state: &StatePaths,
 ) -> std::io::Result<()> {
-    PendingSnapshot::prepare(doc, file_path, entries, state)?.publish(post_hash, state)
+    PendingSnapshot::prepare(doc, file_path, entries, state)?.publish(post_hash, None, state)
 }
 
 // Prepare the undo data while the original document is still intact. Do
@@ -241,22 +241,15 @@ impl PendingSnapshot {
         Ok(pending)
     }
 
-    fn publish(mut self, post_hash: &str, state: &StatePaths) -> std::io::Result<()> {
+    fn publish(
+        mut self,
+        post_hash: &str,
+        before: Option<&str>,
+        state: &StatePaths,
+    ) -> std::io::Result<()> {
         let _lock = lock_snapshots(state)?;
         let dest = snapshot_path(post_hash, state);
-        let mut previous = Vec::new();
-        for ent in fs::read_dir(&state.undo)? {
-            let ent = ent?;
-            let path = ent.path();
-            if path != dest
-                && path.extension().is_some_and(|s| s == "json")
-                && ent.file_type()?.is_file()
-                && storage::owner(&path)
-                    .is_ok_and(|owner| same_snapshot_file(&owner, &self.resolved))
-            {
-                previous.push(path);
-            }
-        }
+        let previous = previous_snapshots(&self.resolved, before, state)?;
 
         if let Ok(owner) = storage::owner(&dest)
             && !same_snapshot_file(&owner, &self.resolved)
@@ -266,10 +259,51 @@ impl PendingSnapshot {
         fs::rename(&self.temp, &dest)?;
         self.temp.clear();
         for path in previous {
-            let _ = fs::remove_file(path);
+            if path != dest {
+                let _ = fs::remove_file(path);
+            }
         }
         Ok(())
     }
+}
+
+// One-level undo means the pre-edit bytes identify the only snapshot to
+// prune on a consecutive save. Recheck its owner, including the alternate
+// slot for a different document with the same content. An external change
+// or old state may require searching by file instead.
+fn previous_snapshots(
+    file: &str,
+    before: Option<&str>,
+    state: &StatePaths,
+) -> std::io::Result<Vec<PathBuf>> {
+    let owns =
+        |path: &Path| storage::owner(path).is_ok_and(|owner| same_snapshot_file(&owner, file));
+    if let Some(hash) = before {
+        for path in snapshot_candidates(hash, file, state) {
+            if path.symlink_metadata().is_ok_and(|m| m.is_file()) && owns(&path) {
+                return Ok(vec![path]);
+            }
+        }
+    }
+    let mut previous = Vec::new();
+    for ent in fs::read_dir(&state.undo)? {
+        let ent = ent?;
+        let path = ent.path();
+        if path.extension().is_some_and(|s| s == "json")
+            && ent.file_type()?.is_file()
+            && owns(&path)
+        {
+            previous.push(path);
+        }
+    }
+    Ok(previous)
+}
+
+fn snapshot_candidates(hash: &str, file: &str, state: &StatePaths) -> [PathBuf; 2] {
+    [
+        snapshot_path(hash, state),
+        colliding_snapshot_path(hash, file, state),
+    ]
 }
 
 pub fn load_snapshot(
@@ -287,10 +321,7 @@ pub(crate) fn load_snapshot_for_file(
     state: &StatePaths,
 ) -> Option<SnapshotFile> {
     let resolved = resolve_file_path(file_path);
-    for path in [
-        snapshot_path(file_hash, state),
-        colliding_snapshot_path(file_hash, &resolved, state),
-    ] {
+    for path in snapshot_candidates(file_hash, &resolved, state) {
         if let Some(snapshot) = storage::read(doc, &path, Some(&resolved)) {
             return Some(snapshot);
         }
@@ -309,10 +340,7 @@ pub(crate) fn clear_snapshot_for_file(file_path: &Path, file_hash: &str, state: 
         return;
     };
     let resolved = resolve_file_path(file_path);
-    for path in [
-        snapshot_path(file_hash, state),
-        colliding_snapshot_path(file_hash, &resolved, state),
-    ] {
+    for path in snapshot_candidates(file_hash, &resolved, state) {
         if storage::owner(&path).is_ok_and(|owner| same_snapshot_file(&owner, &resolved)) {
             let _ = fs::remove_file(path);
         }
@@ -329,7 +357,7 @@ pub fn commit_mutation(
     pre_snapshots: &[SnapshotEntry],
     state: &StatePaths,
 ) -> std::io::Result<CommitResult> {
-    commit_mutation_with_lines(doc, file_path, pre_snapshots, state, false)
+    commit_mutation_with_lines(doc, file_path, pre_snapshots, state, false, None)
         .map(|(result, _)| result)
 }
 
@@ -339,11 +367,13 @@ pub(crate) fn commit_mutation_with_lines(
     pre_snapshots: &[SnapshotEntry],
     state: &StatePaths,
     source_lines: bool,
+    before: Option<&str>,
 ) -> std::io::Result<(CommitResult, SavedLines)> {
     let pending = PendingSnapshot::prepare(doc, file_path, pre_snapshots, state).ok();
     let (new_file_text, lines) = serialize_for_save(doc, source_lines);
     let post_hash = hash_text(&new_file_text);
     fs::write(file_path, new_file_text)?;
-    let snapshot_ok = pending.is_some_and(|snapshot| snapshot.publish(&post_hash, state).is_ok());
+    let snapshot_ok =
+        pending.is_some_and(|snapshot| snapshot.publish(&post_hash, before, state).is_ok());
     Ok((CommitResult { snapshot_ok }, lines))
 }
