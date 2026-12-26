@@ -1,4 +1,5 @@
-import { mkdtempSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -11,6 +12,22 @@ import { PreviewSession } from "./previewSession";
 
 type Update = "attached" | "pending" | "stale" | "rendered" | "failed";
 type Listener = (event: Update, first: boolean) => void;
+
+const DISK_DEBOUNCE_MS = 150;
+
+// Only read the file when a watcher notification and an explicit editor
+// save overlap. Size and timestamps can match across external rewrites.
+async function matchesSavedRevision(path: string, expected: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const hash = createHash("sha256");
+    const bytes: AsyncIterable<Buffer> = createReadStream(path, { signal });
+    for await (const chunk of bytes) hash.update(chunk);
+    return hash.digest("hex") === expected;
+  } catch {
+    // Let the normal renderer report missing files and read errors.
+    return false;
+  }
+}
 
 function removeAssets(dir: string | undefined): void {
   if (dir) void rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
@@ -27,6 +44,8 @@ export class PreviewDocument {
   // A save can change a selected child independently of its master. Keep
   // these identities until a successful render replaces the old page.
   private readonly saved = new Set<string>();
+  private saveRefresh?: {time: number; done: Promise<void>};
+  private diskCheck?: AbortController;
   private diskTimer?: ReturnType<typeof setTimeout>;
   assetDir?: string;
   error?: string;
@@ -36,13 +55,15 @@ export class PreviewDocument {
     if (document.isDirty) this.session.markStale();
     this.disposables.push(vscode.workspace.onDidSaveTextDocument(saved => {
       const file = saved.uri.fsPath;
-      if (sameFsPath(file, this.filePath)) {
+      const master = sameFsPath(file, this.filePath);
+      if (master) {
         this.document = saved;
       } else {
         const owner = selection.get();
         if (!owner || !selection.belongsToPreview(this.filePath) || !sameFsPath(file, owner.file)) return;
       }
-      void this.refresh(file);
+      const done = this.refresh(file);
+      if (master) this.saveRefresh = {time: performance.now(), done};
     }));
     this.disposables.push(vscode.workspace.onDidChangeTextDocument(change => {
       if (!sameFsPath(change.document.uri.fsPath, this.filePath)) return;
@@ -55,15 +76,16 @@ export class PreviewDocument {
         this.notify("stale");
       }
     }));
+    const name = basename(this.filePath);
+    // RelativePattern is a glob. A document such as "Section [A].lyx"
+    // must match its literal filename, never the sibling "Section A.lyx".
+    const pattern = /[*?{}[\]]/.test(name) ? "*" : name;
     const watcher = vscode.workspace.createFileSystemWatcher(
-      new vscode.RelativePattern(vscode.Uri.file(dirname(this.filePath)), basename(this.filePath)),
+      new vscode.RelativePattern(vscode.Uri.file(dirname(this.filePath)), pattern),
     );
     this.disposables.push(watcher);
-    const schedule = () => {
-      clearTimeout(this.diskTimer);
-      this.diskTimer = setTimeout(() => {
-        if (!this.document.isDirty) void this.refresh();
-      }, 150);
+    const schedule = (uri: vscode.Uri) => {
+      if (sameFsPath(uri.fsPath, this.filePath)) this.scheduleDiskCheck();
     };
     watcher.onDidChange(schedule, this, this.disposables);
     watcher.onDidCreate(schedule, this, this.disposables);
@@ -82,7 +104,7 @@ export class PreviewDocument {
     else listener("attached", false);
     return { dispose: () => {
       if (!this.listeners.delete(listener) || this.listeners.size) return;
-      clearTimeout(this.diskTimer);
+      this.cancelDiskCheck();
       this.abort?.abort();
       for (const disposable of this.disposables) disposable.dispose();
       removeAssets(this.assetDir);
@@ -98,9 +120,37 @@ export class PreviewDocument {
     }
   }
 
-  private async refresh(file = this.filePath): Promise<void> {
-    if (this.session.lastValid) this.saved.add(fsPathKey(file));
+  private cancelDiskCheck(): void {
     clearTimeout(this.diskTimer);
+    this.diskCheck?.abort();
+    this.diskCheck = undefined;
+  }
+
+  private scheduleDiskCheck(): void {
+    this.cancelDiskCheck();
+    const save = this.saveRefresh;
+    const echo = save && performance.now() - save.time <= DISK_DEBOUNCE_MS;
+    this.diskCheck = new AbortController();
+    const {signal} = this.diskCheck;
+    const verify = async () => {
+      if (this.document.isDirty || signal.aborted) return;
+      if (echo) {
+        // A watcher echo can arrive before lq has even opened the file.
+        // Let that save finish, then compare to the bytes it actually read.
+        await save.done;
+        if (this.document.isDirty || signal.aborted) return;
+        const hash = this.session.lastValid?.source.diskHash;
+        if (hash && !this.error && await matchesSavedRevision(this.filePath, hash, signal)) return;
+      }
+      if (!signal.aborted && !this.document.isDirty) void this.refresh();
+    };
+    this.diskTimer = setTimeout(() => { void verify(); }, DISK_DEBOUNCE_MS);
+  }
+
+  private async refresh(file = this.filePath): Promise<void> {
+    this.saveRefresh = undefined;
+    if (this.session.lastValid) this.saved.add(fsPathKey(file));
+    this.cancelDiskCheck();
     const generation = this.session.nextGeneration();
     this.abort?.abort();
     const abort = new AbortController();

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fc from "fast-check";
-import { existsSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
@@ -37,6 +38,8 @@ const A = join(tmpdir(), "lq-host-a.lyx"), B = join(tmpdir(), "lq-host-b.lyx");
 const commands = new Map<string, (...args: any[]) => any>();
 const executed: any[][] = [], opened: string[] = [], rendered: string[] = [], launched: string[] = [], persisted: string[] = [], errors: string[] = [];
 const selectionWrites: { file: string; record: liveSelection.LiveSelectionRecord | undefined }[] = [];
+const diskChanged = event();
+let pattern: string | undefined;
 const savedEvent = event(), changedEvent = event(), configEvent = event(), editorEvent = event();
 const docs: any[] = [], panels: any[] = [];
 const treeReveals: any[][] = [];
@@ -71,7 +74,7 @@ const fakeVscode = {
   ThemeIcon: class { constructor(public id: string) {} },
   Uri, TabInputText: TextInput, TabInputCustom: CustomInput,
   ViewColumn: { Active: -1 }, UIKind: { Desktop: 1 }, ConfigurationTarget: { Global: 1 }, StatusBarAlignment: { Right: 2 },
-  RelativePattern: class { constructor(_base: any, _pattern: any) {} },
+  RelativePattern: class { constructor(_base: any, name: string) { pattern = name; } },
   window: windowHost, env,
   commands: {
     registerCommand(name: string, callback: (...args: any[]) => any) { commands.set(name, callback); return { dispose() {} }; },
@@ -82,7 +85,7 @@ const fakeVscode = {
     getConfiguration: () => ({ get: () => undefined, update: async () => {} }),
     openTextDocument: async (uri: Uri) => { opened.push(uri.fsPath); return docs.find((d) => d.uri.fsPath === uri.fsPath); },
     onDidSaveTextDocument: savedEvent.listen, onDidChangeTextDocument: changedEvent.listen, onDidChangeConfiguration: configEvent.listen,
-    createFileSystemWatcher: () => ({ onDidChange: event().listen, onDidCreate: event().listen, onDidDelete: event().listen, dispose() {} }),
+    createFileSystemWatcher: () => ({ onDidChange: diskChanged.listen, onDidCreate: event().listen, onDidDelete: event().listen, dispose() {} }),
   },
 };
 
@@ -599,6 +602,95 @@ describe("native Preview provider and commands", () => {
         for (const p of splits) p.dispose();
       }
     }), { numRuns: 8 });
+  });
+
+  it("coalesces watcher echoes of an editor save without missing a same-size external rewrite", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "preview-watch-"));
+    const file = join(parent, "Chapter [one] # 文.lyx");
+    const tick = () => new Promise<void>(done => setImmediate(done));
+    const waitFor = async (condition: () => boolean) => {
+      const deadline = Date.now() + 2000;
+      while (!condition() && Date.now() < deadline) await delay(10);
+      assert.ok(condition());
+    };
+    try {
+      await fc.assert(fc.asyncProperty(fc.integer({min:1, max:8}), fc.boolean(), fc.boolean(),
+        async (events, changing, close) => {
+          const doc = document(file), p = panel(true);
+          const revision = (name: string) => "文\r\n" + name.repeat(80000);
+          const before = rendered.length;
+          const current = async (path: string) => {
+            const data = readFileSync(path);
+            const live = render(path);
+            live.source.diskHash = createHash("sha256").update(data).digest("hex");
+            return {...live, html: "<article>" + data.at(-1) + "</article>"};
+          };
+          const change = () => {
+            for (let i = 0; i < events; i++) diskChanged.fire(doc.uri);
+          };
+          try {
+            writeFileSync(file, revision("a"));
+            pending = current;
+            await resolve(doc, p);
+            assert.equal(rendered.length, before + 1);
+            writeFileSync(file, revision("b"));
+            change();
+            await doc.save();
+            change();
+            await tick();
+            assert.equal(rendered.length, before + 2);
+            if (changing) writeFileSync(file, revision("c"));
+            if (close) p.dispose();
+            if (changing && !close) {
+              await waitFor(() => rendered.length >= before + 3);
+              assert.match(p.webview.html, /<article>99<\/article>/);
+            } else {
+              await delay(260);
+              assert.equal(rendered.length, before + 2);
+            }
+          } finally { p.dispose(); }
+        }), {numRuns: 5, examples: [[2,false,false],[2,true,false],[2,true,true]]});
+    } finally { rmSync(parent, {recursive:true, force:true}); }
+  });
+
+  it("checks the final file after a slow save and ignores unrelated files in the watched folder", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "preview-save-"));
+    const file = join(parent, "Chapter [one].lyx");
+    const p = panel(true), doc = document(file);
+    const result = () => {
+      const next = render(file);
+      next.source.diskHash = createHash("sha256").update(readFileSync(file)).digest("hex");
+      return next;
+    };
+    try {
+      writeFileSync(file, "first");
+      pending = async () => result();
+      await resolve(doc, p);
+      assert.equal(pattern, "*");
+      diskChanged.fire(Uri.file(join(parent, "Chapter o.lyx")));
+      await delay(210);
+      assert.equal(rendered.length, 1);
+      writeFileSync(file, "second");
+      let finish!: () => void;
+      pending = () => new Promise<LiveRender>(done => {
+        const saved = result();
+        finish = () => done(saved);
+      });
+      await doc.save();
+      await new Promise<void>(done => setImmediate(done));
+      pending = async () => result();
+      diskChanged.fire(doc.uri);
+      await delay(210);
+      assert.equal(rendered.length, 2);
+      writeFileSync(file, "third");
+      finish();
+      const deadline = Date.now() + 2000;
+      while (rendered.length < 3 && Date.now() < deadline) await delay(10);
+      assert.equal(rendered.length, 3);
+    } finally {
+      p.dispose();
+      rmSync(parent, {recursive:true, force:true});
+    }
   });
 
   it("preserves each panel's author choices across mode switches, saves and author turnover", async () => {
