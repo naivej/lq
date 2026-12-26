@@ -5,7 +5,8 @@ param(
     [ValidateRange(1,100)] [int] $Samples = 6,
     [string] $Filter = '.',
     [switch] $LongRanges,
-    [switch] $InstalledCitations
+    [Alias('InstalledCitations')]
+    [switch] $InstalledLyX
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -403,7 +404,7 @@ $cases = [ordered]@{
 }
 # These workloads exercise the installed LyX template engine. Fail if a
 # machine only has the simpler author-year fallback.
-if ($InstalledCitations) {
+if ($InstalledLyX -and ('3k citations' -match $Filter -or '500 citation keys' -match $Filter)) {
     $single = Join-Path $dir 'citations.lyx'
     $many = Join-Path $dir 'many-keys.lyx'
     $one = "\begin_inset CommandInset citation`nLatexCommand cite`nkey `"ref0`"`n\end_inset`n"
@@ -421,6 +422,14 @@ if ($InstalledCitations) {
     }
     $cases['3k citations'] = 'preview', $single
     $cases['500 citation keys'] = 'preview', $many
+}
+# Exercise the lazy icon table only on machines with a LyX installation.
+if ('1k toolbar icons' -match $Filter -and $InstalledLyX) {
+    $icons = Join-Path $dir 'icons.lyx'
+    $button = "\begin_inset Info`ntype `"icon`"`narg `"dialog-toggle toc`"`n\end_inset`n"
+    $paragraph = "\begin_layout Standard`n$($button * 1000)\end_layout`n"
+    Set-Content -LiteralPath $icons -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
+    $cases['1k toolbar icons'] = 'preview', $icons
 }
 # The original CLI would enumerate nearly 36 billion paths. Only use
 # this extra workload with builds that already share sibling ranges.
