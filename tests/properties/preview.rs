@@ -5,6 +5,8 @@ use std::collections::HashSet;
 
 #[path = "inline.rs"]
 mod inline;
+#[path = "lists.rs"]
+mod lists;
 #[path = "mapping.rs"]
 mod mapping;
 

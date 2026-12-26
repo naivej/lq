@@ -1,7 +1,6 @@
 //! The public JSON describes each owner independently. For the VS Code
 //! pipe, a contiguous run of child owners needs its file and Include once.
-//! Both representations use the same append-only log, including rollback
-//! during list lookahead. No document-sized JSON value is built.
+//! Both representations serialize the same rows without a JSON value tree.
 
 use super::{LivePreviewResponse, LiveToken, LiveTokenBundle, LiveTokenVia};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
@@ -61,14 +60,6 @@ impl PreviewTokens {
                 origin,
             },
         });
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.rows.len()
-    }
-
-    pub(super) fn truncate(&mut self, len: usize) {
-        self.rows.truncate(len);
     }
 }
 

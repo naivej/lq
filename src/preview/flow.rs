@@ -8,6 +8,7 @@ use crate::text_utils::{
     enter_traversal_state, is_non_output_inset, traversal_region,
 };
 use std::collections::HashMap;
+use std::fmt::Write;
 
 #[derive(Clone, Debug)]
 pub(crate) enum LayoutRole {
@@ -273,7 +274,12 @@ fn flatten_into(ast: &Document, nodes: &[NodeId], depth: i32, out: &mut Vec<Flow
                 node: id,
             });
         } else if tag == "deeper" {
-            flatten_into(ast, &ast.node(id).children, depth + 1, out);
+            // LyX caps the depth after a Standard paragraph at its own
+            // level (Paragraph::getMaxDepthAfter).
+            let deeper = !out
+                .last()
+                .is_some_and(|prev| prev.depth == depth && prev.layout == "Standard");
+            flatten_into(ast, &ast.node(id).children, depth + i32::from(deeper), out);
         }
     }
 }
@@ -285,11 +291,10 @@ pub(crate) fn render_flow_items(
 ) -> String {
     let mut i = 0;
     let mut html = String::new();
+    let mut lists = OpenLists::default();
     let mut open_levels: Vec<i32> = Vec::new();
     let mut appendix_open = false;
 
-    // Intended deviation #2: emit `</section>` on heading transitions.
-    // Deno drops those writes (`html += withLayout` evaluation order).
     let close_sections = |html: &mut String, open_levels: &mut Vec<i32>, level: i32| {
         while open_levels.last().is_some_and(|&l| l >= level) {
             html.push_str("</section>");
@@ -299,7 +304,9 @@ pub(crate) fn render_flow_items(
 
     while i < items.len() {
         let item = &items[i];
+        lists.close_from(item.depth + 1, &mut html);
         if crate::counters::starts_appendix(ctx.doc(), item.node) && !appendix_open {
+            lists.close_from(0, &mut html);
             close_sections(&mut html, &mut open_levels, -999);
             html.push_str(
                 r#"<div class="appendix-frame"><span class="appendix-label">Appendix</span>"#,
@@ -307,6 +314,11 @@ pub(crate) fn render_flow_items(
             appendix_open = true;
         }
         let layout = role(&item.layout, ctx);
+        if !matches!(layout, LayoutRole::List { .. } | LayoutRole::Flow)
+            || matches!(item.layout.as_str(), "Bibliography" | "Initial")
+        {
+            lists.close_from(0, &mut html);
+        }
         match layout {
             LayoutRole::Omit => {
                 i += 1;
@@ -376,10 +388,12 @@ pub(crate) fn render_flow_items(
                 i += 1;
                 continue;
             }
-            LayoutRole::List { .. } => {
-                let (chunk, next) = render_list(items, i, ctx, 0);
-                html.push_str(&chunk);
-                i = next;
+            LayoutRole::List {
+                tag,
+                item: item_tag,
+            } => {
+                lists.write_item(item, tag, item_tag, ctx, &mut html);
+                i += 1;
                 continue;
             }
             LayoutRole::Env { .. } => {
@@ -409,14 +423,18 @@ pub(crate) fn render_flow_items(
             i += 1;
             continue;
         }
-        html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
+        mapping::with_layout(ctx, item, |ctx, owner| {
             let inner = insets::render_layout_inline(item.node, ctx, false, outer_state);
-            if inner.trim().is_empty() {
-                return String::new();
-            }
             let trimmed = inner.trim();
+            if trimmed.is_empty() || (lists.is_open() && is_break_chrome_only(trimmed)) {
+                // A separator ends this level but leaves outer items open.
+                lists.close_from(item.depth, &mut html);
+                return;
+            }
+            lists.close_from(0, &mut html);
             if is_bare_figure(trimmed) {
-                return inner;
+                html.push_str(&inner);
+                return;
             }
             let first_of_run =
                 i == 0 || items[i - 1].layout != item.layout || items[i - 1].depth != item.depth;
@@ -431,16 +449,19 @@ pub(crate) fn render_flow_items(
             let deleted_class = if deleted_only { " change-deleted" } else { "" };
             let id = mapping::take_owner_id(ctx, None);
             mapping::emit_token(ctx, &id, owner);
-            format!(
+            write!(
+                html,
                 "<div class=\"{}{}\"{}{}>{label}{inner}</div>",
                 mapping::layout_slug(&item.layout),
                 deleted_class,
                 mapping::mapping_attrs(&id),
                 paragraph_style_attr(ctx, item.node, &item.layout)
             )
-        }));
+            .unwrap();
+        });
         i += 1;
     }
+    lists.close_from(0, &mut html);
     close_sections(&mut html, &mut open_levels, -999);
     if appendix_open {
         html.push_str("</div>");
@@ -467,66 +488,7 @@ fn is_bare_figure(trimmed: &str) -> bool {
             && trimmed.ends_with("</details>"))
 }
 
-fn is_list_layout(name: &str, ctx: &RenderCtx<'_>) -> bool {
-    matches!(role(name, ctx), LayoutRole::List { .. })
-}
-
 const ENUM_CLASS: [&str; 4] = ["enumi", "enumii", "enumiii", "enumiv"];
-
-struct CounterSnap {
-    changes_len: usize,
-    equations_len: usize,
-    footnote: u32,
-    title_foot: u32,
-    counters: crate::counters::CounterState,
-    bibitem: u32,
-    layout_counters: std::collections::HashMap<String, u32>,
-    in_float: bool,
-    longtable_number: Option<String>,
-    float_number_stack: Vec<String>,
-    tokens_len: usize,
-    tok_seq: u32,
-    current_layout: Option<mapping::TokenOwner>,
-    current_inset: Option<mapping::TokenOwner>,
-}
-
-fn snapshot_counters(ctx: &mut RenderCtx<'_>) -> CounterSnap {
-    ctx.used_token_ids.begin_probe();
-    CounterSnap {
-        changes_len: ctx.changes.len(),
-        equations_len: ctx.nav_equations.len(),
-        footnote: ctx.footnote,
-        title_foot: ctx.title_foot,
-        counters: ctx.counters.clone(),
-        bibitem: ctx.bibitem,
-        layout_counters: ctx.layout_counters.clone(),
-        in_float: ctx.in_float,
-        longtable_number: ctx.longtable_number.clone(),
-        float_number_stack: ctx.float_number_stack.clone(),
-        tokens_len: ctx.tokens.len(),
-        tok_seq: ctx.tok_seq,
-        current_layout: ctx.current_layout.clone(),
-        current_inset: ctx.current_inset.clone(),
-    }
-}
-
-fn restore_counters(ctx: &mut RenderCtx<'_>, snap: CounterSnap) {
-    ctx.changes.truncate(snap.changes_len);
-    ctx.nav_equations.truncate(snap.equations_len);
-    ctx.footnote = snap.footnote;
-    ctx.title_foot = snap.title_foot;
-    ctx.counters = snap.counters;
-    ctx.bibitem = snap.bibitem;
-    ctx.layout_counters = snap.layout_counters;
-    ctx.in_float = snap.in_float;
-    ctx.longtable_number = snap.longtable_number;
-    ctx.float_number_stack = snap.float_number_stack;
-    ctx.tokens.truncate(snap.tokens_len);
-    ctx.tok_seq = snap.tok_seq;
-    ctx.current_layout = snap.current_layout;
-    ctx.current_inset = snap.current_inset;
-    ctx.used_token_ids.end_probe();
-}
 
 fn is_break_chrome_only(html: &str) -> bool {
     let classes = ["lyx-pagebreak", "lyx-separator", "lyx-vspace"];
@@ -559,18 +521,6 @@ fn tag_has_class(tag: &str, class: &str) -> bool {
     tag.split_once(" class=\"")
         .and_then(|(_, value)| value.split_once('"'))
         .is_some_and(|(value, _)| value.split_ascii_whitespace().any(|token| token == class))
-}
-
-fn is_skippable_flow(item: &FlowItem, ctx: &mut RenderCtx<'_>) -> bool {
-    if !matches!(role(&item.layout, ctx), LayoutRole::Flow) {
-        return false;
-    }
-    let snap = snapshot_counters(ctx);
-    let html = insets::render_layout_inline(item.node, ctx, false, None);
-    let html = html.trim();
-    let skip = html.is_empty() || is_break_chrome_only(html);
-    restore_counters(ctx, snap);
-    skip
 }
 
 struct ContentKinds {
@@ -662,108 +612,87 @@ fn list_open_tag(tag: &str, layout: &str, enum_depth: usize) -> String {
     format!("<{tag}>")
 }
 
-fn render_list(
-    items: &[FlowItem],
-    start: usize,
-    ctx: &mut RenderCtx<'_>,
-    enum_depth: usize,
-) -> (String, usize) {
-    let first = &items[start];
-    let spec = role(&first.layout, ctx);
-    let LayoutRole::List {
-        tag,
-        item: item_tag,
-    } = spec
-    else {
-        return (String::new(), start);
-    };
-    let depth = first.depth;
-    let child_enum = if tag == "ol" {
-        enum_depth + 1
-    } else {
-        enum_depth
-    };
-    let mut i = start;
-    let mut html = list_open_tag(&tag, &first.layout, enum_depth);
-    while i < items.len() {
-        let item = &items[i];
-        if item.depth < depth {
-            break;
-        }
-        if item.depth == depth {
-            if item.layout != first.layout {
-                if is_skippable_flow(item, ctx) {
-                    i += 1;
-                    continue;
-                }
-                break;
-            }
-            if first.layout == "Description" || tag == "dl" {
-                html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
-                    let (label, rest) = split_description(item.node, ctx);
-                    let dt_id = mapping::take_owner_id(ctx, None);
-                    mapping::emit_token(ctx, &dt_id, owner);
-                    let dd_id = mapping::take_owner_id(ctx, None);
-                    mapping::emit_token(ctx, &dd_id, owner);
-                    format!(
-                        "<dt{}>{label}</dt><dd{}{}>{rest}",
-                        mapping::mapping_attrs(&dt_id),
-                        mapping::mapping_attrs(&dd_id),
-                        paragraph_style_attr(ctx, item.node, &item.layout)
-                    )
-                }));
-                i += 1;
-                while i < items.len() && items[i].depth > depth {
-                    if is_skippable_flow(&items[i], ctx) {
-                        i += 1;
-                        continue;
-                    }
-                    if !is_list_layout(&items[i].layout, ctx) {
-                        break;
-                    }
-                    let (nested, next) = render_list(items, i, ctx, child_enum);
-                    html.push_str(&nested);
-                    i = next;
-                }
-                html.push_str("</dd>");
-            } else {
-                html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
-                    let id = mapping::take_owner_id(ctx, None);
-                    mapping::emit_token(ctx, &id, owner);
-                    format!(
-                        "<{item_tag}{}{}>{}",
-                        mapping::mapping_attrs(&id),
-                        paragraph_style_attr(ctx, item.node, &item.layout),
-                        insets::render_layout_inline(item.node, ctx, false, None)
-                    )
-                }));
-                i += 1;
-                while i < items.len() && items[i].depth > depth {
-                    if is_skippable_flow(&items[i], ctx) {
-                        i += 1;
-                        continue;
-                    }
-                    if !is_list_layout(&items[i].layout, ctx) {
-                        break;
-                    }
-                    let (nested, next) = render_list(items, i, ctx, child_enum);
-                    html.push_str(&nested);
-                    i = next;
-                }
-                html.push_str(&format!("</{item_tag}>"));
-            }
-        } else if is_skippable_flow(item, ctx) {
-            i += 1;
-        } else if is_list_layout(&item.layout, ctx) {
-            let (nested, next) = render_list(items, i, ctx, child_enum);
-            html.push_str(&nested);
-            i = next;
-        } else {
-            break;
+// Keep each list's last item open until we see its next sibling or a
+// shallower paragraph. In particular, deciding whether a paragraph is
+// empty never needs a speculative render of its insets and their lists.
+#[derive(Default)]
+struct OpenLists<'a>(Vec<OpenList<'a>>);
+
+struct OpenList<'a> {
+    first: &'a FlowItem,
+    tag: String,
+    item: String,
+    child_enum_depth: usize,
+}
+
+impl<'a> OpenLists<'a> {
+    fn is_open(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn close_from(&mut self, depth: i32, html: &mut String) {
+        while self.0.last().is_some_and(|list| list.first.depth >= depth) {
+            let list = self.0.pop().unwrap();
+            write!(html, "</{}></{}>", list.item, list.tag).unwrap();
         }
     }
-    html.push_str(&format!("</{tag}>"));
-    (html, i)
+
+    fn write_item(
+        &mut self,
+        item: &'a FlowItem,
+        tag: String,
+        item_tag: String,
+        ctx: &mut RenderCtx<'_>,
+        html: &mut String,
+    ) {
+        let description = item.layout == "Description" || tag == "dl";
+        if let Some(list) = self.0.last()
+            && list.first.depth == item.depth
+            && list.first.layout == item.layout
+        {
+            write!(html, "</{}>", list.item).unwrap();
+        } else {
+            self.close_from(item.depth, html);
+            let depth = self.0.last().map_or(0, |parent| parent.child_enum_depth);
+            let child_enum_depth = depth + usize::from(tag == "ol");
+            html.push_str(&list_open_tag(&tag, &item.layout, depth));
+            self.0.push(OpenList {
+                first: item,
+                tag: if description { "dl".into() } else { tag },
+                item: if description { "dd".into() } else { item_tag },
+                child_enum_depth,
+            });
+        }
+        mapping::with_layout(ctx, item, |ctx, owner| {
+            if description {
+                let (label, rest) = split_description(item.node, ctx);
+                let dt = mapping::take_owner_id(ctx, None);
+                mapping::emit_token(ctx, &dt, owner);
+                let dd = mapping::take_owner_id(ctx, None);
+                mapping::emit_token(ctx, &dd, owner);
+                write!(
+                    html,
+                    "<dt{}>{label}</dt><dd{}{}>{rest}",
+                    mapping::mapping_attrs(&dt),
+                    mapping::mapping_attrs(&dd),
+                    paragraph_style_attr(ctx, item.node, &item.layout)
+                )
+                .unwrap();
+            } else {
+                let id = mapping::take_owner_id(ctx, None);
+                mapping::emit_token(ctx, &id, owner);
+                write!(
+                    html,
+                    "<{}{}{}>{}",
+                    self.0.last().unwrap().item,
+                    mapping::mapping_attrs(&id),
+                    paragraph_style_attr(ctx, item.node, &item.layout),
+                    insets::render_layout_inline(item.node, ctx, false, None)
+                )
+                .unwrap();
+            }
+        });
+    }
 }
 
 fn render_env(items: &[FlowItem], start: usize, ctx: &mut RenderCtx<'_>) -> (String, usize) {
