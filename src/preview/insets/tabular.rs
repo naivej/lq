@@ -2,7 +2,7 @@
 
 use super::{collect_visible_text, is_zero_length, render_layout_inline, width_to_css};
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::preview::flow::flatten_flow;
+use crate::preview::flow::inset_flow;
 use crate::preview::inline::render_children;
 use crate::preview::mapping::{
     self, TokenOwner, emit_token, mapping_attrs, take_owner_id, token_owner, with_layout,
@@ -586,10 +586,7 @@ impl Grid<'_> {
             Some((plain, pos))
         });
         let css = self.cell_css(&p, cell, table, decimal.is_some());
-        let nested = cell
-            .node
-            .map(|id| flatten_flow(ctx.doc(), &ctx.doc().node(id).children, 0))
-            .unwrap_or_default();
+        let nested = cell.node.map(|id| inset_flow(ctx, id)).unwrap_or_default();
         let owner = if let Some(node) = nested.first().map(|item| item.node).or(cell.node) {
             token_owner(ctx, node)
         } else {

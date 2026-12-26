@@ -5,7 +5,7 @@ use tabular::render_tabular;
 pub(crate) use tabular::tabular_is_longtable;
 
 use super::cite;
-use super::flow::{self, flatten_flow};
+use super::flow::{self, flatten_flow, inset_flow};
 use super::graphics;
 use super::inline::render_children;
 use super::labels::LabelKind;
@@ -195,7 +195,7 @@ fn render_inset_body(
     if kind == "Phantom" || kind.starts_with("Phantom ") {
         // InsetPhantom draws an InsetCollapsible. Its contents still
         // own links, changes and selections when the reader opens it.
-        let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
+        let nested = inset_flow(ctx, block);
         let label = phantom_summary_label(kind);
         if nested.is_empty() {
             return wrap_plain_text_marker(ctx, "phantom", &label, "");
@@ -261,7 +261,7 @@ fn render_inset_body(
                 escape_live_html(&type_)
             );
         }
-        let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
+        let nested = inset_flow(ctx, block);
         let inner = if owner_parent
             .is_some_and(|p| is_caption_owner_inset(&inset_kind(ctx.doc(), p)))
             && !nested.is_empty()
@@ -275,7 +275,7 @@ fn render_inset_body(
                         let body = render_layout_inline(item.node, ctx, Some(parent_state));
                         format!(
                             r#"<span class="{}"{}>{body}</span>"#,
-                            layout_slug(&item.layout),
+                            item.style.class,
                             mapping_attrs(&id)
                         )
                     })
@@ -581,7 +581,7 @@ fn render_foot_inner(
     parent_state: &TraversalState,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
-    let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
+    let nested = inset_flow(ctx, block);
     if nested.is_empty() {
         let mut state = enter_traversal_state(parent_state);
         return render_children(block, &mut state, ctx);
@@ -596,7 +596,7 @@ fn render_foot_inner(
                 let inner = render_layout_inline(item.node, ctx, Some(parent_state));
                 format!(
                     r#"<div class="{}"{}>{inner}</div>"#,
-                    layout_slug(&item.layout),
+                    item.style.class,
                     mapping_attrs(&id)
                 )
             })
@@ -609,7 +609,7 @@ fn render_inset_layouts(
     parent_state: &TraversalState,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
-    let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
+    let nested = inset_flow(ctx, block);
     if !nested.is_empty() {
         return flow::render_flow_items(&nested, ctx, Some(parent_state));
     }
@@ -843,7 +843,7 @@ fn render_nomencl_argument(
     ctx: &mut RenderCtx<'_>,
     owner_parent: Option<NodeId>,
 ) -> String {
-    let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
+    let nested = inset_flow(ctx, block);
     let owner_ok = owner_parent.is_some_and(|p| {
         let k = inset_kind(ctx.doc(), p);
         k == "Nomenclature" || k.starts_with("Nomenclature ")
@@ -858,7 +858,7 @@ fn render_nomencl_argument(
                     let body = render_layout_inline(item.node, ctx, Some(parent_state));
                     format!(
                         r#"<div class="{}"{}>{body}</div>"#,
-                        layout_slug(&item.layout),
+                        item.style.class,
                         mapping_attrs(&id)
                     )
                 })
@@ -1166,7 +1166,7 @@ fn render_inline_layouts(
     ctx: &mut RenderCtx<'_>,
     render: impl Fn(NodeId, &mut RenderCtx<'_>) -> String,
 ) -> String {
-    let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
+    let nested = inset_flow(ctx, block);
     if nested.is_empty() {
         return escape_live_html(&collect_visible_text(ctx, block));
     }
@@ -1351,9 +1351,9 @@ fn float_caption_prefix(
     // references and the list of figures.
     let name = float_nameref_prefix(variant);
     let label = ctx
-        .layout_html
-        .as_ref()
-        .and_then(|styles| styles.get(&format!("Caption:{caption_type}")))
+        .styles
+        .html
+        .get(&format!("Caption:{caption_type}"))
         .and_then(|style| style.label_string.as_deref());
     match label {
         None | Some("" | "standard") => format!("{name} {num}: "),
@@ -1389,7 +1389,7 @@ fn render_caption_inline(
     ctx: &mut RenderCtx<'_>,
     parent_state: Option<&TraversalState>,
 ) -> String {
-    let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
+    let nested = inset_flow(ctx, block);
     if nested.is_empty() {
         let mut state = parent_state
             .map(enter_traversal_state)
@@ -1493,7 +1493,7 @@ fn render_captioned_float(
     }
     let previous_caption = ctx.float_caption.replace(prefixes);
     let mut html = format!(r#"<figure class="{cls}"{id_attr}>"#);
-    let items = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
+    let items = inset_flow(ctx, block);
     for item in &items {
         // A caption can share a paragraph with text, labels or graphics.
         // Render those siblings in source order, carrying local review and
@@ -1715,7 +1715,7 @@ fn render_listings(
     };
     let mut lines = Vec::new();
     let mut summary = "Listing".to_owned();
-    let items = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
+    let items = inset_flow(ctx, block);
     for item in &items {
         let only_caption = !collect_blocks(
             ctx.doc(),
@@ -1897,7 +1897,7 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         return html;
     }
     let Some(html) = with_child_document(block, &filename, ctx, |source, ctx| {
-        let items = flatten_flow(&source.doc, &source.body, 0);
+        let items = flatten_flow(ctx, &source.body);
         flow::render_flow_items(&items, ctx, None)
     }) else {
         return String::new();
@@ -2233,12 +2233,7 @@ fn render_bibliography(ctx: &RenderCtx<'_>) -> String {
     if items.is_empty() {
         return String::new();
     }
-    let title = ctx
-        .layout_html
-        .as_ref()
-        .and_then(|h| h.get("Bibliography"))
-        .and_then(|s| s.label_string.as_deref())
-        .unwrap_or("References");
+    let title = ctx.styles.bibliography_title();
     let mut html = format!(
         r#"<div class="bibtex"><h2 class="bibtex">{}</h2>"#,
         escape_live_html(title)
@@ -2689,7 +2684,7 @@ fn render_flex_default(
         );
     }
     if kind.starts_with("Flex URL") || kind == "Flex URL" {
-        let url = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0)
+        let url = inset_flow(ctx, block)
             .iter()
             .map(|item| collect_visible_text(ctx, item.node))
             .collect::<String>()
@@ -2799,9 +2794,8 @@ const SAFE_FLEX_TAGS: &[&str] = &[
 fn flex_layout_spec<'a>(
     kind: &str,
     name: &str,
-    html: Option<&'a HashMap<String, LayoutHtml>>,
+    html: &'a HashMap<String, LayoutHtml>,
 ) -> Option<&'a LayoutHtml> {
-    let html = html?;
     let underscored = name.replace(' ', "_");
     let spaced = name.replace('_', " ");
     let keys = [
@@ -2873,7 +2867,7 @@ fn render_flex_from_layout(
     parent_state: &TraversalState,
     ctx: &mut RenderCtx<'_>,
 ) -> Option<String> {
-    let spec = flex_layout_spec(kind, name, ctx.layout_html.as_ref())?;
+    let spec = flex_layout_spec(kind, name, &ctx.styles.html)?;
     let raw_tag = spec
         .html_tag
         .as_deref()

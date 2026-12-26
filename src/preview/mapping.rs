@@ -101,7 +101,7 @@ pub(crate) fn with_layout<T>(
     let owner = token_owner(ctx, item.node);
     let previous = ctx.current_layout.replace(owner.clone());
     let previous_title = ctx.in_title;
-    ctx.in_title |= crate::counters::layout_in_title(&ctx.numbering, &item.layout);
+    ctx.in_title |= item.style.in_title;
     let out = f(ctx, &owner);
     ctx.in_title = previous_title;
     ctx.current_layout = previous;

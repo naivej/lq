@@ -1,9 +1,10 @@
 //! Document index, authors, branches, bibliography (Deno `indexDocument` cluster).
 
-use super::flow::{self, LayoutRole};
+use super::flow;
 use super::insets;
 use super::labels::{LabelKind, Labels};
 use super::mapping::find_property;
+use super::styles::LayoutRole;
 use super::{FloatListEntry, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{bibliography_filenames, for_each_citation};
@@ -128,7 +129,8 @@ fn walk_index(
                 heading: false,
                 ..scope
             };
-            let role = flow::role(kind, ctx);
+            let style = ctx.style(kind);
+            let role = &style.role;
             if matches!(role, LayoutRole::Omit) {
                 continue;
             }
@@ -160,7 +162,7 @@ fn walk_index(
                 ctx.heading_rows.insert(id, ctx.outline.len());
                 ctx.outline.push(LiveOutlineEntry {
                     line: ctx.master_line(id),
-                    level,
+                    level: *level,
                     id: flow::section_id(&number, &text),
                     number,
                     text,
@@ -438,7 +440,7 @@ impl<'a> Bibliography<'a> {
                     }
                     let shown = active
                         && match tag.as_str() {
-                            "layout" => !matches!(flow::role(kind, ctx), LayoutRole::Omit),
+                            "layout" => !matches!(ctx.style(kind).role, LayoutRole::Omit),
                             "inset" => !is_non_output_inset(doc, id, ctx.branches()),
                             _ => true,
                         };
@@ -528,7 +530,7 @@ fn index_child_lists(
             NodeKind::Property { key, .. } => state.advance(key),
             NodeKind::Block { tag, args, .. } => {
                 let kind = args.as_deref().unwrap_or("").trim();
-                if tag == "layout" && matches!(flow::role(kind, ctx), LayoutRole::Omit) {
+                if tag == "layout" && matches!(ctx.style(kind).role, LayoutRole::Omit) {
                     continue;
                 }
                 if tag == "inset"

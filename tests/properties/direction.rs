@@ -62,6 +62,7 @@ proptest! {
                 prop::sample::select(vec!["default", "left", "center", "right", "block"]),
                 prop::option::of(any::<bool>()),
                 prop::sample::select(vec![
+                    ("", ""),
                     ("single", "1"),
                     ("onehalf", "1.5"),
                     ("double", "2"),
@@ -79,8 +80,13 @@ proptest! {
             let initial = first.map(language).unwrap_or("default");
             let later = language(!first.unwrap_or(rtl));
             let prop = if *noindent { "\\noindent" } else { "\\indent" };
+            let spacing = if space.is_empty() {
+                String::new()
+            } else {
+                format!("\\paragraph_spacing {space}\n")
+            };
             body.push_str(&layout("Standard",&format!(
-                "\\align {align}\n{prop}\n\\paragraph_spacing {space}\n\\lang {initial}\nStart{i}x\n\\lang {later}\nEnd"
+                "\\align {align}\n{prop}\n{spacing}\\lang {initial}\nStart{i}x\n\\lang {later}\nEnd"
             )));
         }
         let html = alignment_html(&header, &body, &class);
@@ -105,7 +111,11 @@ proptest! {
                 tag.contains("text-indent: 0"),
                 noindent || matches!(expected, "center" | "right")
             );
-            prop_assert!(tag.contains(&format!("line-height: {height}")), "{}", tag);
+            if height.is_empty() {
+                prop_assert!(!tag.contains("line-height:"), "{}", tag);
+            } else {
+                prop_assert!(tag.contains(&format!("line-height: {height}")), "{}", tag);
+            }
         }
     }
 

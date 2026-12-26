@@ -20,6 +20,7 @@ pub(crate) mod mapping;
 mod quotes;
 mod references;
 mod resources;
+mod styles;
 mod titles;
 mod tokens;
 pub(crate) use tokens::{COLUMN_FORMAT, PreviewTokens};
@@ -738,8 +739,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
         cited_keys: None,
         outline: Vec::new(),
         heading_rows: HashMap::new(),
-        layout_html: Some(loaded_layouts.map),
-        layout_alignments: loaded_layouts.alignments,
+        styles: styles::Styles::new(loaded_layouts.map, loaded_layouts.alignments),
         numbering: loaded_layouts.numbering,
         numbers,
         justify: mapping::document_justified(ast),
@@ -781,12 +781,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     index::index_document(&body, &mut ctx);
     let mut html = format!("<article{}>", article_par_attrs(ast, ctx.par_indent));
     let body_start = html.len();
-    flow::write_flow(
-        &flow::flatten_flow(ast, &body, 0),
-        &mut ctx,
-        None,
-        &mut html,
-    );
+    flow::write_flow(&flow::flatten_flow(&ctx, &body), &mut ctx, None, &mut html);
     let mut html = ctx.rasters.finish(html, body_start);
     ctx.icons.finish(&mut html);
     html.push_str("</article>");
@@ -932,8 +927,7 @@ pub(crate) struct RenderCtx<'a> {
     pub cited_keys: Option<HashSet<&'a str>>,
     pub outline: Vec<LiveOutlineEntry>,
     heading_rows: HashMap<NodeId, usize>,
-    pub layout_html: Option<HashMap<String, LayoutHtml>>,
-    pub layout_alignments: HashMap<String, LayoutAlignment>,
+    styles: styles::Styles,
     pub numbering: crate::schema::OutlineLayout,
     pub numbers: crate::counters::DocumentNumbers,
     pub justify: bool,
@@ -1024,7 +1018,7 @@ impl RenderCtx<'_> {
 }
 
 pub(crate) struct FlowItem {
-    pub layout: String,
+    pub style: std::rc::Rc<styles::Style>,
     pub depth: i32,
     pub node: NodeId,
 }

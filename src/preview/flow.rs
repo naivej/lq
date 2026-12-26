@@ -1,194 +1,11 @@
 //! Flow flatten, lists, abstract, environments.
 
+use super::styles::{Group, Label, LayoutRole};
 use super::{FlowItem, RenderCtx, insets, mapping};
-use crate::ast::{Document, NodeId, NodeKind};
-use crate::schema::{LayoutAlignment, LayoutHtml};
+use crate::ast::{NodeId, NodeKind};
+use crate::schema::LayoutAlignment;
 use crate::text_utils::TraversalState;
-use std::collections::HashMap;
 use std::fmt::Write;
-
-#[derive(Clone, Debug)]
-pub(crate) enum LayoutRole {
-    Heading { tag: String, level: i32 },
-    List { tag: String, item: String },
-    Group(Group),
-    Title,
-    Front,
-    Initial,
-    Omit,
-    Flow,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum Group {
-    Env { tag: String, item: String },
-    Abstract,
-    Bibliography,
-}
-
-const PAGE_CHROME: &[&str] = &[
-    "Left Header",
-    "Center Header",
-    "Right Header",
-    "Left Footer",
-    "Center Footer",
-    "Right Footer",
-];
-
-fn heading_table(name: &str) -> Option<(&'static str, i32)> {
-    Some(match name {
-        "Part" => ("h1", -1),
-        "Chapter" => ("h1", 0),
-        "Section" | "Section*" => ("h2", 1),
-        "Subsection" | "Subsection*" => ("h3", 2),
-        "Subsubsection" | "Subsubsection*" => ("h4", 3),
-        "Paragraph" => ("h5", 4),
-        "Subparagraph" => ("h6", 5),
-        _ => return None,
-    })
-}
-
-fn heading_level_from_tag(tag: &str, name: &str) -> i32 {
-    match tag {
-        "h1" => {
-            if name == "Part" || name == "Part*" {
-                -1
-            } else {
-                0
-            }
-        }
-        "h2" => 1,
-        "h3" => 2,
-        "h4" => 3,
-        "h5" => 4,
-        "h6" => 5,
-        _ => 1,
-    }
-}
-
-fn role_from_html(name: &str, spec: Option<&LayoutHtml>) -> Option<LayoutRole> {
-    if name == "Abstract" {
-        return Some(LayoutRole::Group(Group::Abstract));
-    }
-    if name == "Title" || spec.and_then(|s| s.html_title) == Some(true) {
-        return Some(LayoutRole::Title);
-    }
-    if PAGE_CHROME.contains(&name)
-        || spec.and_then(|s| s.category.as_deref()) == Some("Header/Footer")
-    {
-        return Some(LayoutRole::Omit);
-    }
-    if spec.and_then(|s| s.category.as_deref()) == Some("FrontMatter") {
-        return Some(LayoutRole::Front);
-    }
-    let tag = spec
-        .and_then(|s| s.html_tag.as_deref())
-        .map(|t| t.to_ascii_lowercase());
-    if let Some(ref tag) = tag
-        && matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
-    {
-        let level = spec
-            .and_then(|s| s.toc_level)
-            .unwrap_or_else(|| heading_level_from_tag(tag, name));
-        return Some(LayoutRole::Heading {
-            tag: tag.clone(),
-            level,
-        });
-    }
-    if let Some(ref tag) = tag
-        && matches!(tag.as_str(), "ul" | "ol" | "dl")
-    {
-        let item = spec
-            .and_then(|s| s.html_item.as_deref())
-            .unwrap_or(if tag == "dl" { "dd" } else { "li" })
-            .to_ascii_lowercase();
-        return Some(LayoutRole::List {
-            tag: tag.clone(),
-            item,
-        });
-    }
-    if let Some(ref tag) = tag
-        && (tag == "blockquote" || tag == "pre")
-    {
-        let item = spec.and_then(|s| s.html_item.clone()).unwrap_or_else(|| {
-            if tag == "pre" {
-                "NONE".into()
-            } else {
-                "div".into()
-            }
-        });
-        return Some(LayoutRole::Group(Group::Env {
-            tag: tag.clone(),
-            item,
-        }));
-    }
-    None
-}
-
-fn fallback_role(name: &str) -> LayoutRole {
-    if name == "Title" {
-        return LayoutRole::Title;
-    }
-    if name == "Abstract" {
-        return LayoutRole::Group(Group::Abstract);
-    }
-    if PAGE_CHROME.contains(&name) {
-        return LayoutRole::Omit;
-    }
-    if name == "Author" || name == "Date" || name == "Subtitle" {
-        return LayoutRole::Front;
-    }
-    if let Some((tag, level)) = heading_table(name) {
-        return LayoutRole::Heading {
-            tag: tag.into(),
-            level,
-        };
-    }
-    match name {
-        "Initial" => LayoutRole::Initial,
-        "Bibliography" => LayoutRole::Group(Group::Bibliography),
-        "Itemize" => LayoutRole::List {
-            tag: "ul".into(),
-            item: "li".into(),
-        },
-        "Enumerate" | "Enumerate-Resume" => LayoutRole::List {
-            tag: "ol".into(),
-            item: "li".into(),
-        },
-        "Description" => LayoutRole::List {
-            tag: "dl".into(),
-            item: "dd".into(),
-        },
-        "Quote" | "Quotation" => LayoutRole::Group(Group::Env {
-            tag: "blockquote".into(),
-            item: "div".into(),
-        }),
-        "Verse" => LayoutRole::Group(Group::Env {
-            tag: "blockquote".into(),
-            item: "p".into(),
-        }),
-        "Verbatim" | "Verbatim*" | "LyX-Code" => LayoutRole::Group(Group::Env {
-            tag: "pre".into(),
-            item: "NONE".into(),
-        }),
-        _ => LayoutRole::Flow,
-    }
-}
-
-pub(crate) fn layout_html_spec<'a>(
-    name: &str,
-    html: Option<&'a HashMap<String, LayoutHtml>>,
-) -> Option<&'a LayoutHtml> {
-    let html = html?;
-    html.get(name)
-        .or_else(|| html.get(&name.replace(' ', "_")))
-        .or_else(|| html.get(&name.replace('_', " ")))
-}
-
-pub(crate) fn role(name: &str, ctx: &RenderCtx<'_>) -> LayoutRole {
-    role_from_html(name, layout_html_spec(name, ctx.layout_html.as_ref()))
-        .unwrap_or_else(|| fallback_role(name))
-}
 
 pub(crate) fn section_id(number: &str, text: &str) -> String {
     let n = number.trim();
@@ -227,20 +44,25 @@ pub(crate) fn note_chapter_heading(ctx: &mut RenderCtx<'_>, level: i32, number: 
     ctx.counters.enter_chapter(label);
 }
 
-pub(crate) fn flatten_flow(ast: &Document, nodes: &[NodeId], depth: i32) -> Vec<FlowItem> {
+pub(super) fn inset_flow(ctx: &RenderCtx<'_>, inset: NodeId) -> Vec<FlowItem> {
+    flatten_flow(ctx, &ctx.doc().node(inset).children)
+}
+
+pub(super) fn flatten_flow(ctx: &RenderCtx<'_>, nodes: &[NodeId]) -> Vec<FlowItem> {
     let mut out = Vec::new();
-    flatten_into(ast, nodes, depth, &mut out);
+    flatten_into(ctx, nodes, 0, &mut out);
     out
 }
 
-fn flatten_into(ast: &Document, nodes: &[NodeId], depth: i32, out: &mut Vec<FlowItem>) {
+fn flatten_into(ctx: &RenderCtx<'_>, nodes: &[NodeId], depth: i32, out: &mut Vec<FlowItem>) {
+    let ast = ctx.doc();
     for &id in nodes {
         let NodeKind::Block { tag, args, .. } = &ast.node(id).kind else {
             continue;
         };
         if tag == "layout" {
             out.push(FlowItem {
-                layout: args.as_deref().unwrap_or("").trim().to_string(),
+                style: ctx.style(args.as_deref().unwrap_or("").trim()),
                 depth,
                 node: id,
             });
@@ -249,8 +71,8 @@ fn flatten_into(ast: &Document, nodes: &[NodeId], depth: i32, out: &mut Vec<Flow
             // level (Paragraph::getMaxDepthAfter).
             let deeper = !out
                 .last()
-                .is_some_and(|prev| prev.depth == depth && prev.layout == "Standard");
-            flatten_into(ast, &ast.node(id).children, depth + i32::from(deeper), out);
+                .is_some_and(|prev| prev.depth == depth && prev.style.name == "Standard");
+            flatten_into(ctx, &ast.node(id).children, depth + i32::from(deeper), out);
         }
     }
 }
@@ -294,7 +116,7 @@ pub(super) fn write_flow(
             );
             appendix_open = true;
         }
-        let layout = role(&item.layout, ctx);
+        let layout = &item.style.role;
         if !matches!(layout, LayoutRole::List { .. } | LayoutRole::Flow) {
             lists.close_from(0, html);
         }
@@ -305,9 +127,9 @@ pub(super) fn write_flow(
             }
             LayoutRole::Title | LayoutRole::Front => {
                 let (tag, class) = if matches!(layout, LayoutRole::Title) {
-                    ("h1", "title".to_owned())
+                    ("h1", "title")
                 } else {
-                    ("div", mapping::layout_slug(&item.layout))
+                    ("div", item.style.class.as_str())
                 };
                 mapping::with_layout(ctx, item, |ctx, owner| {
                     let id = mapping::take_owner_id(ctx, None);
@@ -341,13 +163,13 @@ pub(super) fn write_flow(
                 continue;
             }
             LayoutRole::Heading { tag, level } => {
-                close_sections(html, &mut open_levels, level);
+                close_sections(html, &mut open_levels, *level);
                 mapping::with_layout(ctx, item, |ctx, owner| {
                     let number = ctx
                         .number_at(item.node)
                         .and_then(|entry| entry.counter.as_deref())
                         .map_or_else(String::new, |value| format!("{value} "));
-                    note_chapter_heading(ctx, level, &number);
+                    note_chapter_heading(ctx, *level, &number);
                     // The raw heading slug may have been claimed by another
                     // heading, including one from an input file. Publish the
                     // actual rendered ID in the corresponding master row.
@@ -359,7 +181,7 @@ pub(super) fn write_flow(
                         ctx.outline[row].id.clone_from(&id);
                         id
                     } else {
-                        let text = super::titles::heading(ctx, item.node, &item.layout);
+                        let text = super::titles::heading(ctx, item.node, &item.style.name);
                         mapping::take_owner_id(ctx, Some(&section_id(&number, &text)))
                     };
                     mapping::emit_token(ctx, &id, owner);
@@ -375,12 +197,12 @@ pub(super) fn write_flow(
                         html,
                         "<section><{tag}{}{}>{num_html}{}</{tag}>",
                         mapping::mapping_attrs(&id),
-                        paragraph_style_attr(ctx, item.node, &item.layout),
+                        paragraph_style_attr(ctx, item),
                         insets::render_layout_inline(item.node, ctx, outer_state)
                     )
                     .unwrap();
                 });
-                open_levels.push(level);
+                open_levels.push(*level);
                 i += 1;
                 continue;
             }
@@ -410,19 +232,20 @@ pub(super) fn write_flow(
                 html.push_str(&inner);
                 return;
             }
-            let first_of_run =
-                i == 0 || items[i - 1].layout != item.layout || items[i - 1].depth != item.depth;
-            let label = static_layout_label(item.node, &item.layout, first_of_run, ctx);
+            let first_of_run = i == 0
+                || items[i - 1].style.name != item.style.name
+                || items[i - 1].depth != item.depth;
+            let label = static_layout_label(item, first_of_run, ctx);
             let deleted_class = if deleted_only { " change-deleted" } else { "" };
             let id = mapping::take_owner_id(ctx, None);
             mapping::emit_token(ctx, &id, owner);
             write!(
                 html,
                 "<div class=\"{}{}\"{}{}>{label}{inner}</div>",
-                mapping::layout_slug(&item.layout),
+                item.style.class,
                 deleted_class,
                 mapping::mapping_attrs(&id),
-                paragraph_style_attr(ctx, item.node, &item.layout)
+                paragraph_style_attr(ctx, item)
             )
             .unwrap();
         });
@@ -490,8 +313,8 @@ struct OpenLists<'a>(Vec<OpenList<'a>>);
 
 struct OpenList<'a> {
     first: &'a FlowItem,
-    tag: String,
-    item: String,
+    tag: &'a str,
+    item: &'a str,
     child_enum_depth: usize,
 }
 
@@ -510,26 +333,26 @@ impl<'a> OpenLists<'a> {
     fn write_item(
         &mut self,
         item: &'a FlowItem,
-        tag: String,
-        item_tag: String,
+        tag: &'a str,
+        item_tag: &'a str,
         ctx: &mut RenderCtx<'_>,
         html: &mut String,
     ) {
-        let description = item.layout == "Description" || tag == "dl";
+        let description = item.style.name == "Description" || tag == "dl";
         if let Some(list) = self.0.last()
             && list.first.depth == item.depth
-            && list.first.layout == item.layout
+            && list.first.style.name == item.style.name
         {
             write!(html, "</{}>", list.item).unwrap();
         } else {
             self.close_from(item.depth, html);
             let depth = self.0.last().map_or(0, |parent| parent.child_enum_depth);
             let child_enum_depth = depth + usize::from(tag == "ol");
-            html.push_str(&list_open_tag(&tag, &item.layout, depth));
+            html.push_str(&list_open_tag(tag, &item.style.name, depth));
             self.0.push(OpenList {
                 first: item,
-                tag: if description { "dl".into() } else { tag },
-                item: if description { "dd".into() } else { item_tag },
+                tag: if description { "dl" } else { tag },
+                item: if description { "dd" } else { item_tag },
                 child_enum_depth,
             });
         }
@@ -545,7 +368,7 @@ impl<'a> OpenLists<'a> {
                     "<dt{}>{label}</dt><dd{}{}>{rest}",
                     mapping::mapping_attrs(&dt),
                     mapping::mapping_attrs(&dd),
-                    paragraph_style_attr(ctx, item.node, &item.layout)
+                    paragraph_style_attr(ctx, item)
                 )
                 .unwrap();
             } else {
@@ -556,7 +379,7 @@ impl<'a> OpenLists<'a> {
                     "<{}{}{}>{}",
                     self.0.last().unwrap().item,
                     mapping::mapping_attrs(&id),
-                    paragraph_style_attr(ctx, item.node, &item.layout),
+                    paragraph_style_attr(ctx, item),
                     insets::render_layout_inline(item.node, ctx, None)
                 )
                 .unwrap();
@@ -578,12 +401,7 @@ impl Group {
                 ("div", "div", r#" class="abstract_item""#)
             }
             Self::Bibliography => {
-                let title = ctx
-                    .layout_html
-                    .as_ref()
-                    .and_then(|h| h.get("Bibliography"))
-                    .and_then(|s| s.label_string.as_deref())
-                    .unwrap_or("References");
+                let title = ctx.styles.bibliography_title();
                 write!(
                     html,
                     r#"<div class="bibliography"><h2 class="bibliography">{}</h2>"#,
@@ -593,12 +411,7 @@ impl Group {
                 ("div", "div", r#" class="bibitem""#)
             }
             Self::Env { tag, item } => {
-                write!(
-                    html,
-                    r#"<{tag} class="{}">"#,
-                    mapping::layout_slug(&first.layout)
-                )
-                .unwrap();
+                write!(html, r#"<{tag} class="{}">"#, first.style.class).unwrap();
                 (
                     tag.as_str(),
                     if item == "NONE" {
@@ -615,7 +428,7 @@ impl Group {
         let styled = matches!(self, Self::Env { .. }) && !separate_lines;
         let mut count = 0;
         for item in items {
-            if item.layout != first.layout || item.depth != first.depth {
+            if item.style.name != first.style.name || item.depth != first.depth {
                 break;
             }
             if separate_lines && count > 0 {
@@ -625,7 +438,7 @@ impl Group {
                 let id = mapping::take_owner_id(ctx, None);
                 mapping::emit_token(ctx, &id, owner);
                 let style = if styled {
-                    paragraph_style_attr(ctx, item.node, &item.layout)
+                    paragraph_style_attr(ctx, item)
                 } else {
                     String::new()
                 };
@@ -644,7 +457,8 @@ impl Group {
     }
 }
 
-fn paragraph_style_attr(ctx: &RenderCtx<'_>, node: NodeId, layout: &str) -> String {
+fn paragraph_style_attr(ctx: &RenderCtx<'_>, item: &FlowItem) -> String {
+    let node = item.node;
     let ast = ctx.doc();
     let mut align = None;
     let mut noindent = false;
@@ -673,13 +487,7 @@ fn paragraph_style_attr(ctx: &RenderCtx<'_>, node: NodeId, layout: &str) -> Stri
         .as_deref()
         .and_then(LayoutAlignment::parse)
         .filter(|a| *a != LayoutAlignment::Layout);
-    let default = ctx
-        .layout_alignments
-        .get(layout)
-        .copied()
-        // The existing article fallback can have no installed class metadata.
-        .or_else(|| (layout == "Standard").then_some(LayoutAlignment::Block));
-    let effective = explicit.or(default).map(|a| {
+    let effective = explicit.or(item.style.alignment).map(|a| {
         if explicit.is_none() && rtl {
             match a {
                 LayoutAlignment::Left => LayoutAlignment::Right,
@@ -748,42 +556,29 @@ fn spacing_line_height(value: Option<&str>) -> Option<String> {
     }
 }
 
-fn static_layout_label(node: NodeId, name: &str, first: bool, ctx: &mut RenderCtx<'_>) -> String {
-    let Some(spec) = layout_html_spec(name, ctx.layout_html.as_ref()) else {
-        return String::new();
+fn static_layout_label(item: &FlowItem, first: bool, ctx: &mut RenderCtx<'_>) -> String {
+    let node = item.node;
+    let (format, counter) = match &item.style.label {
+        Label::None => return String::new(),
+        // Enumerated paragraphs outside lists (e.g. linguistic examples)
+        // need an explicit label. Lists render their own markers.
+        Label::Enumerate => {
+            return ctx.number_at(node).map_or_else(String::new, |n| {
+                format!(
+                    r#"<span class="layout-label">{}</span> "#,
+                    super::escape_live_html(n.display())
+                )
+            });
+        }
+        Label::Static { format, counter } => (format, counter),
     };
-    // Enumerated layouts with no list tag (e.g. linguistic examples)
-    // need an explicit item label. Ordinary lists render their own marker.
-    if spec
-        .label_type
-        .as_deref()
-        .is_some_and(|t| t.eq_ignore_ascii_case("enumerate"))
-    {
-        return ctx.number_at(node).map_or_else(String::new, |n| {
-            format!(
-                r#"<span class="layout-label">{}</span> "#,
-                super::escape_live_html(n.display())
-            )
-        });
-    }
-    if spec
-        .label_type
-        .as_deref()
-        .map(|t| t.eq_ignore_ascii_case("static"))
-        != Some(true)
-    {
+    if !first && (counter.is_none() || ctx.number_at(node).is_none()) {
         return String::new();
     }
-    if !first && (spec.label_counter.is_none() || ctx.number_at(node).is_none()) {
-        return String::new();
-    }
-    let mut fmt = spec.label_string.clone().unwrap_or_default();
-    if fmt == name {
-        return String::new();
-    }
+    let mut fmt = format.clone();
     if let Some(label) = ctx.document_numbers().paragraph_label(node) {
         fmt = label.to_owned();
-    } else if let Some(counter) = spec.label_counter.as_deref() {
+    } else if let Some(counter) = counter {
         let number = match ctx.number_at(node) {
             Some(n) => n.counter.as_deref().unwrap_or("??").to_owned(),
             None => ctx.counters.local_label(counter).to_string(),
