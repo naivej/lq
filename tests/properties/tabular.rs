@@ -180,4 +180,203 @@ proptest! {
             prop_assert!(td.contains("border-left: 1px solid"));
         }
     }
+
+    #[test]
+    fn decimal_widths_are_column_local_and_missing_points_center(
+        amounts in prop::collection::vec((1..9usize, 1..5usize, 1..9usize, 1..5usize), 1..10),
+        first in prop::sample::select(vec![".", ","]),
+    ) {
+        let other = if first == "." { "," } else { "." };
+        let columns = [
+            format!("alignment=\"decimal\" decimal_point=\"{first}\""),
+            format!("alignment=\"decimal\" decimal_point=\"{other}\""),
+        ];
+        let body = grid(
+            "",
+            &[&columns[0], &columns[1]],
+            &vec![""; amounts.len() + 1],
+            |r, c| {
+                if r == amounts.len() {
+                    return (String::new(), cell(r, c));
+                }
+                let (l1, r1, l2, r2) = amounts[r];
+                let (left, right, sep) = if c == 0 {
+                    (l1, r1, first)
+                } else {
+                    (l2, r2, other)
+                };
+                let value = format!("{}{sep}{}", "1".repeat(left), "9".repeat(right));
+                (String::new(), layout("Plain Layout", &value))
+            },
+        );
+        let (_, response) = render("", &body);
+        let mut cells = response.html.split("<td ").skip(1);
+        for _ in &amounts {
+            for c in 0..2 {
+                let left = amounts
+                    .iter()
+                    .map(|a| if c == 0 { a.0 } else { a.2 })
+                    .max()
+                    .unwrap();
+                let right = amounts
+                    .iter()
+                    .map(|a| if c == 0 { a.1 } else { a.3 })
+                    .max()
+                    .unwrap()
+                    + 1;
+                let td = cells.next().unwrap().split_once("</td>").unwrap().0;
+                prop_assert!(
+                    td.contains(&format!("decimal-int\" style=\"min-width: {left}ch")),
+                    "{}",
+                    td
+                );
+                prop_assert!(
+                    td.contains(&format!("decimal-frac\" style=\"min-width: {right}ch")),
+                    "{}",
+                    td
+                );
+            }
+        }
+        for c in 0..2 {
+            let td = td_with_text(&response.html, &format!("r{}c{c}", amounts.len()));
+            prop_assert!(td.contains("text-align: center"));
+            prop_assert!(!td.contains("decimal-int"));
+        }
+    }
+
+    #[test]
+    fn color_priority_spacing_width_and_multiple_layouts_are_cell_local(
+        rows in prop::collection::vec((any::<bool>(), any::<bool>(), any::<bool>()), 2..10),
+        valign in prop::sample::select(vec!["top", "middle", "bottom"]),
+        width in 1usize..50,
+        long in prop::sample::select(vec![None, Some("left"), Some("right"), Some("center")]),
+    ) {
+        let mut features = format!(
+            "tabularvalignment=\"{valign}\" startAltRowColors=\"2\" oddRowsColor=\"blue\" evenRowsColor=\"green\""
+        );
+        if let Some(position) = long {
+            features.push_str(&format!(
+                " islongtable=\"true\" longtabularalignment=\"{position}\""
+            ));
+        }
+        let column = format!("width=\"{width}col%\" color=\"red\"");
+        let lines: Vec<_> = rows
+            .iter()
+            .map(|&(paint, _, _)| {
+                if paint {
+                    "color=\"lime\" topspace=\"default\" bottomspace=\"2pt\""
+                } else {
+                    ""
+                }
+            })
+            .collect();
+        let body = grid(&features, &[&column, "width=\"0pt\""], &lines, |r, c| {
+            let (_, paint, extra) = rows[r];
+            let mut content = cell(r, c);
+            if extra {
+                content.push_str(&layout("Plain Layout", "Second"));
+            }
+            (
+                if paint {
+                    "color=\"cyan\" width=\"7em\"".into()
+                } else {
+                    String::new()
+                },
+                content,
+            )
+        });
+        let (_, response) = render("", &body);
+        let html = &response.html;
+        if let Some(position) = long {
+            let class = if position == "center" {
+                "longtable".to_owned()
+            } else {
+                format!("longtable longtable-{position}")
+            };
+            prop_assert!(
+                html.contains(&format!("<table class=\"{class}\"")),
+                "{}",
+                html
+            );
+            prop_assert!(!html.contains("lyx-tabular-"));
+        } else {
+            prop_assert!(html.contains(&format!("lyx-tabular-{valign}")), "{}", html);
+            prop_assert_eq!(html.contains("lyx-tabular-strut"), valign == "top");
+        }
+        prop_assert!(
+            html.contains(&format!(
+                "<colgroup><col style=\"width: {width}%\"><col></colgroup>"
+            )),
+            "{}",
+            html
+        );
+        for (r, &(row, paint, extra)) in rows.iter().enumerate() {
+            for c in 0..2 {
+                let td = td_with_text(html, &format!("r{r}c{c}"));
+                let expected = if paint {
+                    Some("cyan")
+                } else if row {
+                    Some("lime")
+                } else if c == 0 {
+                    Some("red")
+                } else if r == 0 {
+                    None
+                } else if r % 2 == 0 {
+                    Some("blue")
+                } else {
+                    Some("green")
+                };
+                prop_assert_eq!(td.contains("background-color"), expected.is_some());
+                if let Some(color) = expected {
+                    prop_assert!(td.contains(&format!("background-color: {color}")), "{}", td);
+                }
+                prop_assert_eq!(td.contains("padding-top: 10px"), row);
+                prop_assert_eq!(td.contains("padding-bottom: 2pt"), row);
+                prop_assert_eq!(td.contains("display:block"), extra);
+                prop_assert_eq!(td.contains("max-width: 7em"), paint);
+                prop_assert_eq!(
+                    td.contains(&format!("max-width: {width}%")),
+                    !paint && c == 0
+                );
+                prop_assert_eq!(td.contains("overflow-wrap: anywhere"), paint || c == 0);
+            }
+        }
+    }
+
+    #[test]
+    fn meeting_trimmed_rules_share_one_edge_even_on_opposite_rows(
+        boundary in 1usize..5,
+        opposite in any::<bool>(),
+        gap in any::<bool>(),
+    ) {
+        let body = grid(
+            "booktabs=\"true\" borderColor=\"lime\"",
+            &vec![""; boundary + 2],
+            &["", ""],
+            |r, c| {
+                let edge = if c == boundary - 1 && r == 0 {
+                    "bottomline=\"true\" bottomlinertrim=\"true\""
+                } else if c == boundary + usize::from(gap) && r == usize::from(opposite) {
+                    if opposite {
+                        "topline=\"true\" toplineltrim=\"true\""
+                    } else {
+                        "bottomline=\"true\" bottomlineltrim=\"true\""
+                    }
+                } else {
+                    ""
+                };
+                (edge.into(), cell(r, c))
+            },
+        );
+        let (_, response) = render("", &body);
+        prop_assert_eq!(response.html.matches("1px solid lime").count(), 2);
+        prop_assert_eq!(
+            response.html.matches("lyx-trim-r").count(),
+            usize::from(gap)
+        );
+        prop_assert_eq!(
+            response.html.matches("lyx-trim-l").count(),
+            usize::from(gap)
+        );
+    }
 }
