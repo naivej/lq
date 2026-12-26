@@ -121,26 +121,30 @@ impl QueryIndex {
             .find(|&id| inset_args(doc, id).is_some())
         {
             let kind = inset_args(doc, owner).unwrap_or("");
-            if kind == "Text" {
-                if let Some(table) = self
-                    .ancestors(owner)
-                    .find(|&id| args_match_selector(inset_args(doc, id), "Tabular"))
-                {
-                    path.push(table);
+            let containers: &[&str] = match kind.split(' ').next() {
+                Some("Text") => &["Tabular"],
+                Some("Caption") => &["Float", "Tabular", "Wrap", "listings"],
+                Some("Argument") => &["Nomenclature"],
+                Some("Flex") => {
+                    if let Some(host) = self
+                        .ancestors(owner)
+                        .find(|&id| matches!(Tag::of(doc, id), Some((Tag::Layout, _))))
+                    {
+                        self.add_layout_path(doc, host, path);
+                    }
+                    &[]
                 }
-            } else if args_match_selector(Some(kind), "Caption") {
-                if let Some(float) = self.ancestors(owner).find(|&id| {
+                _ => &[],
+            };
+            if !containers.is_empty()
+                && let Some(container) = self.ancestors(owner).find(|&id| {
                     let args = inset_args(doc, id);
-                    args_match_selector(args, "Float") || args_match_selector(args, "Tabular")
-                }) {
-                    path.push(float);
-                }
-            } else if args_match_selector(Some(kind), "Flex")
-                && let Some(host) = self
-                    .ancestors(owner)
-                    .find(|&id| matches!(Tag::of(doc, id), Some((Tag::Layout, _))))
+                    containers
+                        .iter()
+                        .any(|kind| args_match_selector(args, kind))
+                })
             {
-                self.add_layout_path(doc, host, path);
+                path.push(container);
             }
             path.push(owner);
         }

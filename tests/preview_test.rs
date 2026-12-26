@@ -4739,3 +4739,6 @@ fn preview_expansions_match_the_work_area_and_keep_reference_targets() {
             && note.contains(&format!(r#"data-ref="{}""#, t.id))
     }));
 }
+
+#[path = "properties/mapping.rs"]
+mod generated;
