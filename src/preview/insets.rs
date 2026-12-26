@@ -45,7 +45,7 @@ pub(crate) fn render_layout_inline(
     html
 }
 
-pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>) -> String {
+pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>, attrs: &str) -> String {
     let letter = argument_text(ctx.doc(), node, "2");
     let rest = argument_text(ctx.doc(), node, "3");
     let body = render_layout_inline(node, ctx, false, None);
@@ -58,7 +58,7 @@ pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>) -> String {
             escape_live_html(&rest)
         )
     };
-    format!(r#"<div class="initial">{cap}{body}</div>"#)
+    format!(r#"<div{attrs} class="initial">{cap}{body}</div>"#)
 }
 
 pub(crate) fn render_inset(

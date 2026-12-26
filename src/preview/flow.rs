@@ -14,12 +14,19 @@ use std::fmt::Write;
 pub(crate) enum LayoutRole {
     Heading { tag: String, level: i32 },
     List { tag: String, item: String },
-    Env { tag: String, item: String },
+    Group(Group),
     Title,
     Front,
-    Abstract,
+    Initial,
     Omit,
     Flow,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Group {
+    Env { tag: String, item: String },
+    Abstract,
+    Bibliography,
 }
 
 const PAGE_CHROME: &[&str] = &[
@@ -64,7 +71,7 @@ fn heading_level_from_tag(tag: &str, name: &str) -> i32 {
 
 fn role_from_html(name: &str, spec: Option<&LayoutHtml>) -> Option<LayoutRole> {
     if name == "Abstract" {
-        return Some(LayoutRole::Abstract);
+        return Some(LayoutRole::Group(Group::Abstract));
     }
     if name == "Title" || spec.and_then(|s| s.html_title) == Some(true) {
         return Some(LayoutRole::Title);
@@ -113,10 +120,10 @@ fn role_from_html(name: &str, spec: Option<&LayoutHtml>) -> Option<LayoutRole> {
                 "div".into()
             }
         });
-        return Some(LayoutRole::Env {
+        return Some(LayoutRole::Group(Group::Env {
             tag: tag.clone(),
             item,
-        });
+        }));
     }
     None
 }
@@ -126,7 +133,7 @@ fn fallback_role(name: &str) -> LayoutRole {
         return LayoutRole::Title;
     }
     if name == "Abstract" {
-        return LayoutRole::Abstract;
+        return LayoutRole::Group(Group::Abstract);
     }
     if PAGE_CHROME.contains(&name) {
         return LayoutRole::Omit;
@@ -141,6 +148,8 @@ fn fallback_role(name: &str) -> LayoutRole {
         };
     }
     match name {
+        "Initial" => LayoutRole::Initial,
+        "Bibliography" => LayoutRole::Group(Group::Bibliography),
         "Itemize" => LayoutRole::List {
             tag: "ul".into(),
             item: "li".into(),
@@ -153,18 +162,18 @@ fn fallback_role(name: &str) -> LayoutRole {
             tag: "dl".into(),
             item: "dd".into(),
         },
-        "Quote" | "Quotation" => LayoutRole::Env {
+        "Quote" | "Quotation" => LayoutRole::Group(Group::Env {
             tag: "blockquote".into(),
             item: "div".into(),
-        },
-        "Verse" => LayoutRole::Env {
+        }),
+        "Verse" => LayoutRole::Group(Group::Env {
             tag: "blockquote".into(),
             item: "p".into(),
-        },
-        "Verbatim" | "Verbatim*" | "LyX-Code" => LayoutRole::Env {
+        }),
+        "Verbatim" | "Verbatim*" | "LyX-Code" => LayoutRole::Group(Group::Env {
             tag: "pre".into(),
             item: "NONE".into(),
-        },
+        }),
         _ => LayoutRole::Flow,
     }
 }
@@ -289,8 +298,18 @@ pub(crate) fn render_flow_items(
     ctx: &mut RenderCtx<'_>,
     outer_state: Option<&TraversalState>,
 ) -> String {
-    let mut i = 0;
     let mut html = String::new();
+    write_flow(items, ctx, outer_state, &mut html);
+    html
+}
+
+pub(super) fn write_flow(
+    items: &[FlowItem],
+    ctx: &mut RenderCtx<'_>,
+    outer_state: Option<&TraversalState>,
+    html: &mut String,
+) {
+    let mut i = 0;
     let mut lists = OpenLists::default();
     let mut open_levels: Vec<i32> = Vec::new();
     let mut appendix_open = false;
@@ -304,62 +323,64 @@ pub(crate) fn render_flow_items(
 
     while i < items.len() {
         let item = &items[i];
-        lists.close_from(item.depth + 1, &mut html);
+        lists.close_from(item.depth + 1, html);
         if crate::counters::starts_appendix(ctx.doc(), item.node) && !appendix_open {
-            lists.close_from(0, &mut html);
-            close_sections(&mut html, &mut open_levels, -999);
+            lists.close_from(0, html);
+            close_sections(html, &mut open_levels, -999);
             html.push_str(
                 r#"<div class="appendix-frame"><span class="appendix-label">Appendix</span>"#,
             );
             appendix_open = true;
         }
         let layout = role(&item.layout, ctx);
-        if !matches!(layout, LayoutRole::List { .. } | LayoutRole::Flow)
-            || matches!(item.layout.as_str(), "Bibliography" | "Initial")
-        {
-            lists.close_from(0, &mut html);
+        if !matches!(layout, LayoutRole::List { .. } | LayoutRole::Flow) {
+            lists.close_from(0, html);
         }
         match layout {
             LayoutRole::Omit => {
                 i += 1;
                 continue;
             }
-            LayoutRole::Title => {
-                html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
+            LayoutRole::Title | LayoutRole::Front => {
+                let (tag, class) = if matches!(layout, LayoutRole::Title) {
+                    ("h1", "title".to_owned())
+                } else {
+                    ("div", mapping::layout_slug(&item.layout))
+                };
+                mapping::with_layout(ctx, item, |ctx, owner| {
                     let id = mapping::take_owner_id(ctx, None);
                     mapping::emit_token(ctx, &id, owner);
-                    format!(
-                        "<h1 class=\"title\"{}>{}</h1>",
+                    write!(
+                        html,
+                        r#"<{tag} class="{class}"{}>{}</{tag}>"#,
                         mapping::mapping_attrs(&id),
                         insets::render_layout_inline(item.node, ctx, true, outer_state)
                     )
-                }));
+                    .unwrap();
+                });
                 i += 1;
                 continue;
             }
-            LayoutRole::Front => {
-                html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
+            LayoutRole::Initial => {
+                mapping::with_layout(ctx, item, |ctx, owner| {
                     let id = mapping::take_owner_id(ctx, None);
                     mapping::emit_token(ctx, &id, owner);
-                    format!(
-                        "<div class=\"{}\"{}>{}</div>",
-                        mapping::layout_slug(&item.layout),
-                        mapping::mapping_attrs(&id),
-                        insets::render_layout_inline(item.node, ctx, true, outer_state)
-                    )
-                }));
+                    html.push_str(&insets::render_initial(
+                        item.node,
+                        ctx,
+                        &mapping::mapping_attrs(&id),
+                    ));
+                });
                 i += 1;
                 continue;
             }
-            LayoutRole::Abstract => {
-                let (chunk, next) = render_abstract(items, i, ctx);
-                html.push_str(&chunk);
-                i = next;
+            LayoutRole::Group(group) => {
+                i += group.write(&items[i..], ctx, html);
                 continue;
             }
             LayoutRole::Heading { tag, level } => {
-                close_sections(&mut html, &mut open_levels, level);
-                let chunk = mapping::with_layout(ctx, item, |ctx, owner| {
+                close_sections(html, &mut open_levels, level);
+                mapping::with_layout(ctx, item, |ctx, owner| {
                     let number = ctx
                         .number_at(item.node)
                         .and_then(|entry| entry.counter.as_deref())
@@ -376,14 +397,15 @@ pub(crate) fn render_flow_items(
                             super::escape_live_html(&number)
                         )
                     };
-                    format!(
+                    write!(
+                        html,
                         "<section><{tag}{}{}>{num_html}{}</{tag}>",
                         mapping::mapping_attrs(&id),
                         paragraph_style_attr(ctx, item.node, &item.layout),
                         insets::render_layout_inline(item.node, ctx, false, outer_state)
                     )
+                    .unwrap();
                 });
-                html.push_str(&chunk);
                 open_levels.push(level);
                 i += 1;
                 continue;
@@ -392,46 +414,21 @@ pub(crate) fn render_flow_items(
                 tag,
                 item: item_tag,
             } => {
-                lists.write_item(item, tag, item_tag, ctx, &mut html);
+                lists.write_item(item, tag, item_tag, ctx, html);
                 i += 1;
                 continue;
             }
-            LayoutRole::Env { .. } => {
-                let (chunk, next) = render_env(items, i, ctx);
-                html.push_str(&chunk);
-                i = next;
-                continue;
-            }
             LayoutRole::Flow => {}
-        }
-        if item.layout == "Bibliography" {
-            let (chunk, next) = render_bib_env(items, i, ctx);
-            html.push_str(&chunk);
-            i = next;
-            continue;
-        }
-        if item.layout == "Initial" {
-            html.push_str(&mapping::with_layout(ctx, item, |ctx, owner| {
-                let id = mapping::take_owner_id(ctx, None);
-                mapping::emit_token(ctx, &id, owner);
-                let inner = insets::render_initial(item.node, ctx);
-                if inner.is_empty() {
-                    return inner;
-                }
-                inject_mapping_after_tag(&inner, &mapping::mapping_attrs(&id))
-            }));
-            i += 1;
-            continue;
         }
         mapping::with_layout(ctx, item, |ctx, owner| {
             let inner = insets::render_layout_inline(item.node, ctx, false, outer_state);
             let trimmed = inner.trim();
             if trimmed.is_empty() || (lists.is_open() && is_break_chrome_only(trimmed)) {
                 // A separator ends this level but leaves outer items open.
-                lists.close_from(item.depth, &mut html);
+                lists.close_from(item.depth, html);
                 return;
             }
-            lists.close_from(0, &mut html);
+            lists.close_from(0, html);
             if is_bare_figure(trimmed) {
                 html.push_str(&inner);
                 return;
@@ -461,24 +458,11 @@ pub(crate) fn render_flow_items(
         });
         i += 1;
     }
-    lists.close_from(0, &mut html);
-    close_sections(&mut html, &mut open_levels, -999);
+    lists.close_from(0, html);
+    close_sections(html, &mut open_levels, -999);
     if appendix_open {
         html.push_str("</div>");
     }
-    html
-}
-
-fn inject_mapping_after_tag(inner: &str, attrs: &str) -> String {
-    let bytes = inner.as_bytes();
-    if bytes.first() != Some(&b'<') {
-        return inner.to_string();
-    }
-    let mut i = 1;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
-        i += 1;
-    }
-    format!("{}{attrs}{}", &inner[..i], &inner[i..])
 }
 
 fn is_bare_figure(trimmed: &str) -> bool {
@@ -695,44 +679,83 @@ impl<'a> OpenLists<'a> {
     }
 }
 
-fn render_env(items: &[FlowItem], start: usize, ctx: &mut RenderCtx<'_>) -> (String, usize) {
-    let first = &items[start];
-    let spec = role(&first.layout, ctx);
-    let LayoutRole::Env { tag, item } = spec else {
-        return (String::new(), start);
-    };
-    let cls = format!(r#" class="{}""#, mapping::layout_slug(&first.layout));
-    let mut i = start;
-    if item == "NONE" {
-        let mut lines = Vec::new();
-        while i < items.len() && items[i].layout == first.layout && items[i].depth == first.depth {
-            let item_flow = &items[i];
-            lines.push(mapping::with_layout(ctx, item_flow, |ctx, owner| {
+// Consecutive paragraphs in an environment share one container. Each
+// paragraph still gets its own mapping and any inline changes it carries.
+impl Group {
+    fn write(&self, items: &[FlowItem], ctx: &mut RenderCtx<'_>, html: &mut String) -> usize {
+        let first = &items[0];
+        let (tag, item_tag, attrs) = match self {
+            Self::Abstract => {
+                html.push_str(
+                    r#"<div class="abstract"><span class="abstract_label">Abstract</span>"#,
+                );
+                ("div", "div", r#" class="abstract_item""#)
+            }
+            Self::Bibliography => {
+                let title = ctx
+                    .layout_html
+                    .as_ref()
+                    .and_then(|h| h.get("Bibliography"))
+                    .and_then(|s| s.label_string.as_deref())
+                    .unwrap_or("References");
+                write!(
+                    html,
+                    r#"<div class="bibliography"><h2 class="bibliography">{}</h2>"#,
+                    super::escape_live_html(title)
+                )
+                .unwrap();
+                ("div", "div", r#" class="bibitem""#)
+            }
+            Self::Env { tag, item } => {
+                write!(
+                    html,
+                    r#"<{tag} class="{}">"#,
+                    mapping::layout_slug(&first.layout)
+                )
+                .unwrap();
+                (
+                    tag.as_str(),
+                    if item == "NONE" {
+                        "span"
+                    } else {
+                        item.as_str()
+                    },
+                    "",
+                )
+            }
+        };
+        let separate_lines = matches!(self, Self::Env { item, .. } if item == "NONE");
+        let in_title = matches!(self, Self::Abstract);
+        let styled = matches!(self, Self::Env { .. }) && !separate_lines;
+        let mut count = 0;
+        for item in items {
+            if item.layout != first.layout || item.depth != first.depth {
+                break;
+            }
+            if separate_lines && count > 0 {
+                html.push('\n');
+            }
+            mapping::with_layout(ctx, item, |ctx, owner| {
                 let id = mapping::take_owner_id(ctx, None);
                 mapping::emit_token(ctx, &id, owner);
-                let body = insets::render_layout_inline(item_flow.node, ctx, false, None);
-                format!("<span{}>{body}</span>", mapping::mapping_attrs(&id))
-            }));
-            i += 1;
+                let style = if styled {
+                    paragraph_style_attr(ctx, item.node, &item.layout)
+                } else {
+                    String::new()
+                };
+                write!(
+                    html,
+                    "<{item_tag}{attrs}{}{style}>{}</{item_tag}>",
+                    mapping::mapping_attrs(&id),
+                    insets::render_layout_inline(item.node, ctx, in_title, None)
+                )
+                .unwrap();
+            });
+            count += 1;
         }
-        return (format!("<{tag}{cls}>{}</{tag}>", lines.join("\n")), i);
+        write!(html, "</{tag}>").unwrap();
+        count
     }
-    let mut html = format!("<{tag}{cls}>");
-    while i < items.len() && items[i].layout == first.layout && items[i].depth == first.depth {
-        html.push_str(&mapping::with_layout(ctx, &items[i], |ctx, owner| {
-            let id = mapping::take_owner_id(ctx, None);
-            mapping::emit_token(ctx, &id, owner);
-            format!(
-                "<{item}{}{}>{}</{item}>",
-                mapping::mapping_attrs(&id),
-                paragraph_style_attr(ctx, items[i].node, &items[i].layout),
-                insets::render_layout_inline(items[i].node, ctx, false, None)
-            )
-        }));
-        i += 1;
-    }
-    html.push_str(&format!("</{tag}>"));
-    (html, i)
 }
 
 fn split_description(layout: NodeId, ctx: &mut RenderCtx<'_>) -> (String, String) {
@@ -843,57 +866,6 @@ fn split_description_walk(
             _ => {}
         }
     }
-}
-
-fn render_abstract(items: &[FlowItem], start: usize, ctx: &mut RenderCtx<'_>) -> (String, usize) {
-    let mut i = start;
-    let mut html =
-        r#"<div class="abstract"><span class="abstract_label">Abstract</span>"#.to_string();
-    while i < items.len() && items[i].layout == "Abstract" && items[i].depth == items[start].depth {
-        html.push_str(&mapping::with_layout(ctx, &items[i], |ctx, owner| {
-            let id = mapping::take_owner_id(ctx, None);
-            mapping::emit_token(ctx, &id, owner);
-            format!(
-                "<div class=\"abstract_item\"{}>{}</div>",
-                mapping::mapping_attrs(&id),
-                insets::render_layout_inline(items[i].node, ctx, true, None)
-            )
-        }));
-        i += 1;
-    }
-    html.push_str("</div>");
-    (html, i)
-}
-
-fn render_bib_env(items: &[FlowItem], start: usize, ctx: &mut RenderCtx<'_>) -> (String, usize) {
-    let title = ctx
-        .layout_html
-        .as_ref()
-        .and_then(|h| h.get("Bibliography"))
-        .and_then(|s| s.label_string.as_deref())
-        .unwrap_or("References");
-    let mut html = format!(
-        r#"<div class="bibliography"><h2 class="bibliography">{}</h2>"#,
-        super::escape_live_html(title)
-    );
-    let mut i = start;
-    while i < items.len()
-        && items[i].layout == "Bibliography"
-        && items[i].depth == items[start].depth
-    {
-        html.push_str(&mapping::with_layout(ctx, &items[i], |ctx, owner| {
-            let id = mapping::take_owner_id(ctx, None);
-            mapping::emit_token(ctx, &id, owner);
-            format!(
-                "<div class=\"bibitem\"{}>{}</div>",
-                mapping::mapping_attrs(&id),
-                insets::render_layout_inline(items[i].node, ctx, false, None)
-            )
-        }));
-        i += 1;
-    }
-    html.push_str("</div>");
-    (html, i)
 }
 
 fn paragraph_style_attr(ctx: &RenderCtx<'_>, node: NodeId, layout: &str) -> String {

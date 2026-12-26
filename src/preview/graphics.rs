@@ -315,9 +315,9 @@ impl RasterImages {
         Some(result)
     }
 
-    pub(crate) fn finish(&mut self, html: String) -> String {
+    pub(crate) fn finish(&mut self, html: String, body_start: usize) -> String {
         if let Some(legacy) = self.legacy.take() {
-            return legacy.finish(html);
+            return legacy.finish(html, body_start);
         }
         html
     }
@@ -412,8 +412,9 @@ struct LegacyRaster {
 }
 
 impl LegacyRasters {
-    fn finish(self, html: String) -> String {
-        let use_files = self.inline_size.saturating_add(html.len()) > INLINE_PREVIEW_BUDGET
+    fn finish(self, html: String, body_start: usize) -> String {
+        let use_files = self.inline_size.saturating_add(html.len() - body_start)
+            > INLINE_PREVIEW_BUDGET
             && !self.images.is_empty();
         let assets = self.open_asset_directory(use_files).ok();
         let mut referenced = HashSet::new();
@@ -1033,7 +1034,7 @@ mod tests {
                 };
                 html.push_str(&format!(r#"<img data-lq-raster="{id}">"#));
             }
-            images.finish(html)
+            images.finish(html, 0)
         };
         assert!(render("small.lyx", 1).contains("data:image/png;base64,"));
         assert!(!cache.join("preview-assets").exists());
@@ -1083,7 +1084,7 @@ mod tests {
                 panic!("expected deferred raster");
             };
             images.legacy.as_mut().unwrap().inline_size = INLINE_PREVIEW_BUDGET;
-            let html = images.finish(format!(r#"<img data-lq-raster="{id}">"#));
+            let html = images.finish(format!(r#"<img data-lq-raster="{id}">"#), 0);
             let path = Regex::new(r#"data-filepath="([^"]+)""#).unwrap();
             (PathBuf::from(&path.captures(&html).unwrap()[1]), png)
         };

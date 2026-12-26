@@ -748,14 +748,19 @@ fn render_html<T: From<PreviewTokens>>(
     ctx.cite_engine = cite::load_cite_engine(system_ref, &ctx.cite_settings.engine);
     index::index_document(&body, &mut ctx);
     index::load_bibliography(&mut ctx);
-    let inner = flow::render_flow_items(&flow::flatten_flow(ast, &body, 0), &mut ctx, None);
-    let inner = ctx.rasters.finish(inner);
+    let mut html = format!("<article{}>", article_par_attrs(ast, ctx.par_indent));
+    let body_start = html.len();
+    flow::write_flow(
+        &flow::flatten_flow(ast, &body, 0),
+        &mut ctx,
+        None,
+        &mut html,
+    );
+    let mut html = ctx.rasters.finish(html, body_start);
+    html.push_str("</article>");
     let navigate = index::build_navigate(&ctx);
     Ok(LiveHtml {
-        html: format!(
-            "<article{}>{inner}</article>",
-            article_par_attrs(ast, ctx.par_indent)
-        ),
+        html,
         warnings: ctx.warnings,
         diagnostics: ctx.diagnostics,
         outline: ctx.outline,

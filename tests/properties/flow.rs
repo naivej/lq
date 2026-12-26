@@ -168,4 +168,42 @@ proptest! {
             prop_assert!(html.contains(&format!("Head{i}x</h{tag}>")), "{}", html);
         }
     }
+
+    // The User Guide's horizontal-fill example has \noindent in Quote.
+    #[test]
+    fn consecutive_quote_and_verse_paragraphs_keep_independent_styles(
+        kind in prop::sample::select(vec!["Quote", "Quotation", "Verse"]),
+        rows in prop::collection::vec(
+            (
+                any::<bool>(),
+                prop::sample::select(vec!["left", "right", "center"]),
+                1..20usize,
+            ),
+            1..10,
+        ),
+    ) {
+        let mut body = String::new();
+        for (i, &(noindent, align, amount)) in rows.iter().enumerate() {
+            body.push_str(&layout(
+                kind,
+                &format!(
+                    "\\align {align}\n{}\\leftindent {amount}em\nQuoted{i}x",
+                    if noindent { "\\noindent\n" } else { "" }
+                ),
+            ));
+        }
+        let (_, response) = render("", &body);
+        prop_assert_eq!(response.html.matches("<blockquote ").count(), 1);
+        for (i, &(noindent, align, amount)) in rows.iter().enumerate() {
+            let at = response.html.find(&format!(">Quoted{i}x")).unwrap();
+            let tag = response.html[..at].rsplit_once('<').unwrap().1;
+            prop_assert!(tag.contains(&format!("text-align: {align}")), "{}", tag);
+            prop_assert_eq!(tag.contains("text-indent: 0"), noindent || align != "left");
+            prop_assert!(
+                tag.contains(&format!("padding-left: {amount}em")),
+                "{}",
+                tag
+            );
+        }
+    }
 }
