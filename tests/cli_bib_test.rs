@@ -485,3 +485,6 @@ fn cli_bib_on_bib_file_succeeds_without_home() {
         15
     );
 }
+
+#[path = "properties/bibliography.rs"]
+mod generated;

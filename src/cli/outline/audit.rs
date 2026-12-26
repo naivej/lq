@@ -1,6 +1,6 @@
 use super::{BROKEN_REFS, LABEL, Selection, Source};
 use crate::ast::{NodeId, NodeKind};
-use crate::bib::{bibliography_filenames, parse_bibtex_with_coverage};
+use crate::bib::{bibliography_filenames, scan_bib_keys};
 use crate::cli::common::with_line;
 use crate::counters::{
     IncludedDocument, NumberedInclude, declared_master, float_kind, include_is_listings,
@@ -618,9 +618,9 @@ impl<'a, 'doc> Audit<'a, 'doc> {
             match read_text_file(&path) {
                 Ok(text) => {
                     self.bibliography_available = true;
-                    let (entries, complete) = parse_bibtex_with_coverage(&text);
-                    self.cite_keys
-                        .extend(entries.into_iter().map(|entry| entry.key));
+                    let complete = scan_bib_keys(&text, |key| {
+                        self.cite_keys.insert(key.to_owned());
+                    });
                     if complete {
                         self.scan(&path);
                     } else {

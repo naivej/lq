@@ -5,7 +5,7 @@ use super::insets;
 use super::mapping::{self, find_property, inset_kind, xml_id};
 use super::{FloatListEntry, LabelKind, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::bib::{bibliography_filenames, parse_bibtex};
+use crate::bib::{bibliography_filenames, for_each_citation};
 use crate::latex_math::{MathMacroMap, literal_commands, parse_newcommands};
 use crate::paths::{TextReadError, read_text_file};
 use crate::text_utils::{
@@ -395,9 +395,9 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
         for full in tries {
             match read_text_file(&full) {
                 Ok(text) => {
-                    for c in parse_bibtex(&text) {
+                    for_each_citation(&text, |c| {
                         ctx.bib.insert(c.key.clone(), c);
-                    }
+                    });
                     loaded = true;
                     break;
                 }

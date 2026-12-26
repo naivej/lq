@@ -48,6 +48,31 @@ $grid = "\begin_layout Standard`n\begin_inset Tabular`n<lyxtabular version=`"3`"
     "</lyxtabular>`n\end_inset`n\end_layout`n"
 $marked = $sample.Replace($body, $grid).Replace('\end_header', "\author 1 `"lq user`"`n\end_header")
 Set-Content -LiteralPath $table -Encoding utf8NoBOM -Value $marked
+# A reference audit needs keys and parse coverage, while bib needs entries.
+$paper = Join-Path $dir 'paper.lyx'
+$bib = Join-Path $dir 'refs.bib'
+if ('10k bib audit' -match $Filter -or '10k bib read' -match $Filter -or '10k bib search' -match $Filter) {
+    $references = [Text.StringBuilder]::new()
+    $abstract = 'An ordinary paragraph of prose about this paper. ' * 10
+    foreach ($i in 1..10000) {
+        $null = $references.AppendLine("@article{key$i, title={Paper $i}, author={Moreau, François and Chan, Leo}, year={2026}, journal={A journal}, volume={12}, pages={1--8}, doi={10.1234/$i}, abstract={$abstract}}")
+    }
+    Set-Content -LiteralPath $bib -Encoding utf8NoBOM -Value $references.ToString()
+    $citations = @"
+\begin_layout Standard
+\begin_inset CommandInset citation
+LatexCommand cite
+key "key123,key8678,missing"
+\end_inset
+\begin_inset CommandInset bibtex
+LatexCommand bibtex
+bibfiles "refs"
+\end_inset
+\end_layout
+
+"@
+    Set-Content -LiteralPath $paper -Encoding utf8NoBOM -Value $sample.Replace($body, $citations)
+}
 # A warm vector-image cache hit must validate the source and reuse its PNG.
 $graphic = Join-Path $dir 'graphic.lyx'
 if ('96MiB cached graphic' -match $Filter) {
@@ -75,6 +100,9 @@ $cases = [ordered]@{
     'guide audit' = 'outline', $guide, 'brokenrefs'
     'guide preview' = 'preview', $guide
     '96MiB cached graphic' = 'preview', $graphic
+    '10k bib audit' = 'outline', $paper, 'brokenrefs'
+    '10k bib read' = 'bib', $bib
+    '10k bib search' = 'bib', $bib, '--search', 'key8678'
     '20k dump shallow' = 'dump', $large, '--depth', '2'
     '20k count' = 'read', $large, 'layout[Standard]', '--count'
     '20k read' = 'read', $large, 'layout'

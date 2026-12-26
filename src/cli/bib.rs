@@ -2,12 +2,12 @@
 
 use super::common::{CliError, ParsedArgs, print_json};
 use crate::Document;
-use crate::bib::{Citation, bibliography_filenames, parse_bibtex};
+use crate::bib::{Citation, bibliography_filenames, for_each_citation};
 use crate::paths::resolve_document_asset;
 use crate::query::query;
 use crate::text_utils::inset_param;
 use regex::RegexSetBuilder;
-use serde_json::json;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,20 +17,6 @@ fn parse_bib_flags(flags: &ParsedArgs) -> Option<String> {
         .str("search")
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-}
-
-fn dedup_citations(citations: Vec<Citation>) -> Vec<Citation> {
-    let mut order: Vec<Citation> = Vec::new();
-    let mut index_of: HashMap<String, usize> = HashMap::new();
-    for citation in citations {
-        if let Some(&idx) = index_of.get(&citation.key) {
-            order[idx] = citation;
-        } else {
-            index_of.insert(citation.key.clone(), order.len());
-            order.push(citation);
-        }
-    }
-    order
 }
 
 fn filter_search(
@@ -64,6 +50,7 @@ fn filter_search(
 
 fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), CliError> {
     let mut citations = Vec::new();
+    let mut positions = HashMap::new();
     for bib_path in bib_paths {
         let raw = match fs::read(bib_path) {
             Ok(bytes) => match String::from_utf8(bytes) {
@@ -88,7 +75,15 @@ fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), Cl
                 ));
             }
         };
-        citations.extend(parse_bibtex(&raw));
+        for_each_citation(&raw, |citation| {
+            // Later records win without moving the key's first position.
+            if let Some(&slot) = positions.get(&citation.key) {
+                citations[slot] = citation;
+            } else {
+                positions.insert(citation.key.clone(), citations.len());
+                citations.push(citation);
+            }
+        });
     }
     if bib_paths.is_empty() {
         return Err(CliError::new(
@@ -96,8 +91,14 @@ fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), Cl
             "No .bib files are referenced by the bibliography inset. Add a .bib file in LyX, then rerun 'lq bib'.",
         ));
     }
-    let unique = filter_search(dedup_citations(citations), search)?;
-    print_json(json!({ "data": unique }));
+    drop(positions);
+    #[derive(Serialize)]
+    struct Bibliography {
+        data: Vec<Citation>,
+    }
+    print_json(Bibliography {
+        data: filter_search(citations, search)?,
+    });
     Ok(())
 }
 

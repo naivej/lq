@@ -56,11 +56,6 @@ pub struct Citation {
     pub booktitle: Option<String>,
 }
 
-fn extract_braced(body: &str, start: usize) -> Option<(String, usize)> {
-    let end = braced_end(body.get(start..)?)? + start;
-    Some((body[start + 1..end - 1].to_owned(), end))
-}
-
 fn braced_end(value: &str) -> Option<usize> {
     if !value.starts_with('{') {
         return None;
@@ -87,81 +82,33 @@ fn braced_end(value: &str) -> Option<usize> {
     None
 }
 
-fn is_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
-
-fn extract_field(body: &str, name: &str) -> Option<String> {
-    let lower_body = body.to_ascii_lowercase();
-    let lower_name = name.to_ascii_lowercase();
-    let mut search = 0;
-    while let Some(rel) = lower_body[search..].find(&lower_name) {
-        let idx = search + rel;
-        let before_ok = idx == 0
-            || body[..idx]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !is_word_char(c));
-        let after = idx + name.len();
-        if before_ok && let Some(eq_at) = find_equals(body.get(after..)?) {
-            let mut i = after + eq_at + 1;
-            while i < body.len() {
-                let ch = body[i..].chars().next()?;
-                if !ch.is_whitespace() {
-                    break;
-                }
-                i += ch.len_utf8();
-            }
-            if i >= body.len() {
-                return None;
-            }
-            let ch = body[i..].chars().next()?;
-            if ch == '{' {
-                return extract_braced(body, i).map(|(v, _)| v);
-            }
-            if ch == '"' {
-                let end = body[i + 1..].find('"')?;
-                return Some(body[i + 1..i + 1 + end].to_string());
-            }
-            let token: String = body[i..]
-                .chars()
-                .take_while(|c| !c.is_whitespace() && *c != ',' && *c != '}')
-                .collect();
-            if token.is_empty() {
-                return None;
-            }
-            return Some(token);
-        }
-        search = idx + 1;
-    }
-    None
-}
-
-fn find_equals(after_name: &str) -> Option<usize> {
-    let trimmed_off = after_name.len() - after_name.trim_start().len();
-    after_name
-        .get(trimmed_off..)
-        .filter(|s| s.starts_with('='))
-        .map(|_| trimmed_off)
-}
-
 pub(crate) fn clean_bib_text(raw: &str) -> String {
-    let mut s = regex_space(raw);
-    s = replace_cmd(&s, "textsc");
-    s = replace_cmd(&s, "emph");
-    s = s.replace("\\LaTeXe{}", "LaTeX2ε");
-    s = s.replace("\\LaTeXe", "LaTeX2ε");
-    s = s.replace("\\LaTeX{}", "LaTeX");
-    s = s.replace("\\LaTeX", "LaTeX");
-    s = s.replace("\\TeX{}", "TeX");
-    s = s.replace("\\TeX", "TeX");
-    s = s.replace("\\LyX{}", "LyX");
-    s = s.replace("\\LyX", "LyX");
-    s = s.replace("---", "—");
-    s = s.replace("--", "–");
-    s = s.replace('~', " ");
-    s = s.replace(['{', '}'], "");
-    s.trim().to_string()
+    let mut s = regex_space(raw.trim());
+    // Ordinary text, identifiers and dates need only whitespace handling.
+    if s.contains('\\') {
+        s = replace_cmd(&s, "textsc");
+        s = replace_cmd(&s, "emph");
+        for (name, label) in [
+            ("\\LaTeXe", "LaTeX2ε"),
+            ("\\LaTeX", "LaTeX"),
+            ("\\TeX", "TeX"),
+            ("\\LyX", "LyX"),
+        ] {
+            if s.contains(name) {
+                s = s
+                    .replace(&format!("{name}{{}}"), label)
+                    .replace(name, label);
+            }
+        }
+    }
+    if s.contains("--") {
+        s = s.replace("---", "—").replace("--", "–");
+    }
+    if s.contains(['~', '{', '}']) {
+        s = s.replace('~', " ").replace(['{', '}'], "");
+        return s.trim().to_owned();
+    }
+    s
 }
 
 fn regex_space(raw: &str) -> String {
@@ -351,16 +298,61 @@ fn collapse_dashes(pages: &str) -> String {
     out
 }
 
-fn field(body: &str, name: &str) -> Option<String> {
-    extract_field(body, name).map(|raw| clean_bib_text(&raw))
-}
-
 pub fn parse_bibtex(content: &str) -> Vec<Citation> {
-    parse_bibtex_with_coverage(content).0
+    let mut citations = Vec::new();
+    for_each_citation(content, |entry| citations.push(entry));
+    citations
 }
 
-pub(crate) fn parse_bibtex_with_coverage(content: &str) -> (Vec<Citation>, bool) {
-    let mut citations = Vec::new();
+/// The reference audit only needs keys and whether the file parsed in full.
+/// Keep keys found in incomplete entries so valid citations still resolve.
+pub(crate) fn scan_bib_keys(content: &str, mut emit: impl FnMut(&str)) -> bool {
+    visit_entries(content, |_, key, body| {
+        emit(key);
+        visit_fields(body, |_, _| {})
+    })
+}
+
+pub(crate) fn for_each_citation(content: &str, mut emit: impl FnMut(Citation)) {
+    visit_entries(content, |kind, key, body| {
+        let mut entry = Citation {
+            key: key.to_owned(),
+            type_: Some(kind.to_ascii_lowercase()),
+            ..Citation::default()
+        };
+        let mut date = None;
+        let mut journal_title = None;
+        let complete = visit_fields(body, |name, raw| {
+            let slot = match name.to_ascii_lowercase().as_str() {
+                "title" => &mut entry.title,
+                "author" => &mut entry.author,
+                "year" => &mut entry.year,
+                "date" => &mut date,
+                "journal" => &mut entry.journal,
+                "journaltitle" => &mut journal_title,
+                "volume" => &mut entry.volume,
+                "number" => &mut entry.number,
+                "pages" => &mut entry.pages,
+                "doi" => &mut entry.doi,
+                "publisher" => &mut entry.publisher,
+                "booktitle" => &mut entry.booktitle,
+                _ => return,
+            };
+            slot.get_or_insert_with(|| clean_bib_text(raw));
+        });
+        // LyX BibTeXInfo::getYear prefers a numeric year to a biblatex date.
+        entry.year = entry
+            .year
+            .as_deref()
+            .and_then(first_year)
+            .or_else(|| date.as_deref().and_then(first_year));
+        entry.journal = entry.journal.or(journal_title);
+        emit(entry);
+        complete
+    });
+}
+
+fn visit_entries(content: &str, mut entry_fields: impl FnMut(&str, &str, &str) -> bool) -> bool {
     let mut complete = true;
     let mut rest = content;
     while let Some(at) = rest.find(['@', '%']) {
@@ -376,12 +368,12 @@ pub(crate) fn parse_bibtex_with_coverage(content: &str) -> (Vec<Citation>, bool)
             complete = false;
             continue;
         }
-        let type_ = rest[..type_len].to_ascii_lowercase();
+        let type_ = &rest[..type_len];
         let after_type = &rest[type_len..];
         rest = after_type.trim_start();
         let Some(open @ (b'{' | b'(')) = rest.bytes().next() else {
             // BibTeX also accepts an unbraced comment between entries.
-            if type_ == "comment" {
+            if type_.eq_ignore_ascii_case("comment") {
                 rest = after_type.split_once('\n').map_or("", |(_, next)| next);
             } else {
                 complete = false;
@@ -395,17 +387,16 @@ pub(crate) fn parse_bibtex_with_coverage(content: &str) -> (Vec<Citation>, bool)
         };
         let entry = &rest[..end];
         rest = &rest[end + 1..];
-        match type_.as_str() {
-            "comment" => continue,
-            "string" => {
-                complete &= valid_bib_fields(entry);
-                continue;
-            }
-            "preamble" => {
-                complete &= consume_bib_value(entry.trim()).is_some_and(|rest| rest.is_empty());
-                continue;
-            }
-            _ => {}
+        if type_.eq_ignore_ascii_case("comment") {
+            continue;
+        }
+        if type_.eq_ignore_ascii_case("string") {
+            complete &= visit_fields(entry, |_, _| {});
+            continue;
+        }
+        if type_.eq_ignore_ascii_case("preamble") {
+            complete &= consume_bib_value(entry.trim()).is_some_and(|(_, rest)| rest.is_empty());
+            continue;
         }
         let (key, body) = entry.split_once(',').unwrap_or((entry, ""));
         let key = key.trim();
@@ -413,61 +404,57 @@ pub(crate) fn parse_bibtex_with_coverage(content: &str) -> (Vec<Citation>, bool)
             complete = false;
             continue;
         }
-        complete &= valid_bib_fields(body);
-
-        // LyX `BibTeXInfo::getYear`: `year`, then biblatex `date` (YYYY-MM-DD…).
-        let year = field(body, "year")
-            .and_then(|y| first_year(&y))
-            .or_else(|| field(body, "date").and_then(|d| first_year(&d)));
-
-        let mut cit = Citation {
-            key: key.to_owned(),
-            type_: Some(type_),
-            ..Citation::default()
-        };
-        cit.title = field(body, "title");
-        cit.author = field(body, "author");
-        cit.year = year;
-        cit.journal = field(body, "journal").or_else(|| field(body, "journaltitle"));
-        cit.volume = field(body, "volume");
-        cit.number = field(body, "number");
-        cit.pages = field(body, "pages");
-        cit.doi = field(body, "doi");
-        cit.publisher = field(body, "publisher");
-        cit.booktitle = field(body, "booktitle");
-        citations.push(cit);
+        complete &= entry_fields(type_, key, body);
     }
-    (citations, complete)
+    complete
 }
 
-fn valid_bib_fields(mut fields: &str) -> bool {
+// Visit each top-level field once. Names inside quoted or braced values
+// (especially abstracts, notes and URLs) are never fields of their own.
+fn visit_fields(mut fields: &str, mut emit: impl FnMut(&str, &str)) -> bool {
+    let mut complete = true;
     fields = fields.trim_start();
     while !fields.is_empty() {
-        let Some((name, value)) = fields.split_once('=') else {
-            return false;
-        };
-        let name = name.trim();
-        if name.is_empty()
-            || name.contains(char::is_whitespace)
-            || name.contains([',', '#', '{', '}', '"'])
-        {
-            return false;
+        if let Some((name, raw, rest)) = consume_field(fields) {
+            emit(name, raw);
+            if rest.is_empty() {
+                break;
+            }
+            if let Some(next) = rest.strip_prefix(',') {
+                fields = next.trim_start();
+                continue;
+            }
         }
-        let Some(rest) = consume_bib_value(value.trim_start()) else {
-            return false;
+
+        // A damaged field reduces audit coverage. Keep reading later fields
+        // for bib and Preview, skipping commas nested in the damaged value.
+        complete = false;
+        let Some(comma) = bib_entry_end(fields, b',') else {
+            break;
         };
-        if rest.is_empty() {
-            return true;
-        }
-        let Some(rest) = rest.strip_prefix(',') else {
-            return false;
-        };
-        fields = rest.trim_start();
+        fields = fields[comma + 1..].trim_start();
     }
-    true
+    complete
 }
 
-fn consume_bib_value(mut value: &str) -> Option<&str> {
+fn consume_field(fields: &str) -> Option<(&str, &str, &str)> {
+    let sep = fields.find(['=', ','])?;
+    let name = fields[..sep].trim_end();
+    if fields.as_bytes()[sep] != b'='
+        || name.is_empty()
+        || name.contains(char::is_whitespace)
+        || name.contains(['#', '{', '}', '"'])
+    {
+        return None;
+    }
+    let (raw, rest) = consume_bib_value(fields[sep + 1..].trim_start())?;
+    Some((name, raw, rest))
+}
+
+// Keep the first component for display as before, but consume the whole
+// expression so concatenations cannot shift the following field.
+fn consume_bib_value(mut value: &str) -> Option<(&str, &str)> {
+    let mut first = None;
     loop {
         let end = match value.as_bytes().first()? {
             b'{' => braced_end(value)?,
@@ -481,11 +468,15 @@ fn consume_bib_value(mut value: &str) -> Option<&str> {
         if end == 0 {
             return None;
         }
+        let part = first.get_or_insert_with(|| match value.as_bytes()[0] {
+            b'{' | b'"' => &value[1..end - 1],
+            _ => &value[..end],
+        });
         let rest = value[end..].trim_start();
         if let Some(next) = rest.strip_prefix('#') {
             value = next.trim_start();
         } else {
-            return Some(rest);
+            return Some((*part, rest));
         }
     }
 }
@@ -507,6 +498,7 @@ fn bib_entry_end(entry: &str, open: u8) -> Option<usize> {
             b'}' if groups > 0 => groups -= 1,
             b'}' if open == b'{' && !quoted => return Some(index),
             b')' if open == b'(' && groups == 0 && !quoted => return Some(index),
+            b',' if open == b',' && groups == 0 && !quoted => return Some(index),
             _ => {}
         }
     }
