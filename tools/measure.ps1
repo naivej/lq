@@ -39,6 +39,15 @@ Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($bod
 $review = Join-Path $dir 'review.lyx'
 $pending = "\begin_layout Standard`n" + ("\change_inserted 2 123`nold`n\change_unchanged`n.`n" * 800) + "\end_layout`n"
 Set-Content -LiteralPath $review -Encoding utf8NoBOM -Value $sample.Replace($body, $pending)
+# The first row is permanent, the following rows belong to the reviewer.
+$table = Join-Path $dir 'table.lyx'
+$cell = "<cell alignment=`"left`">`n\begin_inset Text`n`n\begin_layout Plain Layout`nitem`n\end_layout`n\end_inset`n</cell>`n"
+$row = ($cell * 3) + "</row>`n"
+$grid = "\begin_layout Standard`n\begin_inset Tabular`n<lyxtabular version=`"3`" rows=`"401`" columns=`"3`">`n<features>`n" +
+    ("<column alignment=`"left`">`n" * 3) + "<row>`n$row" + ("<row change=`"inserted 1 123`">`n$row" * 400) +
+    "</lyxtabular>`n\end_inset`n\end_layout`n"
+$marked = $sample.Replace($body, $grid).Replace('\end_header', "\author 1 `"lq user`"`n\end_header")
+Set-Content -LiteralPath $table -Encoding utf8NoBOM -Value $marked
 # A warm vector-image cache hit must validate the source and reuse its PNG.
 $graphic = Join-Path $dir 'graphic.lyx'
 if ('96MiB cached graphic' -match $Filter) {
@@ -74,6 +83,7 @@ $cases = [ordered]@{
     '3k insert after' = 'insert', $edit, 'layout[Standard]', 'after', '--layout', 'Standard', '--text', 'Inserted'
     '12k styled replace' = 'set', $edit, 'layout:property(emph)', 'new', '--find', 'old'
     '12k direct text' = 'set', $edit, 'layout text:property(emph)', 'new'
+    '400 table rows replay' = 'undo', $edit, 'inset[Tabular]'
     '800 pending text' = 'set', $edit, 'layout text:change(inserted)', 'new'
     '20k delete one' = 'delete', $edit, 'layout[Standard]:first'
     '20k tracked replace' = $replace
@@ -120,6 +130,8 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $lists -Destination $edit
     } elseif ($name -like '12k *') {
         Copy-Item -LiteralPath $styled -Destination $edit
+    } elseif ($name -eq '400 table rows replay') {
+        Copy-Item -LiteralPath $table -Destination $edit
     } elseif ($name -eq '800 pending text') {
         Copy-Item -LiteralPath $review -Destination $edit
     } elseif ($name -in '20k tracked replace', '20k undo', '20k delete one') {

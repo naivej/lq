@@ -2056,6 +2056,9 @@ fn table_picker_errors_leave_file_bytes_alone() {
     }
 }
 
+#[path = "properties/tables.rs"]
+mod generated;
+
 #[test]
 fn table_selects_appendix_by_displayed_number() {
     let env = MutationSession::new();
