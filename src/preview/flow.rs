@@ -1,5 +1,6 @@
 //! Flow flatten, lists, abstract, environments.
 
+use super::fragment::{Fragment, Page};
 use super::inline::Inline;
 use super::styles::{Group, Label, LayoutRole};
 use super::{FlowItem, RenderCtx, insets, mapping};
@@ -76,47 +77,11 @@ fn flatten_into(ctx: &RenderCtx<'_>, nodes: &[NodeId], depth: i32, out: &mut Vec
     }
 }
 
-/// Only the top-level article can be streamed. Nested layouts may still
-/// need to be inspected, wrapped or discarded by the enclosing inset.
-#[derive(Default)]
-pub(super) struct Page<'a> {
-    pub buffer: String,
-    pub send: Option<&'a mut dyn FnMut(&str)>,
-}
-
-impl Page<'_> {
-    fn push_str(&mut self, fragment: &str) {
-        const BATCH: usize = 64 * 1024;
-        if self.buffer.len() + fragment.len() >= BATCH
-            && let Some(send) = &mut self.send
-        {
-            if !self.buffer.is_empty() {
-                send(&self.buffer);
-                self.buffer.clear();
-            }
-            // A long paste, table or run of changes can fill a page on
-            // its own. Forward the borrowed text without copying it.
-            if fragment.len() >= BATCH {
-                send(fragment);
-                return;
-            }
-        }
-        self.buffer.push_str(fragment);
-    }
-}
-
-impl Write for Page<'_> {
-    fn write_str(&mut self, fragment: &str) -> std::fmt::Result {
-        self.push_str(fragment);
-        Ok(())
-    }
-}
-
-pub(crate) fn render_flow_items(
+pub(super) fn render_flow_items(
     items: &[FlowItem],
     ctx: &mut RenderCtx<'_>,
     outer_state: Option<&Inline<'_>>,
-) -> String {
+) -> Fragment {
     let mut page = Page::default();
     write_flow(items, ctx, outer_state, &mut page);
     page.buffer
@@ -257,15 +222,19 @@ pub(super) fn write_flow(
                 deleted_only,
                 standalone_wrap,
             } = super::inline::paragraph(item.node, ctx, outer_state);
-            let trimmed = inner.trim();
-            if trimmed.is_empty() || (lists.is_open() && is_break_chrome_only(trimmed)) {
+            if inner.is_blank()
+                || (lists.is_open()
+                    && inner
+                        .parts()
+                        .all(|s| s.trim().is_empty() || is_break_chrome_only(s)))
+            {
                 // A separator ends this level but leaves outer items open.
                 lists.close_from(item.depth, html);
                 return;
             }
             lists.close_from(0, html);
             if standalone_wrap {
-                html.push_str(&inner);
+                html.append(inner);
                 return;
             }
             let first_of_run = i == 0
@@ -277,13 +246,15 @@ pub(super) fn write_flow(
             mapping::emit_token(ctx, &id, owner);
             write!(
                 html,
-                "<div class=\"{}{}\"{}{}>{label}{inner}</div>",
+                "<div class=\"{}{}\"{}{}>{label}",
                 item.style.class,
                 deleted_class,
                 mapping::mapping_attrs(&id),
                 item.style.attributes(ctx, item.node)
             )
             .unwrap();
+            html.append(inner);
+            html.push_str("</div>");
         });
         i += 1;
     }

@@ -6,6 +6,7 @@ pub(crate) use tabular::tabular_is_longtable;
 
 use super::cite;
 use super::flow::{self, flatten_flow, inset_flow};
+use super::fragment::Fragment;
 use super::graphics;
 use super::inline::{Inline, render_children};
 use super::labels::LabelKind;
@@ -31,7 +32,9 @@ pub(crate) fn render_layout_inline(
     ctx: &mut RenderCtx<'_>,
     outer_state: Option<&Inline<'_>>,
 ) -> String {
-    super::inline::paragraph(layout, ctx, outer_state).html
+    super::inline::paragraph(layout, ctx, outer_state)
+        .html
+        .finish()
 }
 
 pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>, attrs: &str) -> String {
@@ -50,16 +53,16 @@ pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>, attrs: &str)
     format!(r#"<div{attrs} class="initial">{cap}{body}</div>"#)
 }
 
-pub(crate) fn render_inset(
+pub(super) fn render_inset(
     block: NodeId,
     parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
-) -> String {
+) -> Fragment {
     let Syntax::Block { tag, args, .. } = ctx.doc().kind(block) else {
-        return String::new();
+        return Fragment::default();
     };
     if tag != "inset" {
-        return render_children(block, Some(parent_state), ctx);
+        return render_children(block, Some(parent_state), ctx).into();
     }
     let kind = args.unwrap_or("").trim().to_string();
     let owner = token_owner(ctx, block);
@@ -85,39 +88,34 @@ fn render_inset_body(
     parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
     owner_parent: Option<NodeId>,
-) -> String {
+) -> Fragment {
     if kind == "ERT" {
-        return wrap_plain_text_marker(ctx, "ert", "ERT", &ert_plain_text(ctx.doc(), block));
+        return wrap_plain_text_marker(ctx, "ert", "ERT", &ert_plain_text(ctx.doc(), block)).into();
     }
+    // A container's body may itself contain many paragraphs and insets.
+    // Give the owner its ID after rendering the body, then wrap those
+    // same fragments without flattening intermediate levels.
     if kind == "Note Note" || kind == "Note Comment" {
-        let label = if kind == "Note Comment" {
-            "Comment"
+        let (class, label) = if kind == "Note Comment" {
+            ("note note-comment", "Comment")
         } else {
-            "Note"
-        };
-        let cls = if kind == "Note Comment" {
-            "note note-comment"
-        } else {
-            "note note-note"
+            ("note note-note", "Note")
         };
         // InsetText::updateBuffer resets and restores counters for notes.
         let saved = std::mem::take(&mut ctx.counters);
-        let inner = render_inset_layouts(block, parent_state, ctx);
+        let inner = layout_fragments(block, parent_state, ctx);
         ctx.counters = saved;
-        return wrap_disclosure(ctx, cls, label, &inner, None);
+        return disclose(ctx, class, label, inner, None);
     }
     if is_non_output_inset(ctx.doc(), block, ctx.branches()) {
-        return String::new();
+        return Fragment::default();
     }
-    if kind == "Note Greyedout" || kind.starts_with("Note Greyedout") {
-        let inner = render_inset_layouts(block, parent_state, ctx);
-        return wrap_disclosure(
-            ctx,
-            "note note-greyedout",
-            "Greyedout",
-            &format!(r#"<span class="note_greyedout" style="color:#A0A0A0">{inner}</span>"#),
-            None,
+    if kind.starts_with("Note Greyedout") {
+        let inner = layout_fragments(block, parent_state, ctx).wrap(
+            r#"<span class="note_greyedout" style="color:#A0A0A0">"#.into(),
+            "</span>",
         );
+        return disclose(ctx, "note note-greyedout", "Greyedout", inner, None);
     }
     if kind == "Foot" || kind.starts_with("Foot ") {
         // Use the same provisional (deleted) or live number as the
@@ -130,23 +128,60 @@ fn render_inset_body(
         };
         if ctx.in_title {
             let inner = render_foot_inner(block, parent_state, ctx);
-            return wrap_disclosure(
+            return disclose(
                 ctx,
                 "foot foot_intitle",
                 &mark,
-                &inner,
+                inner.into(),
                 Some(("foot_intitle_label", "foot_intitle_inner")),
             );
         }
-        let inner = render_inset_layouts(block, parent_state, ctx);
-        return wrap_disclosure(
+        let inner = layout_fragments(block, parent_state, ctx);
+        return disclose(
             ctx,
             "foot",
             &mark,
-            &inner,
+            inner,
             Some(("foot_label", "foot_inner")),
         );
     }
+    if kind == "Phantom" || kind.starts_with("Phantom ") {
+        // InsetPhantom draws an InsetCollapsible. Its contents still own
+        // links, changes and selections when the reader opens it.
+        let nested = inset_flow(ctx, block);
+        let label = phantom_summary_label(kind);
+        if nested.is_empty() {
+            return wrap_plain_text_marker(ctx, "phantom", &label, "").into();
+        }
+        let inner = flow::render_flow_items(&nested, ctx, Some(parent_state));
+        return disclose(ctx, "phantom", &label, inner, None);
+    }
+    if kind == "Marginal" || kind.starts_with("Marginal ") {
+        let inner = layout_fragments(block, parent_state, ctx);
+        return disclose(ctx, "marginal", "Margin", inner, None);
+    }
+    if let Some(name) = kind.strip_prefix("Branch ") {
+        let name = name.trim();
+        let name = if name.is_empty() { "Branch" } else { name };
+        let inner = layout_fragments(block, parent_state, ctx);
+        return disclose(ctx, "branch", &format!("Branch: {name}"), inner, None);
+    }
+    if kind.starts_with("Box ") {
+        return render_box(block, kind, parent_state, ctx);
+    }
+    if kind == "Text" {
+        return layout_fragments(block, parent_state, ctx);
+    }
+    render_specialized(block, kind, parent_state, ctx, owner_parent).into()
+}
+
+fn render_specialized(
+    block: NodeId,
+    kind: &str,
+    parent_state: &Inline<'_>,
+    ctx: &mut RenderCtx<'_>,
+    owner_parent: Option<NodeId>,
+) -> String {
     if kind == "FormulaMacro" || kind.starts_with("FormulaMacro") {
         return String::new();
     }
@@ -187,17 +222,6 @@ fn render_inset_body(
         }
         return String::new();
     }
-    if kind == "Phantom" || kind.starts_with("Phantom ") {
-        // InsetPhantom draws an InsetCollapsible. Its contents still
-        // own links, changes and selections when the reader opens it.
-        let nested = inset_flow(ctx, block);
-        let label = phantom_summary_label(kind);
-        if nested.is_empty() {
-            return wrap_plain_text_marker(ctx, "phantom", &label, "");
-        }
-        let body = flow::render_flow_items(&nested, ctx, Some(parent_state));
-        return wrap_disclosure(ctx, "phantom", &label, &body, None);
-    }
     if kind == "Info" || kind.starts_with("Info ") {
         return render_info(block, ctx);
     }
@@ -206,10 +230,6 @@ fn render_inset_body(
     }
     if kind.starts_with("Float ") {
         return render_float(block, kind, parent_state, ctx);
-    }
-    if kind == "Marginal" || kind.starts_with("Marginal ") {
-        let inner = render_inset_layouts(block, parent_state, ctx);
-        return wrap_disclosure(ctx, "marginal", "Margin", &inner, None);
     }
     if kind.starts_with("Wrap ") {
         return render_wrap(block, parent_state, ctx);
@@ -357,9 +377,6 @@ fn render_inset_body(
             return format!("<{tag}>{}</{tag}>", render_flex_inline(block, ctx));
         }
     }
-    if kind == "Text" {
-        return render_inset_layouts(block, parent_state, ctx);
-    }
     if kind == "Flex Noun" || kind.starts_with("Flex Noun") {
         return format!(
             r#"<span class="noun">{}</span>"#,
@@ -497,9 +514,6 @@ fn render_inset_body(
             render_inset_layouts(block, parent_state, ctx)
         );
     }
-    if kind.starts_with("Box ") {
-        return render_box(block, kind, parent_state, ctx);
-    }
     if kind.starts_with("Flex Subequations") {
         let disclosed = ctx.number_at(block).is_none();
         if disclosed {
@@ -539,12 +553,6 @@ fn render_inset_body(
     }
     if kind == "FloatList" || kind.starts_with("FloatList ") {
         return render_float_list(kind.trim_start_matches("FloatList").trim(), ctx);
-    }
-    if let Some(name) = kind.strip_prefix("Branch ") {
-        let name = name.trim();
-        let name = if name.is_empty() { "Branch" } else { name };
-        let inner = render_inset_layouts(block, parent_state, ctx);
-        return wrap_disclosure(ctx, "branch", &format!("Branch: {name}"), &inner, None);
     }
     if kind.starts_with("Flex ") {
         return render_flex_default(kind, block, parent_state, ctx);
@@ -591,11 +599,15 @@ fn render_inset_layouts(
     parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
+    layout_fragments(block, parent_state, ctx).finish()
+}
+
+fn layout_fragments(block: NodeId, parent_state: &Inline<'_>, ctx: &mut RenderCtx<'_>) -> Fragment {
     let nested = inset_flow(ctx, block);
     if !nested.is_empty() {
         return flow::render_flow_items(&nested, ctx, Some(parent_state));
     }
-    render_children(block, Some(parent_state), ctx)
+    render_children(block, Some(parent_state), ctx).into()
 }
 
 pub(crate) use crate::text_utils::formula_source;
@@ -769,6 +781,32 @@ fn wrap_disclosure_attrs(
     opts: Option<(&str, &str)>,
     extra_attrs: &str,
 ) -> String {
+    let mut html = disclosure_open(ctx, class_name, summary_label, opts, extra_attrs);
+    html.push_str(body_html);
+    html.push_str("</span></details>");
+    html
+}
+
+fn disclose(
+    ctx: &mut RenderCtx<'_>,
+    class_name: &str,
+    summary_label: &str,
+    body: Fragment,
+    opts: Option<(&str, &str)>,
+) -> Fragment {
+    body.wrap(
+        disclosure_open(ctx, class_name, summary_label, opts, ""),
+        "</span></details>",
+    )
+}
+
+fn disclosure_open(
+    ctx: &mut RenderCtx<'_>,
+    class_name: &str,
+    summary_label: &str,
+    opts: Option<(&str, &str)>,
+    extra_attrs: &str,
+) -> String {
     let (sum_cls, body_cls) = opts.unwrap_or(("disclose-summary", "disclose-body"));
     let mut id_attr = String::new();
     if let Some(owner) = ctx.current_inset.clone() {
@@ -777,7 +815,7 @@ fn wrap_disclosure_attrs(
         id_attr = mapping_attrs(&id);
     }
     format!(
-        r#"<details class="disclose {}"{id_attr}{extra_attrs}><summary class="{}">{}</summary><span class="{}">{body_html}</span></details>"#,
+        r#"<details class="disclose {}"{id_attr}{extra_attrs}><summary class="{}">{}</summary><span class="{}">"#,
         escape_live_html(class_name),
         escape_live_html(sum_cls),
         escape_live_html(summary_label),
@@ -1172,7 +1210,7 @@ fn render_box(
     kind: &str,
     parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
-) -> String {
+) -> Fragment {
     let variant = kind["Box ".len()..].trim();
     let variant = if variant.is_empty() { "Boxed" } else { variant };
     let width = width_to_css(find_property(ctx.doc(), block, "width").as_deref());
@@ -1182,16 +1220,15 @@ fn render_box(
         format!(r#" style="width: {}""#, escape_live_html(&width))
     };
     let full = if width == "100%" { " box-full" } else { "" };
-    let inner = render_inset_layouts(block, parent_state, ctx);
-    let box_html = format!(
-        r#"<div class="{}"{style}>{inner}</div>"#,
-        escape_live_html(variant)
+    let inner = layout_fragments(block, parent_state, ctx).wrap(
+        format!(r#"<div class="{}"{style}>"#, escape_live_html(variant)),
+        "</div>",
     );
-    wrap_disclosure(
+    disclose(
         ctx,
         &format!("box {}{full}", layout_slug(variant)),
         "Box",
-        &box_html,
+        inner,
         None,
     )
 }
@@ -1870,7 +1907,7 @@ fn render_include(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
     }
     let Some(html) = with_child_document(block, &filename, ctx, |source, ctx| {
         let items = flatten_flow(ctx, &source.body);
-        flow::render_flow_items(&items, ctx, None)
+        flow::render_flow_items(&items, ctx, None).finish()
     }) else {
         return String::new();
     };

@@ -487,6 +487,32 @@ proptest! {
     }
 
     #[test]
+    fn nested_large_siblings_stream_in_order_and_preserve_change_boundaries(
+        sizes in prop::collection::vec(16384usize..21000, 2..5),
+        depth in 1usize..38,
+        title in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let mut body = String::new();
+        for (i, size) in sizes.into_iter().enumerate() {
+            let text = "🦜".repeat(size);
+            body.push_str(&format!(
+                "Before{i}\n\\begin_inset Foot\nstatus open\n\n\\begin_layout Plain Layout\n\\change_inserted 1 123\nPart{i} {text} <&>\n\\change_unchanged\n\\end_layout\n\\end_inset\nAfter{i}\n"
+            ));
+        }
+        let open = "\\begin_inset Box Frameless\nstatus open\n\n\\begin_layout Plain Layout\n"
+            .repeat(depth);
+        let close = "\\end_layout\n\\end_inset\n".repeat(depth);
+        let outer = if title { "Title" } else { "Standard" };
+        let document = env.write_lyx(
+            "nested.lyx",
+            &format!("\\begin_layout {outer}\n{open}{body}{close}\\end_layout\n{PARAGRAPHS}"),
+            "\\textclass article\n\\author 1 \"Alice\"\n",
+        );
+        assert_stream_matches_columns(&env, &["preview", path_arg(&document)]);
+    }
+
+    #[test]
     fn streaming_handles_a_single_item_larger_than_the_page_buffer(
         layout in prop::sample::select(vec![
             "Standard",

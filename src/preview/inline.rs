@@ -2,6 +2,7 @@
 //! independent runs. Child insets start a new local change scope.
 
 use super::fonts::Fonts;
+use super::fragment::Fragment;
 use super::insets::render_inset;
 use super::mapping::{self, AUTHOR_COLOR_COUNT, TokenOwner, emit_token, mapping_attrs};
 use super::{LiveChangeType, RenderCtx};
@@ -52,7 +53,7 @@ struct Change {
 }
 
 pub(crate) struct Inline<'a> {
-    html: String,
+    html: Fragment,
     pub(super) fonts: Fonts<'a>,
     pub(super) changes: ChangeContext,
     change: Option<Change>,
@@ -61,7 +62,7 @@ pub(crate) struct Inline<'a> {
 // Keep the visibility decision with the writer. A surviving inset can
 // contribute an entire formula or a button without a single text node.
 pub(super) struct Paragraph {
-    pub html: String,
+    pub html: Fragment,
     pub deleted_only: bool,
     pub standalone_wrap: bool,
 }
@@ -104,6 +105,7 @@ pub(super) fn render_tied_text(
         }),
     )
     .html
+    .finish()
 }
 
 pub(super) fn render_children(
@@ -111,13 +113,13 @@ pub(super) fn render_children(
     outer: Option<&Inline<'_>>,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
-    render(parent, outer, ctx, None).html
+    render(parent, outer, ctx, None).html.finish()
 }
 
 pub(super) fn render_description(layout: NodeId, ctx: &mut RenderCtx<'_>) -> (String, String) {
     let mut term = String::new();
     let body = render(layout, None, ctx, Some(Split::Description(&mut term)));
-    (term, body.html)
+    (term, body.html.finish())
 }
 
 fn render(
@@ -134,7 +136,7 @@ fn render(
     let mut has_content = false;
     let mut wrap_end = None;
     let mut out = Inline {
-        html: String::new(),
+        html: Fragment::default(),
         fonts: outer
             .map(|parent| parent.fonts.inherited())
             .unwrap_or_default(),
@@ -145,7 +147,7 @@ fn render(
         match doc.kind(child) {
             kind if let Some(text) = kind.prose_text() => {
                 has_content |= !out.changes.locally_deleted() && !text.trim().is_empty();
-                out.fonts.open(&mut out.html);
+                out.fonts.open(&mut out.html.tail);
                 if let Some(Split::Tie { remaining, mark }) = &mut split {
                     let length = text.chars().count();
                     if *remaining > length {
@@ -157,7 +159,7 @@ fn render(
                             .nth(*remaining)
                             .map_or(text.len(), |(i, _)| i);
                         out.text(&text[..cut]);
-                        out.html.push(*mark);
+                        out.html.tail.push(*mark);
                         out.text(&text[cut..]);
                         split = None;
                     }
@@ -171,7 +173,7 @@ fn render(
                     if skip != 0 {
                         out.snippet(" ");
                     }
-                    out.fonts.open(&mut out.html);
+                    out.fonts.open(&mut out.html.tail);
                     out.text(&text[cut + skip..]);
                 } else {
                     out.text(text);
@@ -180,17 +182,17 @@ fn render(
             Syntax::Property { key, value } => {
                 if key == "SpecialChar" {
                     has_content |= !out.changes.locally_deleted();
-                    out.fonts.open(&mut out.html);
+                    out.fonts.open(&mut out.html.tail);
                     out.special(value.unwrap_or(""));
                 } else if key == "backslash" {
                     has_content |= !out.changes.locally_deleted();
-                    out.fonts.open(&mut out.html);
+                    out.fonts.open(&mut out.html.tail);
                     out.text("\\");
                 } else if is_change_marker_key(key) {
                     out.change_marker(key, value, ctx);
                     has_deletion |= out.changes.locally_deleted();
                 } else {
-                    out.fonts.update(key, value, &mut out.html);
+                    out.fonts.update(key, value, &mut out.html.tail);
                 }
             }
             Syntax::Block { tag, args, .. } => {
@@ -205,7 +207,7 @@ fn render(
                 {
                     out.split_term(term, ctx);
                 }
-                out.fonts.open(&mut out.html);
+                out.fonts.open(&mut out.html.tail);
                 let html = render_inset(child, &out, ctx);
                 // A label occupies a destination, but draws no content.
                 has_content |= !out.changes.locally_deleted()
@@ -215,11 +217,11 @@ fn render(
                 // contents of other insets never determine that placement.
                 let wrap = tag == "inset"
                     && args.is_some_and(|a| a.trim().starts_with("Wrap "))
-                    && out.html.trim().is_empty()
+                    && out.html.is_blank()
                     && !html.is_empty();
-                out.html.push_str(&html);
+                out.html.append(html);
                 if wrap {
-                    wrap_end = Some(out.html.len());
+                    wrap_end = Some(out.html.end());
                 }
                 if tag == "inset"
                     && let Some(run) = &mut out.change
@@ -237,14 +239,10 @@ fn render(
     .then_some(parent);
     out.end_change(ctx, paragraph_break);
     if let Some(Split::Description(term)) = split {
-        *term = std::mem::take(&mut out.html);
+        *term = std::mem::take(&mut out.html).finish();
     }
     Paragraph {
-        standalone_wrap: wrap_end.is_some_and(|end| {
-            out.html
-                .get(end..)
-                .is_some_and(|rest| rest.trim().is_empty())
-        }),
+        standalone_wrap: wrap_end.is_some_and(|end| out.html.blank_after(end)),
         html: out.html,
         deleted_only: has_deletion && !has_content,
     }
@@ -269,15 +267,15 @@ fn description_boundary(text: &str) -> Option<(usize, usize)> {
 
 impl Inline<'_> {
     fn split_term(&mut self, term: &mut String, ctx: &RenderCtx<'_>) {
-        self.fonts.close(&mut self.html);
-        *term = std::mem::take(&mut self.html);
+        self.fonts.close(&mut self.html.tail);
+        *term = std::mem::take(&mut self.html).finish();
         if let Some(change) = &self.change {
             // Only an accepted insertion can span this boundary. Keep a
             // single token and navigation entry. Both halves share its ref.
             let entry = &ctx.changes.rows[change.index];
             debug_assert_eq!(entry.type_, LiveChangeType::Inserted);
             term.push_str("</ins>");
-            self.html = format!(
+            self.html.tail = format!(
                 r#"<ins class="change-inserted change-author-{}" data-ref="change-{}">"#,
                 change.slot,
                 change.index + 1
@@ -295,27 +293,28 @@ impl Inline<'_> {
         let mut last = 0;
         for (start, end, name) in special_char_spans(text) {
             self.snippet(&text[last..start]);
-            push_escaped(&mut self.html, &text[last..start]);
+            push_escaped(&mut self.html.tail, &text[last..start]);
             self.special(name);
             last = end;
         }
         self.snippet(&text[last..]);
-        push_escaped(&mut self.html, &text[last..]);
+        push_escaped(&mut self.html.tail, &text[last..]);
     }
 
     fn special(&mut self, name: &str) {
         let glyph = special_char(name);
         self.snippet(glyph);
         self.html
+            .tail
             .push_str(r#"<span class="specialchar" data-lq-text="\SpecialChar "#);
-        push_escaped(&mut self.html, name);
-        self.html.push_str("\">");
-        push_escaped(&mut self.html, glyph);
-        self.html.push_str("</span>");
+        push_escaped(&mut self.html.tail, name);
+        self.html.tail.push_str("\">");
+        push_escaped(&mut self.html.tail, glyph);
+        self.html.tail.push_str("</span>");
     }
 
     fn end_change(&mut self, ctx: &mut RenderCtx<'_>, paragraph_break: Option<NodeId>) {
-        self.fonts.close(&mut self.html);
+        self.fonts.close(&mut self.html.tail);
         let Some(run) = self.change.take() else {
             return;
         };
@@ -331,9 +330,9 @@ impl Inline<'_> {
             LiveChangeType::Deleted => ("Deleted", "</del>"),
         };
         if glyph {
-            self.html.push_str(&format!(r#"<span class="change-paragraph-break" role="img" aria-label="{verb} paragraph break">¶</span>"#));
+            self.html.tail.push_str(&format!(r#"<span class="change-paragraph-break" role="img" aria-label="{verb} paragraph break">¶</span>"#));
         }
-        self.html.push_str(end);
+        self.html.tail.push_str(end);
     }
 
     fn change_marker(&mut self, key: &str, value: Option<&str>, ctx: &mut RenderCtx<'_>) {
@@ -374,7 +373,7 @@ impl Inline<'_> {
             LiveChangeType::Inserted => ("ins", "change-inserted"),
             LiveChangeType::Deleted => ("del", "change-deleted"),
         };
-        self.html.push_str(&format!(
+        self.html.tail.push_str(&format!(
             r#"<{tag} class="{class} change-author-{slot}"{}>"#,
             mapping_attrs(&anchor_id)
         ));

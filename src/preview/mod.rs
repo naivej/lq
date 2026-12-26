@@ -11,6 +11,7 @@ mod compare;
 mod floats;
 mod flow;
 mod fonts;
+mod fragment;
 mod graphics;
 mod index;
 mod inline;
@@ -780,16 +781,16 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     };
     index::load_bibliography(&body, &mut ctx);
     index::index_document(&body, &mut ctx);
-    let mut page = flow::Page {
-        buffer: format!("<article{}>", article_par_attrs(ast, ctx.par_indent)),
+    let mut page = fragment::Page {
+        buffer: format!("<article{}>", article_par_attrs(ast, ctx.par_indent)).into(),
         send: match asset_output {
             PreviewAssetOutput::Stream(_, send) => Some(send),
             _ => None,
         },
     };
-    let body_start = page.buffer.len();
+    let body_start = page.buffer.tail.len();
     flow::write_flow(&flow::flatten_flow(&ctx, &body), &mut ctx, None, &mut page);
-    let mut html = ctx.rasters.finish(page.buffer, body_start);
+    let mut html = ctx.rasters.finish(page.buffer.finish(), body_start);
     ctx.icons.finish(&mut html);
     html.push_str("</article>");
     if let Some(send) = page.send {
