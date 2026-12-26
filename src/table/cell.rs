@@ -14,6 +14,7 @@ use crate::text_utils::{
 };
 use crate::tracked_changes::RegionState;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 
 pub(super) const INSET_KEYS: &[&str] = &[
     "formula",
@@ -29,9 +30,9 @@ pub(super) const INSET_KEYS: &[&str] = &[
 pub(crate) type Cell = Vec<Run>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Run {
+pub(crate) enum Run<I = Inline> {
     Text(String),
-    Inline(Inline),
+    Inline(I),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,13 +156,6 @@ impl Inline {
             }
             _ => unreachable!("pass-through insets come from the destination cell"),
         }
-    }
-
-    pub(super) fn into_json(mut self) -> Value {
-        if let Some(at) = self.at {
-            self.fields.insert("at".into(), Value::String(at));
-        }
-        Value::Object(self.fields)
     }
 }
 
@@ -293,7 +287,7 @@ pub(super) fn paragraphs(runs: Cell) -> Vec<Cell> {
     paragraphs
 }
 
-fn push_text(runs: &mut Cell, text: &str) {
+fn push_text<I>(runs: &mut Vec<Run<I>>, text: &str) {
     if !text.is_empty() {
         if let Some(Run::Text(previous)) = runs.last_mut() {
             previous.push_str(text);
@@ -338,6 +332,13 @@ pub(super) struct SeenInset {
     pub(super) fragment: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+struct LiveInset<'a> {
+    value: &'a Inline,
+    inset: &'a SeenInset,
+    state: &'a RegionState,
+}
+
 impl CellSource {
     pub(super) fn read(doc: &Document, cell: NodeId, addresses: &QueryIndex) -> Self {
         let mut layouts = Vec::new();
@@ -371,11 +372,7 @@ impl CellSource {
         }
     }
 
-    pub(super) fn runs(&self, doc: &Document) -> Cell {
-        let insets: Vec<_> = self
-            .insets()
-            .filter(|(atom, inset)| !atom.state.is_deleted() && inset.inline.is_some())
-            .collect();
+    fn runs(&self) -> Vec<Run<LiveInset<'_>>> {
         let mut runs = Vec::new();
         for (index, paragraph) in self.paragraphs.iter().enumerate() {
             if index != 0 {
@@ -389,20 +386,12 @@ impl CellSource {
                 match &atom.kind {
                     SourceKind::Text { text, .. } => push_text(&mut runs, text),
                     SourceKind::Inset(inset) => {
-                        if let Some(mut inline) = inset.inline.clone() {
-                            if inline.opaque()
-                                || insets.iter().any(|(other_atom, other)| {
-                                    other
-                                        .inline
-                                        .as_ref()
-                                        .is_some_and(|other| other.fields == inline.fields)
-                                        && (other_atom.state != atom.state
-                                            || !same_subtree(doc, inset.node, other.node))
-                                })
-                            {
-                                inline.at = Some(inset.at.clone());
-                            }
-                            runs.push(Run::Inline(inline));
+                        if let Some(value) = &inset.inline {
+                            runs.push(Run::Inline(LiveInset {
+                                value,
+                                inset,
+                                state: &atom.state,
+                            }));
                         }
                     }
                     _ => {}
@@ -410,6 +399,67 @@ impl CellSource {
             }
         }
         runs
+    }
+
+    pub(super) fn unchanged(&self, requested: &Cell) -> bool {
+        let current = self.runs();
+        current.len() == requested.len()
+            && current
+                .iter()
+                .zip(requested)
+                .all(|(old, new)| match (old, new) {
+                    (Run::Text(old), Run::Text(new)) => old == new,
+                    (Run::Inline(old), Run::Inline(new)) => {
+                        old.value.fields == new.fields
+                            && new
+                                .at
+                                .as_ref()
+                                .is_none_or(|expected| expected == &old.inset.at)
+                    }
+                    _ => false,
+                })
+    }
+
+    pub(super) fn json(&self, doc: &Document) -> Value {
+        let mut runs = self.runs();
+        // Adjacent prose is joined, including across omitted insets.
+        if runs.is_empty() || matches!(&runs[..], [Run::Text(_)]) {
+            return Value::String(match runs.pop() {
+                Some(Run::Text(text)) => text,
+                _ => String::new(),
+            });
+        }
+
+        // An address is needed for every instance of a value as soon as
+        // two instances differ in settings or authorship.
+        let mut groups = HashMap::new();
+        for run in &runs {
+            if let Run::Inline(old) = run
+                && !old.value.opaque()
+            {
+                let group = groups.entry(&old.value.fields).or_insert(Some(*old));
+                if let Some(first) = *group
+                    && (first.state != old.state
+                        || !same_subtree(doc, first.inset.node, old.inset.node))
+                {
+                    *group = None;
+                }
+            }
+        }
+        Value::Array(
+            runs.into_iter()
+                .map(|run| match run {
+                    Run::Text(text) => Value::String(text),
+                    Run::Inline(old) => {
+                        let mut fields = old.value.fields.clone();
+                        if old.value.opaque() || groups[&old.value.fields].is_none() {
+                            fields.insert("at".into(), Value::String(old.inset.at.clone()));
+                        }
+                        Value::Object(fields)
+                    }
+                })
+                .collect(),
+        )
     }
 
     pub(super) fn insets(&self) -> impl Iterator<Item = (&SourceAtom, &SeenInset)> {
@@ -458,6 +508,9 @@ impl CellSource {
 }
 
 pub(super) fn same_subtree(doc: &Document, a: NodeId, b: NodeId) -> bool {
+    if a == b {
+        return true;
+    }
     let a = doc.node(a);
     let b = doc.node(b);
     a.kind == b.kind
@@ -466,27 +519,6 @@ pub(super) fn same_subtree(doc: &Document, a: NodeId, b: NodeId) -> bool {
             .iter()
             .zip(&b.children)
             .all(|(&a, &b)| same_subtree(doc, a, b))
-}
-
-pub(super) fn cell_json(runs: Cell) -> Value {
-    if runs.iter().all(|run| matches!(run, Run::Text(_))) {
-        return Value::String(
-            runs.into_iter()
-                .filter_map(|run| match run {
-                    Run::Text(text) => Some(text),
-                    Run::Inline(_) => None,
-                })
-                .collect(),
-        );
-    }
-    Value::Array(
-        runs.into_iter()
-            .map(|run| match run {
-                Run::Text(text) => Value::String(text),
-                Run::Inline(inline) => inline.into_json(),
-            })
-            .collect(),
-    )
 }
 
 fn collect_layouts(doc: &Document, root: NodeId, out: &mut Vec<NodeId>) {

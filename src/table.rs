@@ -323,7 +323,7 @@ pub(crate) fn read_grid(
                 });
             }
             let source = CellSource::read(doc, cell.inset, addresses);
-            fields.push(cell::cell_json(source.runs(doc)));
+            fields.push(source.json(doc));
             let (deleted, inserted) = source.changes();
             if deleted.is_some() || inserted.is_some() {
                 cell_changes.push(CellChange {

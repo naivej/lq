@@ -68,7 +68,7 @@ pub(super) fn prepare(
     allows_paragraphs: bool,
     tracking: Tracking<'_>,
 ) -> Result<Option<CellEdit>, TableError> {
-    if unchanged(doc, source, &runs) {
+    if source.unchanged(&runs) {
         return Ok(None);
     }
     let mut targets: Vec<Vec<Target>> = cell::paragraphs(runs)
@@ -146,30 +146,6 @@ pub(super) fn prepare(
         end: source.last_state.clone(),
         moved,
     }))
-}
-
-fn unchanged(doc: &Document, source: &CellSource, requested: &Cell) -> bool {
-    let current = source.runs(doc);
-    let mut insets = source
-        .insets()
-        .filter(|(atom, inset)| !atom.state.is_deleted() && inset.inline.is_some());
-    current.len() == requested.len()
-        && current
-            .iter()
-            .zip(requested)
-            .all(|(old, new)| match (old, new) {
-                (Run::Text(old), Run::Text(new)) => old == new,
-                (Run::Inline(old), Run::Inline(new)) => {
-                    let at = &insets
-                        .next()
-                        .expect("one source inset per projected run")
-                        .1
-                        .at;
-                    old.fields == new.fields
-                        && new.at.as_ref().is_none_or(|expected| expected == at)
-                }
-                _ => false,
-            })
 }
 
 fn target(run: Run) -> Target {
