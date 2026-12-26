@@ -258,7 +258,18 @@ function Write-RuledTable($path, $rows, $cols) {
     Set-Content -LiteralPath $path -Encoding utf8NoBOM -Value $sample.Replace($body, $xml)
 }
 if ('4 x 2048 table' -match $Filter) { Write-RuledTable $wideTable 4 2048 }
-if ('1024 x 8 table' -match $Filter) { Write-RuledTable $tallTable 1024 8 }
+if ('1024 x 8 table' -match $Filter -or '8k cells read' -match $Filter -or '8k cells patch' -match $Filter) {
+    Write-RuledTable $tallTable 1024 8
+}
+# Many top-level paragraphs and other grids, but only one table inside
+# a matching paragraph. Both pickers must select the same last grid.
+$manyGrids = Join-Path $dir 'many-grids.lyx'
+if ('2k grids by host' -match $Filter -or '2k grids by position' -match $Filter) {
+    $tiny = "\begin_layout Standard`n\begin_inset Tabular`n<lyxtabular version=`"3`" rows=`"1`" columns=`"1`">`n<features>`n" +
+        "<column alignment=`"left`">`n<row>`n$cell</row>`n</lyxtabular>`n\end_inset`n\end_layout`n"
+    $mixed = ($tiny.Replace('layout Standard','layout Quotation') * 1999) + $body + $tiny
+    Set-Content -LiteralPath $manyGrids -Encoding utf8NoBOM -Value $sample.Replace($body, $mixed)
+}
 $anchors = Join-Path $dir 'anchors.lyx'
 if ('8k shared heading labels' -match $Filter -or '8k label counts' -match $Filter -or '8k label audit' -match $Filter) {
     # Exercise shared nameref metadata. Each label needs the same heading
@@ -473,6 +484,10 @@ $cases = [ordered]@{
     '120k wrapped lines' = 'set', $edit, 'layout:property(emph)', 'twice', '--find', 'once'
     '12k styled replace' = 'set', $edit, 'layout:property(emph)', 'new', '--find', 'old'
     '12k direct text' = 'set', $edit, 'layout text:property(emph)', 'new'
+    '2k grids by host' = 'table', $manyGrids, 'layout[Standard]'
+    '2k grids by position' = 'table', $manyGrids, '--nth', '2000'
+    '8k cells read' = 'table', $tallTable
+    '8k cells patch' = 'table', $edit, 'set', '--data', '{"900,5":"changed"}'
     '400 table rows replay' = 'undo', $edit, 'inset[Tabular]'
     '800 pending text' = 'set', $edit, 'layout text:change(inserted)', 'new'
     '800 mixed find' = 'set', $edit, 'layout text', 'changed', '--find', '.'
@@ -574,6 +589,8 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $manyLines -Destination $edit
     } elseif ($name -in '12k styled replace','12k direct text') {
         Copy-Item -LiteralPath $styled -Destination $edit
+    } elseif ($name -eq '8k cells patch') {
+        Copy-Item -LiteralPath $tallTable -Destination $edit
     } elseif ($name -eq '400 table rows replay') {
         Copy-Item -LiteralPath $table -Destination $edit
     } elseif ($name -in '40k dated edit', '40k dated deletion', '40k replace paragraph') {
