@@ -3,7 +3,6 @@
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::text_utils::{NonOutputIndex, args_match_selector, inset_args};
 use std::collections::HashMap;
-use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Tag {
@@ -32,41 +31,62 @@ impl Tag {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Link {
+    parent: NodeId,
+    start: u32,
+    end: u32,
+}
+
 pub(crate) struct QueryIndex {
     pub(crate) visibility: NonOutputIndex,
-    parents: HashMap<NodeId, NodeId>,
-    spans: HashMap<NodeId, Range<usize>>,
-    candidates: HashMap<Tag, HashMap<String, Vec<NodeId>>>,
+    links: Vec<Link>,
+    // Preorder positions, independent of the document's allocation order.
+    candidates: HashMap<Tag, HashMap<String, Vec<u32>>>,
 }
 
 pub(crate) fn build_query_index(doc: &Document, root: NodeId) -> QueryIndex {
-    fn walk(doc: &Document, node: NodeId, next: &mut usize, index: &mut QueryIndex) {
+    fn walk(doc: &Document, node: NodeId, parent: NodeId, index: &mut QueryIndex, next: &mut u32) {
         let start = *next;
         *next += 1;
         if let Some((tag, args)) = Tag::of(doc, node) {
             let candidates = index.candidates.entry(tag).or_default();
+            // Addresses use bare tags, first arguments or the complete argument.
+            // Formula bodies can be large and are never part of an address.
             let first = args.split(' ').next().unwrap_or("");
-            let keys = ["", first, args];
+            let keys = ["", first, selector_arg(tag, args)];
             for (i, key) in keys.into_iter().enumerate() {
-                if keys[..i].contains(&key) {
-                    continue;
+                if !keys[..i].contains(&key) {
+                    if let Some(hits) = candidates.get_mut(key) {
+                        hits.push(start);
+                    } else {
+                        candidates.insert(key.to_owned(), vec![start]);
+                    }
                 }
-                candidates.entry(key.to_owned()).or_default().push(node);
             }
         }
         for &child in &doc.node(node).children {
-            index.parents.insert(child, node);
-            walk(doc, child, next, index);
+            walk(doc, child, node, index, next);
         }
-        index.spans.insert(node, start..*next);
+        index.links[node.index()] = Link {
+            parent,
+            start,
+            end: *next,
+        };
     }
     let mut index = QueryIndex {
         visibility: NonOutputIndex::new(doc, root),
-        parents: HashMap::new(),
-        spans: HashMap::new(),
+        links: vec![
+            Link {
+                parent: root,
+                start: 0,
+                end: 0
+            };
+            doc.node_count()
+        ],
         candidates: HashMap::new(),
     };
-    walk(doc, root, &mut 0, &mut index);
+    walk(doc, root, root, &mut index, &mut 0);
     index
 }
 
@@ -88,9 +108,11 @@ fn selector_arg(tag: Tag, args: &str) -> &str {
 
 impl QueryIndex {
     pub(crate) fn ancestors(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-        std::iter::successors(self.parents.get(&node).copied(), |id| {
-            self.parents.get(id).copied()
+        std::iter::successors(Some(node), |&id| {
+            let link = self.links.get(id.index())?;
+            (link.start < link.end && link.parent != id).then_some(link.parent)
         })
+        .skip(1)
     }
 
     fn add_layout_path(&self, doc: &Document, node: NodeId, path: &mut Vec<NodeId>) {
@@ -136,15 +158,15 @@ impl QueryIndex {
         let ordered = &self.candidates[&tag][arg];
         let choices = match parent {
             Some(id) => {
-                let span = &self.spans[&id];
-                let start = ordered.partition_point(|id| self.spans[id].start <= span.start);
-                let end = ordered.partition_point(|id| self.spans[id].start < span.end);
+                let span = self.links[id.index()];
+                let start = ordered.partition_point(|&pos| pos <= span.start);
+                let end = ordered.partition_point(|&pos| pos < span.end);
                 &ordered[start..end]
             }
             None => ordered,
         };
-        let start = self.spans[&node].start;
-        let rank = choices.partition_point(|id| self.spans[id].start < start) + 1;
+        let start = self.links[node.index()].start;
+        let rank = choices.partition_point(|&pos| pos < start) + 1;
         if parent.is_none() || choices.len() > 1 {
             format!("{label}:nth-match({rank})")
         } else {
@@ -168,7 +190,7 @@ pub(crate) fn node_selector(doc: &Document, node: NodeId, index: &QueryIndex) ->
         }
         path.push(node);
     }
-    path.sort_unstable_by_key(|id| index.spans[id].start);
+    path.sort_unstable_by_key(|id| index.links[id.index()].start);
     path.dedup();
     let mut parent = None;
     let mut parts = Vec::with_capacity(path.len());
@@ -189,11 +211,12 @@ mod tests {
         let source = include_str!("../tests/fixtures/Synthetic/find_accepted_prose.lyx");
         let doc = parse(source, false).unwrap();
         let index = build_query_index(&doc, doc.root());
-        for &node in index
-            .spans
-            .keys()
-            .filter(|&&id| Tag::of(&doc, id).is_some())
-        {
+        let mut pending = vec![doc.root()];
+        while let Some(node) = pending.pop() {
+            pending.extend_from_slice(&doc.node(node).children);
+            if Tag::of(&doc, node).is_none() {
+                continue;
+            }
             let at = node_selector(&doc, node, &index);
             assert_eq!(query(&doc, &at).unwrap(), [node], "{at}");
         }
