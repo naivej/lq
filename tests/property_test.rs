@@ -17,6 +17,8 @@ mod insert;
 mod layouts;
 #[path = "properties/math.rs"]
 mod math;
+#[path = "properties/notation.rs"]
+mod notation;
 #[path = "properties/read.rs"]
 mod read;
 #[path = "properties/selectors.rs"]
