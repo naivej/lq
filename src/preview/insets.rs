@@ -15,7 +15,7 @@ use super::mapping::{
 };
 use super::titles::visible as collect_visible_text;
 use super::{FloatListEntry, LiveNavEntry, LiveTokenVia, RenderCtx, escape_live_html};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::bib::{author_surnames, format_bibliography_entry};
 use crate::bind::lookup_shortcut;
 use crate::counters::{ChildSource, IncludeMode, NumberedInclude, is_deleted};
@@ -58,15 +58,14 @@ pub(crate) fn render_inset(
     parent_state: &TraversalState,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
-    let (tag, args) = match &ctx.doc().node(block).kind {
-        NodeKind::Block { tag, args, .. } => (tag.clone(), args.clone()),
-        _ => return String::new(),
+    let Syntax::Block { tag, args, .. } = ctx.doc().kind(block) else {
+        return String::new();
     };
     if tag != "inset" {
         let mut state = enter_traversal_state(parent_state);
         return render_children(block, &mut state, ctx);
     }
-    let kind = args.as_deref().unwrap_or("").trim().to_string();
+    let kind = args.unwrap_or("").trim().to_string();
     let owner = token_owner(ctx, block);
     let previous = ctx.current_inset.replace(owner);
     let previous_node = previous.as_ref().and_then(|owner| owner.node);
@@ -664,8 +663,8 @@ pub(crate) fn walk_subequation_labels(
     let doc = ctx.ast;
     let mut state = inherited.enter();
     for &id in nodes {
-        let node = doc.node(id);
-        if let NodeKind::Property { key, .. } = &node.kind {
+        let node = doc.view(id);
+        if let Syntax::Property { key, .. } = node.kind {
             state.advance(key);
             continue;
         }
@@ -693,7 +692,7 @@ pub(crate) fn walk_subequation_labels(
             }
         }
         if !node.children.is_empty() {
-            walk_subequation_labels(&node.children, ctx, parent, state);
+            walk_subequation_labels(node.children, ctx, parent, state);
         }
     }
 }
@@ -984,8 +983,8 @@ fn argument_label<'a>(
         .current_layout
         .as_ref()
         .and_then(|owner| owner.node)
-        .and_then(|id| match &ast.node(id).kind {
-            NodeKind::Block { args, .. } => args.as_deref(),
+        .and_then(|id| match ast.kind(id) {
+            Syntax::Block { args, .. } => args,
             _ => None,
         });
     // Initial already places the letter and the remainder of the word
@@ -1286,7 +1285,7 @@ pub(crate) fn caption_blocks(ast: &Document, root: NodeId) -> Vec<NodeId> {
         ast,
         root,
         |ast, id| {
-            matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "inset")
+            matches!(ast.kind(id), Syntax::Block { tag: "inset", .. })
                 && inset_kind(ast, id).starts_with("Caption")
         },
         None,
@@ -1499,7 +1498,7 @@ fn render_captioned_float(
         // Render those siblings in source order, carrying local review and
         // font state through the caption just as for other inline insets.
         let doc = ctx.doc();
-        let children = &doc.node(item.node).children;
+        let children = doc.children(item.node);
         if let Some(&caption) = children.iter().find(|&&id| {
             crate::text_utils::inset_args(doc, id)
                 .is_some_and(|k| k == "Caption" || k.starts_with("Caption "))
@@ -1507,12 +1506,10 @@ fn render_captioned_float(
             let class = caption_class_attr(doc, &[caption]);
             let mixed = children.iter().any(|&id| {
                 id != caption
-                    && match &doc.node(id).kind {
-                        NodeKind::Text { text } => !text.is_empty(),
-                        NodeKind::Block { .. } => true,
-                        NodeKind::Property { key, .. } => {
-                            key == "SpecialChar" || key == "backslash"
-                        }
+                    && match doc.kind(id) {
+                        Syntax::Text(text) => !text.is_empty(),
+                        Syntax::Block { .. } => true,
+                        Syntax::Property { key, .. } => key == "SpecialChar" || key == "backslash",
                         _ => false,
                     }
             });
@@ -1653,12 +1650,14 @@ fn listing_line_text(ast: &Document, layout: NodeId) -> String {
 }
 
 fn listing_line_walk(ast: &Document, id: NodeId, line: &mut String) {
-    for &c in &ast.node(id).children {
-        match &ast.node(c).kind {
-            NodeKind::Text { text } => line.push_str(text),
-            NodeKind::Property { key, .. } if key == "backslash" => line.push('\\'),
-            NodeKind::Block { tag, args, .. } => {
-                if tag == "inset" && args.as_deref().unwrap_or("").trim().starts_with("Caption") {
+    for &c in ast.children(id) {
+        match ast.kind(c) {
+            Syntax::Text(text) => line.push_str(text),
+            Syntax::Property {
+                key: "backslash", ..
+            } => line.push('\\'),
+            Syntax::Block { tag, args, .. } => {
+                if tag == "inset" && args.unwrap_or("").trim().starts_with("Caption") {
                     continue;
                 }
                 listing_line_walk(ast, c, line);
@@ -1721,7 +1720,7 @@ fn render_listings(
             ctx.doc(),
             item.node,
             |ast, id| {
-                matches!(&ast.node(id).kind, NodeKind::Block { tag, .. } if tag == "inset")
+                matches!(ast.kind(id), Syntax::Block { tag: "inset", .. })
                     && inset_kind(ast, id).starts_with("Caption")
             },
             None,
@@ -2483,9 +2482,11 @@ fn render_flex_default(
         let s = layout_slug(name);
         if s.is_empty() { "flex".into() } else { s }
     };
-    let multipar = ctx.doc().node(block).children.iter().any(
-        |&c| matches!(&ctx.doc().node(c).kind, NodeKind::Block { tag, .. } if tag == "layout"),
-    );
+    let multipar = ctx
+        .doc()
+        .children(block)
+        .iter()
+        .any(|&c| matches!(ctx.doc().kind(c), Syntax::Block { tag: "layout", .. }));
     if is_overlay_flex(name) {
         let style = if name.eq_ignore_ascii_case("Invisible") {
             r#" style="opacity:0.35""#

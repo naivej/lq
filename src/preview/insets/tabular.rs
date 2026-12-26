@@ -1,7 +1,7 @@
 //! LyX table rows, merged cells, shared rules and paragraph owners.
 
 use super::{collect_visible_text, is_zero_length, render_layout_inline, width_to_css};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::preview::flow::inset_flow;
 use crate::preview::inline::render_children;
 use crate::preview::mapping::{
@@ -119,11 +119,10 @@ fn tags<'a>(
     joined: &'a mut String,
 ) -> impl Iterator<Item = &'a str> {
     let mut lines = ast
-        .node(block)
-        .children
+        .children(block)
         .iter()
-        .filter_map(|&id| match &ast.node(id).kind {
-            NodeKind::Text { text } => Some(text.as_str()),
+        .filter_map(|&id| match ast.kind(id) {
+            Syntax::Text(text) => Some(text),
             _ => None,
         });
     // LyX puts complete tags on a line. Keep compatibility with hand-wrapped
@@ -152,8 +151,7 @@ impl<'a> Grid<'a> {
     fn read(doc: &'a Document, block: NodeId, joined: &'a mut String) -> Self {
         let mut grid = Self::default();
         let mut contents = doc
-            .node(block)
-            .children
+            .children(block)
             .iter()
             .copied()
             .filter(|&id| inset_args(doc, id) == Some("Text"));

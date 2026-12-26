@@ -2,7 +2,7 @@
 //! LyX asks each visible inset for its outliner representation. An
 //! inset can have editable children without contributing to a title.
 use super::{RenderCtx, mapping, quotes};
-use crate::ast::{NodeId, NodeKind};
+use crate::ast::{NodeId, Syntax};
 use crate::text_utils::{
     ChangeContext, formula_source, inset_args, inset_param, is_non_output_inset, push_display,
 };
@@ -13,8 +13,8 @@ pub(super) fn heading(ctx: &RenderCtx<'_>, layout: NodeId, name: &str) -> String
     let style = ctx.numbering.styles.get(name);
     let mut short = None;
     let mut state = ChangeContext::CURRENT;
-    for &node in &ast.node(layout).children {
-        if let NodeKind::Property { key, .. } = &ast.node(node).kind {
+    for &node in ast.children(layout) {
+        if let Syntax::Property { key, .. } = ast.kind(node) {
             state.advance(key);
         } else if !state.deleted()
             && let Some(slot) =
@@ -71,22 +71,24 @@ impl Projection<'_> {
         let paragraph = mapping::is_paragraph(doc, id);
         let mut state = ChangeContext::CURRENT;
         let mut lang = None;
-        for &child in &doc.node(id).children {
-            match &doc.node(child).kind {
-                kind @ NodeKind::Property { key, value } => {
+        for &child in doc.children(id) {
+            match doc.kind(child) {
+                kind @ Syntax::Property { key, value } => {
                     state.advance(key);
                     if key == "lang" {
-                        lang = value.as_deref();
+                        lang = value;
                     } else if paragraph && !state.deleted() {
-                        push_display(out, kind.syntax());
+                        push_display(out, kind);
                     }
                 }
                 // Skip the entire subtree, even if it contains a nested
                 // change_unchanged or locally inserted text.
                 _ if state.deleted() => {}
-                kind @ NodeKind::Text { .. } if paragraph => push_display(out, kind.syntax()),
-                NodeKind::Block { tag, args, .. } if tag == "inset" => {
-                    let kind = args.as_deref().unwrap_or("").trim();
+                kind @ Syntax::Text(_) if paragraph => push_display(out, kind),
+                Syntax::Block {
+                    tag: "inset", args, ..
+                } => {
+                    let kind = args.unwrap_or("").trim();
                     if is_non_output_inset(doc, child, ctx.branches()) {
                         continue;
                     }
@@ -122,7 +124,7 @@ impl Projection<'_> {
                         _ => {}
                     }
                 }
-                NodeKind::Block { .. } => self.write(ctx, child, out),
+                Syntax::Block { .. } => self.write(ctx, child, out),
                 _ => {}
             }
         }

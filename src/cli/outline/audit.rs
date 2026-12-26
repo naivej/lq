@@ -1,5 +1,5 @@
 use super::{BROKEN_REFS, LABEL, OutlineList, Selection, Source};
-use crate::ast::{NodeId, NodeKind};
+use crate::ast::{NodeId, Syntax};
 use crate::bib::{bibliography_filenames, scan_bib_keys};
 use crate::cli::common::{Sequence, with_line};
 use crate::counters::{
@@ -314,16 +314,16 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         let source = file.source;
         let mut environment = crate::counters::Environment::default();
         for &node in nodes {
-            let data = source.doc.node(node);
+            let data = source.doc.view(node);
             let output = output && !is_non_output_inset(source.doc, node, file.branches);
             let active = output && !source.deleted(node);
             if self.report == Report::Labels
-                && let NodeKind::Block { tag, args, .. } = &data.kind
+                && let Syntax::Block { tag, args, .. } = data.kind
                 && tag == "layout"
                 && active
             {
                 context.appendix |= starts_appendix(source.doc, node);
-                if let Some(name) = args.as_deref().map(str::trim) {
+                if let Some(name) = args.map(str::trim) {
                     environment.begin(&source.layout, name, &mut context.target);
                     if source.numbers.get(&node).is_some() {
                         context.target = Some(Arc::new(layout_target(
@@ -336,7 +336,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                 }
             }
             let Some(inset) = inset_args(source.doc, node) else {
-                self.walk(file, &data.children, context, owner, output);
+                self.walk(file, data.children, context, owner, output);
                 continue;
             };
             if active {
@@ -416,7 +416,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
             }
 
             if self.report != Report::Labels {
-                self.walk(file, &data.children, context, None, output);
+                self.walk(file, data.children, context, None, output);
                 continue;
             }
             let longtable = inset == "Tabular" && is_longtable(source.doc, node);
@@ -461,9 +461,9 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                     name_target(&mut target, name);
                     nested.target = Some(Arc::new(target));
                 }
-                self.walk(file, &data.children, &mut nested, owner, output);
+                self.walk(file, data.children, &mut nested, owner, output);
             } else {
-                self.walk(file, &data.children, context, owner, output);
+                self.walk(file, data.children, context, owner, output);
             }
         }
         environment.end(&mut context.target);
@@ -1029,8 +1029,13 @@ impl<'a, 'doc> Excerpts<'a, 'doc> {
             value["external_file"] = json!(file);
         }
         let Some(host) = self.source.addresses.ancestors(node).find(|&id| {
-            matches!(&self.source.doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "layout")
-        }) else { return value };
+            matches!(
+                self.source.doc.kind(id),
+                Syntax::Block { tag: "layout", .. }
+            )
+        }) else {
+            return value;
+        };
         value["host_at"] = json!(self.source.at(host));
         let Some(state) = self.source.traversal.get(&host) else {
             return value;

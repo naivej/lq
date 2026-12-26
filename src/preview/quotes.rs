@@ -1,7 +1,7 @@
 //! LyX's InsetQuotes::displayString is shared by the work area, plain
 //! text export and the outliner. Dynamic styles belong to the master.
 use super::{RenderCtx, mapping};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::header_value;
 
 pub(super) fn document_style(doc: &Document) -> char {
@@ -45,11 +45,11 @@ impl Language {
 }
 
 fn pass_thru(ctx: &RenderCtx<'_>, layout: Option<NodeId>) -> bool {
-    let Some(NodeKind::Block {
+    let Some(Syntax::Block {
         tag,
         args: Some(name),
         ..
-    }) = layout.map(|id| &ctx.doc().node(id).kind)
+    }) = layout.map(|id| ctx.doc().kind(id))
     else {
         return false;
     };
@@ -59,7 +59,7 @@ fn pass_thru(ctx: &RenderCtx<'_>, layout: Option<NodeId>) -> bool {
             .styles
             .get(name)
             .and_then(|style| style.pass_thru)
-            .unwrap_or(matches!(name.as_str(), "Verbatim" | "Verbatim*"))
+            .unwrap_or(matches!(name, "Verbatim" | "Verbatim*"))
 }
 
 pub(super) fn display(

@@ -2,7 +2,7 @@
 
 use super::styles::{Group, Label, LayoutRole};
 use super::{FlowItem, RenderCtx, insets, mapping};
-use crate::ast::{NodeId, NodeKind};
+use crate::ast::{NodeId, Syntax};
 use crate::text_utils::TraversalState;
 use std::fmt::Write;
 
@@ -44,7 +44,7 @@ pub(crate) fn note_chapter_heading(ctx: &mut RenderCtx<'_>, level: i32, number: 
 }
 
 pub(super) fn inset_flow(ctx: &RenderCtx<'_>, inset: NodeId) -> Vec<FlowItem> {
-    flatten_flow(ctx, &ctx.doc().node(inset).children)
+    flatten_flow(ctx, ctx.doc().children(inset))
 }
 
 pub(super) fn flatten_flow(ctx: &RenderCtx<'_>, nodes: &[NodeId]) -> Vec<FlowItem> {
@@ -56,12 +56,12 @@ pub(super) fn flatten_flow(ctx: &RenderCtx<'_>, nodes: &[NodeId]) -> Vec<FlowIte
 fn flatten_into(ctx: &RenderCtx<'_>, nodes: &[NodeId], depth: i32, out: &mut Vec<FlowItem>) {
     let ast = ctx.doc();
     for &id in nodes {
-        let NodeKind::Block { tag, args, .. } = &ast.node(id).kind else {
+        let Syntax::Block { tag, args, .. } = ast.kind(id) else {
             continue;
         };
         if tag == "layout" {
             out.push(FlowItem {
-                style: ctx.style(args.as_deref().unwrap_or("").trim()),
+                style: ctx.style(args.unwrap_or("").trim()),
                 depth,
                 node: id,
             });
@@ -71,7 +71,7 @@ fn flatten_into(ctx: &RenderCtx<'_>, nodes: &[NodeId], depth: i32, out: &mut Vec
             let deeper = !out
                 .last()
                 .is_some_and(|prev| prev.depth == depth && prev.style.name == "Standard");
-            flatten_into(ctx, &ast.node(id).children, depth + i32::from(deeper), out);
+            flatten_into(ctx, ast.children(id), depth + i32::from(deeper), out);
         }
     }
 }

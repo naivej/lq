@@ -8,7 +8,7 @@ use super::common::{
     CliError, ParsedArgs, UserConfig, print_json, resolve_document_layout_roots, scoped_nodes,
 };
 use crate::address::{QueryIndex, build_query_index, node_selector};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::counters::{DocumentNumbers, IncludeMode, float_kind, heading_levels, number_document};
 use crate::traversal::TraversalIndex;
 
@@ -466,7 +466,7 @@ impl<'a> Source<'a> {
         if container || kind == "longtable" {
             value["caption"] = json!(self.caption(node));
             let mut labels = Vec::new();
-            self.table_labels(node, &self.doc.node(node).children, &mut labels);
+            self.table_labels(node, self.doc.children(node), &mut labels);
             add_labels(&mut value, labels);
         }
         Entry {
@@ -590,8 +590,7 @@ impl<'a> Source<'a> {
 
     fn short_title(&self, owner: NodeId, style: Option<&OutlineStyle>) -> Option<NodeId> {
         self.doc
-            .node(owner)
-            .children
+            .children(owner)
             .iter()
             .rev()
             .copied()
@@ -613,7 +612,7 @@ impl<'a> Source<'a> {
         let mut text = String::new();
         self.write_title(
             owner,
-            &self.doc.node(owner).children,
+            self.doc.children(owner),
             &mut text,
             inset_args(self.doc, owner).is_some(),
         );
@@ -625,14 +624,14 @@ impl<'a> Source<'a> {
             if !self.same_output(owner, node) {
                 continue;
             }
-            match &self.doc.node(node).kind {
-                kind @ (NodeKind::Property { .. } | NodeKind::Text { .. }) if !layout_only => {
-                    push_display(text, kind.syntax())
+            match self.doc.kind(node) {
+                kind @ (Syntax::Property { .. } | Syntax::Text(_)) if !layout_only => {
+                    push_display(text, kind)
                 }
-                NodeKind::Block { tag, args, .. } if tag == "inset" && !layout_only => {
-                    let kind = args.as_deref().unwrap_or("");
+                Syntax::Block { tag, args, .. } if tag == "inset" && !layout_only => {
+                    let kind = args.unwrap_or("");
                     if kind.starts_with("Branch ") {
-                        self.write_title(owner, &self.doc.node(node).children, text, true);
+                        self.write_title(owner, self.doc.children(node), text, true);
                     } else if kind != "CommandInset label" && !kind.starts_with("Argument ") {
                         // A script or a table cell can hold its own changes.
                         // Apply the same output filter inside the marker.
@@ -645,8 +644,8 @@ impl<'a> Source<'a> {
                         ));
                     }
                 }
-                NodeKind::Block { tag, .. } if tag == "layout" => {
-                    self.write_title(owner, &self.doc.node(node).children, text, false);
+                Syntax::Block { tag: "layout", .. } => {
+                    self.write_title(owner, self.doc.children(node), text, false);
                     text.push(' ');
                 }
                 _ => {}
@@ -678,7 +677,7 @@ impl<'a> Source<'a> {
             } else if inset_args(self.doc, node).is_none_or(|inset| {
                 float_kind(inset).is_none() && !matches!(inset, "Tabular" | "Foot" | "ERT")
             }) {
-                self.table_labels(owner, &self.doc.node(node).children, labels);
+                self.table_labels(owner, self.doc.children(node), labels);
             }
         }
     }

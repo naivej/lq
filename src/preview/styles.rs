@@ -1,7 +1,7 @@
 //! Resolve each paragraph layout once for the master and its input files.
 //! Counters, paragraph overrides and language still belong to the occurrence.
 use super::{RenderCtx, mapping, quotes::Language};
-use crate::ast::{NodeId, NodeKind};
+use crate::ast::{NodeId, Syntax};
 use crate::schema::{LayoutAlignment, LayoutHtml};
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
@@ -286,17 +286,17 @@ impl Style {
         let mut local = Overrides::default();
         let mut language = None;
         let mut started = false;
-        for &id in &doc.node(node).children {
-            match &doc.node(id).kind {
-                NodeKind::Text { text } if !text.is_empty() => started = true,
-                NodeKind::Block { tag, .. } if tag == "inset" => started = true,
-                NodeKind::Property { key, value } => match key.as_str() {
-                    "lang" if !started && value.is_some() => language = value.as_deref(),
-                    "align" if value.is_some() => local.alignment = value.as_deref(),
+        for &id in doc.children(node) {
+            match doc.kind(id) {
+                Syntax::Text(text) if !text.is_empty() => started = true,
+                Syntax::Block { tag: "inset", .. } => started = true,
+                Syntax::Property { key, value } => match key {
+                    "lang" if !started && value.is_some() => language = value,
+                    "align" if value.is_some() => local.alignment = value,
                     "noindent" => local.noindent = true,
                     "indent" => local.noindent = false,
-                    "leftindent" => local.leftindent = value.as_deref(),
-                    "paragraph_spacing" => local.spacing = value.as_deref(),
+                    "leftindent" => local.leftindent = value,
+                    "paragraph_spacing" => local.spacing = value,
                     _ => {}
                 },
                 _ => {}

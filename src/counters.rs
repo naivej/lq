@@ -5,7 +5,7 @@ mod series;
 pub(crate) use includes::{ChildSource, IncludeMode, IncludedDocument};
 use series::Series;
 
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::latex_math::plan_formula_lines;
 use crate::paths::resolve_document_asset;
 use crate::schema::{CounterFormats, CounterLayout, OutlineLayout, default_heading_hierarchy};
@@ -273,8 +273,8 @@ pub(crate) fn include_is_listings(doc: &Document, node: NodeId) -> bool {
 }
 
 pub(crate) fn is_longtable(doc: &Document, node: NodeId) -> bool {
-    doc.node(node).children.iter().any(|&child| {
-        matches!(&doc.node(child).kind, NodeKind::Text { text }
+    doc.children(node).iter().any(|&child| {
+        matches!(doc.kind(child), Syntax::Text(text)
             if text.contains("islongtable=\"true\""))
     })
 }
@@ -301,22 +301,27 @@ pub(crate) fn own_captions(doc: &Document, root: NodeId) -> Vec<NodeId> {
                 return;
             }
         }
-        for &child in &doc.node(node).children {
+        for &child in doc.children(node) {
             collect(doc, child, out);
         }
     }
 
     let mut out = Vec::new();
-    for &child in &doc.node(root).children {
+    for &child in doc.children(root) {
         collect(doc, child, &mut out);
     }
     out
 }
 
 pub(crate) fn starts_appendix(doc: &Document, node: NodeId) -> bool {
-    doc.node(node).children.iter().any(|&child| {
-        matches!(&doc.node(child).kind, NodeKind::Property { key, .. }
-            if key == "start_of_appendix")
+    doc.children(node).iter().any(|&child| {
+        matches!(
+            doc.kind(child),
+            Syntax::Property {
+                key: "start_of_appendix",
+                ..
+            }
+        )
     })
 }
 
@@ -329,7 +334,7 @@ fn has_numbered_caption(doc: &Document, node: NodeId, branches: &HashMap<String,
     ) -> bool {
         let mut state = inherited.enter();
         for &child in nodes {
-            if let NodeKind::Property { key, .. } = &doc.node(child).kind {
+            if let Syntax::Property { key, .. } = doc.kind(child) {
                 state.advance(key);
             }
             if is_non_output_inset(doc, child, branches) || state.deleted() {
@@ -346,18 +351,13 @@ fn has_numbered_caption(doc: &Document, node: NodeId, branches: &HashMap<String,
                     continue;
                 }
             }
-            if find(doc, &doc.node(child).children, branches, state) {
+            if find(doc, doc.children(child), branches, state) {
                 return true;
             }
         }
         false
     }
-    find(
-        doc,
-        &doc.node(node).children,
-        branches,
-        ChangeContext::CURRENT,
-    )
+    find(doc, doc.children(node), branches, ChangeContext::CURRENT)
 }
 
 pub(crate) fn is_deleted(state: &TraversalState) -> bool {
@@ -615,8 +615,8 @@ impl Pass<'_> {
         let mut state = inherited.enter();
         let mut previous_layout = None;
         for &node in nodes {
-            let data = self.doc.node(node);
-            if let NodeKind::Property { key, .. } = &data.kind {
+            let data = self.doc.view(node);
+            if let Syntax::Property { key, .. } = data.kind {
                 state.advance(key);
                 continue;
             }
@@ -639,16 +639,16 @@ impl Pass<'_> {
                     && !data.children.is_empty()
                     && !inset.is_some_and(|s| s == "ERT" || s.starts_with("Formula"))
                 {
-                    self.walk(&data.children, state, None, nested);
+                    self.walk(data.children, state, None, nested);
                 }
                 continue;
             }
-            if let NodeKind::Block { tag, args, .. } = &data.kind {
+            if let Syntax::Block { tag, args, .. } = data.kind {
                 if tag == "layout" {
                     if starts_appendix(self.doc, node) && !state.deleted() {
                         self.state.series.start_appendix();
                     }
-                    if let Some(name) = args.as_deref().map(str::trim) {
+                    if let Some(name) = args.map(str::trim) {
                         nested.in_title |= layout_in_title(self.layout, name);
                         if !state.deleted() {
                             self.number_layout(
@@ -688,7 +688,7 @@ impl Pass<'_> {
                     self.record(node, group.clone(), Display::Counter);
                     let previous = self.state.subequations.take();
                     self.state.subequations = group.map(|number| (number, 0));
-                    self.walk(&data.children, state, parent.as_deref_mut(), nested);
+                    self.walk(data.children, state, parent.as_deref_mut(), nested);
                     self.state.subequations = previous;
                     continue;
                 }
@@ -744,7 +744,7 @@ impl Pass<'_> {
                                 },
                             );
                         }
-                        self.walk(&data.children, state, Some(owner), nested);
+                        self.walk(data.children, state, Some(owner), nested);
                     } else {
                         let number = if has_caption {
                             self.next_value(kind, !deleted)
@@ -754,7 +754,7 @@ impl Pass<'_> {
                         let shown = has_caption && !deleted;
                         self.record(node, number.clone(), Display::when(shown));
                         self.walk(
-                            &data.children,
+                            data.children,
                             state,
                             Some(&mut ParentFloat {
                                 number,
@@ -776,7 +776,7 @@ impl Pass<'_> {
                 }
             }
             if !data.children.is_empty() {
-                self.walk(&data.children, state, parent.as_deref_mut(), nested);
+                self.walk(data.children, state, parent.as_deref_mut(), nested);
             }
         }
     }
@@ -1067,13 +1067,13 @@ impl Pass<'_> {
 }
 
 fn has_document_body(doc: &Document) -> bool {
-    let is_tag = |node, expected| matches!(&doc.node(node).kind, NodeKind::Block { tag, .. } if tag == expected);
+    let is_tag =
+        |node, expected| matches!(doc.kind(node), Syntax::Block { tag, .. } if tag == expected);
     get_header(doc).is_some()
-        && doc.node(doc.root()).children.iter().any(|&node| {
+        && doc.children(doc.root()).iter().any(|&node| {
             is_tag(node, "document")
                 && doc
-                    .node(node)
-                    .children
+                    .children(node)
                     .iter()
                     .any(|&child| is_tag(child, "body"))
         })

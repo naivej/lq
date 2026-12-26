@@ -3,7 +3,7 @@
 use super::quotes::Language;
 use super::{FlowItem, ForeignInclude, RenderCtx, escape_live_html};
 use crate::address::{QueryIndex, Selector, address};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::header_value;
 
 pub(crate) fn inset_kind(ast: &Document, block: NodeId) -> String {
@@ -23,20 +23,19 @@ pub(super) fn active_query_index<'a>(ctx: &'a RenderCtx<'_>) -> &'a QueryIndex {
 /// its own text, so its last paragraph cannot join the enclosing one.
 pub(super) fn has_following_paragraph(ctx: &RenderCtx<'_>, layout: NodeId) -> bool {
     fn last_layout(doc: &Document, container: NodeId) -> Option<NodeId> {
-        doc.node(container)
-            .children
+        doc.children(container)
             .iter()
             .rev()
-            .find_map(|&id| match &doc.node(id).kind {
-                NodeKind::Block { tag, .. } if tag == "layout" => Some(id),
-                NodeKind::Block { tag, .. } if tag == "deeper" => last_layout(doc, id),
+            .find_map(|&id| match doc.kind(id) {
+                Syntax::Block { tag: "layout", .. } => Some(id),
+                Syntax::Block { tag: "deeper", .. } => last_layout(doc, id),
                 _ => None,
             })
     }
     let doc = ctx.doc();
     active_query_index(ctx)
         .ancestors(layout)
-        .find(|&id| !matches!(&doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "deeper"))
+        .find(|&id| !matches!(doc.kind(id), Syntax::Block { tag: "deeper", .. }))
         .and_then(|container| last_layout(doc, container))
         .is_some_and(|last| last != layout)
 }
@@ -152,7 +151,7 @@ pub(crate) fn xml_id(name: &str) -> String {
 /// Inset parameters and paragraph text use the same CST node. A paragraph
 /// can start with any parameter name (for example, "range of values").
 pub(crate) fn is_paragraph(ast: &Document, id: NodeId) -> bool {
-    matches!(&ast.node(id).kind, NodeKind::Block {tag, ..} if tag == "layout")
+    matches!(ast.kind(id), Syntax::Block { tag: "layout", .. })
 }
 
 pub(crate) fn is_omitted_inset_kind(kind: &str) -> bool {
@@ -360,8 +359,8 @@ fn collect_blocks_into(
     skip: Option<&dyn Fn(&Document, NodeId) -> bool>,
     out: &mut Vec<NodeId>,
 ) {
-    for &c in &ast.node(id).children {
-        if !matches!(&ast.node(c).kind, NodeKind::Block { .. }) {
+    for &c in ast.children(id) {
+        if !matches!(ast.kind(c), Syntax::Block { .. }) {
             continue;
         }
         if skip.is_some_and(|s| s(ast, c)) {
@@ -382,14 +381,14 @@ pub(crate) fn nomencl_text(ast: &Document, block: NodeId) -> String {
 }
 
 fn nomencl_walk(ast: &Document, id: NodeId, out: &mut String) {
-    for &c in &ast.node(id).children {
-        match &ast.node(c).kind {
-            NodeKind::Text { text } => {
+    for &c in ast.children(id) {
+        match ast.kind(c) {
+            Syntax::Text(text) => {
                 if is_paragraph(ast, id) {
                     out.push_str(text);
                 }
             }
-            NodeKind::Block { tag, .. } if tag != "inset" => nomencl_walk(ast, c, out),
+            Syntax::Block { tag, .. } if tag != "inset" => nomencl_walk(ast, c, out),
             _ => {}
         }
     }
@@ -401,14 +400,14 @@ fn collapse_ws(s: &str) -> String {
 
 pub(crate) fn argument_text(ast: &Document, block: NodeId, name: &str) -> String {
     fn find(ast: &Document, block: NodeId, name: &str) -> Option<NodeId> {
-        ast.node(block).children.iter().find_map(|&id| {
-            match &ast.node(id).kind {
+        ast.children(block).iter().find_map(|&id| {
+            match ast.kind(id) {
                 // Arguments in a nested inset belong to that inset. A
                 // nomenclature sort key is never the heading's short title.
-                NodeKind::Block { tag, args, .. } if tag == "inset" => {
-                    (args.as_deref()?.trim().strip_prefix("Argument ") == Some(name)).then_some(id)
-                }
-                NodeKind::Block { .. } => find(ast, id, name),
+                Syntax::Block {
+                    tag: "inset", args, ..
+                } => (args?.trim().strip_prefix("Argument ") == Some(name)).then_some(id),
+                Syntax::Block { .. } => find(ast, id, name),
                 _ => None,
             }
         })

@@ -7,7 +7,7 @@ use super::mapping::{
     self, AUTHOR_COLOR_COUNT, SKIP_LAYOUT_PROPS, TokenOwner, emit_token, mapping_attrs,
 };
 use super::{LiveChangeType, RenderCtx};
-use crate::ast::{NodeId, NodeKind};
+use crate::ast::{NodeId, Syntax};
 use crate::html_escape::push_escaped;
 use crate::text_utils::{
     TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
@@ -93,10 +93,9 @@ pub(super) fn render_tied_text(
 ) -> String {
     let doc = ctx.doc();
     let len: usize = doc
-        .node(parent)
-        .children
+        .children(parent)
         .iter()
-        .filter_map(|&id| doc.node(id).kind.prose_text())
+        .filter_map(|&id| doc.kind(id).prose_text())
         .map(|s| s.chars().count())
         .sum();
     render(
@@ -147,8 +146,8 @@ fn render(
         fonts: Fonts::inherited(state),
         change: None,
     };
-    for &child in &doc.node(parent).children {
-        match &doc.node(child).kind {
+    for &child in doc.children(parent) {
+        match doc.kind(child) {
             kind if let Some(text) = kind.prose_text() => {
                 has_content |= state.deleted_depth == 0 && !text.trim().is_empty();
                 out.fonts.open(&mut out.html);
@@ -183,11 +182,10 @@ fn render(
                     out.text(text);
                 }
             }
-            NodeKind::Property { key, value } => {
-                if SKIP_LAYOUT_PROPS.contains(&key.as_str()) {
+            Syntax::Property { key, value } => {
+                if SKIP_LAYOUT_PROPS.contains(&key) {
                     continue;
                 }
-                let value = value.as_deref();
                 if key == "SpecialChar" {
                     has_content |= state.deleted_depth == 0;
                     out.fonts.open(&mut out.html);
@@ -206,11 +204,11 @@ fn render(
                     }
                 }
             }
-            NodeKind::Block { tag, args, .. } => {
+            Syntax::Block { tag, args, .. } => {
                 if state.deleted_depth == 0
                     && tag == "inset"
                     && matches!(
-                        args.as_deref().and_then(|s| s.split_whitespace().next()),
+                        args.and_then(|s| s.split_whitespace().next()),
                         Some("Newline" | "Separator")
                     )
                     && matches!(split, Some(Split::Description(_)))
@@ -223,13 +221,13 @@ fn render(
                 // A label occupies a destination, but draws no content.
                 has_content |= state.deleted_depth == 0
                     && !html.is_empty()
-                    && args.as_deref().map(str::trim) != Some("CommandInset label");
+                    && args.map(str::trim) != Some("CommandInset label");
                 out.html.push_str(&html);
                 if tag == "inset"
                     && let Some(run) = &mut out.change
                 {
                     run.snippet.push("[");
-                    run.snippet.push(args.as_deref().unwrap_or("").trim());
+                    run.snippet.push(args.unwrap_or("").trim());
                     run.snippet.push("]");
                 }
             }

@@ -1,5 +1,5 @@
 use super::{BROKEN_REFS, Entry, LABEL, Source, TOC, add_labels};
-use crate::ast::{NodeId, NodeKind};
+use crate::ast::{NodeId, Syntax};
 use crate::counters::{float_kind, include_is_listings, is_longtable};
 use crate::excerpt::extract_children_text;
 use crate::latex_math::plan_formula_lines;
@@ -269,16 +269,16 @@ impl<'a> Source<'a> {
         }
         if let Some(shortcut) = key.strip_prefix("index:") {
             let name = get_header(self.doc).and_then(|header| {
-                self.doc.node(header).children.iter().find_map(|&node| {
-                    let NodeKind::Block { tag, args, .. } = &self.doc.node(node).kind else {
+                self.doc.children(header).iter().find_map(|&node| {
+                    let Syntax::Block { tag, args, .. } = self.doc.kind(node) else {
                         return None;
                     };
                     (tag == "index"
-                        && self.doc.node(node).children.iter().any(|&child| {
-                            matches!(&self.doc.node(child).kind, NodeKind::Property { key, value }
-                            if key == "shortcut" && value.as_deref() == Some(shortcut))
+                        && self.doc.children(node).iter().any(|&child| {
+                            matches!(self.doc.kind(child), Syntax::Property { key, value }
+                            if key == "shortcut" && value == Some(shortcut))
                         }))
-                    .then_some(args.as_deref())
+                    .then_some(args)
                     .flatten()
                 })
             });
@@ -297,13 +297,13 @@ impl<'a> Source<'a> {
         let mut row = 0;
         let mut column = 0;
         for (position, &node) in nodes.iter().enumerate() {
-            let block = self.doc.node(node);
+            let block = self.doc.view(node);
             let mut child_owners = owners;
-            if let NodeKind::Block {
+            if let Syntax::Block {
                 tag,
                 args: Some(args),
                 ..
-            } = &block.kind
+            } = block.kind
             {
                 if tag == "layout" {
                     self.collect_layout(node, args.trim(), catalog);
@@ -312,10 +312,10 @@ impl<'a> Source<'a> {
                 }
             }
             if catalog.wants("change")
-                && let NodeKind::Property { key, value } = &block.kind
+                && let Syntax::Property { key, value } = block.kind
                 && is_change_opener(key)
                 && let Some(host) = self.addresses.ancestors(node).find(|&id| {
-                    matches!(&self.doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "layout" || tag == "inset")
+                    matches!(self.doc.kind(id), Syntax::Block { tag, .. } if tag == "layout" || tag == "inset")
                 })
             {
                 catalog.add("change", node, |catalog| {
@@ -324,7 +324,7 @@ impl<'a> Source<'a> {
                     let region = nodes[position + 1..stop].iter().copied();
                     let snippet = extract_children_text(self.doc, region, 200, false);
                     let mut change = catalog.change_value(
-                        &key["change_".len()..], value.as_deref(), snippet,
+                        &key["change_".len()..], value, snippet,
                     );
                     if end.closer.is_none() && end.next_opener.is_none()
                         && paragraph_break_marker(self.doc, host)
@@ -338,7 +338,7 @@ impl<'a> Source<'a> {
             }
             if catalog.wants("change")
                 && let Some(table) = table
-                && let NodeKind::Text { text } = &block.kind
+                && let Syntax::Text(text) = block.kind
                 && let Some((axis, index)) = table_axis_position(text, &mut row, &mut column)
                 && let Some(raw) = crate::table::xml_attr(text, "change")
                 && let Some((kind @ ("inserted" | "deleted"), marker)) =
@@ -356,7 +356,7 @@ impl<'a> Source<'a> {
                 });
             }
             let table = (inset_args(self.doc, node) == Some("Tabular")).then_some(node);
-            self.walk(&block.children, child_owners, table, catalog);
+            self.walk(block.children, child_owners, table, catalog);
         }
     }
 
@@ -376,8 +376,7 @@ impl<'a> Source<'a> {
             if level.is_some() {
                 let labels = self
                     .doc
-                    .node(node)
-                    .children
+                    .children(node)
                     .iter()
                     .filter_map(|&child| self.label(node, child))
                     .collect();

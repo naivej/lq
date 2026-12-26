@@ -6,7 +6,7 @@ use super::labels::{LabelKind, Labels};
 use super::mapping::find_property;
 use super::styles::LayoutRole;
 use super::{FloatListEntry, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::bib::{bibliography_filenames, for_each_citation};
 use crate::latex_math::literal_commands;
 use crate::paths::{TextReadError, read_text_file};
@@ -31,8 +31,8 @@ impl Target {
             return self.title.clone();
         };
         let title = self.title.get_or_insert_with(|| {
-            let name = match &ctx.ast.node(node).kind {
-                NodeKind::Block {
+            let name = match ctx.ast.kind(node) {
+                Syntax::Block {
                     args: Some(name), ..
                 } => name.trim(),
                 _ => "",
@@ -43,11 +43,11 @@ impl Target {
     }
 
     fn counter_name<'a>(&self, ctx: &'a RenderCtx<'_>) -> Option<&'a str> {
-        let NodeKind::Block {
+        let Syntax::Block {
             tag,
             args: Some(name),
             ..
-        } = &ctx.ast.node(self.counter?).kind
+        } = ctx.ast.kind(self.counter?)
         else {
             return None;
         };
@@ -111,18 +111,16 @@ fn walk_index(
     let mut environment = crate::counters::Environment::default();
     let mut state = inherited.enter();
     for &id in nodes {
-        let node = doc.node(id);
-        let (tag, kind) = match &node.kind {
-            NodeKind::Property { key, .. } => {
+        let node = doc.view(id);
+        let (tag, kind) = match node.kind {
+            Syntax::Property { key, .. } => {
                 state.advance(key);
                 continue;
             }
-            NodeKind::Block { tag, args, .. } => {
-                (tag.as_str(), args.as_deref().unwrap_or("").trim())
-            }
+            Syntax::Block { tag, args, .. } => (tag, args.unwrap_or("").trim()),
             _ => continue,
         };
-        let children = node.children.as_slice();
+        let children = node.children;
         if tag == "layout" {
             let mut child = Scope {
                 body: false,
@@ -407,11 +405,11 @@ impl<'a> Bibliography<'a> {
         let doc = ctx.ast;
         let mut changes = ChangeContext::CURRENT;
         for &id in nodes {
-            let node = doc.node(id);
-            match &node.kind {
-                NodeKind::Property { key, .. } => changes.advance(key),
-                NodeKind::Block { tag, args, .. } => {
-                    let kind = args.as_deref().unwrap_or("").trim();
+            let node = doc.view(id);
+            match node.kind {
+                Syntax::Property { key, .. } => changes.advance(key),
+                Syntax::Block { tag, args, .. } => {
+                    let kind = args.unwrap_or("").trim();
                     let active = active && !changes.deleted();
                     if tag == "inset" {
                         match kind {
@@ -439,12 +437,12 @@ impl<'a> Bibliography<'a> {
                         }
                     }
                     let shown = active
-                        && match tag.as_str() {
+                        && match tag {
                             "layout" => !matches!(ctx.style(kind).role, LayoutRole::Omit),
                             "inset" => !is_non_output_inset(doc, id, ctx.branches()),
                             _ => true,
                         };
-                    self.scan(ctx, &node.children, shown);
+                    self.scan(ctx, node.children, shown);
                 }
                 _ => {}
             }
@@ -525,11 +523,11 @@ fn index_child_lists(
 ) {
     let mut state = inherited.enter();
     for &id in nodes {
-        let node = doc.node(id);
-        match &node.kind {
-            NodeKind::Property { key, .. } => state.advance(key),
-            NodeKind::Block { tag, args, .. } => {
-                let kind = args.as_deref().unwrap_or("").trim();
+        let node = doc.view(id);
+        match node.kind {
+            Syntax::Property { key, .. } => state.advance(key),
+            Syntax::Block { tag, args, .. } => {
+                let kind = args.unwrap_or("").trim();
                 if tag == "layout" && matches!(ctx.style(kind).role, LayoutRole::Omit) {
                     continue;
                 }
@@ -539,7 +537,7 @@ fn index_child_lists(
                 {
                     continue;
                 }
-                index_child_lists(doc, &node.children, ctx, state);
+                index_child_lists(doc, node.children, ctx, state);
             }
             _ => {}
         }

@@ -1,7 +1,7 @@
 //! Resources shared by one render, including all child documents.
 //! Use the master's settings even if a child needs a resource first.
 use super::{cite, graphics};
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::latex_math::{MathMacroMap, parse_newcommands};
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
@@ -44,9 +44,15 @@ impl<'a> Resources<'a> {
         self.macros
             .get_or_init(|| {
                 let header = crate::tracked_changes::get_header(self.master)?;
-                let preamble = self.master.node(header).children.iter().copied().find(|&id| {
-                matches!(&self.master.node(id).kind, NodeKind::Block {tag, ..} if tag == "preamble")
-            })?;
+                let preamble = self.master.children(header).iter().copied().find(|&id| {
+                    matches!(
+                        self.master.kind(id),
+                        Syntax::Block {
+                            tag: "preamble",
+                            ..
+                        }
+                    )
+                })?;
                 let mut text = String::new();
                 collect_text(self.master, preamble, &mut text);
                 let commands = parse_newcommands(&text);
@@ -57,14 +63,14 @@ impl<'a> Resources<'a> {
 }
 
 fn collect_text(ast: &Document, id: NodeId, out: &mut String) {
-    match &ast.node(id).kind {
-        NodeKind::Text { text } => {
+    match ast.kind(id) {
+        Syntax::Text(text) => {
             // The end of a saved preamble line also ends a TeX comment.
             out.push_str(text);
             out.push('\n');
         }
         _ => {
-            for &c in &ast.node(id).children {
+            for &c in ast.children(id) {
                 collect_text(ast, c, out);
             }
         }
