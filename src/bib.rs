@@ -300,7 +300,7 @@ fn collapse_dashes(pages: &str) -> String {
 
 pub fn parse_bibtex(content: &str) -> Vec<Citation> {
     let mut citations = Vec::new();
-    for_each_citation(content, |entry| citations.push(entry));
+    for_each_citation(content, |_| true, |entry| citations.push(entry));
     citations
 }
 
@@ -313,8 +313,15 @@ pub(crate) fn scan_bib_keys(content: &str, mut emit: impl FnMut(&str)) -> bool {
     })
 }
 
-pub(crate) fn for_each_citation(content: &str, mut emit: impl FnMut(Citation)) {
+pub(crate) fn for_each_citation(
+    content: &str,
+    wanted: impl Fn(&str) -> bool,
+    mut emit: impl FnMut(Citation),
+) {
     visit_entries(content, |kind, key, body| {
+        if !wanted(key) {
+            return true;
+        }
         let mut entry = Citation {
             key: key.to_owned(),
             type_: Some(kind.to_ascii_lowercase()),

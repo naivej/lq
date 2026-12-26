@@ -13,7 +13,7 @@ use super::{
     NomenclEntry, RenderCtx, escape_live_html, find_body,
 };
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::bib::format_bibliography_entry;
+use crate::bib::{author_surnames, format_bibliography_entry};
 use crate::bind::lookup_shortcut;
 use crate::cache::hash_text;
 use crate::latex_math::{FormulaLinePlan, plan_formula_lines, render_formula_html};
@@ -3389,15 +3389,28 @@ fn outline_button(group: &str, title: &str, populated: bool) -> String {
 
 fn render_bibliography(ctx: &RenderCtx<'_>) -> String {
     let cited_only = ctx.btprint == "btPrintCited";
-    let raw: Vec<String> = if cited_only {
-        ctx.cited_keys.iter().cloned().collect()
+    // Hash iteration used to renumber the same bibliography on every save.
+    // Use LyX's cited-entry order, and key order for the complete database.
+    let items = if cited_only {
+        let mut entries: Vec<_> = ctx
+            .cited_keys
+            .iter()
+            .filter_map(|key| ctx.bib.get(key))
+            .collect();
+        entries.sort_by_cached_key(|&c| {
+            (
+                author_surnames(c.author.as_deref()),
+                c.year.as_deref(),
+                c.title.as_deref(),
+                &c.key,
+            )
+        });
+        entries
     } else {
-        ctx.bib.keys().cloned().collect()
+        let mut entries: Vec<_> = ctx.bib.values().collect();
+        entries.sort_by_cached_key(|&c| (c.key.to_lowercase(), &c.key));
+        entries
     };
-    let items: Vec<String> = raw
-        .into_iter()
-        .filter(|k| ctx.bib.contains_key(k))
-        .collect();
     if items.is_empty() {
         return String::new();
     }
@@ -3411,13 +3424,12 @@ fn render_bibliography(ctx: &RenderCtx<'_>) -> String {
         r#"<div class="bibtex"><h2 class="bibtex">{}</h2>"#,
         escape_live_html(title)
     );
-    for (i, key) in items.iter().enumerate() {
-        let c = ctx.bib.get(key).expect("invariant: filtered");
+    for (i, c) in items.into_iter().enumerate() {
         let body = format_bibliography_entry(c);
         let label = (i + 1).to_string();
         html.push_str(&format!(
             r##"<div class="bibtexentry" id="LyXCite-{}"><span class="bibtexlabel">{}</span><span class="bibtexinfo">{body}</span></div>"##,
-            escape_live_html(&xml_id(key)),
+            escape_live_html(&xml_id(&c.key)),
             escape_live_html(&label)
         ));
     }

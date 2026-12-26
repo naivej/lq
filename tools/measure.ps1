@@ -51,7 +51,7 @@ Set-Content -LiteralPath $table -Encoding utf8NoBOM -Value $marked
 # A reference audit needs keys and parse coverage, while bib needs entries.
 $paper = Join-Path $dir 'paper.lyx'
 $bib = Join-Path $dir 'refs.bib'
-if ('10k bib audit' -match $Filter -or '10k bib read' -match $Filter -or '10k bib search' -match $Filter) {
+if ('10k bib audit' -match $Filter -or '10k bib read' -match $Filter -or '10k bib search' -match $Filter -or '10k bib preview' -match $Filter) {
     $references = [Text.StringBuilder]::new()
     $abstract = 'An ordinary paragraph of prose about this paper. ' * 10
     foreach ($i in 1..10000) {
@@ -66,6 +66,7 @@ key "key123,key8678,missing"
 \end_inset
 \begin_inset CommandInset bibtex
 LatexCommand bibtex
+btprint "btPrintCited"
 bibfiles "refs"
 \end_inset
 \end_layout
@@ -101,6 +102,7 @@ $cases = [ordered]@{
     'guide preview' = 'preview', $guide
     '96MiB cached graphic' = 'preview', $graphic
     '10k bib audit' = 'outline', $paper, 'brokenrefs'
+    '10k bib preview' = 'preview', $paper
     '10k bib read' = 'bib', $bib
     '10k bib search' = 'bib', $bib, '--search', 'key8678'
     '20k dump shallow' = 'dump', $large, '--depth', '2'

@@ -369,6 +369,37 @@ fn walk_index(
     }
 }
 
+// The reading pane also shows citations inside private notes that don't go
+// into the printed list. Included documents can add further keys during
+// rendering, so keep their master's full database available.
+fn chip_keys(doc: &Document) -> Option<HashSet<String>> {
+    let mut keys = HashSet::new();
+    let commands = mapping::collect_blocks(
+        doc,
+        doc.root(),
+        |doc, id| {
+            matches!(&doc.node(id).kind, NodeKind::Block { tag, args: Some(name), .. }
+            if tag == "inset" && name.starts_with("CommandInset "))
+        },
+        None,
+    );
+    for id in commands {
+        match inset_kind(doc, id).as_str() {
+            "CommandInset include" | "CommandInset input" => return None,
+            "CommandInset citation" => {
+                if let Some(list) = find_property(doc, id, "key")
+                    .filter(|k| !k.is_empty())
+                    .or_else(|| find_property(doc, id, "name"))
+                {
+                    keys.extend(crate::text_utils::split_keys(&list).map(str::to_owned));
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(keys)
+}
+
 pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
     let Some(file_path) = ctx.file_path.clone() else {
         return;
@@ -376,6 +407,11 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
     if ctx.bibfiles.is_empty() {
         return;
     }
+    let needed = if ctx.btprint == "btPrintCited" {
+        chip_keys(ctx.doc())
+    } else {
+        None
+    };
     let dir = file_path.parent().unwrap_or_else(|| Path::new("."));
     let names: Vec<String> = bibliography_filenames(&ctx.bibfiles, |name| {
         dir.join(name).is_file()
@@ -395,9 +431,17 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
         for full in tries {
             match read_text_file(&full) {
                 Ok(text) => {
-                    for_each_citation(&text, |c| {
-                        ctx.bib.insert(c.key.clone(), c);
-                    });
+                    for_each_citation(
+                        &text,
+                        |key| {
+                            needed.as_ref().is_none_or(|keys| {
+                                keys.contains(key) || ctx.cited_keys.contains(key)
+                            })
+                        },
+                        |c| {
+                            ctx.bib.insert(c.key.clone(), c);
+                        },
+                    );
                     loaded = true;
                     break;
                 }

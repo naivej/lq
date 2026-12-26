@@ -145,4 +145,67 @@ proptest! {
         prop_assert_eq!(&gap["reason"],reason,"{}",audit);
         prop_assert!(audit["items"].as_array().unwrap().iter().all(|item| item["status"]=="unverified"));
     }
+
+    // In the official LyX 2.5.0 work area [#beta, #alpha, #gamma, #alpha]
+    // is one citation and the bibliography is a single inset. For Preview's
+    // expanded list use the XHTML order observed on that document. Cited
+    // books were Cheng 2005, Cheng 2008, Zebra 2000. All entries used keys.
+    #[test]
+    fn cited_lists_are_stable_unique_and_independent_of_chip_and_database_order(
+        keys in prop::collection::vec(0..8usize,2..17),
+        rotation in 0..8usize, all in any::<bool>()
+    ) {
+        let work = WorkDir::new();
+        let mut records:Vec<_> = (0..8).map(|i|format!(
+            "@book{{k{i},author={{Family{}, First}},year={},title={{Book {i}}}}}\n",i%2,2010-i/2
+        )).collect();
+        records.rotate_left(rotation);
+        let database = write_temp_file(&work,"refs.bib",&records.concat());
+        let chip = keys.iter().map(|i|format!("k{i}")).collect::<Vec<_>>().join(",");
+        let paper = lyx_with_bibfiles("refs").replace("A citation.",&format!(
+            "\\begin_inset CommandInset citation\nLatexCommand cite\nkey \"{chip}\"\n\\end_inset"
+        )).replace("btPrintAll",if all {"btPrintAll"} else {"btPrintCited"});
+        let path = write_temp_file(&work,"paper.lyx",&paper);
+        let render = || json_stdout(&run_cli(&["preview",common::path_arg(&path)]))["html"].as_str().unwrap().to_owned();
+        let page = render();
+        let mut expected: Vec<_> = (0..8).filter(|i|all||keys.contains(i)).collect();
+        if !all {
+            expected.sort_by_key(|i|(*i%2,2010-*i/2));
+        }
+        let ids: Vec<_> = page.split("id=\"LyXCite-k").skip(1)
+            .map(|s|s.split('"').next().unwrap().parse::<usize>().unwrap()).collect();
+        prop_assert_eq!(ids,expected);
+        prop_assert_eq!(page.matches("class=\"citation\"").count(),1);
+        records.reverse();
+        fs::write(&database,records.concat()).unwrap();
+        prop_assert_eq!(render(),page);
+    }
+
+    #[test]
+    fn cited_only_still_resolves_chips_inside_notes_and_children(
+        year in 1950..2050u32, suffix in "[a-z]{1,8}", include in any::<bool>()
+    ) {
+        let work = WorkDir::new();
+        write_temp_file(&work,"refs.bib",&format!(
+            "@book{{k{suffix},author={{Surname, Ava}},year={year},title={{Unused source}}}}\n"
+        ));
+        let citation = format!("\\begin_inset CommandInset citation\nLatexCommand cite\nkey \"k{suffix}\"\n\\end_inset");
+        let inset = if include {
+            write_temp_file(&work,"child.lyx",&format!(
+                "#LyX\n\\begin_document\n\\begin_header\n\\end_header\n\\begin_body\n\\begin_layout Standard\n{citation}\n\\end_layout\n\\end_body\n\\end_document\n"
+            ));
+            "\\begin_inset CommandInset include\nLatexCommand input\nfilename \"child.lyx\"\n\\end_inset".to_owned()
+        } else {
+            format!("\\begin_inset Note Note\nstatus open\n\\begin_layout Plain Layout\n{citation}\n\\end_layout\n\\end_inset")
+        };
+        let paper = lyx_with_bibfiles("refs").replace("A citation.",&inset).replace("btPrintAll","btPrintCited");
+        let path = write_temp_file(&work,"paper.lyx",&paper);
+        // No installed cite engine is needed for the author-year fallback.
+        let doc = lq::parse(&paper,false).unwrap();
+        let result = lq::build_live_response(&path,&doc,&paper,None,Some(work.path()),None).unwrap().response;
+        prop_assert!(result.html.contains(&format!("Surname {year}")), "{}",result.html);
+        if !include {
+            prop_assert!(!result.html.contains("Unused source"));
+        }
+    }
 }

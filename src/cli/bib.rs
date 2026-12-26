@@ -75,15 +75,19 @@ fn print_bib_files(bib_paths: &[PathBuf], search: Option<&str>) -> Result<(), Cl
                 ));
             }
         };
-        for_each_citation(&raw, |citation| {
-            // Later records win without moving the key's first position.
-            if let Some(&slot) = positions.get(&citation.key) {
-                citations[slot] = citation;
-            } else {
-                positions.insert(citation.key.clone(), citations.len());
-                citations.push(citation);
-            }
-        });
+        for_each_citation(
+            &raw,
+            |_| true,
+            |citation| {
+                // Later records win without moving the key's first position.
+                if let Some(&slot) = positions.get(&citation.key) {
+                    citations[slot] = citation;
+                } else {
+                    positions.insert(citation.key.clone(), citations.len());
+                    citations.push(citation);
+                }
+            },
+        );
     }
     if bib_paths.is_empty() {
         return Err(CliError::new(
