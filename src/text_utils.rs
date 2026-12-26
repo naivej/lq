@@ -483,21 +483,22 @@ pub(crate) fn inset_param<'a>(doc: &'a Document, node: NodeId, key: &str) -> Opt
 }
 
 /// Each owner is searched independently. Insets contribute child paragraphs only.
-pub(crate) fn prose_owners(
+pub(crate) fn visit_prose_owners(
     doc: &Document,
     target: NodeId,
     branches: &HashMap<String, bool>,
-) -> Vec<NodeId> {
+    mut visit: impl FnMut(NodeId),
+) {
     fn walk(
         doc: &Document,
         node: NodeId,
         branches: &HashMap<String, bool>,
-        owners: &mut Vec<NodeId>,
+        visit: &mut dyn FnMut(NodeId),
     ) {
         for &child in doc.children(node) {
             match doc.kind(child) {
                 Syntax::Block { tag, .. } => match tag {
-                    "layout" => owners.push(child),
+                    "layout" => visit(child),
                     "deeper" => {}
                     "inset"
                         if !has_status_param(doc, child)
@@ -506,16 +507,14 @@ pub(crate) fn prose_owners(
                 },
                 _ => continue,
             }
-            walk(doc, child, branches, owners);
+            walk(doc, child, branches, visit);
         }
     }
 
-    let mut owners = Vec::new();
     if inset_args(doc, target).is_none() {
-        owners.push(target);
+        visit(target);
     }
-    walk(doc, target, branches, &mut owners);
-    owners
+    walk(doc, target, branches, &mut visit);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

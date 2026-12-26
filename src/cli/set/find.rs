@@ -10,36 +10,61 @@ use crate::cli::mutate::{
 use crate::query::ScopePredicate;
 use crate::text_utils::direct::TextRun;
 use crate::text_utils::{
-    REJECTED_TEXT_HINT, TextRegion, document_branches, prose_owners, rejected_text_contains,
-    traversal_region,
+    REJECTED_TEXT_HINT, TextRegion, document_branches, rejected_text_contains, traversal_region,
+    visit_prose_owners,
 };
 use crate::tracked_changes::apply_cross_node_replace_in_selection;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
-#[derive(Default)]
 struct Stats {
-    hits: HashMap<NodeId, usize>,
+    // Indices in the deduplicated selector result, including zero-hit targets.
+    hits: Vec<usize>,
     crossed: usize,
     rejected: bool,
 }
 
-impl Stats {
-    fn record(&mut self, node: NodeId, count: usize) {
-        if count != 0 {
-            *self.hits.entry(node).or_default() += count;
-        }
-    }
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Block {
+        index: usize,
+        scope: Option<&'a ScopePredicate>,
+    },
+    Text {
+        pending: bool,
+        include_deleted: bool,
+    },
 }
 
 #[derive(Default)]
 struct Search<'a> {
-    blocks: Vec<(NodeId, Option<&'a ScopePredicate>)>,
+    blocks: Vec<(usize, Option<&'a ScopePredicate>)>,
     pending: bool,
     include_deleted: bool,
 }
 
-impl Search<'_> {
+impl<'a> Search<'a> {
+    fn prepare(&mut self, group: &[(NodeId, Selection<'a>)]) {
+        self.blocks.clear();
+        self.pending = false;
+        self.include_deleted = false;
+        for &(_, selection) in group {
+            match selection {
+                Selection::Block { index, scope } => {
+                    self.blocks.push((index, scope));
+                    self.include_deleted |= scope.is_some_and(ScopePredicate::includes_deleted);
+                }
+                Selection::Text {
+                    pending,
+                    include_deleted,
+                } => {
+                    self.pending |= pending;
+                    self.include_deleted |= include_deleted;
+                }
+            }
+        }
+    }
+
     // Credit an occurrence only once. A block covering the complete match
     // takes precedence over selected text inside it, in either arm order.
     fn target(
@@ -47,8 +72,8 @@ impl Search<'_> {
         doc: &Document,
         owner: NodeId,
         runs: &[TextRun<'_>],
-        direct: &HashSet<NodeId>,
-    ) -> Option<NodeId> {
+        direct: &HashMap<NodeId, usize>,
+    ) -> Option<usize> {
         let children = doc.children(owner);
         let first = children[runs[0].child_index];
         if runs.len() > 1 && !matches!(doc.kind(owner), Syntax::Block { tag: "layout", .. }) {
@@ -65,14 +90,15 @@ impl Search<'_> {
             {
                 return None;
             }
+            let index = *direct.get(&first)?;
             return children[runs[0].child_index..=runs.last()?.child_index]
                 .iter()
                 .all(|id| {
                     // A literal backslash is stored as a property, yet
                     // contributes its own character to the search offsets.
-                    direct.contains(id) || doc.kind(*id).prose_text().is_none_or(str::is_empty)
+                    direct.contains_key(id) || doc.kind(*id).prose_text().is_none_or(str::is_empty)
                 })
-                .then_some(first);
+                .then_some(index);
         }
         for &(block, scope) in &self.blocks {
             let matches = match scope {
@@ -90,7 +116,7 @@ impl Search<'_> {
         }
         // A phrase can straddle two scopes in the union. Require coverage
         // for every run, including explicit permission for rejected text.
-        let mut target = first;
+        let mut target = direct.get(&first).copied();
         for run in runs {
             if let Some(&(id, _)) = self.blocks.iter().find(|(_, scope)| {
                 scope.map_or_else(
@@ -98,28 +124,12 @@ impl Search<'_> {
                     |scope| scope.matches_state(run.state()),
                 )
             }) {
-                target = id;
-            } else if !direct.contains(&children[run.child_index]) {
+                target = Some(id);
+            } else if !direct.contains_key(&children[run.child_index]) {
                 return None;
             }
         }
-        Some(target)
-    }
-}
-
-#[derive(Default)]
-struct Plan<'a> {
-    order: Vec<NodeId>,
-    searches: HashMap<NodeId, Search<'a>>,
-    direct: HashSet<NodeId>,
-}
-
-impl<'a> Plan<'a> {
-    fn at(&mut self, owner: NodeId) -> &mut Search<'a> {
-        self.searches.entry(owner).or_insert_with(|| {
-            self.order.push(owner);
-            Search::default()
-        })
+        target
     }
 }
 
@@ -133,29 +143,29 @@ pub(super) fn replace(
 ) -> Result<usize, CliError> {
     let selector = env.selector.expect("invariant: set requires a selector");
     let branches = document_branches(doc);
-    let mut plan = Plan::default();
-    let mut stats = Stats::default();
-    for &node in nodes {
+    let mut direct = HashMap::new();
+    let mut requests = Vec::new();
+    let mut stats = Stats {
+        hits: vec![0; nodes.len()],
+        crossed: 0,
+        rejected: false,
+    };
+    for (index, &node) in nodes.iter().enumerate() {
         let scope = env.scopes.get(&node);
-        let deleted = scope.is_some_and(ScopePredicate::includes_deleted);
         match doc.kind(node) {
             Syntax::Block { tag, .. } => {
-                let mut owners = prose_owners(doc, node, &branches);
-                if tag == "inset" {
-                    if env.track_changes && owners.is_empty() {
-                        return Err(inset_tracking_error());
-                    }
-                    if !env.track_changes && !crate::table::is_tabular(doc, node) {
-                        owners.insert(0, node);
-                    }
+                let start = requests.len();
+                let mut add = |owner| requests.push((owner, Selection::Block { index, scope }));
+                if tag == "inset" && !env.track_changes && !crate::table::is_tabular(doc, node) {
+                    add(node);
                 }
-                for owner in owners {
-                    let search = plan.at(owner);
-                    search.blocks.push((node, scope));
-                    search.include_deleted |= deleted;
+                visit_prose_owners(doc, node, &branches, add);
+                if tag == "inset" && env.track_changes && requests.len() == start {
+                    return Err(inset_tracking_error());
                 }
             }
             Syntax::Text(text) => {
+                let deleted = scope.is_some_and(ScopePredicate::includes_deleted);
                 let parent = parents.get(node).expect("selected text has a parent");
                 let state = env.traversal.get(&node);
                 let region = state.map_or(TextRegion::Current, traversal_region);
@@ -168,16 +178,39 @@ pub(super) fn replace(
                 {
                     continue;
                 }
-                plan.direct.insert(node);
-                let search = plan.at(parent);
-                search.pending |= region != TextRegion::Current;
-                search.include_deleted |= deleted;
+                direct.insert(node, index);
+                let pending = region != TextRegion::Current;
+                if let Some((
+                    previous,
+                    Selection::Text {
+                        pending: any_pending,
+                        include_deleted,
+                    },
+                )) = requests.last_mut()
+                    && *previous == parent
+                {
+                    *any_pending |= pending;
+                    *include_deleted |= deleted;
+                } else {
+                    requests.push((
+                        parent,
+                        Selection::Text {
+                            pending,
+                            include_deleted: deleted,
+                        },
+                    ));
+                }
             }
             Syntax::Property { .. } | Syntax::Document => {}
         }
     }
-    for owner in plan.order {
-        let search = &plan.searches[&owner];
+    // Most selectors already visit owners in document order. Group the
+    // exceptions stably so overlapping blocks keep selector priority.
+    requests.sort_by_key(|(node, _)| node.index());
+    let mut search = Search::default();
+    for group in requests.chunk_by(|a, b| a.0 == b.0) {
+        let owner = group[0].0;
+        search.prepare(group);
         if search.blocks.is_empty()
             && !search.pending
             && (env.track_changes || !edit.new_value.contains('\\'))
@@ -186,22 +219,22 @@ pub(super) fn replace(
                 replace_current_runs(
                     doc,
                     owner,
-                    |id| plan.direct.contains(&id),
+                    |id| direct.contains_key(&id),
                     Some(needle),
                     edit,
-                    |id, count| stats.record(id, count),
+                    |id, count| stats.hits[direct[&id]] += count,
                 );
             } else {
                 for index in 0..doc.children(owner).len() {
                     let child = doc.children(owner)[index];
-                    if plan.direct.contains(&child)
+                    if let Some(&selected) = direct.get(&child)
                         && let Syntax::Text(text) = doc.kind(child)
                     {
                         let count = count_occurrences(text, needle);
                         if count > 0 {
                             let replaced = text.replace(needle, edit.new_value);
                             set_text(doc, child, &replaced);
-                            stats.record(child, count);
+                            stats.hits[selected] += count;
                         }
                     }
                 }
@@ -221,10 +254,10 @@ pub(super) fn replace(
             inherited,
             Some(env.traversal),
             |doc, runs| {
-                let Some(target) = search.target(doc, owner, runs, &plan.direct) else {
+                let Some(target) = search.target(doc, owner, runs, &direct) else {
                     return false;
                 };
-                stats.record(target, 1);
+                stats.hits[target] += 1;
                 true
             },
         );
@@ -237,7 +270,7 @@ pub(super) fn replace(
     }
 
     // Changing a selected property first would alter the scope of the same search.
-    for &node in nodes {
+    for (index, &node) in nodes.iter().enumerate() {
         if let Syntax::Property {
             key,
             value: Some(value),
@@ -248,7 +281,7 @@ pub(super) fn replace(
                 let key = key.to_owned();
                 let replaced = value.replace(needle, edit.new_value);
                 set_prop_value(doc, node, &key, Some(&replaced));
-                stats.record(node, count);
+                stats.hits[index] += count;
             }
         }
     }
@@ -263,14 +296,16 @@ fn report(
     find: &str,
     stats: Stats,
 ) -> Result<usize, CliError> {
-    let total_find_matches: usize = stats.hits.values().sum();
-    let find_nodes_with_hits = stats.hits.len();
+    let mut total_find_matches = 0;
+    let mut find_nodes_with_hits = 0;
     // The warning follows the first successful selection of each label,
     // independently of the order in which paragraphs were rewritten.
     let mut indices = HashMap::new();
     let mut groups = Vec::new();
-    for &node in nodes {
-        if let Some(&count) = stats.hits.get(&node) {
+    for (&node, count) in nodes.iter().zip(stats.hits) {
+        if count > 0 {
+            total_find_matches += count;
+            find_nodes_with_hits += 1;
             let label = match doc.kind(node) {
                 Syntax::Property { .. } => NodeLabel::Bare("property"),
                 kind => kind.label(),

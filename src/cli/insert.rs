@@ -18,8 +18,8 @@ use crate::registry::validate_inset_type;
 use crate::schema::{LyxSchema, extract_document_layout_context, get_schema_for_class};
 use crate::text_utils::direct::{direct_text_matches, joined_text, text_runs};
 use crate::text_utils::{
-    REJECTED_TEXT_HINT, document_branches, is_change_marker_key, prose_owners,
-    rejected_text_contains,
+    REJECTED_TEXT_HINT, document_branches, is_change_marker_key, rejected_text_contains,
+    visit_prose_owners,
 };
 use crate::tracked_changes::{
     ChangeKind, ensure_tracking_changes_in_header, is_change_opener, is_content_node,
@@ -704,7 +704,7 @@ fn find_split_matches(
         rejected_text_match: false,
     };
     let include_deleted = scope.is_some_and(ScopePredicate::includes_deleted);
-    for owner in prose_owners(doc, target, branches) {
+    visit_prose_owners(doc, target, branches, |owner| {
         let inherited = env.traversal.get(&owner);
         let segments = text_runs(doc, owner, include_deleted, inherited, Some(env.traversal));
         let text = joined_text(&segments);
@@ -727,7 +727,7 @@ fn find_split_matches(
         if matches.count == 0 && !include_deleted {
             matches.rejected_text_match |= rejected_text_contains(doc, owner, needle, inherited);
         }
-    }
+    });
     matches
 }
 
