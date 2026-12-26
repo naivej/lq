@@ -6,6 +6,8 @@ use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::{NonOutputIndex, args_match_selector};
 pub(crate) use blocks::{BlockId, SourceAddresses};
 use std::collections::HashMap;
+use std::fmt::{self, Write};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Tag {
@@ -61,7 +63,40 @@ pub(crate) struct QueryIndex {
     pub(crate) visibility: NonOutputIndex,
     links: Vec<Link>,
     // Preorder positions, independent of the document's allocation order.
-    candidates: HashMap<Tag, HashMap<String, Vec<u32>>>,
+    candidates: HashMap<Tag, HashMap<String, Occurrences>>,
+}
+
+struct Occurrences {
+    label: Arc<str>,
+    positions: Vec<u32>,
+}
+
+/// Selectors with the same label can share all but their final ordinal.
+/// Keep that rank separate until a caller actually needs selector text.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Selector {
+    pub label: Arc<str>,
+    // Zero means a unique nested selector that needs no nth-match.
+    pub rank: u32,
+}
+
+impl Selector {
+    pub(crate) fn literal(label: &str) -> Self {
+        Self {
+            label: label.into(),
+            rank: 0,
+        }
+    }
+}
+
+impl fmt::Display for Selector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)?;
+        if self.rank != 0 {
+            write!(f, ":nth-match({})", self.rank)?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn build_query_index(doc: &Document, root: NodeId) -> QueryIndex {
@@ -122,9 +157,20 @@ impl QueryIndex {
         for (i, key) in keys.into_iter().enumerate() {
             if !keys[..i].contains(&key) {
                 if let Some(hits) = candidates.get_mut(key) {
-                    hits.push(start);
+                    hits.positions.push(start);
                 } else {
-                    candidates.insert(key.to_owned(), vec![start]);
+                    let label = if key.is_empty() {
+                        tag.name().into()
+                    } else {
+                        format!("{}[{key}]", tag.name()).into()
+                    };
+                    candidates.insert(
+                        key.to_owned(),
+                        Occurrences {
+                            label,
+                            positions: vec![start],
+                        },
+                    );
                 }
             }
         }
@@ -161,7 +207,7 @@ impl QueryIndex {
         first..first + count
     }
 
-    fn add_layout_path(&self, doc: &impl Names, node: NodeId, path: &mut Vec<NodeId>) {
+    fn add_layout_ancestors(&self, doc: &impl Names, node: NodeId, path: &mut Vec<NodeId>) {
         if let Some(owner) = self.ancestors(node).find(|&id| doc.inset(id).is_some()) {
             let kind = doc.inset(owner).unwrap_or("");
             let containers: &[&str] = match kind.split(' ').next() {
@@ -173,7 +219,8 @@ impl QueryIndex {
                         .ancestors(owner)
                         .find(|&id| matches!(doc.name(id), Some((Tag::Layout, _))))
                     {
-                        self.add_layout_path(doc, host, path);
+                        self.add_layout_ancestors(doc, host, path);
+                        path.push(host);
                     }
                     &[]
                 }
@@ -191,18 +238,13 @@ impl QueryIndex {
             }
             path.push(owner);
         }
-        path.push(node);
     }
 
-    fn part(&self, doc: &impl Names, node: NodeId, parent: Option<NodeId>) -> String {
+    fn part(&self, doc: &impl Names, node: NodeId, parent: Option<NodeId>) -> Selector {
         let (tag, args) = doc.name(node).expect("addressable layout or inset");
         let arg = selector_arg(tag, args);
-        let label = if arg.is_empty() {
-            tag.name().to_owned()
-        } else {
-            format!("{}[{arg}]", tag.name())
-        };
-        let ordered = &self.candidates[&tag][arg];
+        let hits = &self.candidates[&tag][arg];
+        let ordered = &hits.positions;
         let choices = match parent {
             Some(id) => {
                 let span = self.links[id.index()];
@@ -213,43 +255,59 @@ impl QueryIndex {
             None => ordered,
         };
         let start = self.links[node.index()].start;
-        let rank = choices.partition_point(|&pos| pos < start) + 1;
-        if parent.is_none() || choices.len() > 1 {
-            format!("{label}:nth-match({rank})")
+        let rank = if parent.is_none() || choices.len() > 1 {
+            choices.partition_point(|&pos| pos < start) as u32 + 1
         } else {
-            label
+            0
+        };
+        Selector {
+            label: hits.label.clone(),
+            rank,
         }
     }
 }
 
 pub(crate) fn node_selector(doc: &Document, node: NodeId, index: &QueryIndex) -> String {
+    selector(doc, node, index).to_string()
+}
+
+pub(crate) fn address(doc: &Document, node: NodeId, index: &QueryIndex) -> Selector {
     selector(doc, node, index)
 }
 
-fn selector(doc: &impl Names, node: NodeId, index: &QueryIndex) -> String {
-    let mut path: Vec<_> = index.visibility.enclosing(node).collect();
+fn selector(doc: &impl Names, node: NodeId, index: &QueryIndex) -> Selector {
+    let mut path: Vec<_> = index
+        .visibility
+        .enclosing(node)
+        .filter(|&id| id != node)
+        .collect();
     if matches!(doc.name(node), Some((Tag::Layout, _))) {
-        index.add_layout_path(doc, node, &mut path);
-    } else {
-        if doc.inset(node) == Some("Graphics")
-            && let Some(owner) = index.ancestors(node).find(|&id| {
-                let args = doc.inset(id);
-                args_match_selector(args, "Float") || args_match_selector(args, "Wrap")
-            })
-        {
-            path.push(owner);
-        }
-        path.push(node);
+        index.add_layout_ancestors(doc, node, &mut path);
+    } else if doc.inset(node) == Some("Graphics")
+        && let Some(owner) = index.ancestors(node).find(|&id| {
+            let args = doc.inset(id);
+            args_match_selector(args, "Float") || args_match_selector(args, "Wrap")
+        })
+    {
+        path.push(owner);
+    }
+    if path.is_empty() {
+        return index.part(doc, node, None);
     }
     path.sort_unstable_by_key(|id| index.links[id.index()].start);
     path.dedup();
     let mut parent = None;
-    let mut parts = Vec::with_capacity(path.len());
+    let mut label = String::new();
     for id in path {
-        parts.push(index.part(doc, id, parent));
+        write!(label, "{} ", index.part(doc, id, parent)).unwrap();
         parent = Some(id);
     }
-    parts.join(" ")
+    let last = index.part(doc, node, parent);
+    label.push_str(&last.label);
+    Selector {
+        label: label.into(),
+        rank: last.rank,
+    }
 }
 
 #[cfg(test)]

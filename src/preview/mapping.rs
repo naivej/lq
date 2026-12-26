@@ -2,10 +2,9 @@
 
 use super::quotes::Language;
 use super::{FlowItem, ForeignInclude, RenderCtx, escape_live_html};
-use crate::address::{QueryIndex, node_selector};
+use crate::address::{QueryIndex, Selector, address};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::text_utils::header_value;
-use std::rc::Rc;
 
 pub(crate) fn inset_kind(ast: &Document, block: NodeId) -> String {
     crate::text_utils::inset_args(ast, block)
@@ -44,14 +43,14 @@ pub(super) fn has_following_paragraph(ctx: &RenderCtx<'_>, layout: NodeId) -> bo
 
 #[derive(Clone)]
 pub(crate) struct TokenOwner {
-    pub selector: Rc<str>,
+    pub selector: Selector,
     pub node: Option<NodeId>,
 }
 
 impl TokenOwner {
     pub(crate) fn fallback(selector: &str) -> Self {
         Self {
-            selector: selector.into(),
+            selector: Selector::literal(selector),
             node: None,
         }
     }
@@ -59,7 +58,7 @@ impl TokenOwner {
 
 pub(crate) fn token_owner(ctx: &RenderCtx<'_>, node: NodeId) -> TokenOwner {
     TokenOwner {
-        selector: node_selector(ctx.doc(), node, active_query_index(ctx)).into(),
+        selector: address(ctx.doc(), node, active_query_index(ctx)),
         node: Some(node),
     }
 }

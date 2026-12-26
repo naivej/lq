@@ -3,6 +3,7 @@
 //! Both representations serialize the same rows without a JSON value tree.
 
 use super::{LivePreviewResponse, LiveToken, LiveTokenBundle, LiveTokenVia, PreviewChanges};
+use crate::address::Selector;
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 use std::rc::Rc;
 
@@ -18,7 +19,7 @@ pub(super) struct Origin {
 
 #[derive(Serialize)]
 struct Owner {
-    selector: Rc<str>,
+    selector: Selector,
     #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<u32>,
     #[serde(flatten)]
@@ -49,7 +50,7 @@ impl PreviewTokens {
     pub(super) fn push(
         &mut self,
         id: &str,
-        selector: Rc<str>,
+        selector: Selector,
         line: Option<u32>,
         origin: Option<Rc<Origin>>,
     ) {
@@ -110,7 +111,7 @@ impl<I: Iterator<Item: Serialize> + Clone> Serialize for Column<I> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Code<'a> {
-    Literal(&'a str),
+    Literal(&'a Selector),
     Id(&'a OwnerId),
     Number(i64),
 }
@@ -164,30 +165,32 @@ fn id_code(id: &OwnerId, length: usize) -> Code<'_> {
     }
 }
 
+impl Serialize for Selector {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 #[derive(Clone, Default)]
 struct SelectorCodes<'a> {
-    last_literal: &'a str,
-    prefix: Option<&'a str>,
+    last_literal: Option<&'a Selector>,
 }
 
 impl<'a> SelectorCodes<'a> {
     // Zero refers to the last literal. Positive ranks replace the final
     // nth-match of that literal. Neither depends on earlier numeric slots.
-    fn encode(&mut self, selector: &'a str) -> Code<'a> {
-        if selector == self.last_literal {
-            return Code::Number(0);
-        }
-        let ranked = selector
-            .strip_suffix(')')
-            .and_then(|s| s.rsplit_once(":nth-match("))
-            .and_then(|(prefix, text)| Some((prefix, ordinal(text)?)));
-        if let Some((prefix, rank)) = ranked
-            && Some(prefix) == self.prefix
+    fn encode(&mut self, selector: &'a Selector) -> Code<'a> {
+        if let Some(last) = self.last_literal
+            && last.label == selector.label
         {
-            return Code::Number(i64::from(rank));
+            if last.rank == selector.rank {
+                return Code::Number(0);
+            }
+            if last.rank != 0 && selector.rank != 0 {
+                return Code::Number(i64::from(selector.rank));
+            }
         }
-        self.last_literal = selector;
-        self.prefix = ranked.map(|(prefix, _)| prefix);
+        self.last_literal = Some(selector);
         Code::Literal(selector)
     }
 }

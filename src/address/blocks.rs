@@ -51,7 +51,7 @@ impl<'a> SourceAddresses<'a> {
     /// The search scanner has already excluded non-output insets. Only
     /// visible owners can be addressed without an explicit hidden scope.
     pub fn visible_selector(&self, block: BlockId) -> String {
-        selector(self, block.0, &self.index)
+        selector(self, block.0, &self.index).to_string()
     }
 }
 
