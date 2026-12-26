@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import ts from "typescript";
+import fc from "fast-check";
+import { latestDownloadUrl, releaseAssetForPlatform } from "./lqPlatform";
 
 const EXT_ROOT = path.resolve(__dirname, "..");
 const readJson = (file: string) => JSON.parse(fs.readFileSync(path.join(EXT_ROOT, file), "utf8"));
@@ -59,6 +61,58 @@ describe("packaging and repo invariants", () => {
         assert.ok(declared.has(item.command), `undeclared command in menus.${menu}: ${item.command}`);
       }
     }
+  });
+
+  it("selects the same LyX files for the language, workspace and custom editor", () => {
+    const pkg = readJson("package.json");
+    const lang = pkg.contributes.languages.find((item: { id: string }) => item.id === "lyx");
+    const configFile = path.resolve(EXT_ROOT, lang.configuration);
+    const { config, error } = ts.parseConfigFileTextToJson(configFile, fs.readFileSync(configFile, "utf8"));
+    assert.ifError(error);
+    assert.equal(config.comments.lineComment.comment, "#");
+    const workspace = pkg.activationEvents
+      .filter((event: string) => event.startsWith("workspaceContains:"))
+      .map((event: string) => event.slice("workspaceContains:".length));
+    assert.ok(!pkg.activationEvents.includes("onLanguage:lyx"));
+    const editor = pkg.contributes.customEditors.find((item: { viewType: string }) => item.viewType === "lyxPreview.live");
+    const component = fc.stringMatching(/^[a-zA-Z字α][a-zA-Z字α0-9_ #.()[\]-]{0,16}$/u);
+    fc.assert(fc.property(fc.array(component, { maxLength: 5 }), component,
+      fc.constantFrom(".lyx", ".lyx~", ".lyx.bak", ".tex", ".lyx.gz"),
+      (folders, name, extension) => {
+        const file = name + extension;
+        const full = [...folders, file].join("/");
+        const matches = extension === ".lyx";
+        assert.equal(lang.extensions.includes(path.posix.extname(file)), matches);
+        assert.equal(workspace.some((glob: string) => path.posix.matchesGlob(full, glob)), matches);
+        assert.equal(editor.selector.some(({ filenamePattern }: { filenamePattern: string }) =>
+          path.posix.matchesGlob(file, filenamePattern)), matches);
+      }));
+  });
+
+  it("requests only published CLI assets with the correct operating system and architecture", () => {
+    const workflow = fs.readFileSync(path.join(EXT_ROOT, "../.github/workflows/release.yml"), "utf8");
+    const repository = readJson("package.json").repository.url.replace(/\.git$/, "");
+    const targets = new Map([...workflow.matchAll(/target:\s*(\S+)\s+asset:\s*(\S+)\s+bin:\s*(\S+)/g)]
+      .map(([, target, name, bin]) => [target, { name, bin }] as const));
+    const os = { win32: "pc-windows-msvc", darwin: "apple-darwin", linux: "unknown-linux-gnu" };
+    const cpus = { x64: "x86_64", arm64: "aarch64" };
+    for (const platform of Object.values(os)) {
+      for (const arch of Object.values(cpus)) assert.ok(targets.has(`${arch}-${platform}`));
+    }
+    fc.assert(fc.property(fc.constantFrom("win32", "linux", "darwin", "freebsd", "aix"),
+      fc.oneof(fc.constantFrom("x64", "arm64", "ia32", "arm"), fc.string()),
+      (platform, arch) => {
+        const target = platform in os && Object.hasOwn(cpus, arch)
+          ? targets.get(`${cpus[arch as keyof typeof cpus]}-${os[platform as keyof typeof os]}`)
+          : undefined;
+        const asset = releaseAssetForPlatform(platform, arch);
+        assert.equal(asset, target?.name);
+        if (!asset || !target) return;
+        const url = new URL(latestDownloadUrl(asset));
+        assert.equal(path.posix.basename(url.pathname), asset);
+        assert.equal(path.posix.extname(asset), path.posix.extname(target.bin));
+        assert.ok(url.href.startsWith(`${repository}/releases/latest/download/`));
+      }));
   });
 
   it("keeps version metadata aligned with the lockfile", () => {
