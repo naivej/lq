@@ -6,6 +6,27 @@ use std::fs;
 proptest! {
     #![proptest_config(crate::common::property_cases(256))]
 
+    #[test]
+    fn raw_preview_coordinates_count_only_line_feeds_even_after_trailing_cr(
+        parts in prop::collection::vec(
+            prop::sample::select(vec!["\n", "\r", "", "\r\n", "é", "\u{2028}🖉"]),
+            0..150,
+        ),
+    ) {
+        let text = parts.concat();
+        let feeds = text.matches('\n').count();
+        let pairs = text.matches("\r\n").count();
+        let expected = if pairs == 0 {
+            lq::LineEnding::Lf
+        } else if pairs == feeds {
+            lq::LineEnding::Crlf
+        } else {
+            lq::LineEnding::Mixed
+        };
+        prop_assert_eq!(lq::detect_line_ending(&text), expected);
+        prop_assert_eq!(lq::count_lines(&text) as usize, feeds + 1);
+    }
+
     // An opaque body may contain apparent commands and unbalanced delimiters.
     // Only its own terminator closes it. Preserve empty lines and trailing LF.
     #[test]
@@ -197,6 +218,58 @@ proptest! {
 
 proptest! {
     #![proptest_config(crate::common::property_cases(12))]
+
+    #[test]
+    fn preview_identity_describes_the_saved_bytes_even_after_recovery(
+        endings in prop::collection::vec(any::<bool>(), 1..12),
+        blanks in 0usize..8,
+        recover in any::<bool>(),
+    ) {
+        let env = MutationSession::new();
+        let path = env.write_lyx(
+            "mixed.lyx",
+            "\\begin_layout Standard\nabc字\n\\end_layout\n",
+            "\\textclass article\n",
+        );
+        let mut lines = fs::read_to_string(&path).unwrap();
+        if recover {
+            lines = lines.replace("\\end_layout\n", "");
+        }
+        let mut saved = String::new();
+        for (line, pair) in lines
+            .lines()
+            .chain(std::iter::repeat_n("", blanks))
+            .zip(endings.iter().cycle())
+        {
+            saved.push_str(line);
+            saved.push_str(if *pair { "\r\n" } else { "\n" });
+        }
+        fs::write(&path, &saved).unwrap();
+        let preview = env.run(&["preview", path_arg(&path)]);
+        let source = &preview["source"];
+        let hash = lq::hash_text(&saved);
+        prop_assert_eq!(&source["diskHash"], hash.as_str(), "{}", preview);
+        prop_assert_eq!(
+            source["lineCount"].as_u64().unwrap() as usize,
+            saved.split('\n').count()
+        );
+        let pairs = saved.matches("\r\n").count();
+        let kind = if pairs == 0 {
+            "lf"
+        } else if pairs == saved.matches('\n').count() {
+            "crlf"
+        } else {
+            "mixed"
+        };
+        prop_assert_eq!(&source["lineEnding"], kind);
+        let recovered = preview["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "PREVIEW_RECOVERED");
+        prop_assert_eq!(recovered, recover);
+        prop_assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    }
 
     #[test]
     fn unreadable_utf8_and_unclosed_blocks_are_errors_without_partial_writes(

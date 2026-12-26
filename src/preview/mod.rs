@@ -246,38 +246,34 @@ impl std::error::Error for PreviewError {}
 
 pub use crate::html_escape::escape_live_html;
 
-pub fn detect_line_ending(text: &str) -> LineEnding {
-    let crlf = text.contains("\r\n");
-    let lone_lf = text.replace("\r\n", "").contains('\n');
-    if crlf && lone_lf {
-        LineEnding::Mixed
-    } else if crlf {
-        LineEnding::Crlf
-    } else {
-        LineEnding::Lf
-    }
-}
-
-/// Deno `text.split(/\r?\n/).length`.
-pub fn count_lines(text: &str) -> u32 {
-    if text.is_empty() {
-        return 1;
-    }
-    let mut n = 1u32;
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-            n = n.saturating_add(1);
-            i += 2;
-        } else if bytes[i] == b'\n' {
-            n = n.saturating_add(1);
-            i += 1;
+// The editor counts the empty line after a final LF. CR without LF is
+// content, including when mixed with Windows and Unix line endings.
+fn source_lines(text: &str) -> (LineEnding, u32) {
+    let mut lf = false;
+    let mut crlf = false;
+    let mut count = 1u32;
+    for (at, _) in text.match_indices('\n') {
+        count = count.saturating_add(1);
+        if at > 0 && text.as_bytes()[at - 1] == b'\r' {
+            crlf = true;
         } else {
-            i += 1;
+            lf = true;
         }
     }
-    n
+    let ending = match (lf, crlf) {
+        (true, true) => LineEnding::Mixed,
+        (false, true) => LineEnding::Crlf,
+        _ => LineEnding::Lf,
+    };
+    (ending, count)
+}
+
+pub fn detect_line_ending(text: &str) -> LineEnding {
+    source_lines(text).0
+}
+
+pub fn count_lines(text: &str) -> u32 {
+    source_lines(text).1
 }
 
 pub fn validate_live_response(value: &Value) -> Result<LivePreviewResponse, LiveContractError> {
@@ -780,7 +776,7 @@ pub fn build_live_response(
     build_live_response_with_options(
         file_path,
         ast,
-        text,
+        text.into(),
         disk_hash,
         LiveRenderOptions {
             overlay_layouts_dir: overlay_layouts_dir.map(Path::to_path_buf),
@@ -795,7 +791,7 @@ pub fn build_live_response(
 pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>>(
     file_path: &Path,
     ast: &Document,
-    text: &str,
+    text: std::borrow::Cow<'_, str>,
     disk_hash: Option<&str>,
     mut options: LiveRenderOptions,
     source: PreviewSourceOptions,
@@ -803,11 +799,15 @@ pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>>(
 ) -> Result<LiveRenderResult<T>, PreviewError> {
     let resolved = resolve_path(file_path);
     options.file_path = Some(resolved.clone());
-    let rendered = render_html(ast, options, source, asset_output)?;
     let hash = match disk_hash {
         Some(h) => h.to_string(),
-        None => hash_file(&resolved).unwrap_or_else(|_| crate::cache::hash_text(text)),
+        None => hash_file(&resolved).unwrap_or_else(|_| crate::cache::hash_text(&text)),
     };
+    let (line_ending, line_count) = source_lines(&text);
+    // The CLI transfers the saved source here. Release it before building
+    // the navigation index, raster assets and finished HTML.
+    drop(text);
+    let rendered = render_html(ast, options, source, asset_output)?;
     let response = LivePreviewResponse {
         contract: LIVE_CONTRACT.into(),
         projection: LIVE_PROJECTION.into(),
@@ -817,8 +817,8 @@ pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>>(
             hash_algorithm: LIVE_HASH_ALGORITHM.into(),
             hash_input: LIVE_HASH_INPUT.into(),
             disk_hash: hash,
-            line_ending: detect_line_ending(text),
-            line_count: count_lines(text),
+            line_ending,
+            line_count,
             fresh: true,
         },
         capabilities: LIVE_CAPABILITIES,

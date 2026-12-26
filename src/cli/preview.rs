@@ -1,7 +1,9 @@
 //! `lq preview` (Deno `cli.ts` preview branch).
 
-use super::common::{CliError, UserConfig, print_compact_json, print_json, push_warning};
-use crate::ast::Document;
+use super::common::{
+    CliError, LoadedLyx, UserConfig, print_compact_json, print_json, push_warning,
+};
+use crate::cache::hash_text;
 use crate::paths::StatePaths;
 use crate::preview::{
     COLUMN_FORMAT, DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions,
@@ -13,21 +15,24 @@ use std::path::{Path, PathBuf};
 
 pub fn run_preview(
     file_path: &str,
-    ast: &Document,
-    text: &str,
-    text_hash: &str,
+    loaded: LoadedLyx,
     config: &UserConfig,
     state: &StatePaths,
-    structure_recovered: bool,
 ) -> Result<(), CliError> {
+    let LoadedLyx {
+        ast,
+        text,
+        structure_recovered,
+    } = loaded;
+    let text_hash = hash_text(&text);
     let asset_dir = env::var_os("LQ_PREVIEW_ASSET_DIR")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute() && dir.is_dir());
     match build_live_response_with_options::<PreviewTokens>(
         Path::new(file_path),
-        ast,
-        text,
-        Some(text_hash),
+        &ast,
+        text.into(),
+        Some(&text_hash),
         LiveRenderOptions {
             overlay_layouts_dir: config.layouts_dir.as_ref().map(PathBuf::from),
             raster_dir: Some(state.cache.join("raster")),
