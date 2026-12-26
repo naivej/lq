@@ -439,7 +439,25 @@ if ('96MiB cached graphic' -match $Filter) {
 }
 $edit = Join-Path $dir 'edit.lyx'
 $replace = 'set', $edit, 'layout[Standard]', 'revised', '--find', 'repeated'
+$busy = Join-Path $dir 'shared-state'
+$smallEdit = Join-Path $busy 'doc.lyx'
+if ('1k other snapshots' -match $Filter) {
+    $history = New-Item -ItemType Directory -Path "$busy/.lq/undo" -Force
+    Set-Content -LiteralPath "$busy/.lq/config.json" -Value '{"refresh":"none","trackChanges":false}' -Encoding utf8NoBOM
+    $template = $sample.Replace($body,"\begin_layout Standard`nOther {n}`n\end_layout`n")
+    [IO.File]::WriteAllText($smallEdit,$template.Replace('Other {n}', 'First'))
+    for ($i=1; $i -le 1000; $i++) {
+        $other = Join-Path $busy "doc-$i.lyx"
+        $content = $template.Replace('{n}',$i.ToString())
+        [IO.File]::WriteAllText($other,$content)
+        $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($content))
+        $name = [Convert]::ToHexString($digest).ToLowerInvariant()
+        $stored = [ordered]@{ filePath=$other; entries=@() }
+        [IO.File]::WriteAllText("$history/$name.json", (ConvertTo-Json -Compress $stored))
+    }
+}
 $cases = [ordered]@{
+    '1k other snapshots' = 'set', $smallEdit, 'layout', 'Second'
     'guide dump shallow' = 'dump', $guide, '--depth', '2'
     'guide dump full' = 'dump', $guide
     'guide read' = 'read', $guide, 'layout[Standard]'
@@ -591,12 +609,12 @@ if ($LongRanges) {
     $cases['6k filtered anchors'] = 'read', $lists, 'layout ~ layout:nth-match(odd) ~ layout:nth-match(3n+1)', '--count'
     $cases['6k chained stride'] = 'read', $lists, 'layout ~ layout ~ layout:nth-match(odd):last', '--count'
 }
-function Measure-LqProcess($exe, $arguments, [switch] $pipe) {
+function Measure-LqProcess($exe, $arguments, [switch] $pipe, $cwd = $dir) {
     $process = [Diagnostics.Process]::new()
     try {
         $start = $process.StartInfo
         $start.FileName = $exe.FullName
-        $start.WorkingDirectory = $dir
+        $start.WorkingDirectory = $cwd
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
         if ($pipe) {
@@ -628,6 +646,11 @@ function Measure-LqProcess($exe, $arguments, [switch] $pipe) {
     }
 }
 function Measure-Workload($exe, $name) {
+    if ($name -eq '1k other snapshots') {
+        # Each edit starts from the previous successful save.
+        $cases[$name][3] = if ([IO.File]::ReadAllText($smallEdit).Contains('First')) { 'Second' } else { 'First' }
+        return Measure-LqProcess $exe $cases[$name] -Cwd $busy
+    }
     if ($name -eq '3k insert after') {
         Copy-Item -LiteralPath $lists -Destination $edit
     } elseif ($name -eq '400k untracked hits') {
