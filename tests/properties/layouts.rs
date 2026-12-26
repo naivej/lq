@@ -246,4 +246,24 @@ proptest! {
             prop_assert_eq!(&item["text"], &format!("Short {i}"));
         }
     }
+
+    #[test]
+    fn missing_classes_still_apply_forced_and_normal_local_layouts(
+        base in 1..7u8,
+        replacement in prop::option::of(1..7u8),
+        level in 0..6i32,
+    ) {
+        let empty = WorkDir::new();
+        let normal = replacement.map(|n| format!("Style Custom\n HTMLTag h{n}\nEnd\n"));
+        let local = LocalLayoutTexts {
+            forced: Some(format!("Style Custom\n TocLevel {level}\n HTMLTag h{base}\nEnd\n")),
+            normal,
+        };
+        let paths = [empty.path().to_owned()];
+        let html = get_layout_html_for_class("missing", &paths, &[], Some(&local));
+        prop_assert_eq!(html.len(), 1);
+        let tag = format!("h{}", replacement.unwrap_or(base));
+        prop_assert_eq!(html["Custom"].html_tag.as_deref(), Some(tag.as_str()));
+        prop_assert_eq!(html["Custom"].toc_level, Some(level));
+    }
 }

@@ -1032,7 +1032,7 @@ fn merge_local_layouts(
     Ok(())
 }
 
-/// Renderer-private HTML keys for a textclass. Missing layout file → empty map.
+/// Renderer-private HTML keys, including any local styles in the document.
 pub fn get_layout_html_for_class(
     textclass: &str,
     layouts_dir: &[PathBuf],
@@ -1049,10 +1049,16 @@ pub(crate) fn get_layout_render_metadata(
     modules: &[&str],
     local: Option<&LocalLayoutTexts>,
 ) -> LayoutRenderMetadata {
-    let Ok(Some(parsed)) = load_parsed_for_class(textclass, layouts_dir, modules, local) else {
-        return LayoutRenderMetadata::default();
-    };
-    render_metadata(parsed, true)
+    if let Ok(Some(parsed)) = load_parsed_for_class(textclass, layouts_dir, modules, local) {
+        return render_metadata(parsed, true);
+    }
+    // An unavailable class still leaves us the document's own layout
+    // declarations. Keep the built-in heading and counter fallbacks active.
+    let mut parsed = ParsedLayout::default();
+    if merge_local_layouts(&mut parsed, local, layouts_dir, &mut HashSet::new()).is_ok() {
+        return render_metadata(parsed, false);
+    }
+    LayoutRenderMetadata::default()
 }
 
 pub(crate) fn get_outline_layout(
@@ -1061,14 +1067,7 @@ pub(crate) fn get_outline_layout(
     modules: &[&str],
     local: &LocalLayoutTexts,
 ) -> OutlineLayout {
-    if let Ok(Some(parsed)) = load_parsed_for_class(textclass, layouts_dir, modules, Some(local)) {
-        return render_metadata(parsed, true).outline;
-    }
-    let mut parsed = ParsedLayout::default();
-    if merge_local_layouts(&mut parsed, Some(local), layouts_dir, &mut HashSet::new()).is_ok() {
-        return render_metadata(parsed, false).outline;
-    }
-    OutlineLayout::default()
+    get_layout_render_metadata(textclass, layouts_dir, modules, Some(local)).outline
 }
 
 fn render_metadata(parsed: ParsedLayout, class_loaded: bool) -> LayoutRenderMetadata {
