@@ -1,7 +1,7 @@
 //! Query-order mapping tokens (DL135).
 
 use super::quotes::Language;
-use super::{FlowItem, ForeignInclude, LiveDiagnostic, RenderCtx, escape_live_html};
+use super::{FlowItem, ForeignInclude, RenderCtx, escape_live_html};
 use crate::address::{QueryIndex, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::text_utils::{header_value, special_char_spans};
@@ -106,25 +106,6 @@ pub(crate) fn with_layout<T>(
     ctx.in_title = previous_title;
     ctx.current_layout = previous;
     out
-}
-
-pub(crate) fn warn_once(ctx: &mut RenderCtx<'_>, message: &str) {
-    if !ctx.warnings.iter().any(|w| w == message) {
-        ctx.warnings.push(message.to_string());
-    }
-}
-
-pub(crate) fn diagnostic(ctx: &mut RenderCtx<'_>, code: &str, message: &str) {
-    if !ctx
-        .diagnostics
-        .iter()
-        .any(|d| d.code == code && d.message == message)
-    {
-        ctx.diagnostics.push(LiveDiagnostic {
-            code: code.to_string(),
-            message: message.to_string(),
-        });
-    }
 }
 
 pub(crate) fn layout_slug(name: &str) -> String {

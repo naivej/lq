@@ -463,10 +463,9 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
                     break;
                 }
                 Err(TextReadError::NotUtf8) => {
-                    mapping::warn_once(
-                        ctx,
-                        &format!("Bibliography file '{name}' exists but is not valid UTF-8."),
-                    );
+                    ctx.warnings.add(format!(
+                        "Bibliography file '{name}' exists but is not valid UTF-8."
+                    ));
                     loaded = true;
                     break;
                 }
@@ -474,7 +473,8 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
             }
         }
         if !loaded {
-            mapping::warn_once(ctx, &format!("Could not read bibliography file '{name}'."));
+            ctx.warnings
+                .add(format!("Could not read bibliography file '{name}'."));
         }
     }
 }

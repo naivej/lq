@@ -58,7 +58,7 @@ impl Icons {
         &mut self,
         arg: &str,
         magick: Option<&Path>,
-        warnings: &mut Vec<String>,
+        warnings: &mut crate::preview::Warnings,
     ) -> &Icon {
         if self.requests.contains_key(arg) {
             return &self.requests[arg];
@@ -157,7 +157,10 @@ fn munge_icon_name(name: &str) -> String {
     name.replace('\\', "backslash").replace([' ', ';'], "_")
 }
 
-fn load_icon_aliases(images_dir: &Path, warnings: &mut Vec<String>) -> Vec<(String, String)> {
+fn load_icon_aliases(
+    images_dir: &Path,
+    warnings: &mut crate::preview::Warnings,
+) -> Vec<(String, String)> {
     match read_text_file(&images_dir.join("icon.aliases")) {
         Ok(text) => {
             let mut pairs = Vec::new();
@@ -174,12 +177,12 @@ fn load_icon_aliases(images_dir: &Path, warnings: &mut Vec<String>) -> Vec<(Stri
             pairs
         }
         Err(TextReadError::NotUtf8) => {
-            warnings.push("icon.aliases exists but is not valid UTF-8.".to_owned());
+            warnings.add("icon.aliases exists but is not valid UTF-8.".to_owned());
             Vec::new()
         }
         Err(e) if e.is_not_found() => Vec::new(),
         Err(_) => {
-            warnings.push("Could not read icon.aliases.".to_owned());
+            warnings.add("Could not read icon.aliases.".to_owned());
             Vec::new()
         }
     }

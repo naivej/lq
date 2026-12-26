@@ -676,7 +676,7 @@ mod tests {
             let mut icons = Icons::new(Some(dir.clone()), true);
             let mut files = Vec::new();
             let mut expected = Vec::new();
-            let mut warnings = Vec::new();
+            let mut warnings = crate::preview::Warnings::default();
             for (n, alias) in commands {
                 let action = if alias { "dialog-toggle" } else { "dialog-show" };
                 let name = format!("dialog-show_page{n}");
@@ -697,7 +697,7 @@ mod tests {
             let mut html = String::new();
             icons.finish(&mut html);
             let _ = fs::remove_dir_all(&dir);
-            prop_assert!(warnings.is_empty());
+            prop_assert!(warnings.finish().is_empty());
             prop_assert_eq!(html, format!("<template data-lq-icons>{}</template>", expected.join("\n")));
         }
 
@@ -1208,7 +1208,7 @@ mod tests {
         let gz = enc.finish().unwrap();
         fs::write(dir.join("foo.svgz"), gz).unwrap();
         let mut icons = Icons::new(Some(dir.clone()), false);
-        let mut warnings = Vec::new();
+        let mut warnings = crate::preview::Warnings::default();
         let uri = icons
             .lookup("foo", None, &mut warnings)
             .source_attr
@@ -1218,7 +1218,7 @@ mod tests {
         fs::remove_file(dir.join("foo.svgz")).unwrap();
         let again = icons.lookup("foo", None, &mut warnings);
         assert_eq!(Some(&*uri), again.source_attr.as_deref());
-        assert!(warnings.is_empty());
+        assert!(warnings.finish().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

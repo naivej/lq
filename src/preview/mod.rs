@@ -643,8 +643,10 @@ fn render_html<T: From<PreviewTokens>>(
     let user_layouts = get_lyx_user_layouts_dir(system_ref);
     let user_bind = bind_dir_from_layouts(user_layouts.as_deref());
     let (bindings, bind_warnings) = Bindings::load(system_bind.as_deref(), user_bind.as_deref());
-    let mut warnings = loaded_layouts.warnings;
-    warnings.extend(bind_warnings);
+    let mut warnings = Warnings::default();
+    for message in loaded_layouts.warnings.into_iter().chain(bind_warnings) {
+        warnings.add(message);
+    }
     let body = find_body(ast);
     let master_branches = crate::text_utils::document_branches(ast);
     let system_docs = system_ref.map(|path| path.join("..").join("doc"));
@@ -759,7 +761,7 @@ fn render_html<T: From<PreviewTokens>>(
     let navigate = index::build_navigate(ctx.float_list_entries, ctx.nav_equations, ctx.labels);
     Ok(LiveHtml {
         html,
-        warnings: ctx.warnings,
+        warnings: ctx.warnings.finish(),
         diagnostics: ctx.diagnostics,
         outline: ctx.outline,
         navigate,
@@ -856,8 +858,30 @@ pub(crate) struct FloatListEntry {
     pub children: Option<Vec<FloatListEntry>>,
 }
 
+/// Preserve the order of the first occurrence without keeping two copies
+/// of every message or scanning every preceding warning for a duplicate.
+#[derive(Default)]
+pub(crate) struct Warnings {
+    positions: HashMap<String, usize>,
+}
+
+impl Warnings {
+    fn add(&mut self, message: String) -> bool {
+        let next = self.positions.len();
+        *self.positions.entry(message).or_insert(next) == next
+    }
+
+    fn finish(self) -> Vec<String> {
+        let mut result = vec![String::new(); self.positions.len()];
+        for (message, position) in self.positions {
+            result[position] = message;
+        }
+        result
+    }
+}
+
 pub(crate) struct RenderCtx<'a> {
-    pub warnings: Vec<String>,
+    pub warnings: Warnings,
     pub diagnostics: Vec<LiveDiagnostic>,
     pub counters: crate::counters::CounterState,
     pub in_title: bool,

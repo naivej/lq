@@ -566,15 +566,13 @@ fn render_inset_body(
     if kind.starts_with("Flex ") {
         return render_flex_default(kind, block, parent_state, ctx);
     }
-    mapping::warn_once(
-        ctx,
-        &format!("Unknown inset '{kind}' rendered as an escaped fallback."),
-    );
-    mapping::diagnostic(
-        ctx,
-        "UNKNOWN_INSET",
-        &format!("Unknown inset '{kind}' rendered as an escaped fallback."),
-    );
+    let message = format!("Unknown inset '{kind}' rendered as an escaped fallback.");
+    if ctx.warnings.add(message.clone()) {
+        ctx.diagnostics.push(super::LiveDiagnostic {
+            code: "UNKNOWN_INSET".into(),
+            message,
+        });
+    }
     let fallback = collect_visible_text(ctx, block);
     format!(
         r#"<span class="unknown-inset">{}</span>"#,
@@ -1839,14 +1837,14 @@ fn read_include_child(resolved: &Path, filename: &str, ctx: &mut RenderCtx<'_>) 
     match read_text_file(resolved) {
         Ok(text) => Some(text),
         Err(TextReadError::NotUtf8) => {
-            mapping::warn_once(
-                ctx,
-                &format!("Included file '{filename}' exists but is not valid UTF-8."),
-            );
+            ctx.warnings.add(format!(
+                "Included file '{filename}' exists but is not valid UTF-8."
+            ));
             None
         }
         Err(_) => {
-            mapping::warn_once(ctx, &format!("Could not read included file '{filename}'."));
+            ctx.warnings
+                .add(format!("Could not read included file '{filename}'."));
             None
         }
     }
@@ -1984,7 +1982,8 @@ pub(super) fn with_child_document<R>(
         let Some(source) =
             ChildSource::parse(&text, canonical, &ctx.master_branches, IncludeMode::Preview)
         else {
-            mapping::warn_once(ctx, &format!("Could not parse included file '{filename}'."));
+            ctx.warnings
+                .add(format!("Could not parse included file '{filename}'."));
             return None;
         };
         (resolved, std::sync::Arc::new(source))
