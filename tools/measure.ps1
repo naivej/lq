@@ -337,6 +337,19 @@ $series = "\begin_layout Standard`n" + ($reference * 2000) + "\end_layout`n"
 Set-Content -LiteralPath $referencesDoc -Encoding utf8NoBOM -Value $sample.Replace($body, $series)
 # A reference audit needs keys and parse coverage, while bib needs entries.
 $paper = Join-Path $dir 'paper.lyx'
+$bibliography = Join-Path $dir 'bibliography.lyx'
+if ('20k bibliography path' -match $Filter) {
+    $reference = @"
+\begin_layout Standard
+\begin_inset CommandInset bibtex
+LatexCommand bibtex
+bibfiles "library"
+\end_inset
+\end_layout
+"@
+    Set-Content -LiteralPath $bibliography -Encoding utf8NoBOM -Value $sample.Replace($body, "$body$reference`n")
+    Set-Content -LiteralPath (Join-Path $dir 'library.bib') -Encoding utf8NoBOM -Value '@book{intro, title={Introduction}}'
+}
 $bib = Join-Path $dir 'refs.bib'
 if ('10k bib audit' -match $Filter -or '10k bib read' -match $Filter -or '10k bib search' -match $Filter -or '10k bib preview' -match $Filter) {
     $references = [Text.StringBuilder]::new()
@@ -405,6 +418,7 @@ $cases = [ordered]@{
     '96MiB cached graphic' = 'preview', $graphic
     '10k bib audit' = 'outline', $paper, 'brokenrefs'
     '10k bib preview' = 'preview', $paper
+    '20k bibliography path' = 'bib', $bibliography
     '10k bib read' = 'bib', $bib
     '10k bib search' = 'bib', $bib, '--search', 'key8678'
     '20k dump shallow' = 'dump', $large, '--depth', '2'

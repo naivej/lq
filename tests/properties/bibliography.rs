@@ -405,4 +405,43 @@ proptest! {
         prop_assert!(response["message"].as_str().unwrap().contains("late.bib"));
         prop_assert!(response.get("data").is_none());
     }
+
+    #[test]
+    fn document_lookup_finds_only_bibliography_parameters_before_nested_blocks(
+        paragraphs in 0..30usize,
+        depth in 0..5usize,
+        property in any::<bool>(),
+        damaged in any::<bool>(),
+        crlf in any::<bool>(),
+    ) {
+        let work = WorkDir::new();
+        write_temp_file(&work, "good.bib", "@Book{alpha, title={Real database}}\n");
+        let mut source = lyx_with_bibfiles("good")
+            .replace("A citation.", &format!(
+                "{}{}bibfiles \"missing\"\n{}",
+                "bibfiles \"other\"\n".repeat(paragraphs),
+                "\\begin_inset Foot\nstatus open\n\\begin_layout Plain Layout\n".repeat(depth),
+                "\\end_layout\n\\end_inset\n".repeat(depth)
+            ))
+            .replace("\\end_inset\n\\end_layout\n\\end_body",
+                "\\begin_layout Plain Layout\nbibfiles \"later\"\n\\end_layout\n\\end_inset\n\\end_layout\n\\end_body");
+        if property {
+            source = source.replace("bibfiles \"good\"", "\\bibfiles good");
+        }
+        if damaged {
+            source = source.replace("\\end_body", "\\end_inset\n\\end_body");
+        }
+        if crlf {
+            source = source.replace('\n', "\r\n");
+        }
+        let file = write_temp_file(&work, "doc.lyx", &source);
+        let result = run_bib(&file, &[]);
+        let response = json_stdout(&result);
+        if damaged {
+            prop_assert_eq!(&response["code"], "PARSE_ERROR", "{}", response);
+            prop_assert!(response.get("data").is_none());
+        } else {
+            prop_assert_eq!(&response["data"][0]["key"], "alpha", "{}", response);
+        }
+    }
 }
