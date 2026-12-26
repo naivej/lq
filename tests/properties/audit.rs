@@ -1,4 +1,6 @@
 use super::*;
+#[path = "counters.rs"]
+mod counters;
 #[path = "equations.rs"]
 mod equations;
 #[path = "outline.rs"]

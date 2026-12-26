@@ -1014,6 +1014,20 @@ fn static_layout_label(node: NodeId, name: &str, first: bool, ctx: &mut RenderCt
     let Some(spec) = layout_html_spec(name, ctx.layout_html.as_ref()) else {
         return String::new();
     };
+    // Enumerated layouts with no list tag (e.g. linguistic examples)
+    // need an explicit item label. Ordinary lists render their own marker.
+    if spec
+        .label_type
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("enumerate"))
+    {
+        return ctx.number_at(node).map_or_else(String::new, |n| {
+            format!(
+                r#"<span class="layout-label">{}</span> "#,
+                super::escape_live_html(&n.display)
+            )
+        });
+    }
     if spec
         .label_type
         .as_deref()

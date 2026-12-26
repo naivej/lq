@@ -235,6 +235,7 @@ impl OutlineLayout {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CounterLayout {
     pub within: Option<String>,
+    pub step_other: Option<String>,
     pub label: Option<String>,
     pub appendix_label: Option<String>,
 }
@@ -381,6 +382,7 @@ fn parse_layout_text(
             for (key, value) in layout_fields(lines.get(i + 1..end).unwrap_or_default()) {
                 match key.to_ascii_lowercase().as_str() {
                     "within" => entry.within = Some(value),
+                    "stepothercounter" => entry.step_other = Some(value),
                     "labelstring" => {
                         entry.label = Some(value.clone());
                         entry.appendix_label = Some(value);

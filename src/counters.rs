@@ -1,7 +1,9 @@
 //! Class-based numbering shared by the CLI and Preview.
 
 mod includes;
+mod series;
 pub(crate) use includes::{ChildSource, IncludeMode, IncludedDocument};
+use series::Series;
 
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::latex_math::plan_formula_lines;
@@ -12,10 +14,9 @@ use crate::text_utils::{
     is_non_output_inset,
 };
 use crate::tracked_changes::get_header;
-use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NodeNumber {
@@ -402,6 +403,7 @@ fn counter_definitions(
                     _ => None,
                 },
                 appendix_label: None,
+                step_other: None,
             },
         );
     }
@@ -411,6 +413,9 @@ fn counter_definitions(
             .or_insert_with(CounterLayout::default);
         if rule.within.is_some() {
             entry.within.clone_from(&rule.within);
+        }
+        if rule.step_other.is_some() {
+            entry.step_other.clone_from(&rule.step_other);
         }
         if rule.label.is_some() {
             entry.label.clone_from(&rule.label);
@@ -440,10 +445,8 @@ struct Pass<'a> {
     levels: &'a HashMap<String, i32>,
     branches: &'a HashMap<String, bool>,
     master_branches: &'a HashMap<String, bool>,
-    rules: &'a HashMap<String, CounterLayout>,
     state: &'a mut NumberingState,
     numbers: DocumentNumbers,
-    appendix_counter: &'a str,
     max_level: i32,
     source: Option<&'a Path>,
     root: Option<&'a Path>,
@@ -452,10 +455,8 @@ struct Pass<'a> {
     numbered_captions: HashSet<NodeId>,
 }
 
-#[derive(Default)]
 struct NumberingState {
-    values: HashMap<String, u32>,
-    appendix: bool,
+    series: Series,
     subequations: Option<(String, u32)>,
     open_files: Vec<PathBuf>,
 }
@@ -511,7 +512,8 @@ pub(crate) fn number_document(
             .and_then(|path| path.canonicalize().ok())
             .into_iter()
             .collect(),
-        ..NumberingState::default()
+        series: Series::new(rules, appendix_counter),
+        subequations: None,
     };
     let mut pass = Pass {
         doc,
@@ -519,10 +521,8 @@ pub(crate) fn number_document(
         levels: &levels,
         branches,
         master_branches: branches,
-        rules: &rules,
         state: &mut state,
         numbers: DocumentNumbers::default(),
-        appendix_counter,
         max_level: header_value(doc, "secnumdepth")
             .and_then(|value| value.trim().parse().ok())
             .unwrap_or(3),
@@ -563,11 +563,8 @@ impl Pass<'_> {
             let mut nested = context;
             if let NodeKind::Block { tag, args, .. } = &data.kind {
                 if tag == "layout" {
-                    if starts_appendix(self.doc, node) && !self.state.appendix && !state.deleted() {
-                        let appendix_counter = self.appendix_counter;
-                        self.reset_children(appendix_counter);
-                        self.state.values.remove(appendix_counter);
-                        self.state.appendix = true;
+                    if starts_appendix(self.doc, node) && !state.deleted() {
+                        self.state.series.start_appendix();
                     }
                     if let Some(name) = args.as_deref().map(str::trim) {
                         nested.in_title |= layout_in_title(self.layout, name);
@@ -763,10 +760,8 @@ impl Pass<'_> {
                 levels: self.levels,
                 branches: &source.branches,
                 master_branches: self.master_branches,
-                rules: self.rules,
                 state: &mut *self.state,
                 numbers: DocumentNumbers::default(),
-                appendix_counter: self.appendix_counter,
                 max_level: self.max_level,
                 source: Some(&path),
                 root: self.root,
@@ -874,13 +869,11 @@ impl Pass<'_> {
             };
             let counter = format!("{stem}{suffix}");
             if first_in_sequence {
-                if style.and_then(|style| style.step_parent_counter) == Some(true)
-                    && let Some(parent) = self.parent_counter(&counter).map(str::to_owned)
-                {
-                    self.step(&parent);
+                if style.and_then(|style| style.step_parent_counter) == Some(true) {
+                    self.state.series.step_parent(&counter);
                 }
                 if style.and_then(|style| style.resume_counter) != Some(true) {
-                    self.state.values.remove(&counter);
+                    self.state.series.reset(&counter);
                 }
             }
             let value = self.step(&counter);
@@ -935,11 +928,8 @@ impl Pass<'_> {
         if let Some(counter) = counter {
             let active = !state.deleted();
             let value = self.next_value(counter, active);
-            if active
-                && style.and_then(|style| style.step_parent_counter) == Some(true)
-                && let Some(parent) = self.parent_counter(counter).map(str::to_owned)
-            {
-                self.step(&parent);
+            if active && style.and_then(|style| style.step_parent_counter) == Some(true) {
+                self.state.series.step_parent(counter);
             }
             self.record(node, value, active, active);
         }
@@ -961,127 +951,12 @@ impl Pass<'_> {
         );
     }
 
-    fn reset_children(&mut self, stepped: &str) {
-        let rules = &self.rules;
-        self.state.values.retain(|name, _| {
-            let mut cursor = name.as_str();
-            for _ in 0..rules.len() {
-                let Some(parent) = rules
-                    .get(cursor)
-                    .and_then(|rule| rule.within.as_deref())
-                    .filter(|name| !name.is_empty() && *name != "none")
-                else {
-                    return true;
-                };
-                if parent == stepped {
-                    return false;
-                }
-                cursor = parent;
-            }
-            true
-        });
-    }
-
-    fn parent_counter(&self, name: &str) -> Option<&str> {
-        self.rules
-            .get(name)?
-            .within
-            .as_deref()
-            .filter(|name| !name.is_empty() && *name != "none")
-    }
-
     fn step(&mut self, name: &str) -> Option<String> {
-        self.next_value(name, true)
+        self.state.series.next(name, true)
     }
 
     fn next_value(&mut self, name: &str, advance: bool) -> Option<String> {
-        if !self.rules.contains_key(name) {
-            return None;
-        }
-        if advance {
-            self.reset_children(name);
-        }
-        let previous = self.state.values.get(name).copied();
-        self.state
-            .values
-            .insert(name.to_string(), previous.unwrap_or_default() + 1);
-        let formatted = self.format_counter(name, &mut Vec::new());
-        if !advance {
-            if let Some(value) = previous {
-                self.state.values.insert(name.to_string(), value);
-            } else {
-                self.state.values.remove(name);
-            }
-        }
-        formatted
-    }
-
-    fn format_counter(&self, name: &str, stack: &mut Vec<String>) -> Option<String> {
-        let rule = self.rules.get(name)?;
-        if stack.iter().any(|current| current == name) {
-            return None;
-        }
-        stack.push(name.to_string());
-        let value = self.state.values.get(name).copied().unwrap_or_default();
-        let template = if self.state.appendix {
-            rule.appendix_label.as_deref().or(rule.label.as_deref())
-        } else {
-            rule.label.as_deref()
-        };
-        let formatted = if self.state.appendix
-            && name == self.appendix_counter
-            && matches!(name, "chapter" | "section")
-            && rule.appendix_label.is_none()
-        {
-            Some(alphabetic(value, true))
-        } else if let Some(template) = template.filter(|s| !s.is_empty()) {
-            self.apply_format(template, stack)
-        } else if let Some(parent) = self.parent_counter(name) {
-            self.format_counter(parent, stack)
-                .map(|prefix| format!("{prefix}.{value}"))
-        } else {
-            Some(value.to_string())
-        };
-        stack.pop();
-        formatted
-    }
-
-    fn apply_format(&self, template: &str, stack: &mut Vec<String>) -> Option<String> {
-        static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
-                r"\\(?:(arabic|Alph|alph|Roman|roman|fnsymbol|the)\{([^}]+)\}|the([a-zA-Z@]+))",
-            )
-            .unwrap()
-        });
-        let mut output = String::new();
-        let mut end = 0;
-        for matched in FORMAT.captures_iter(template) {
-            let token = matched.get(0)?;
-            let literal = &template[end..token.start()];
-            if literal.contains('\\') {
-                return None;
-            }
-            output.push_str(literal);
-            let counter = matched.get(2).or_else(|| matched.get(3))?.as_str();
-            let value = self.state.values.get(counter).copied().unwrap_or_default();
-            let part = match matched.get(1).map(|kind| kind.as_str()).unwrap_or("the") {
-                "arabic" => value.to_string(),
-                "Alph" => alphabetic(value, true),
-                "alph" => alphabetic(value, false),
-                "Roman" => roman(value),
-                "roman" => roman(value).to_ascii_lowercase(),
-                "fnsymbol" => foot_symbol(value).into(),
-                _ => self.format_counter(counter, stack)?,
-            };
-            output.push_str(&part);
-            end = token.end();
-        }
-        let rest = &template[end..];
-        if rest.contains('\\') {
-            return None;
-        }
-        output.push_str(rest);
-        Some(output)
+        self.state.series.next(name, advance)
     }
 }
 
