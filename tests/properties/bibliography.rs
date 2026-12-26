@@ -324,4 +324,85 @@ proptest! {
             prop_assert!(!result.html.contains("Unused source"));
         }
     }
+
+    #[test]
+    fn overlapping_databases_apply_all_search_terms_to_the_final_cleaned_fields(
+        batches in prop::collection::vec(prop::collection::vec(0..6usize, 1..8), 1..5),
+        slot in any::<usize>(),
+        before in any::<bool>(),
+    ) {
+        let work = WorkDir::new();
+        let mut names = Vec::new();
+        let mut keys = Vec::new();
+        let mut last = [0; 6];
+        let mut written = Vec::new();
+        for (batch, ids) in batches.iter().enumerate() {
+            let mut raw = String::new();
+            for &id in ids {
+                let n = written.len();
+                if !keys.contains(&id) {
+                    keys.push(id);
+                }
+                last[id] = n;
+                written.push(id);
+                raw.push_str(&format!(
+                    "@Article{{k{id},title={{V{{{n}}} [Σ] and \\LaTeX{{}}}}, AUTHOR={{Hébert}}, date={{2025-04}}, \
+                     abstract={{ignore}}, journal={{Journal {n}}},pages={{1--8}},doi={{onlydoi{n}}}}}\n"
+                ));
+            }
+            let name = format!("library {batch}");
+            write_temp_file(&work, &format!("{name}.bib"), &raw);
+            names.push(name);
+        }
+        let source = lyx_with_bibfiles(&names.join(","));
+        let file = write_temp_file(&work, "study.lyx", &source);
+        let all = bib_data(&file, &[]);
+        prop_assert_eq!(all.len(), keys.len());
+        for (&id, entry) in keys.iter().zip(&all) {
+            prop_assert_eq!(&entry["key"], &format!("k{id}"));
+            prop_assert_eq!(&entry["doi"], &format!("onlydoi{}", last[id]));
+            prop_assert_eq!(&entry["journal"], &format!("Journal {}", last[id]));
+            prop_assert_eq!(&entry["pages"], "1–8");
+            prop_assert_eq!(&entry["year"], "2025");
+        }
+        let id = written[slot % written.len()];
+        let n = if before {
+            slot % written.len()
+        } else {
+            last[id]
+        };
+        let search = format!("HÉBERT 2025 [ς] latex k{id} v{n} [ς]");
+        let matches = bib_data(&file, &["--search", &search]);
+        let expected: Vec<_> = all
+            .into_iter()
+            .filter(|row| {
+                row["key"] == format!("k{id}")
+                    && row["title"].as_str().unwrap().starts_with(&format!("V{n}"))
+            })
+            .collect();
+        prop_assert_eq!(matches, expected);
+        let metadata = bib_data(&file, &["--search", "onlydoi"]);
+        prop_assert!(metadata.is_empty());
+    }
+
+    #[test]
+    fn a_late_unreadable_database_never_prints_a_partial_list(
+        copies in 1..8usize,
+        byte in 0xf5u8..=255,
+        missing in any::<bool>(),
+    ) {
+        let work = WorkDir::new();
+        write_temp_file(&work, "ok.bib", &"@book{a,title={A}}\n".repeat(copies));
+        if !missing {
+            fs::write(work.path().join("late.bib"), [byte]).unwrap();
+        }
+        let doc = lyx_with_bibfiles("ok,late");
+        let file = write_temp_file(&work, "late.lyx", &doc);
+        let out = run_bib(&file, &["--search", "a"]);
+        prop_assert_eq!(out.code, 1);
+        let response = json_stdout(&out);
+        prop_assert_eq!(&response["code"], "BIB_READ_ERROR");
+        prop_assert!(response["message"].as_str().unwrap().contains("late.bib"));
+        prop_assert!(response.get("data").is_none());
+    }
 }
