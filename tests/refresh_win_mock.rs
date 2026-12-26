@@ -451,3 +451,6 @@ fn refresh_mock_server_keeps_the_reply_pipe_open() {
     assert_eq!(status, RefreshPreStep::Ok);
     assert_eq!(commands, ["buffer-switch", "buffer-write"]);
 }
+
+#[path = "properties/win_refresh.rs"]
+mod generated;

@@ -275,3 +275,6 @@ mod unix_mock {
         assert!(saw_write, "server must receive buffer-write");
     }
 }
+
+#[path = "properties/refresh.rs"]
+mod generated;
