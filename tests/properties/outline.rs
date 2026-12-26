@@ -349,4 +349,109 @@ proptest! {
         );
         prop_assert_eq!(plain, scoped, "{}", body);
     }
+
+    // Compare discovery with both detailed reports. The master may
+    // refer forward to keys in active inputs and unknown bibliography
+    // entries. ERT, deleted targets and external keys stay unverified.
+    #[test]
+    fn discovery_counts_agree_with_the_complete_reports_across_child_files(
+        actions in prop::collection::vec((0..9usize, 0..6usize, any::<bool>()), 2..30),
+        child in 0..4usize,
+        scoped in any::<bool>(),
+        lines in any::<bool>(),
+    ) {
+        let session = MutationSession::with_config(json!({"sourceLines":lines}));
+        let mut body = String::new();
+        let mut child_text = String::new();
+        for (i, (kind, k, deleted)) in actions.into_iter().enumerate() {
+            let key = format!("key:{k}");
+            let mut text = match kind {
+                0 => label(&key),
+                1 => reference(&format!("{key},key:0,{key}")),
+                2 => inset(
+                    "Formula",
+                    &format!(
+                        "\\begin{{equation}}\nx=1\\label{{{key}}}\\ref{{key:1}}\n\\end{{equation}}\n"
+                    ),
+                ),
+                3 => inset(
+                    "ERT",
+                    &layout("Plain Layout", &format!("\\backslash\nlabel{{{key}}}\n")),
+                ),
+                4 => inset(
+                    "CommandInset citation",
+                    &format!("LatexCommand cite\nkey \"{key}\"\n"),
+                ),
+                5 => inset(
+                    "CommandInset bibitem",
+                    &format!("LatexCommand bibitem\nkey \"{key}\"\n"),
+                ),
+                6 => inset(
+                    "CommandInset ref",
+                    &format!(
+                        "LatexCommand ref\nreference \"{key}\"\nfilenames \"{key}@other.lyx\"\n"
+                    ),
+                ),
+                7 => inset(
+                    "CommandInset include",
+                    &format!(
+                        "LatexCommand lstinputlisting\nlstparams \"label={key},caption={{Title{i}}}\"\nfilename \"code.rs\"\n"
+                    ),
+                ),
+                _ => {
+                    child_text.push_str(&layout("Section", &format!("Child{i}\n{}", label(&key))));
+                    reference(&key)
+                }
+            };
+            if deleted {
+                text = format!("\\change_deleted 1 123\n{text}\\change_unchanged\n");
+            }
+            body.push_str(&layout(
+                if i % 2 == 0 { "Section" } else { "Standard" },
+                &format!("Title{i}\n{text}"),
+            ));
+        }
+        let include = inset(
+            "CommandInset include",
+            "LatexCommand input\nfilename \"child.lyx\"\n",
+        );
+        for _ in 0..child {
+            body.push_str(&layout("Standard", &include));
+        }
+        if child != 2 {
+            session.write_lyx("child.lyx", &child_text, HEADER);
+        }
+        let file = session.write_lyx("main.lyx", &body, HEADER);
+        let get = |key| {
+            if scoped {
+                outline(&session, &file, &[key, "--scope", "layout[Section]"])
+            } else {
+                outline(&session, &file, &[key])
+            }
+        };
+        let catalog = get("--lists");
+        let counts = summary(&catalog);
+        let labels = get("label");
+        let broken = get("brokenrefs");
+        let mut expected = 0;
+        for row in labels["labels"].as_array().unwrap() {
+            expected += 1 + row["references"].as_array().unwrap().len();
+        }
+        for bucket in ["references", "missing", "unverified"] {
+            expected += labels[bucket].as_array().unwrap().len();
+        }
+        prop_assert_eq!(
+            counts.get("label").copied().unwrap_or(0),
+            expected,
+            "{}",
+            labels
+        );
+        let issues = broken["items"].as_array().unwrap().len();
+        prop_assert_eq!(
+            counts.get("brokenrefs").copied().unwrap_or(0),
+            issues,
+            "{}",
+            broken
+        );
+    }
 }

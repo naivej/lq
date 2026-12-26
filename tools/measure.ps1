@@ -91,7 +91,7 @@ if ('8k unsupported insets' -match $Filter) {
 # Each style has its own numbering. Advancing a counter should only reset
 # its descendants, even in a file with many independent sequences.
 $counterFile = Join-Path $dir 'sequences.lyx'
-if ('20k numbered layouts' -match $Filter) {
+if ('20k numbered layouts' -match $Filter -or '20k numbered audit' -match $Filter) {
     $seriesDirectives = foreach ($i in 1..400) {
         "Counter id$i`n Within section`nEnd`nStyle Series$i`n LatexType Command`n LabelCounter id$i`nEnd`n"
     }
@@ -248,7 +248,7 @@ function Write-RuledTable($path, $rows, $cols) {
 if ('4 x 2048 table' -match $Filter) { Write-RuledTable $wideTable 4 2048 }
 if ('1024 x 8 table' -match $Filter) { Write-RuledTable $tallTable 1024 8 }
 $anchors = Join-Path $dir 'anchors.lyx'
-if ('8k shared heading labels' -match $Filter) {
+if ('8k shared heading labels' -match $Filter -or '8k label counts' -match $Filter -or '8k label audit' -match $Filter) {
     # Exercise shared nameref metadata. Each label needs the same heading
     # title even if the file contains only a few actual name references.
     $labels = [Text.StringBuilder]::new()
@@ -362,6 +362,8 @@ $cases = [ordered]@{
     'guide find' = 'find', $guide, 'the'
     'guide outline' = 'outline', $guide
     '8k shared heading labels' = 'preview', $anchors
+    '8k label counts' = 'outline', $anchors, '--lists'
+    '8k label audit' = 'outline', $anchors, 'brokenrefs'
     '12k index entries' = 'preview', $index
     '2k reference excerpts' = 'outline', $referencesDoc, 'brokenrefs'
     'guide audit' = 'outline', $guide, 'brokenrefs'
@@ -387,6 +389,7 @@ $cases = [ordered]@{
     '40k change lists' = 'outline', $dated, '--lists'
     '40k change pick' = 'outline', $dated, 'change', '--nth', '20000'
     '20k numbered layouts' = 'outline', $counterFile, '--lists'
+    '20k numbered audit' = 'outline', $counterFile, 'brokenrefs'
     'guide lists' = 'outline', $guide, '--lists'
     '40k dated changes' = 'read', $dated, 'text:change(inserted)', '--count'
     '40k dated edit' = 'set', $edit, 'text:change(inserted):last', 'new'
