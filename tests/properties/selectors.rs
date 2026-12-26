@@ -160,4 +160,93 @@ proptest! {
             prop_assert!(query(&doc, &selector).is_err(), "accepted {}", selector);
         }
     }
+
+    #[test]
+    fn contains_and_its_negation_partition_styled_original_and_current_prose(
+        a in "[a-zéπ]{1,6}", b in "[A-Z中]{1,6}", bracket in prop::sample::select(vec!["(x)",")(", "a)b)c","[x,y]","~ ,(:)"]),
+        inserted_first in any::<bool>(), hidden in any::<bool>(), quote in prop::sample::select(vec!['\'','"'])
+    ) {
+        let insert = format!("\\change_inserted 1 123\n+{a}\n");
+        let delete = format!("\\change_deleted 2 456\n-{b}\n");
+        let pair = if inserted_first {insert+&delete} else {delete+&insert};
+        let inset = if hidden {"Note Note"} else {"Foot"};
+        let raw = format!("\\begin_layout Standard\nleft{bracket}\n\\emph on\n{pair}\\change_unchanged\nright\n\
+            \\begin_inset {inset}\nstatus open\n\\begin_layout Plain Layout\nnested\n\\end_layout\n\\end_inset\n\
+            end\n\\end_layout\n\\begin_layout Standard\noutside\n\\end_layout\n");
+        let doc = parse(&raw,true).unwrap();
+        let rows = query(&doc,"layout[Standard]").unwrap();
+        for (phrase,hit) in [
+            (format!("left{bracket}+{a}right"),true), (format!("left{bracket}-{b}right"),true),
+            (format!("+{a}-{b}"),false), (format!("-{b}+{a}"),false),
+            ("rightend".to_owned(),false), ("rightnested".to_owned(),false), ("nested".to_owned(),!hidden)
+        ] {
+            let predicate = format!(":contains({quote}{phrase}{quote})");
+            let matched = query(&doc,&format!("layout[Standard]{predicate}")).unwrap();
+            let excluded = query(&doc,&format!("layout[Standard]:not({predicate})")).unwrap();
+            let cut = usize::from(hit);
+            prop_assert_eq!(&matched, &rows[..cut], "{}",predicate);
+            prop_assert_eq!(&excluded, &rows[cut..], "{}",predicate);
+            let adjacent = query(&doc,&format!("layout[Standard]:adjacent({predicate})")).unwrap();
+            prop_assert_eq!(&adjacent,&rows[1..1+cut]);
+        }
+    }
+
+    #[test]
+    fn note_visibility_is_per_arm_while_state_filters_keep_hidden_prose(
+        kinds in prop::collection::vec(0..3usize,1..19),
+        ty in 0..2usize
+    ) {
+        let mut raw = String::from("\\begin_layout Standard\n");
+        let names = ["Note","Comment","Greyedout"];
+        for (i,&n) in kinds.iter().enumerate() {
+            raw.push_str(&format!(
+                "\\begin_inset Note {}\nstatus open\n\\begin_layout Plain Layout\n\\series bold\n\\change_inserted 1 9\npiece{i}!\n\\change_unchanged\n\\end_layout\n\\end_inset\n",
+                names[n]
+            ));
+        }
+        raw.push_str("\\end_layout\n");
+        let doc = parse(&raw,true).unwrap();
+        let pieces = |sel:&str| query(&doc,sel).unwrap().into_iter().filter_map(|id| {
+            if let NodeKind::Text {text}=&doc.node(id).kind {text.strip_prefix("piece").map(|v|v.trim_end_matches('!').parse::<usize>().unwrap())}
+            else {None}
+        }).collect::<Vec<_>>();
+        let indices = |n| kinds.iter().enumerate().filter_map(|(i,&k)| (k==n).then_some(i)).collect::<Vec<_>>();
+        let note = format!("text:note({})",names[ty]);
+        prop_assert_eq!(pieces("text"),indices(2));
+        prop_assert_eq!(pieces(&note),indices(ty));
+        prop_assert_eq!(pieces(&format!("inset[Note {}] text",names[ty])),indices(ty));
+        prop_assert_eq!(pieces(&format!("text, {note}, text")), [indices(2),indices(ty)].concat());
+        prop_assert_eq!(pieces("text:change(inserted):property(series=bold)"), (0..kinds.len()).collect::<Vec<_>>());
+        prop_assert!(query(&doc,"layout:note(Greyedout)").is_err());
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
+
+    #[test]
+    fn incomplete_filters_or_ranges_never_broaden_a_mutation(
+        gap in "[ \t]{0,4}", stem in prop::sample::select(vec!["layout","layout[Standard]"]),
+        tracked in any::<bool>(), op in prop::sample::select(vec!["delete","set"])
+    ) {
+        use crate::common::{MutationSession,path_arg};
+        let env = if tracked {MutationSession::tracked("Alice")} else {MutationSession::new()};
+        let raw = "\\begin_layout Standard\ntext\n\\end_layout\n".repeat(3);
+        let file = env.write_lyx("guard.lyx",&raw,"\\textclass article\n");
+        let before = std::fs::read(&file).unwrap();
+        for selector in [
+            format!("{stem}:contains"),format!("{stem}:contains({gap})"),
+            format!("{stem}:first(unexpected)"),format!("{stem}:last(3)"),
+            format!("{stem}{gap}~"),format!("~{gap}{stem}"),
+            format!("{stem},{gap},inset[Foot]"),format!("{stem}:not(:contains({gap}))"),
+            format!("{stem}, text:contains(x)"),format!("{stem}:until(layout[Section])"),
+            format!("{stem}, text[args]"),format!("[Standard]{gap}"),format!("text[]"),format!("{stem}:nth-match({gap})")
+        ] {
+            let mut args = vec![op,path_arg(&file),&selector];
+            if op=="set" {args.push("new");}
+            let result = env.run(&args);
+            prop_assert_eq!(&result["code"],"INVALID_SELECTOR","{}: {}",selector,result);
+            prop_assert_eq!(&std::fs::read(&file).unwrap(),&before);
+        }
+    }
 }

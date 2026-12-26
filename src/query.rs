@@ -179,6 +179,16 @@ fn parse_pseudo_classes(suffix: &str) -> Result<Vec<PseudoClass>, QueryError> {
             i += 1;
         }
 
+        if name == PseudoName::Contains && p_arg.is_none() {
+            return Err(err(
+                ":contains() requires text to search for. Use :contains('some text').",
+            ));
+        }
+        if matches!(name, PseudoName::First | PseudoName::Last) && p_arg.is_some() {
+            return Err(err(format!(
+                ":{p_name} does not take an argument. Use :{p_name} or :nth-match(2)."
+            )));
+        }
         if name == PseudoName::Change && p_arg.is_none() {
             return Err(err(
                 ":change() requires an argument, e.g. :change(current|inserted|deleted)",
@@ -337,9 +347,13 @@ fn parse_selector_part(raw: &str, allow_bare_pseudo: bool) -> Result<SelectorPar
         i = i + 1 + rel + 1;
     }
 
+    if tag.is_none() && raw_arg.is_some() {
+        return Err(err(
+            "A selector argument must follow a tag. Use layout[Standard] or inset[Foot].",
+        ));
+    }
     if tag.as_deref() == Some("text")
         && let Some(ref arg) = raw_arg
-        && !arg.is_empty()
     {
         return Err(err(format!(
             "Invalid selector: text nodes have no [args] ('{arg}' selects layout/inset/property identity). Select text by content (layout:contains('...')) or by tracked-change region (text:change(current|inserted|deleted))."
@@ -398,122 +412,72 @@ fn parse_arg_exact(raw_arg: &str) -> String {
     raw_arg.to_string()
 }
 
-fn split_respecting_delimiters(s: &str, sep: char) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut paren_depth = 0i32;
-    let mut in_bracket = false;
-    let mut in_double_quote = false;
-    let mut in_single_quote = false;
-    for ch in s.chars() {
-        if in_double_quote {
-            current.push(ch);
-            if ch == '"' {
-                in_double_quote = false;
-            }
-        } else if in_single_quote {
-            current.push(ch);
-            if ch == '\'' {
-                in_single_quote = false;
-            }
-        } else if ch == '"' {
-            current.push(ch);
-            in_double_quote = true;
-        } else if ch == '\'' {
-            current.push(ch);
-            in_single_quote = true;
-        } else if ch == '[' {
-            current.push(ch);
-            in_bracket = true;
-        } else if ch == ']' {
-            current.push(ch);
-            in_bracket = false;
-        } else if ch == '(' && !in_bracket {
-            current.push(ch);
-            paren_depth += 1;
-        } else if ch == ')' && !in_bracket {
-            current.push(ch);
-            paren_depth -= 1;
-        } else if ch == sep {
-            if paren_depth == 0 && !in_bracket {
-                if !current.is_empty() {
-                    parts.push(std::mem::take(&mut current));
-                }
-            } else {
-                current.push(ch);
-            }
-        } else {
-            current.push(ch);
-        }
-    }
-    if !current.is_empty() {
-        parts.push(current);
-    }
-    parts
-}
-
-fn split_selector_by_whitespace(sel: &str) -> Vec<String> {
-    let mut result = Vec::new();
-    for part in split_respecting_delimiters(sel, ' ') {
-        for sub in split_respecting_delimiters(&part, '\t') {
-            for sub2 in split_respecting_delimiters(&sub, '\n') {
-                if !sub2.is_empty() {
-                    result.push(sub2);
-                }
-            }
-        }
-    }
-    result
-}
-
-fn strip_quoted(sel: &str) -> String {
-    let mut out = String::new();
-    let mut chars = sel.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '"' {
-            for c in chars.by_ref() {
-                if c == '"' {
-                    break;
-                }
-            }
-        } else if ch == '\'' {
-            for c in chars.by_ref() {
-                if c == '\'' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
+/// Split only at top-level separators. Keeping empty arms and pending
+/// combinators visible is important: dropping either can broaden an edit.
 pub fn parse_selector(selector: &str) -> Result<Selector, QueryError> {
-    split_respecting_delimiters(selector, ',')
-        .into_iter()
-        .map(|sel| {
-            let unquoted = strip_quoted(&sel);
-            let opens = unquoted.chars().filter(|&c| c == '[').count();
-            let closes = unquoted.chars().filter(|&c| c == ']').count();
-            if opens != closes {
-                return Err(err(format!("Unclosed bracket in selector part: {sel}")));
+    let mut groups = Vec::new();
+    let mut group = Vec::new();
+    let mut start = 0;
+    let mut bracket = false;
+    let mut quote = None;
+    let mut depth = 0usize;
+    let mut sibling = false;
+    let range_error =
+        || err("A ~ range needs selectors on both sides. Use layout[Section] ~ layout[Standard].");
+
+    for (i, ch) in selector
+        .char_indices()
+        .chain(std::iter::once((selector.len(), ',')))
+    {
+        if i == selector.len() && (bracket || quote.is_some() || depth != 0) {
+            return Err(err(format!(
+                "Unclosed bracket, quote or parenthesis in selector part: {}",
+                &selector[start..]
+            )));
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
             }
-            let tilde_groups = split_respecting_delimiters(sel.trim(), '~');
-            let mut all_parts: Vec<SelectorPart> = Vec::new();
-            for (gi, group) in tilde_groups.iter().enumerate() {
-                let group_parts = split_selector_by_whitespace(group.trim());
-                for (pi, part) in group_parts.iter().enumerate() {
-                    let mut parsed = parse_selector_part(part, false)?;
-                    if gi > 0 && pi == 0 {
-                        parsed.combinator = Some(Combinator::Sibling);
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '[' => bracket = true,
+            ']' => bracket = false,
+            '(' if !bracket => depth += 1,
+            ')' if !bracket => depth = depth.saturating_sub(1),
+            ',' | '~' | ' ' | '\t' | '\r' | '\n' if !bracket && depth == 0 => {
+                if start < i {
+                    let mut part = parse_selector_part(&selector[start..i], false)?;
+                    if sibling {
+                        part.combinator = Some(Combinator::Sibling);
+                        sibling = false;
                     }
-                    all_parts.push(parsed);
+                    group.push(part);
                 }
+                if ch == '~' {
+                    if sibling || group.is_empty() {
+                        return Err(range_error());
+                    }
+                    sibling = true;
+                } else if ch == ',' {
+                    if sibling {
+                        return Err(range_error());
+                    }
+                    if group.is_empty() {
+                        return Err(err(
+                            "A selector is missing. Provide a tag such as layout on each side of a comma.",
+                        ));
+                    }
+                    groups.push(std::mem::take(&mut group));
+                }
+                start = i + ch.len_utf8();
             }
-            Ok(all_parts)
-        })
-        .collect()
+            _ => {}
+        }
+    }
+    Ok(groups)
 }
 
 fn unquote_once(s: &str) -> String {
