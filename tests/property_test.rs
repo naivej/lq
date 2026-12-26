@@ -5,6 +5,8 @@ mod authors;
 mod common;
 #[path = "properties/dump.rs"]
 mod dump;
+#[path = "properties/edits.rs"]
+mod edits;
 #[path = "properties/find.rs"]
 mod find;
 #[path = "properties/preview.rs"]
