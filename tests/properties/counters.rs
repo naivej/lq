@@ -209,4 +209,82 @@ proptest! {
         );
         prop_assert_eq!(&report["labels"][1]["number"], "1");
     }
+
+    // Synthetic/outline_audit/counters.lyx in official LyX 2.5.1
+    // binds 2.1 inside the first footnote and 2 immediately outside it.
+    // The table counter stays current after a longtable with no caption.
+    #[test]
+    fn local_notes_restore_the_parent_and_longtables_leave_their_counter_current(
+        chapters in prop::collection::vec(prop::collection::vec(any::<bool>(), 1..8), 1..5),
+        forward in any::<bool>(),
+        named in any::<bool>(),
+    ) {
+        let session = MutationSession::new();
+        let mut body = String::new();
+        let mut keys = Vec::new();
+        let mut numbers = Vec::new();
+        let mut names = Vec::new();
+        let mut mark = |number: String, name: String| {
+            let key = format!("key:k{}", keys.len());
+            let out = label(&key);
+            keys.push(key);
+            numbers.push(number);
+            names.push(name);
+            out
+        };
+        for (i, groups) in chapters.into_iter().enumerate() {
+            let chapter = i + 1;
+            let mut current = chapter.to_string();
+            let mut title = format!("ChapterTitle{chapter}");
+            body.push_str(&layout("Chapter", &format!("{title}\n")));
+            let mut feet = 0;
+            let mut tables = 0;
+            for foot in groups.into_iter().chain([true, false, true]) {
+                let mut text = String::from("Body\n");
+                if foot {
+                    feet += 1;
+                    let inside = mark(format!("{chapter}.{feet}"), format!("Footnote {feet}"));
+                    text.push_str(&inset(
+                        "Foot",
+                        &layout("Plain Layout", &format!("Aside\n{inside}")),
+                    ));
+                } else {
+                    tables += 1;
+                    current = format!("{chapter}.{tables}");
+                    title = format!("Table {current}");
+                    let inside = mark(current.clone(), title.clone());
+                    let cell = inset("Text", &layout("Plain Layout", &format!("Data\n{inside}")));
+                    let xml = format!(
+                        "<lyxtabular version=\"3\" rows=\"1\" columns=\"1\">\n<features islongtable=\"true\">\n<column alignment=\"left\">\n<row>\n<cell>\n{cell}</cell>\n</row>\n</lyxtabular>\n"
+                    );
+                    text.push_str(&inset("Tabular", &xml));
+                }
+                text.push_str(&mark(current.clone(), title.clone()));
+                body.push_str(&layout("Standard", &text));
+            }
+        }
+        let mut refs = reference(&keys.join(","));
+        if named {
+            refs = refs.replace("LatexCommand ref", "LatexCommand nameref");
+        }
+        let refs = layout("Standard", &refs);
+        let source = if forward { refs + &body } else { body + &refs };
+        let file = session.write_lyx("targets.lyx", &source, "\\textclass book\n");
+        let audit = outline(&session, &file, &["label"]);
+        let actual: Vec<_> = audit["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["number"].as_str().unwrap())
+            .collect();
+        prop_assert_eq!(actual, numbers.as_slice());
+        let preview = session.run(&["preview", file.to_str().unwrap()]);
+        let html = preview["html"].as_str().unwrap();
+        let shown: Vec<_> = html
+            .split("href=\"#key_")
+            .skip(1)
+            .map(|s| s.split_once('>').unwrap().1.split_once("</a>").unwrap().0)
+            .collect();
+        prop_assert_eq!(shown, if named { names } else { numbers });
+    }
 }

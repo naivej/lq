@@ -20,11 +20,45 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NodeNumber {
-    pub display: String,
+    display: Display,
     // A longtable can step the counter without displaying it. A subfloat
     // displays a local suffix in its caption and a qualified number in Outline.
     pub counter: Option<String>,
     pub reason: Option<&'static str>,
+}
+
+// Most numbers display the counter verbatim. Only a subfloat needs a
+// second string. A footnote name uses its local (unqualified) ordinal.
+#[derive(Clone, Debug, Default)]
+enum Display {
+    #[default]
+    Hidden,
+    Counter,
+    Footnote(u32),
+    Qualified(String),
+}
+
+impl Display {
+    fn when(visible: bool) -> Self {
+        if visible { Self::Counter } else { Self::Hidden }
+    }
+}
+
+impl NodeNumber {
+    pub(crate) fn display(&self) -> &str {
+        match &self.display {
+            Display::Hidden => "",
+            Display::Qualified(text) => text,
+            Display::Counter | Display::Footnote(_) => self.counter.as_deref().unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn footnote(&self) -> Option<u32> {
+        match self.display {
+            Display::Footnote(local) => Some(local),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -608,7 +642,7 @@ impl Pass<'_> {
                 }
                 if inset.starts_with("Flex Subequations") && !state.deleted() {
                     let group = self.step("equation");
-                    self.record(node, group.clone(), true, true);
+                    self.record(node, group.clone(), Display::Counter);
                     let previous = self.state.subequations.take();
                     self.state.subequations = group.map(|number| (number, 0));
                     self.walk(&data.children, state, parent.as_deref_mut(), nested);
@@ -629,13 +663,13 @@ impl Pass<'_> {
                     } else {
                         None
                     };
-                    self.record(node, number, numbered, numbered);
+                    self.record(node, number, Display::when(numbered));
                 } else if inset.starts_with("CommandInset include")
                     && include_is_listings(self.doc, node)
                 {
                     let numbered = !state.deleted();
                     let number = self.next_value("listing", numbered);
-                    self.record(node, number, numbered, numbered);
+                    self.record(node, number, Display::when(numbered));
                 } else if matches!(inset, "CommandInset include" | "CommandInset input")
                     && !state.deleted()
                 {
@@ -657,9 +691,12 @@ impl Pass<'_> {
                                 owner.subfloats += 1;
                             }
                             let display = if deleted {
-                                String::new()
+                                Display::Hidden
                             } else {
-                                format!("{}{suffix}", owner.number.as_deref().unwrap_or_default())
+                                Display::Qualified(format!(
+                                    "{}{suffix}",
+                                    owner.number.as_deref().unwrap_or_default()
+                                ))
                             };
                             self.numbers.nodes.insert(
                                 node,
@@ -678,7 +715,7 @@ impl Pass<'_> {
                             None
                         };
                         let shown = has_caption && !deleted;
-                        self.record(node, number.clone(), shown, shown);
+                        self.record(node, number.clone(), Display::when(shown));
                         self.walk(
                             &data.children,
                             state,
@@ -698,7 +735,7 @@ impl Pass<'_> {
                     let number = self.step("table");
                     let shown =
                         !state.deleted() && has_numbered_caption(self.doc, node, self.branches);
-                    self.record(node, number, shown, shown);
+                    self.record(node, number, Display::when(shown));
                 }
             }
             if !data.children.is_empty() {
@@ -823,7 +860,7 @@ impl Pass<'_> {
             self.numbers.nodes.insert(
                 node,
                 NodeNumber {
-                    display,
+                    display: Display::Qualified(display),
                     counter: Some(suffix),
                     reason: None,
                 },
@@ -832,7 +869,7 @@ impl Pass<'_> {
             let inset = inset_args(self.doc, owner.node).unwrap_or("");
             let kind = float_kind(inset).unwrap_or("listing");
             let next = self.step(kind);
-            self.record(node, next, true, true);
+            self.record(node, next, Display::Counter);
         }
     }
 
@@ -869,7 +906,7 @@ impl Pass<'_> {
                 .filter(|counter| !counter.is_empty())
                 .unwrap_or("enum");
             let Some(suffix) = ["i", "ii", "iii", "iv"].get(depth) else {
-                self.record(node, None, true, true);
+                self.record(node, None, Display::Counter);
                 return;
             };
             let counter = format!("{stem}{suffix}");
@@ -882,7 +919,7 @@ impl Pass<'_> {
                 }
             }
             let value = self.step(&counter);
-            self.record(node, value, true, true);
+            self.record(node, value, Display::Counter);
             return;
         }
         if self
@@ -912,7 +949,7 @@ impl Pass<'_> {
             {
                 self.numbers.paragraph_labels.insert(node, label);
             }
-            self.record(node, value, true, true);
+            self.record(node, value, Display::Counter);
         }
     }
 
@@ -945,20 +982,22 @@ impl Pass<'_> {
             if active && style.and_then(|style| style.step_parent_counter) == Some(true) {
                 self.state.series.step_parent(counter);
             }
-            self.record(node, value, active, active);
+            let display = if foot && active {
+                Display::Footnote(self.state.series.value("footnote"))
+            } else {
+                Display::when(active)
+            };
+            self.record(node, value, display);
         }
     }
 
-    fn record(&mut self, node: NodeId, value: Option<String>, display: bool, expected: bool) {
-        let reason = (expected && value.is_none()).then_some("unsupported_counter");
+    fn record(&mut self, node: NodeId, value: Option<String>, display: Display) {
+        let reason = (!matches!(display, Display::Hidden) && value.is_none())
+            .then_some("unsupported_counter");
         self.numbers.nodes.insert(
             node,
             NodeNumber {
-                display: if display {
-                    value.clone().unwrap_or_default()
-                } else {
-                    String::new()
-                },
+                display,
                 counter: value,
                 reason,
             },

@@ -77,6 +77,10 @@ impl Series {
         }
     }
 
+    pub fn value(&self, name: &str) -> u32 {
+        self.ids.get(name).map_or(0, |&id| self.counters[id].value)
+    }
+
     pub fn reset(&mut self, name: &str) {
         if let Some(&id) = self.ids.get(name) {
             self.counters[id].value = 0;

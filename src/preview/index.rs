@@ -34,7 +34,20 @@ struct Target {
 
 impl Target {
     fn title(&mut self, ctx: &RenderCtx<'_>) -> Option<Rc<str>> {
-        let node = self.paragraph?;
+        let Some(node) = self.paragraph else {
+            if let Some(n) = self
+                .counter
+                .and_then(|id| ctx.number_at(id))
+                .and_then(|v| v.footnote())
+            {
+                return Some(
+                    self.title
+                        .get_or_insert_with(|| format!("Footnote {n}").into())
+                        .clone(),
+                );
+            }
+            return self.title.clone();
+        };
         let title = self.title.get_or_insert_with(|| {
             let name = match &ctx.ast.node(node).kind {
                 NodeKind::Block {
@@ -50,7 +63,8 @@ impl Target {
     fn number<'a>(&self, ctx: &'a RenderCtx<'_>) -> &'a str {
         self.counter
             .and_then(|id| ctx.number_at(id))
-            .map_or("", |n| &n.display)
+            .and_then(|n| n.counter.as_deref())
+            .unwrap_or_default()
     }
 }
 
@@ -225,6 +239,14 @@ fn walk_index(
                 && !caps.is_empty()
                 && super::floats::open(ctx, id, "table", taken.as_deref(), false, &caps);
             let caption = taken.as_ref().map(|n| Rc::from(format!("Table {n}")));
+            if !state.deleted() && taken.is_some() {
+                // A longtable remains current even without a caption.
+                *current = Target {
+                    counter: Some(id),
+                    paragraph: None,
+                    title: caption.clone(),
+                };
+            }
             let inner = Scope {
                 number: taken.as_deref().or(scope.number),
                 caption: caption.as_ref().or(scope.caption),
@@ -290,6 +312,25 @@ fn walk_index(
             if let Some(parent) = ctx.number_at(id).and_then(|n| n.counter.clone()) {
                 insets::walk_subequation_labels(children, ctx, &parent, state);
             }
+            continue;
+        }
+        if (kind == "Foot" || kind.starts_with("Flex ")) && ctx.number_at(id).is_some() {
+            // Like InsetText::updateBuffer, keep a numbered inset's
+            // active counter local to its contents.
+            let mut local = Target {
+                counter: Some(id),
+                ..Target::default()
+            };
+            walk_index(
+                children,
+                ctx,
+                &mut local,
+                Scope {
+                    in_float: child.in_float,
+                    ..Scope::default()
+                },
+                state,
+            );
             continue;
         }
         if kind.starts_with("Formula") {

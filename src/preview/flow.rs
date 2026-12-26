@@ -1024,7 +1024,7 @@ fn static_layout_label(node: NodeId, name: &str, first: bool, ctx: &mut RenderCt
         return ctx.number_at(node).map_or_else(String::new, |n| {
             format!(
                 r#"<span class="layout-label">{}</span> "#,
-                super::escape_live_html(&n.display)
+                super::escape_live_html(n.display())
             )
         });
     }

@@ -533,10 +533,10 @@ impl<'a> Source<'a> {
 
     fn write_number(&self, node: NodeId, value: &mut Value, show_counter: bool) {
         if let Some(number) = self.numbers.get(&node) {
-            let display = if show_counter && number.display.is_empty() {
+            let display = if show_counter && number.display().is_empty() {
                 number.counter.as_deref().unwrap_or("")
             } else {
-                &number.display
+                number.display()
             };
             let reason = if self.needs_master && (!display.is_empty() || number.reason.is_some()) {
                 Some("master_document_required")
