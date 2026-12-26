@@ -3,6 +3,7 @@
 //! Private modules split Deno's one file along existing function clusters
 //! (016 JC1). One [`RenderCtx`], one inset `match` — not a renderer framework.
 
+mod catalog;
 mod cite;
 mod compare;
 mod flow;
@@ -712,8 +713,7 @@ fn render_html<T: From<PreviewTokens>>(
         shortcuts: Some(shortcuts),
         math_macros: index::extract_math_macros(ast),
         math_cache: Default::default(),
-        nomencl: Vec::new(),
-        index: Vec::new(),
+        catalog: catalog::Catalog::default(),
         layout_counters: HashMap::new(),
         in_float: false,
         longtable_number: None,
@@ -867,22 +867,6 @@ pub(crate) struct FloatListEntry {
     pub children: Option<Vec<FloatListEntry>>,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct NomenclEntry {
-    pub symbol: String,
-    pub desc: String,
-    pub sort: String,
-    pub id: String,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct IndexEntry {
-    pub terms: Vec<String>,
-    pub see: String,
-    pub sort: String,
-    pub id: String,
-}
-
 pub(crate) struct RenderCtx<'a> {
     pub warnings: Vec<String>,
     pub diagnostics: Vec<LiveDiagnostic>,
@@ -917,8 +901,7 @@ pub(crate) struct RenderCtx<'a> {
     pub shortcuts: Option<ShortcutMap>,
     pub math_macros: Option<MathMacroMap>,
     pub math_cache: crate::latex_math::MathCache,
-    pub nomencl: Vec<NomenclEntry>,
-    pub index: Vec<IndexEntry>,
+    catalog: catalog::Catalog,
     pub layout_counters: HashMap<String, u32>,
     pub in_float: bool,
     /// Number taken for the current multi-page table (LyX steps once per longtable).

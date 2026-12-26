@@ -505,18 +505,7 @@ fn index_generated_inset(
     kind: &str,
     state: &TraversalState,
 ) -> bool {
-    if kind == "Nomenclature" || kind.starts_with("Nomenclature ") {
-        let entry = insets::collect_nomencl_entry(id, ctx);
-        if !entry.symbol.is_empty() || !entry.desc.is_empty() {
-            ctx.nomencl.push(entry);
-        }
-        return true;
-    }
-    if kind == "Index" || kind.starts_with("Index ") {
-        let entry = insets::collect_index_entry(id, ctx);
-        if !entry.terms.is_empty() || !entry.see.is_empty() {
-            ctx.index.push(entry);
-        }
+    if super::catalog::collect(ctx, id, kind) {
         return true;
     }
     if state.deleted_depth > 0 || state.outer_deleted_depth > 0 {

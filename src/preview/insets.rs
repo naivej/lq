@@ -12,10 +12,7 @@ use super::mapping::{
     self, TITLE_MARKS, argument_text, collect_blocks, emit_token, find_property, flex_native_class,
     inset_kind, layout_slug, mapping_attrs, take_owner_id, token_owner, with_layout, xml_id,
 };
-use super::{
-    FloatListEntry, LabelKind, LiveNavEntry, LiveTokenVia, NomenclEntry, RenderCtx,
-    escape_live_html,
-};
+use super::{FloatListEntry, LabelKind, LiveNavEntry, LiveTokenVia, RenderCtx, escape_live_html};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{author_surnames, format_bibliography_entry};
 use crate::bind::lookup_shortcut;
@@ -2441,11 +2438,10 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
         return format!(r#"<a id="{}"></a>"#, escape_live_html(&preferred));
     }
     if subtype == "index_print" {
-        let title = find_property(ctx.doc(), block, "name").unwrap_or_else(|| "Index".into());
-        return render_index(ctx, &title);
+        return ctx.catalog.index(&name);
     }
     if matches!(subtype, "nomencl_print" | "nomenclature_print") {
-        return render_nomenclature(ctx);
+        return ctx.catalog.nomenclature();
     }
     if subtype == "line" {
         return "<hr>".into();
@@ -2491,230 +2487,6 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
             escape_live_html(&visible)
         )
     }
-}
-
-pub(crate) fn collect_nomencl_entry(block: NodeId, ctx: &mut RenderCtx<'_>) -> NomenclEntry {
-    let id = ctx.inset_anchor("nomencl", block);
-    let mut symbol = String::new();
-    let mut desc = String::new();
-    let mut prefix = String::new();
-    collect_nomencl_walk(
-        ctx.doc(),
-        block,
-        &mut symbol,
-        &mut desc,
-        &mut prefix,
-        ctx.branches(),
-    );
-    symbol = symbol.split_whitespace().collect::<Vec<_>>().join(" ");
-    NomenclEntry {
-        symbol,
-        desc,
-        sort: prefix,
-        id,
-    }
-}
-
-fn collect_nomencl_walk(
-    ast: &Document,
-    id: NodeId,
-    symbol: &mut String,
-    desc: &mut String,
-    prefix: &mut String,
-    branches: &HashMap<String, bool>,
-) {
-    for &c in &ast.node(id).children {
-        match &ast.node(c).kind {
-            NodeKind::Text { text } => {
-                if mapping::is_paragraph(ast, id) {
-                    symbol.push_str(text);
-                }
-            }
-            NodeKind::Block { tag, args, .. } if tag == "inset" => {
-                let kind = args.as_deref().unwrap_or("").trim();
-                if let Some(name) = kind.strip_prefix("Argument ") {
-                    let name = name.trim();
-                    let text = mapping::nomencl_text(ast, c);
-                    if name == "1" {
-                        *prefix = text;
-                    } else if name == "post:1" {
-                        *desc = text;
-                    }
-                    continue;
-                }
-                if kind == "ERT"
-                    || is_non_output_inset(ast, c, branches)
-                    || kind == "Index"
-                    || kind.starts_with("Index ")
-                    || kind.starts_with("IndexMacro")
-                {
-                    continue;
-                }
-                collect_nomencl_walk(ast, c, symbol, desc, prefix, branches);
-            }
-            NodeKind::Block { .. } => collect_nomencl_walk(ast, c, symbol, desc, prefix, branches),
-            _ => {}
-        }
-    }
-}
-
-pub(crate) fn collect_index_entry(block: NodeId, ctx: &mut RenderCtx<'_>) -> super::IndexEntry {
-    let id = ctx.inset_anchor("idx", block);
-    let mut term = String::new();
-    let mut terms = Vec::new();
-    let mut see = String::new();
-    let mut sort = String::new();
-    collect_index_walk(
-        ctx.doc(),
-        block,
-        &mut term,
-        &mut terms,
-        &mut see,
-        &mut sort,
-        ctx.branches(),
-    );
-    let t = term.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !t.is_empty() {
-        terms.push(t);
-    }
-    let sort = if sort.is_empty() {
-        terms.join(", ")
-    } else {
-        sort
-    };
-    super::IndexEntry {
-        terms,
-        see,
-        sort,
-        id,
-    }
-}
-
-fn collect_index_walk(
-    ast: &Document,
-    id: NodeId,
-    term: &mut String,
-    terms: &mut Vec<String>,
-    see: &mut String,
-    sort: &mut String,
-    branches: &HashMap<String, bool>,
-) {
-    let flush = |term: &mut String, terms: &mut Vec<String>| {
-        let t = term.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !t.is_empty() {
-            terms.push(t);
-        }
-        term.clear();
-    };
-    for &c in &ast.node(id).children {
-        match &ast.node(c).kind {
-            NodeKind::Property { key, value } if key == "SpecialChar" => {
-                term.push_str(mapping::special_char(value.as_deref().unwrap_or("")));
-            }
-            NodeKind::Text { text } => {
-                if mapping::is_paragraph(ast, id) {
-                    term.push_str(&mapping::expand_special_in_text(text));
-                }
-            }
-            NodeKind::Block { tag, args, .. } if tag == "inset" => {
-                let kind = args.as_deref().unwrap_or("").trim();
-                if kind.starts_with("IndexMacro") {
-                    let text = mapping::nomencl_text(ast, c);
-                    if kind.contains("subentry") {
-                        flush(term, terms);
-                        *term = text;
-                        flush(term, terms);
-                    } else if kind.contains("see") {
-                        *see = text;
-                    } else if kind.contains("sortkey") {
-                        *sort = text;
-                    }
-                    continue;
-                }
-                if kind == "ERT"
-                    || is_non_output_inset(ast, c, branches)
-                    || mapping::is_omitted_inset_kind(kind)
-                {
-                    continue;
-                }
-                collect_index_walk(ast, c, term, terms, see, sort, branches);
-            }
-            NodeKind::Block { .. } => collect_index_walk(ast, c, term, terms, see, sort, branches),
-            _ => {}
-        }
-    }
-}
-
-fn render_nomenclature(ctx: &RenderCtx<'_>) -> String {
-    fn key(item: &NomenclEntry) -> &str {
-        if item.sort.is_empty() {
-            &item.symbol
-        } else {
-            &item.sort
-        }
-    }
-    let mut items: Vec<_> = ctx.nomencl.iter().collect();
-    items.sort_by(|a, b| key(a).cmp(key(b)));
-    let mut html = String::from(
-        r#"<details class="generated-list nomencl"><summary>Nomenclature</summary><dl>"#,
-    );
-    for e in &items {
-        html.push_str(&format!(
-            r##"<dt><a class="nomencl" href="#{}">{}</a></dt><dd>{}</dd>"##,
-            escape_live_html(&e.id),
-            escape_live_html(&e.symbol),
-            escape_live_html(&e.desc)
-        ));
-    }
-    html.push_str("</dl></details>");
-    html
-}
-
-fn render_index(ctx: &RenderCtx<'_>, title: &str) -> String {
-    let mut items = ctx.index.clone();
-    items.sort_by_key(|a| a.sort.to_lowercase());
-    let mut groups: Vec<Vec<&super::IndexEntry>> = Vec::new();
-    let mut positions = HashMap::new();
-    for e in &items {
-        let key = (e.terms.join(", "), e.see.as_str());
-        if key.0.is_empty() && key.1.is_empty() {
-            continue;
-        }
-        let i = positions.entry(key).or_insert_with(|| {
-            groups.push(Vec::new());
-            groups.len() - 1
-        });
-        groups[*i].push(e);
-    }
-    let t = if title.is_empty() { "Index" } else { title };
-    let mut html = format!(
-        r#"<details class="generated-list index"><summary>{}</summary><ul class="index">"#,
-        escape_live_html(t)
-    );
-    for group in groups {
-        let first = group[0];
-        let label = first.terms.join(", ");
-        if !first.see.is_empty() {
-            html.push_str(&format!(
-                "<li>{}, see {}</li>",
-                escape_live_html(&label),
-                escape_live_html(&first.see)
-            ));
-            continue;
-        }
-        let links = group
-            .iter()
-            .enumerate()
-            .map(|(i, e)| format!(r##"<a href="#{}">{}</a>"##, escape_live_html(&e.id), i + 1))
-            .collect::<Vec<_>>()
-            .join(", ");
-        html.push_str(&format!(
-            "<li>{} \u{2014} {links}</li>",
-            escape_live_html(&label)
-        ));
-    }
-    html.push_str("</ul></details>");
-    html
 }
 
 fn render_float_list(type_: &str, ctx: &RenderCtx<'_>) -> String {

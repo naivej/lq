@@ -242,7 +242,10 @@ proptest! {
         let html = &response.html;
         prop_assert!(html.contains(&format!(">{summary}</summary>")), "{}", html);
         prop_assert!(
-            html.contains(&format!("<li>{term}, see {other}</li>")),
+            html.contains(&format!(
+                "<li>{term}, {} {other}</li>",
+                summary.to_ascii_lowercase()
+            )),
             "{}",
             html
         );
@@ -272,5 +275,60 @@ proptest! {
             &layout("Section", &format!("Equation{space}(\n{reference})")),
         );
         prop_assert_eq!(&response.outline[0].text, &format!("Equation ([{target}])"));
+    }
+
+    #[test]
+    fn explicit_sort_order_separates_sorting_labels_and_occurrences(
+        keys in prop::collection::vec("[a-fA-F]", 2..16),
+        copies in 1..4usize,
+    ) {
+        let mut body = print_index().repeat(copies);
+        let mut expected = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            let title = format!("Term{i}");
+            let sort = plain_inset("IndexMacro sortkey", key);
+            body.push_str(&layout(
+                "Standard",
+                &index_term(&format!("{title}\n{sort}")),
+            ));
+            expected.push((key.to_lowercase(), i, title));
+        }
+        expected.sort();
+        let (_, r) = render("", &body);
+        prop_assert_eq!(r.html.matches(">Sort as</summary>").count(), keys.len());
+        let mut headings = r.html.split("<li>").skip(1);
+        for _ in 0..copies {
+            for (_, _, title) in &expected {
+                let heading = headings.next().unwrap();
+                prop_assert!(heading.starts_with(&format!("{title} — ")), "{}", heading);
+            }
+        }
+        prop_assert!(headings.next().is_none());
+    }
+
+    #[test]
+    fn nested_nomenclature_fields_keep_description_and_unit_distinct(
+        symbol in "[a-zA-Z]{1,5}",
+        desc in "[a-z]{2,8}",
+        unit in any::<bool>(),
+        note in any::<bool>(),
+    ) {
+        let mut contents = format!("{symbol}\n{}", plain_inset("Argument post:1", &desc));
+        if unit {
+            contents.push_str(&plain_inset("Argument post:2", "mm"));
+        }
+        if note {
+            contents.push_str(&plain_inset("Argument post:3", "Remark"));
+        }
+        let entry = plain_inset("Nomenclature", &contents);
+        let (_, r) = render("", &(layout("Standard", &entry) + &print_symbols()));
+        prop_assert_eq!(r.html.contains(">Unit</summary>"), unit);
+        prop_assert_eq!(r.html.contains(">Note</summary>"), note);
+        prop_assert!(
+            r.html
+                .contains(&format!(">{symbol}</a></dt><dd>{desc}</dd>")),
+            "{}",
+            r.html
+        );
     }
 }
