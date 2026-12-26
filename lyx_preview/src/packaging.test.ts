@@ -14,7 +14,16 @@ describe("packaging and repo invariants", () => {
   it("VSCE ships the entry point and excludes tests, source maps and source files", async () => {
     const packageFiles = await listFiles({ cwd: EXT_ROOT, dependencies: false });
     const files = packageFiles.map((file) => file.replaceAll("\\", "/"));
-    assert.ok(files.includes("out/extension.js"), "VSCE must ship out/extension.js");
+    const pkg = readJson("package.json");
+    assert.deepEqual(files.filter(file => file.endsWith(".js")), [pkg.main.replace(/^\.\//, "")]);
+    const assets = new Set<string>([pkg.icon]);
+    for (const { icon } of pkg.contributes.commands) {
+      if (icon) { assets.add(icon.light); assets.add(icon.dark); }
+    }
+    for (const { configuration } of pkg.contributes.languages) {
+      assets.add(configuration.replace(/^\.\//, ""));
+    }
+    for (const asset of assets) assert.ok(files.includes(asset), `VSCE omitted ${asset}`);
     assert.deepEqual(
       files.filter((file) => /(?:\.test\.js|\.map)$|^src\//.test(file)),
       [],
