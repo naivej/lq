@@ -60,6 +60,29 @@ proptest! {
                 let diff = (i + 1) as i32 - offset;
                 (diff >= 0 && diff % step as i32 == 0).then_some(id)
             }).into_iter().collect::<Vec<_>>());
+        let in_range = expansion.iter().copied().filter(|node| {
+            let row = candidates[all.iter().position(|id| id == node).unwrap()];
+            !rows[row].0
+        });
+        let span = ":until(layout[Section])";
+        prop_assert_eq!(select(&format!("{span}:nth-match(odd):last")),
+            in_range.clone().step_by(2).last().into_iter().collect::<Vec<_>>());
+        prop_assert_eq!(select(&format!("{span}:nth-match(-{step}n+{k}):nth-match(even)")),
+            unique(in_range.enumerate().filter_map(|(i, node)| {
+                let ordinal = i + 1;
+                (ordinal <= k && (k - ordinal).is_multiple_of(step)).then_some(node)
+            }).skip(1).step_by(2)));
+        let adjacent = expansion.iter().copied().filter(|node| {
+            let i = all.iter().position(|id| id == node).unwrap();
+            let row = candidates[i];
+            row > 0 && candidates[i - 1] != row && rows[row - 1].0
+        });
+        prop_assert_eq!(select(&format!(":adjacent(layout[Section]):nth-match({step}n+1):last")),
+            adjacent.step_by(step).last().into_iter().collect::<Vec<_>>());
+        prop_assert_eq!(select(":nth-match(odd):nth-match(even):nth-match(2n+1):last"),
+            expansion.iter().copied().step_by(2).skip(1).step_by(4).last().into_iter().collect::<Vec<_>>());
+        prop_assert_eq!(select(":first:nth-match(2147483647n+1):nth-match(-2147483648n+1)"),
+            expansion.first().copied().into_iter().collect::<Vec<_>>());
         prop_assert_eq!(select(":until(layout[Section])"),
             boundary.into_iter().map(|i| all[i]).collect::<Vec<_>>());
     }

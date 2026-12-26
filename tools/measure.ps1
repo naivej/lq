@@ -49,6 +49,8 @@ $cases = [ordered]@{
     '20k find' = 'find', $large, 'repeated'
     '3k list breaks' = 'preview', $lists
     '20k preview' = 'preview', $large
+    'guide odd last' = 'read', $guide, 'layout ~ layout:nth-match(odd):last', '--count'
+    'guide section ranges' = 'read', $guide, 'layout[Section] ~ layout:until(layout[Section]):nth-match(3n+1):last', '--count'
     'guide positional' = 'read', $guide, 'layout ~ layout:nth-match(5)', '--count'
 }
 function Measure-LqProcess($exe, $arguments) {
