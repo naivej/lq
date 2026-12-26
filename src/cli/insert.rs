@@ -5,8 +5,8 @@ use super::common::{
 };
 use super::mutate::{
     MutationEnv, OpenRegion, alloc_block, alloc_prop, alloc_text, block_args, block_tag,
-    commit_and_refresh, find_node_context, hidden_prose_hint, no_mutation_match, open_region_info,
-    report_edit, set_prop_value, validate_raw_insets,
+    commit_and_refresh, hidden_prose_hint, no_mutation_match, open_region_info, report_edit,
+    set_prop_value, validate_raw_insets,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::inline_inset::{
@@ -15,7 +15,7 @@ use crate::inline_inset::{
 };
 use crate::parser::parse;
 use crate::query::{ScopePredicate, mutation_scopes};
-use crate::schema::{extract_document_layout_context, get_schema_for_class};
+use crate::schema::{LyxSchema, extract_document_layout_context, get_schema_for_class};
 use crate::text_utils::{
     ConcatOpts, REJECTED_TEXT_HINT, TextRegion, advance_change_depths, concatenate_text_nodes,
     direct_text_matches, document_branches, map_pos_to_segment, prose_owners,
@@ -27,7 +27,7 @@ use crate::tracked_changes::{
 };
 use crate::undo::{SnapshotMode, collect_snapshots};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub fn run_insert(
     doc: &mut Document,
@@ -126,6 +126,12 @@ pub fn run_insert(
         ));
     }
 
+    let layout_ctx = extract_document_layout_context(doc);
+    let schema = layout_ctx.textclass.as_ref().and_then(|tc| {
+        let roots = resolve_document_layout_roots(config);
+        let modules: Vec<_> = layout_ctx.modules.iter().map(String::as_str).collect();
+        get_schema_for_class(tc, &roots.search_paths, &modules, Some(&layout_ctx.local)).ok()
+    });
     let mut templates: Vec<NodeId> = Vec::new();
     if let Some(raw_path) = flags.str("raw-file") {
         let raw = read_utf8_file(raw_path, &format!("Could not read --raw-file '{raw_path}'"))?;
@@ -160,26 +166,18 @@ pub fn run_insert(
             templates.push(copy_subtree(doc, &temp, n));
         }
     } else if let Some(layout) = flags.str("layout") {
-        let roots = resolve_document_layout_roots(config);
-        let layout_ctx = extract_document_layout_context(doc);
-        if let Some(ref textclass) = layout_ctx.textclass {
-            let modules: Vec<&str> = layout_ctx.modules.iter().map(String::as_str).collect();
-            if let Ok(schema) = get_schema_for_class(
-                textclass,
-                &roots.search_paths,
-                &modules,
-                Some(&layout_ctx.local),
-            ) && !schema.document_layouts.iter().any(|s| s == layout)
-                && !schema.inset_layouts.iter().any(|s| s == layout)
-            {
-                return Err(CliError::new(
-                    "INVALID_LAYOUT",
-                    format!(
-                        "The layout '{layout}' is not permitted in textclass '{textclass}'. Allowed document layouts: {}",
-                        schema.document_layouts.join(", ")
-                    ),
-                ));
-            }
+        if let Some(ref textclass) = layout_ctx.textclass
+            && let Some(ref schema) = schema
+            && !schema.document_layouts.iter().any(|s| s == layout)
+            && !schema.inset_layouts.iter().any(|s| s == layout)
+        {
+            return Err(CliError::new(
+                "INVALID_LAYOUT",
+                format!(
+                    "The layout '{layout}' is not permitted in textclass '{textclass}'. Allowed document layouts: {}",
+                    schema.document_layouts.join(", ")
+                ),
+            ));
         }
         let text = flags.str("text").unwrap_or("");
         if text.trim().is_empty() {
@@ -243,29 +241,14 @@ pub fn run_insert(
             "Supply --layout, --raw-file, --cite, --ref, --label, --footnote, --table, --table-file, or --formula.",
         ));
     }
+    let contexts = insertion_contexts(doc);
     if table {
         for &target in nodes {
-            if !crate::table::is_document_layout_target(doc, target) {
+            if block_tag(doc, target) != Some("layout") || contexts[target.index()].inside_inset {
                 return Err(CliError::new(
                     "INVALID_CONTEXT",
                     "A table must be inserted as a sibling of a body paragraph (before or after a document layout). It cannot go inside a note, cell, or caption.",
                 ));
-            }
-        }
-    }
-
-    let mut schema = None;
-    let mut textclass_value: Option<String> = None;
-    {
-        let roots = resolve_document_layout_roots(config);
-        let layout_ctx = extract_document_layout_context(doc);
-        if let Some(ref tc) = layout_ctx.textclass {
-            textclass_value = Some(tc.clone());
-            let modules: Vec<&str> = layout_ctx.modules.iter().map(String::as_str).collect();
-            if let Ok(s) =
-                get_schema_for_class(tc, &roots.search_paths, &modules, Some(&layout_ctx.local))
-            {
-                schema = Some(s);
             }
         }
     }
@@ -282,6 +265,11 @@ pub fn run_insert(
     }
     let (insert_aid, insert_ts) = tracking.unwrap_or_default();
 
+    let branches = if position == "split-after" {
+        document_branches(doc)
+    } else {
+        HashMap::new()
+    };
     let split_scopes = if position == "split-after" {
         mutation_scopes(doc, selector, nodes, true)
             .map_err(|e| CliError::new("INVALID_SELECTOR", e.message))?
@@ -302,17 +290,31 @@ pub fn run_insert(
                 .as_deref()
                 .expect("invariant: split-after match string is set"),
             &split_scopes,
+            &branches,
         )?;
     }
 
-    let mut inserted_count = 0usize;
-    let mut inserted_blocks = 0usize;
-
+    let count = templates.len();
+    let payload = prepare_payload(
+        doc,
+        templates,
+        position,
+        env.track_changes,
+        insert_aid,
+        &insert_ts,
+    )?;
+    let plan = InsertPlan {
+        position,
+        schema: schema.as_ref(),
+        textclass: layout_ctx.textclass.as_deref(),
+        payload,
+    };
+    let mut siblings = HashMap::<NodeId, HashSet<NodeId>>::new();
     for &target in nodes {
-        let (target_parent, ctx) = if position == "prepend"
-            || position == "append"
-            || position == "split-after"
-        {
+        let context = contexts[target.index()];
+        let parent = if matches!(position, "before" | "after") {
+            context.parent
+        } else {
             if !matches!(doc.node(target).kind, NodeKind::Block { .. }) {
                 if position == "split-after" {
                     return Err(CliError::new(
@@ -326,183 +328,165 @@ pub fn run_insert(
                     ));
                 }
             }
-            (Some(target), find_node_context(doc, target))
-        } else {
-            let found = find_node_context(doc, target);
-            if found.is_none() {
-                continue;
-            }
-            (found.as_ref().map(|c| c.parent), found)
+
+            target
         };
 
-        let mut inserted_so_far = 0usize;
-        let mut split_parent: Option<NodeId> = None;
-        let mut split_text_idx = usize::MAX;
-        let mut split_insert_offset = 0usize;
-        let mut split_region = TextRegion::Current;
-        let mut split_region_info: Option<OpenRegion> = None;
-        let mut split_region_continues = false;
+        let split = if let Some(needle) = split_match.as_deref() {
+            Some(split_paragraph(
+                doc,
+                target,
+                env,
+                needle,
+                split_scopes.get(&target),
+                &branches,
+            )?)
+        } else {
+            None
+        };
+        plan.validate(
+            doc,
+            parent,
+            context.inside_inset || block_tag(doc, parent) == Some("inset"),
+        )?;
+        if let Some(split) = split {
+            let owner = split.owner;
+            let paragraph_break = paragraph_break_change(doc, owner);
+            split.insert(
+                doc,
+                &plan.payload,
+                env.track_changes,
+                insert_aid,
+                &insert_ts,
+            );
+            if let Some(change) = paragraph_break {
+                let mut kids = std::mem::take(&mut doc.node_mut(owner).children);
+                restore_paragraph_break(doc, &mut kids, &change);
+                doc.set_children(owner, kids);
+            }
+        } else if matches!(position, "before" | "after") {
+            siblings.entry(parent).or_default().insert(target);
+        } else {
+            plan.insert_children(doc, parent, None);
+        }
+    }
 
-        if position == "split-after"
-            && let Some(target_block) = target_parent
-        {
-            let needle = split_match
-                .as_deref()
-                .expect("invariant: split-after match string is set");
-            let matches =
-                find_split_matches(doc, target_block, env, needle, split_scopes.get(&target));
-            let Some(point) = matches.first else {
-                let mut msg = format!(
-                    "split-after: substring '{needle}' not found within a single paragraph or cell in the matched block. To edit inside a footnote or other collapsible inset, select it or its paragraph directly."
-                );
-                if let Some(hint) = hidden_prose_hint(doc, env, needle) {
-                    msg.push_str(hint);
-                }
-                if matches.rejected_text_match {
-                    msg.push_str(REJECTED_TEXT_HINT);
-                }
-                return Err(CliError::new("SPLIT_NO_MATCH", msg));
+    // Rebuild each sibling list once, in source order. The edit report keeps selector order.
+    for (parent, anchors) in siblings {
+        plan.insert_children(doc, parent, Some(&anchors));
+    }
+
+    let lines = commit_and_refresh(doc, &pre, env)?;
+    report_edit(
+        doc,
+        nodes,
+        Some(&lines),
+        Some(position),
+        json!({
+            "matched_nodes": nodes.len(),
+            "inserted_blocks": count * nodes.len(),
+        }),
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct InsertContext {
+    parent: NodeId,
+    inside_inset: bool,
+}
+
+fn insertion_contexts(doc: &Document) -> Vec<InsertContext> {
+    fn visit(doc: &Document, parent: NodeId, inside_inset: bool, index: &mut [InsertContext]) {
+        let inside_inset = inside_inset || block_tag(doc, parent) == Some("inset");
+        for &child in &doc.node(parent).children {
+            index[child.index()] = InsertContext {
+                parent,
+                inside_inset,
             };
-            let total_matches = matches.count;
-            if total_matches > 1 {
-                return Err(CliError::new(
-                    "SPLIT_AMBIGUOUS",
-                    format!(
-                        "split-after: substring '{needle}' appears {total_matches} times in the matched block. Scope with :change(current|inserted|deleted), or use a more specific selector or a longer match string."
-                    ),
-                ));
-            }
-            let split_offset = point.offset;
-            let split_child_idx = point.child_index;
-            let owner = point.owner;
-            let split_text = match &doc.node(doc.node(owner).children[split_child_idx]).kind {
-                NodeKind::Text { text } => text.clone(),
-                _ => String::new(),
-            };
-            let before = split_text[..split_offset.min(split_text.len())].to_string();
-            let after = split_text[split_offset.min(split_text.len())..].to_string();
-            let mut initial = Vec::new();
-            if !before.is_empty() {
-                initial.push(alloc_text(doc, &before));
-            }
-            if !after.is_empty() {
-                initial.push(alloc_text(doc, &after));
-            }
-            let mut kids = doc.node(owner).children.clone();
-            kids.splice(split_child_idx..split_child_idx + 1, initial);
-            doc.set_children(owner, kids);
-            split_parent = Some(owner);
-            split_text_idx = split_child_idx;
-            split_region = point.region;
-            split_region_info = if split_region != TextRegion::Current {
-                open_region_info(doc, owner, split_text_idx)
-            } else {
-                None
-            };
-            split_region_continues = !after.is_empty();
-            if !split_region_continues && split_region != TextRegion::Current {
-                let mut d_depth = if split_region == TextRegion::Deleted {
-                    1
-                } else {
-                    0
-                };
-                let mut i_depth = if split_region == TextRegion::Inserted {
-                    1
-                } else {
-                    0
-                };
-                let kids = doc.node(owner).children.clone();
-                for &c in kids.iter().skip(split_text_idx + 1) {
-                    match &doc.node(c).kind {
-                        NodeKind::Text { .. } => {
-                            split_region_continues = true;
-                            break;
-                        }
-                        NodeKind::Property { key, .. }
-                            if is_change_opener(key) || is_change_closer(key) =>
-                        {
-                            let d = advance_change_depths(key, d_depth, i_depth);
-                            d_depth = d.0;
-                            i_depth = d.1;
-                            if d_depth == 0 && i_depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+            if !doc.node(child).children.is_empty() {
+                visit(doc, child, inside_inset, index);
             }
         }
-
-        let paragraph_break = split_parent
-            .or(target_parent)
-            .and_then(|parent| paragraph_break_change(doc, parent).map(|change| (parent, change)));
-        let payload: Vec<NodeId> = templates.iter().map(|&n| doc.clone_subtree(n)).collect();
-        let loop_payload = if env.track_changes {
-            let mut expanded = Vec::new();
-            for &p in &payload {
-                if matches!(&doc.node(p).kind, NodeKind::Block { tag, .. } if tag == "inset")
-                    && position != "split-after"
-                {
-                    expanded.extend(wrap_with_tracking(
-                        doc,
-                        &[p],
-                        ChangeKind::Inserted,
-                        insert_aid,
-                        Some(&insert_ts),
-                    ));
-                } else {
-                    expanded.push(p);
-                }
-            }
-            expanded
-        } else {
-            payload.clone()
+    }
+    let mut index = vec![
+        InsertContext {
+            parent: doc.root(),
+            inside_inset: false
         };
+        doc.node_count()
+    ];
+    visit(doc, doc.root(), false, &mut index);
+    index
+}
 
-        for &node_to_insert in &loop_payload {
-            if env.track_changes {
-                match &doc.node(node_to_insert).kind {
-                    NodeKind::Block { tag, .. } if tag != "inset" => {
-                        let inner = doc.node(node_to_insert).children.clone();
-                        let wrapped = wrap_with_tracking(
-                            doc,
-                            &inner,
-                            ChangeKind::Inserted,
-                            insert_aid,
-                            Some(&insert_ts),
-                        );
-                        doc.set_children(node_to_insert, wrapped);
-                    }
-                    NodeKind::Text { .. } if position == "split-after" => {}
-                    NodeKind::Property { .. } => {}
-                    NodeKind::Block { tag, .. } if tag == "inset" => {}
-                    _ if !matches!(doc.node(node_to_insert).kind, NodeKind::Property { .. }) => {
-                        return Err(CliError::new(
-                            "TRACKING_ERROR",
-                            "Cannot track bare text nodes. Wrap in a layout block.",
-                        ));
-                    }
-                    _ => {}
-                }
+fn prepare_payload(
+    doc: &mut Document,
+    payload: Vec<NodeId>,
+    position: &str,
+    tracked: bool,
+    author: i32,
+    timestamp: &str,
+) -> Result<Vec<NodeId>, CliError> {
+    if !tracked {
+        return Ok(payload);
+    }
+    let mut prepared = Vec::new();
+    for id in payload {
+        match &doc.node(id).kind {
+            NodeKind::Block { tag, .. } if tag != "inset" => {
+                let inner = std::mem::take(&mut doc.node_mut(id).children);
+                let wrapped =
+                    wrap_with_tracking(doc, &inner, ChangeKind::Inserted, author, Some(timestamp));
+                doc.set_children(id, wrapped);
             }
+            NodeKind::Block { .. } if position != "split-after" => {
+                prepared.extend(wrap_with_tracking(
+                    doc,
+                    &[id],
+                    ChangeKind::Inserted,
+                    author,
+                    Some(timestamp),
+                ));
+                continue;
+            }
+            NodeKind::Property { .. } | NodeKind::Block { .. } => {}
+            NodeKind::Text { .. } if position == "split-after" => {}
+            _ => {
+                return Err(CliError::new(
+                    "TRACKING_ERROR",
+                    "Cannot track bare text nodes. Wrap in a layout block.",
+                ));
+            }
+        }
+        prepared.push(id);
+    }
+    Ok(prepared)
+}
 
-            if let Some(ref schema) = schema
+struct InsertPlan<'a> {
+    position: &'a str,
+    schema: Option<&'a LyxSchema>,
+    textclass: Option<&'a str>,
+    payload: Vec<NodeId>,
+}
+
+impl InsertPlan<'_> {
+    fn validate(&self, doc: &Document, parent: NodeId, inside_inset: bool) -> Result<(), CliError> {
+        let Self {
+            position,
+            schema,
+            textclass,
+            ..
+        } = *self;
+        for &node_to_insert in &self.payload {
+            if let Some(schema) = schema
                 && let NodeKind::Block { tag, args, .. } = &doc.node(node_to_insert).kind
                 && tag == "layout"
-                && let Some(layout_name) = args.clone()
+                && let Some(layout_name) = args
             {
-                let mut is_inset_context =
-                    target_parent.is_some_and(|p| block_tag(doc, p) == Some("inset"));
-                if ctx.as_ref().is_some_and(|c| {
-                    c.ancestors
-                        .iter()
-                        .any(|&a| block_tag(doc, a) == Some("inset"))
-                }) {
-                    is_inset_context = true;
-                }
-                if is_inset_context {
-                    if !schema.inset_layouts.iter().any(|s| s == &layout_name) {
+                if inside_inset {
+                    if !schema.inset_layouts.iter().any(|s| s == layout_name) {
                         return Err(CliError::new(
                             "INVALID_CONTEXT",
                             format!(
@@ -512,17 +496,11 @@ pub fn run_insert(
                         ));
                     }
                 } else {
-                    if schema.inset_layouts.iter().any(|s| s == &layout_name)
-                        && !schema.document_layouts.iter().any(|s| s == &layout_name)
+                    if schema.inset_layouts.iter().any(|s| s == layout_name)
+                        && !schema.document_layouts.iter().any(|s| s == layout_name)
                     {
-                        let context_name = target_parent
-                            .and_then(|p| {
-                                Some(format!(
-                                    "{}[{}]",
-                                    block_tag(doc, p)?,
-                                    block_args(doc, p).unwrap_or("")
-                                ))
-                            })
+                        let context_name = block_tag(doc, parent)
+                            .map(|tag| format!("{tag}[{}]", block_args(doc, parent).unwrap_or("")))
                             .unwrap_or_else(|| "document body".into());
                         return Err(CliError::new(
                             "INVALID_CONTEXT",
@@ -531,18 +509,18 @@ pub fn run_insert(
                             ),
                         ));
                     }
-                    if !schema.document_layouts.iter().any(|s| s == &layout_name) {
+                    if !schema.document_layouts.iter().any(|s| s == layout_name) {
                         return Err(CliError::new(
                             "INVALID_LAYOUT",
                             format!(
                                 "The layout '{layout_name}' is not recognized in textclass '{}'. Valid layouts: {}",
-                                textclass_value.as_deref().unwrap_or(""),
+                                textclass.unwrap_or(""),
                                 schema.document_layouts.join(", ")
                             ),
                         ));
                     }
                 }
-            } else if let Some(ref schema) = schema
+            } else if let Some(schema) = schema
                 && let NodeKind::Property { key, .. } = &doc.node(node_to_insert).kind
                 && !schema.inline_properties.iter().any(|s| s == key)
             {
@@ -556,183 +534,245 @@ pub fn run_insert(
             }
 
             if let NodeKind::Block { tag, args, .. } = &doc.node(node_to_insert).kind {
-                let tag = tag.clone();
-                let args = args.clone();
                 if tag == "layout"
                     && args.is_some()
                     && matches!(position, "prepend" | "append" | "split-after")
-                    && target_parent.is_some_and(|p| block_tag(doc, p) == Some("layout"))
+                    && block_tag(doc, parent) == Some("layout")
                 {
                     return Err(CliError::new(
                         "INVALID_CONTEXT",
                         format!(
                             "Cannot insert layout '{}' inside another layout. Use 'before' or 'after' to insert as a sibling.",
-                            args.unwrap_or_default()
+                            args.as_deref().unwrap_or_default()
                         ),
                     ));
                 }
-                if tag == "inset"
-                    && args.is_some()
-                    && target_parent.is_some_and(|p| block_tag(doc, p) == Some("body"))
-                {
+                if tag == "inset" && args.is_some() && block_tag(doc, parent) == Some("body") {
                     return Err(CliError::new(
                         "INVALID_CONTEXT",
                         "Cannot insert inset directly into the document body. Insets must be inside a layout (e.g. Standard).",
                     ));
                 }
             }
-
-            let is_layout_block = matches!(&doc.node(node_to_insert).kind, NodeKind::Block { tag, .. } if tag == "layout");
-            let copy = doc.clone_subtree(node_to_insert);
-
-            if position == "split-after" {
-                let Some(owner) = split_parent else {
-                    continue;
-                };
-                let insert_idx = split_text_idx + 1 + split_insert_offset;
-                if env.track_changes
-                    && matches!(
-                        doc.node(node_to_insert).kind,
-                        NodeKind::Text { .. } | NodeKind::Block { .. }
-                    )
-                {
-                    if split_region == TextRegion::Inserted
-                        && let Some(ref info) = split_region_info
-                        && info.author == insert_aid
-                    {
-                        let mut kids = doc.node(owner).children.clone();
-                        kids.splice(insert_idx..insert_idx, [copy]);
-                        doc.set_children(owner, kids);
-                        split_insert_offset += 1;
-                        let new_ts: i64 = insert_ts.parse().unwrap_or(0);
-                        let old_ts: i64 = info.ts.parse().unwrap_or(0);
-                        if new_ts > old_ts {
-                            set_prop_value(
-                                doc,
-                                info.opener,
-                                &info.key,
-                                Some(&format!("{insert_aid} {insert_ts}")),
-                            );
-                        }
-                    } else if split_region != TextRegion::Current
-                        && let Some(ref info) = split_region_info
-                    {
-                        let marker = alloc_prop(
-                            doc,
-                            "change_inserted",
-                            Some(&format!("{insert_aid} {insert_ts}")),
-                        );
-                        let trailing = if split_region_continues {
-                            Some(alloc_prop(
-                                doc,
-                                &info.key,
-                                Some(&format!("{} {}", info.author, info.ts)),
-                            ))
-                        } else {
-                            let kids = doc.node(owner).children.clone();
-                            let next = kids.get(insert_idx).copied();
-                            let share = next.is_some_and(|n| {
-                                matches!(&doc.node(n).kind, NodeKind::Property { key, .. } if key == "change_unchanged")
-                            });
-                            if share {
-                                None
-                            } else {
-                                Some(alloc_prop(doc, "change_unchanged", None))
-                            }
-                        };
-                        let mut insert_nodes = vec![marker, copy];
-                        if let Some(t) = trailing {
-                            insert_nodes.push(t);
-                        }
-                        let n = insert_nodes.len();
-                        let mut kids = doc.node(owner).children.clone();
-                        kids.splice(insert_idx..insert_idx, insert_nodes);
-                        doc.set_children(owner, kids);
-                        split_insert_offset += n;
-                    } else {
-                        let wrapped = wrap_in_change_markers(
-                            doc,
-                            &[copy],
-                            ChangeKind::Inserted,
-                            insert_aid,
-                            &insert_ts,
-                        );
-                        let n = wrapped.len();
-                        let mut kids = doc.node(owner).children.clone();
-                        kids.splice(insert_idx..insert_idx, wrapped);
-                        doc.set_children(owner, kids);
-                        split_insert_offset += n;
-                    }
-                } else {
-                    let mut kids = doc.node(owner).children.clone();
-                    kids.splice(insert_idx..insert_idx, [copy]);
-                    doc.set_children(owner, kids);
-                    split_insert_offset += 1;
-                }
-            } else if position == "prepend" || position == "append" {
-                let Some(parent) = target_parent else {
-                    continue;
-                };
-                let spacer = alloc_text(doc, "");
-                let mut kids = doc.node(parent).children.clone();
-                if position == "prepend" {
-                    if is_layout_block {
-                        kids.splice(inserted_so_far..inserted_so_far, [copy, spacer]);
-                    } else {
-                        kids.splice(inserted_so_far..inserted_so_far, [copy]);
-                    }
-                } else if is_layout_block {
-                    kids.push(spacer);
-                    kids.push(copy);
-                } else {
-                    kids.push(copy);
-                }
-                doc.set_children(parent, kids);
-            } else if let Some(ref c) = ctx {
-                let spacer = alloc_text(doc, "");
-                let mut kids = doc.node(c.parent).children.clone();
-                if position == "before" {
-                    let insert_idx = c.index + inserted_so_far;
-                    if is_layout_block {
-                        kids.splice(insert_idx..insert_idx, [copy, spacer]);
-                    } else {
-                        kids.splice(insert_idx..insert_idx, [copy]);
-                    }
-                } else {
-                    let insert_idx = c.index + 1 + inserted_so_far;
-                    if is_layout_block {
-                        kids.splice(insert_idx..insert_idx, [spacer, copy]);
-                    } else {
-                        kids.splice(insert_idx..insert_idx, [copy]);
-                    }
-                }
-                doc.set_children(c.parent, kids);
-            }
-            if position != "split-after" && position != "append" {
-                inserted_so_far += if is_layout_block { 2 } else { 1 };
-            }
         }
-        if let Some((parent, change)) = paragraph_break {
-            let mut kids = std::mem::take(&mut doc.node_mut(parent).children);
-            restore_paragraph_break(doc, &mut kids, &change);
-            doc.set_children(parent, kids);
-        }
-        inserted_blocks += templates.len();
-        inserted_count += 1;
+        Ok(())
     }
 
-    let lines = commit_and_refresh(doc, &pre, env)?;
-    report_edit(
-        doc,
-        nodes,
-        Some(&lines),
-        Some(position),
-        json!({
-            "matched_nodes": inserted_count,
-            "inserted_blocks": inserted_blocks,
-        }),
-    );
-    Ok(())
+    fn insert_children(
+        &self,
+        doc: &mut Document,
+        parent: NodeId,
+        anchors: Option<&HashSet<NodeId>>,
+    ) {
+        let change = paragraph_break_change(doc, parent);
+        let old = std::mem::take(&mut doc.node_mut(parent).children);
+        let mut children =
+            Vec::with_capacity(old.len() + self.payload.len() * anchors.map_or(1, HashSet::len));
+        let before = matches!(self.position, "prepend" | "before");
+        let mut place = |children: &mut Vec<NodeId>| {
+            for &template in &self.payload {
+                let layout = block_tag(doc, template) == Some("layout");
+                if layout && !before {
+                    children.push(alloc_text(doc, ""));
+                }
+                children.push(doc.clone_subtree(template));
+                if layout && before {
+                    children.push(alloc_text(doc, ""));
+                }
+            }
+        };
+        if let Some(anchors) = anchors {
+            for id in old {
+                let selected = anchors.contains(&id);
+                if before && selected {
+                    place(&mut children);
+                }
+                children.push(id);
+                if !before && selected {
+                    place(&mut children);
+                }
+            }
+        } else {
+            if before {
+                place(&mut children);
+            }
+            children.extend(old);
+            if !before {
+                place(&mut children);
+            }
+        }
+        if let Some(change) = change {
+            restore_paragraph_break(doc, &mut children, &change);
+        }
+        doc.set_children(parent, children);
+    }
+}
+
+struct ParagraphSplit {
+    owner: NodeId,
+    index: usize,
+    region: TextRegion,
+    info: Option<OpenRegion>,
+    continues: bool,
+}
+
+fn split_paragraph(
+    doc: &mut Document,
+    target: NodeId,
+    env: &MutationEnv<'_>,
+    needle: &str,
+    scope: Option<&ScopePredicate>,
+    branches: &HashMap<String, bool>,
+) -> Result<ParagraphSplit, CliError> {
+    let matches = find_split_matches(doc, target, env, needle, scope, branches);
+    let Some(point) = matches.first else {
+        let mut msg = format!(
+            "split-after: substring '{needle}' not found within a single paragraph or cell in the matched block. To edit inside a footnote or other collapsible inset, select it or its paragraph directly."
+        );
+        if let Some(hint) = hidden_prose_hint(doc, env, needle) {
+            msg.push_str(hint);
+        }
+        if matches.rejected_text_match {
+            msg.push_str(REJECTED_TEXT_HINT);
+        }
+        return Err(CliError::new("SPLIT_NO_MATCH", msg));
+    };
+    let total_matches = matches.count;
+    if total_matches > 1 {
+        return Err(CliError::new(
+            "SPLIT_AMBIGUOUS",
+            format!(
+                "split-after: substring '{needle}' appears {total_matches} times in the matched block. Scope with :change(current|inserted|deleted), or use a more specific selector or a longer match string."
+            ),
+        ));
+    }
+    let owner = point.owner;
+    let split_text_idx = point.child_index;
+    let text_id = doc.node(owner).children[split_text_idx];
+    let NodeKind::Text { text } = &mut doc.node_mut(text_id).kind else {
+        unreachable!("split points refer to a prose segment");
+    };
+    let after = text.split_off(point.offset);
+    let mut split_region_continues = !after.is_empty();
+    if split_region_continues {
+        let right = doc.alloc(NodeKind::Text { text: after });
+        doc.node_mut(owner)
+            .children
+            .insert(split_text_idx + 1, right);
+    }
+    let split_region = point.region;
+    let split_region_info = if split_region != TextRegion::Current {
+        open_region_info(doc, owner, split_text_idx)
+    } else {
+        None
+    };
+    if !split_region_continues && split_region != TextRegion::Current {
+        let mut d_depth = if split_region == TextRegion::Deleted {
+            1
+        } else {
+            0
+        };
+        let mut i_depth = if split_region == TextRegion::Inserted {
+            1
+        } else {
+            0
+        };
+        for &c in doc.node(owner).children.iter().skip(split_text_idx + 1) {
+            match &doc.node(c).kind {
+                NodeKind::Text { .. } => {
+                    split_region_continues = true;
+                    break;
+                }
+                NodeKind::Property { key, .. }
+                    if is_change_opener(key) || is_change_closer(key) =>
+                {
+                    let d = advance_change_depths(key, d_depth, i_depth);
+                    d_depth = d.0;
+                    i_depth = d.1;
+                    if d_depth == 0 && i_depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(ParagraphSplit {
+        owner,
+        index: split_text_idx + 1,
+        region: split_region,
+        info: split_region_info,
+        continues: split_region_continues,
+    })
+}
+
+impl ParagraphSplit {
+    fn insert(
+        self,
+        doc: &mut Document,
+        payload: &[NodeId],
+        track_changes: bool,
+        insert_aid: i32,
+        insert_ts: &str,
+    ) {
+        let Self {
+            owner,
+            index,
+            region,
+            info,
+            continues,
+        } = self;
+        let share_closer = doc.node(owner).children.get(index).is_some_and(|&id| {
+            matches!(&doc.node(id).kind, NodeKind::Property {key, ..} if key == "change_unchanged")
+        });
+        let mut added = Vec::new();
+        for &template in payload {
+            let copy = doc.clone_subtree(template);
+            if !track_changes || matches!(doc.node(copy).kind, NodeKind::Property { .. }) {
+                added.push(copy);
+                continue;
+            }
+            let Some(ref info) = info else {
+                added.extend(wrap_in_change_markers(
+                    doc,
+                    &[copy],
+                    ChangeKind::Inserted,
+                    insert_aid,
+                    insert_ts,
+                ));
+                continue;
+            };
+            if region == TextRegion::Inserted && info.author == insert_aid {
+                added.push(copy);
+                if insert_ts.parse::<i64>().unwrap_or(0) > info.ts.parse::<i64>().unwrap_or(0) {
+                    set_prop_value(
+                        doc,
+                        info.opener,
+                        &info.key,
+                        Some(&format!("{insert_aid} {insert_ts}")),
+                    );
+                }
+            } else {
+                added.push(alloc_prop(
+                    doc,
+                    "change_inserted",
+                    Some(&format!("{insert_aid} {insert_ts}")),
+                ));
+                added.push(copy);
+                if continues {
+                    added.push(alloc_prop(
+                        doc,
+                        &info.key,
+                        Some(&format!("{} {}", info.author, info.ts)),
+                    ));
+                } else if !share_closer {
+                    added.push(alloc_prop(doc, "change_unchanged", None));
+                }
+            }
+        }
+        doc.node_mut(owner).children.splice(index..index, added);
+    }
 }
 
 struct SplitPoint {
@@ -754,6 +794,7 @@ fn find_split_matches(
     env: &MutationEnv<'_>,
     needle: &str,
     scope: Option<&ScopePredicate>,
+    branches: &HashMap<String, bool>,
 ) -> SplitMatches {
     let mut matches = SplitMatches {
         count: 0,
@@ -761,7 +802,7 @@ fn find_split_matches(
         rejected_text_match: false,
     };
     let include_deleted = scope.is_some_and(ScopePredicate::includes_deleted);
-    for owner in prose_owners(doc, target, &document_branches(doc)) {
+    for owner in prose_owners(doc, target, branches) {
         let inherited = env.traversal.get(&owner);
         let opts = ConcatOpts {
             include_deleted,
@@ -801,13 +842,14 @@ fn pre_scan_split(
     env: &MutationEnv<'_>,
     needle: &str,
     scopes: &HashMap<NodeId, ScopePredicate>,
+    branches: &HashMap<String, bool>,
 ) -> Result<(), CliError> {
     let mut k = 0usize;
     let mut m = 0usize;
     let mut z = 0usize;
     let mut rejected_text_match = false;
     for &target in nodes {
-        let matches = find_split_matches(doc, target, env, needle, scopes.get(&target));
+        let matches = find_split_matches(doc, target, env, needle, scopes.get(&target), branches);
         let total = matches.count;
         if total == 0 {
             z += 1;

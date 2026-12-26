@@ -11,11 +11,11 @@ mod edits;
 mod find;
 #[path = "properties/format.rs"]
 mod format;
+#[path = "properties/insert.rs"]
+mod insert;
 #[path = "properties/preview.rs"]
 mod preview;
 #[path = "properties/selectors.rs"]
 mod selectors;
 #[path = "properties/undo.rs"]
 mod undo;
-#[path = "properties/insert.rs"]
-mod insert;

@@ -461,41 +461,6 @@ but LyXServer returned no save confirmation. The edit will proceed. If this repe
     }
 }
 
-pub struct NodeContext {
-    pub parent: NodeId,
-    pub index: usize,
-    pub ancestors: Vec<NodeId>,
-}
-
-pub fn find_node_context(doc: &Document, target: NodeId) -> Option<NodeContext> {
-    fn walk(
-        doc: &Document,
-        owner: NodeId,
-        ancestors: &[NodeId],
-        target: NodeId,
-    ) -> Option<NodeContext> {
-        let kids = doc.node(owner).children.clone();
-        for (i, &id) in kids.iter().enumerate() {
-            if id == target {
-                return Some(NodeContext {
-                    parent: owner,
-                    index: i,
-                    ancestors: ancestors.to_vec(),
-                });
-            }
-            if matches!(doc.node(id).kind, NodeKind::Block { .. }) {
-                let mut next = ancestors.to_vec();
-                next.push(id);
-                if let Some(found) = walk(doc, id, &next, target) {
-                    return Some(found);
-                }
-            }
-        }
-        None
-    }
-    walk(doc, doc.root(), &[], target)
-}
-
 pub fn block_tag(doc: &Document, id: NodeId) -> Option<&str> {
     match &doc.node(id).kind {
         NodeKind::Block { tag, .. } => Some(tag.as_str()),

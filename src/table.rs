@@ -11,7 +11,6 @@ use crate::text_utils::{advance_change_depths, inset_args};
 use crate::tracked_changes::{is_change_closer, is_change_opener};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
 
 pub(crate) const OPS: &[&str] = &[
     "set",
@@ -163,20 +162,6 @@ pub(crate) fn parse_index_token(token: &str) -> Option<usize> {
         return None;
     }
     token.parse().ok()
-}
-
-fn parent_map(doc: &Document) -> HashMap<NodeId, NodeId> {
-    let mut map = HashMap::new();
-    fn walk(doc: &Document, parent: NodeId, map: &mut HashMap<NodeId, NodeId>) {
-        for &c in &doc.node(parent).children {
-            map.insert(c, parent);
-            if matches!(doc.node(c).kind, NodeKind::Block { .. }) {
-                walk(doc, c, map);
-            }
-        }
-    }
-    walk(doc, doc.root(), &mut map);
-    map
 }
 
 pub(crate) fn is_tabular(doc: &Document, id: NodeId) -> bool {
@@ -1457,19 +1442,4 @@ fn build_tabular_inset(doc: &mut Document, rect: Vec<Vec<Cell>>) -> NodeId {
     }
     write_grid(doc, tabular, &grid);
     tabular
-}
-
-pub(crate) fn is_document_layout_target(doc: &Document, node: NodeId) -> bool {
-    if !is_layout(doc, node) {
-        return false;
-    }
-    let parents = parent_map(doc);
-    let mut cur = node;
-    while let Some(&p) = parents.get(&cur) {
-        if matches!(&doc.node(p).kind, NodeKind::Block { tag, .. } if tag == "inset") {
-            return false;
-        }
-        cur = p;
-    }
-    true
 }

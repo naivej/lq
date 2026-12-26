@@ -80,7 +80,7 @@ proptest! {
         prop_assert_eq!(select(&format!(":adjacent(layout[Section]):nth-match({step}n+1):last")),
             adjacent.step_by(step).last().into_iter().collect::<Vec<_>>());
         prop_assert_eq!(select(":nth-match(odd):nth-match(even):nth-match(2n+1):last"),
-            expansion.iter().copied().step_by(2).skip(1).step_by(4).last().into_iter().collect::<Vec<_>>());
+            expansion.iter().copied().step_by(2).skip(1).step_by(4).next_back().into_iter().collect::<Vec<_>>());
         prop_assert_eq!(select(":first:nth-match(2147483647n+1):nth-match(-2147483648n+1)"),
             expansion.first().copied().into_iter().collect::<Vec<_>>());
         prop_assert_eq!(select(":until(layout[Section])"),

@@ -4,7 +4,9 @@ use serde_json::json;
 use std::fs;
 
 fn session(tracked: bool) -> MutationSession {
-    MutationSession::with_config(json!({"trackChanges":tracked,"authorName":"Alice","sourceLines":true}))
+    MutationSession::with_config(
+        json!({"trackChanges":tracked,"authorName":"Alice","sourceLines":true}),
+    )
 }
 
 proptest! {
@@ -57,6 +59,45 @@ proptest! {
         }
         let undo = env.run(&["undo",path]);
         prop_assert_eq!(undo["method"].as_str(),Some("snapshot"));
+        prop_assert_eq!(fs::read(&file).unwrap(),original);
+    }
+
+    #[test]
+    fn nested_sibling_edits_preserve_each_hosts_break_and_order(
+        groups in prop::collection::vec((1..5usize,any::<bool>()),1..6),
+        before in any::<bool>(), tracked in any::<bool>()
+    ) {
+        let env = session(tracked);
+        let mut source = String::new();
+        let mut expected = Vec::new();
+        for (i, &(size, deleted)) in groups.iter().enumerate() {
+            let kind = if deleted {"deleted"} else {"inserted"};
+            let end = format!("\\change_{kind} 2 {}", 400+i);
+            source.push_str("\\begin_layout Standard\n");
+            for j in 0..size {
+                let note = format!("row{i}_{j}");
+                source.push_str(&format!("\\begin_inset Foot\nstatus collapsed\n\n\\begin_layout Plain Layout\n{note}\n\\end_layout\n\n\\end_inset\n"));
+                if before { expected.push("NEW".to_string()); }
+                expected.push(note);
+                if !before { expected.push("NEW".to_string()); }
+            }
+            source.push_str(&format!("{end}\n\\end_layout\n\n"));
+            expected.push(end);
+        }
+        let file = env.write_lyx("foot.lyx",&source,"\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n");
+        let path = path_arg(&file);
+        let original = fs::read(&file).unwrap();
+        let position = if before {"before"} else {"after"};
+        let result = env.run(&["insert",path,"inset[Foot]",position,"--footnote","NEW"]);
+        let count: usize = groups.iter().map(|(n,_)|*n).sum();
+        prop_assert_eq!(result["matched_nodes"].as_u64(),Some(count as u64),"{}",result);
+        let saved = fs::read_to_string(&file).unwrap();
+        let actual: Vec<_> = saved.lines().filter(|line|line.starts_with("row") || *line=="NEW"
+            || line.starts_with("\\change_inserted 2 ") || line.starts_with("\\change_deleted 2 ")).collect();
+        prop_assert_eq!(actual,expected,"{}",saved);
+        prop_assert_eq!(saved.matches("\\change_inserted 1 ").count(),if tracked {count} else {0});
+        prop_assert_eq!(saved.matches("\\begin_inset Foot").count(),2*count);
+        env.run(&["undo",path]);
         prop_assert_eq!(fs::read(&file).unwrap(),original);
     }
 
