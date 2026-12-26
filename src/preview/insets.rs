@@ -1972,7 +1972,7 @@ pub(super) fn with_child_document<R>(
         })?;
     let via = LiveTokenVia {
         file: parent_file,
-        selector: include.selector,
+        selector: include.selector.to_string(),
         line: include.node.and_then(|node| ctx.source_line(node)),
     };
     let child_file = std::path::absolute(&resolved).unwrap_or(resolved.clone());

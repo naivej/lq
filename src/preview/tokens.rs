@@ -18,7 +18,7 @@ pub(super) struct Origin {
 
 #[derive(Serialize)]
 struct Owner {
-    selector: String,
+    selector: Rc<str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<u32>,
     #[serde(flatten)]
@@ -27,7 +27,7 @@ struct Owner {
 
 #[derive(Serialize)]
 struct Row {
-    id: String,
+    id: OwnerId,
     bundle: Owner,
 }
 
@@ -48,14 +48,14 @@ impl PreviewTokens {
     pub(super) fn push(
         &mut self,
         id: &str,
-        selector: &str,
+        selector: Rc<str>,
         line: Option<u32>,
         origin: Option<Rc<Origin>>,
     ) {
         self.rows.push(Row {
             id: id.into(),
             bundle: Owner {
-                selector: selector.into(),
+                selector,
                 line,
                 origin,
             },
@@ -72,9 +72,9 @@ impl From<PreviewTokens> for Vec<LiveToken> {
             .map(|Row { id, bundle }| {
                 let origin = bundle.origin.as_deref();
                 LiveToken {
-                    id,
+                    id: id.to_string(),
                     bundle: LiveTokenBundle {
-                        selector: bundle.selector,
+                        selector: bundle.selector.to_string(),
                         line: bundle.line,
                         file: origin.map(|s| s.file.clone()),
                         disk_hash: origin.map(|s| s.disk_hash.clone()),
@@ -110,6 +110,7 @@ impl<I: Iterator<Item: Serialize> + Clone> Serialize for Column<I> {
 #[serde(untagged)]
 enum Code<'a> {
     Literal(&'a str),
+    Id(&'a OwnerId),
     Number(i64),
 }
 
@@ -118,19 +119,47 @@ fn ordinal(text: &str) -> Option<u32> {
     (n > 0 && !text.starts_with(['0', '+'])).then_some(n)
 }
 
-fn id_code(id: &str, length: usize) -> Code<'_> {
-    let generated = id
-        .strip_prefix("tok-")
-        .and_then(ordinal)
-        .map(i64::from)
-        .or_else(|| {
-            id.strip_prefix("change-")
-                .and_then(ordinal)
-                .map(|n| -i64::from(n))
-        });
-    match generated {
-        Some(n) if n.unsigned_abs() <= length as u64 => Code::Number(n),
-        _ => Code::Literal(id),
+// DOM IDs are already in the HTML. Retain just the ordinal for the
+// generated sequences, including the change IDs also present in Changes.
+enum OwnerId {
+    Token(u32),
+    Change(u32),
+    Named(Box<str>),
+}
+
+impl From<&str> for OwnerId {
+    fn from(id: &str) -> Self {
+        if let Some(n) = id.strip_prefix("tok-").and_then(ordinal) {
+            Self::Token(n)
+        } else if let Some(n) = id.strip_prefix("change-").and_then(ordinal) {
+            Self::Change(n)
+        } else {
+            Self::Named(id.into())
+        }
+    }
+}
+
+impl std::fmt::Display for OwnerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Token(n) => write!(f, "tok-{n}"),
+            Self::Change(n) => write!(f, "change-{n}"),
+            Self::Named(id) => f.write_str(id),
+        }
+    }
+}
+
+impl Serialize for OwnerId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+fn id_code(id: &OwnerId, length: usize) -> Code<'_> {
+    match id {
+        OwnerId::Token(n) if *n as usize <= length => Code::Number(i64::from(*n)),
+        OwnerId::Change(n) if *n as usize <= length => Code::Number(-i64::from(*n)),
+        _ => Code::Id(id),
     }
 }
 

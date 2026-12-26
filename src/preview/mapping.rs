@@ -5,6 +5,7 @@ use super::{FlowItem, ForeignInclude, RenderCtx, escape_live_html};
 use crate::address::{QueryIndex, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::text_utils::header_value;
+use std::rc::Rc;
 
 pub(crate) fn inset_kind(ast: &Document, block: NodeId) -> String {
     crate::text_utils::inset_args(ast, block)
@@ -43,7 +44,7 @@ pub(super) fn has_following_paragraph(ctx: &RenderCtx<'_>, layout: NodeId) -> bo
 
 #[derive(Clone)]
 pub(crate) struct TokenOwner {
-    pub selector: String,
+    pub selector: Rc<str>,
     pub node: Option<NodeId>,
 }
 
@@ -58,7 +59,7 @@ impl TokenOwner {
 
 pub(crate) fn token_owner(ctx: &RenderCtx<'_>, node: NodeId) -> TokenOwner {
     TokenOwner {
-        selector: node_selector(ctx.doc(), node, active_query_index(ctx)),
+        selector: node_selector(ctx.doc(), node, active_query_index(ctx)).into(),
         node: Some(node),
     }
 }
@@ -67,7 +68,7 @@ pub(crate) fn emit_token(ctx: &mut RenderCtx<'_>, id: &str, owner: &TokenOwner) 
     let line = owner.node.and_then(|node| ctx.source_line(node));
     ctx.tokens.push(
         id,
-        &owner.selector,
+        owner.selector.clone(),
         line,
         ctx.foreign.as_ref().map(|f| f.origin.clone()),
     );
