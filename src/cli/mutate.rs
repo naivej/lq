@@ -448,62 +448,6 @@ pub fn block_args(doc: &Document, id: NodeId) -> Option<&str> {
     }
 }
 
-pub struct OpenRegion {
-    pub key: String,
-    pub author: i32,
-    pub ts: String,
-    pub opener: NodeId,
-}
-
-pub fn open_region_info(doc: &Document, parent: NodeId, index: usize) -> Option<OpenRegion> {
-    let kids = &doc.node(parent).children;
-    let mut deleted_depth = 0i32;
-    let mut inserted_depth = 0i32;
-    let mut deleted_info: Option<OpenRegion> = None;
-    let mut inserted_info: Option<OpenRegion> = None;
-    for &c in kids.iter().take(index) {
-        let NodeKind::Property { key, value } = &doc.node(c).kind else {
-            continue;
-        };
-        if !(crate::tracked_changes::is_change_opener(key)
-            || crate::tracked_changes::is_change_closer(key))
-        {
-            continue;
-        }
-        let d = crate::text_utils::advance_change_depths(key, deleted_depth, inserted_depth);
-        deleted_depth = d.0;
-        inserted_depth = d.1;
-        if key == "change_deleted" || key == "change_inserted" {
-            let m = crate::tracked_changes::parse_change_marker(value.as_deref());
-            let info = OpenRegion {
-                key: key.clone(),
-                author: m.author_id,
-                ts: m.ts,
-                opener: c,
-            };
-            if key == "change_deleted" {
-                deleted_info = Some(info);
-            } else {
-                inserted_info = Some(info);
-            }
-        } else if key == "change_unchanged" {
-            if inserted_depth == 0 {
-                deleted_info = None;
-            }
-            if deleted_depth == 0 {
-                inserted_info = None;
-            }
-        }
-    }
-    if deleted_depth > 0 {
-        deleted_info
-    } else if inserted_depth > 0 {
-        inserted_info
-    } else {
-        None
-    }
-}
-
 pub fn collect_text_parents(doc: &Document) -> HashMap<NodeId, (NodeId, usize)> {
     let mut map = HashMap::new();
     fn walk(doc: &Document, owner: NodeId, map: &mut HashMap<NodeId, (NodeId, usize)>) {

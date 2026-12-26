@@ -528,4 +528,229 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(&file).unwrap(), original);
     }
+
+    // DL61/64/69/81. Each command inset is one reviewable unit.
+    // Metadata never contains change markers, even in a repeated split.
+    #[test]
+    fn multi_target_command_insets_are_wrapped_once_in_payload_order(
+        count in 1..8usize,
+        payloads in 1..6usize,
+        position in prop::sample::select(vec!["append", "prepend", "split-after"]),
+        tracked in any::<bool>(),
+        direct in any::<bool>(),
+        command in 0..3usize,
+        key in "[a-zé字]{1,6}",
+    ) {
+        let env = session(tracked);
+        let paragraphs = "\\begin_layout Standard\nleft right\n\\end_layout\n\n".repeat(count);
+        let file = env.write_lyx("inline.lyx", &paragraphs, "\\author 1 \"Alice\"\n");
+        let path = path_arg(&file);
+        let original = fs::read(&file).unwrap();
+        let (flag, kind, cmd, field) = [
+            ("--label", "label", "label", "name"),
+            ("--ref", "ref", "ref", "reference"),
+            ("--cite", "citation", "citet", "key"),
+        ][command];
+        let amount = if direct { 1 } else { payloads };
+        let keys = (0..amount)
+            .map(|i| format!("sec:{key}{i}"))
+            .collect::<Vec<_>>();
+        let snippet = keys.iter().map(|key|format!("\\begin_inset CommandInset {kind}\nLatexCommand {cmd}\n{field} \"{key}\"\n\n\\end_inset\n")).collect::<String>();
+        let raw = env.write_file("commands.raw", &snippet);
+        let mut args = vec!["insert", path, "layout", position];
+        if position == "split-after" {
+            args.push("left");
+        }
+        if direct {
+            args.extend([flag, &keys[0]]);
+        } else {
+            args.extend(["--raw-file", path_arg(&raw)]);
+        }
+        let edit = env.run(&args);
+        prop_assert_eq!(
+            edit["matched_nodes"].as_u64(),
+            Some(count as u64),
+            "{}",
+            edit
+        );
+        prop_assert_eq!(
+            edit["inserted_blocks"].as_u64(),
+            Some((count * amount) as u64)
+        );
+        prop_assert_eq!(edit["changes"].as_array().unwrap().len(), count);
+        let saved = fs::read_to_string(&file).unwrap();
+        let mut timestamps = std::collections::HashSet::new();
+        for paragraph in saved.split("\\begin_layout Standard\n").skip(1) {
+            let paragraph = paragraph.split("\\end_layout").next().unwrap();
+            let mut inside = false;
+            let mut marked = false;
+            let mut seen = 0;
+            for line in paragraph.lines() {
+                if line.starts_with("\\change_inserted ") {
+                    prop_assert!(
+                        !inside && !marked && line.starts_with("\\change_inserted 1 "),
+                        "{}",
+                        paragraph
+                    );
+                    timestamps.insert(line);
+                    marked = true;
+                } else if line == "\\change_unchanged" {
+                    prop_assert!(!inside && marked);
+                    marked = false;
+                } else if line.starts_with("\\begin_inset") {
+                    prop_assert_eq!(line, format!("\\begin_inset CommandInset {kind}"));
+                    prop_assert_eq!(marked, tracked, "{}", paragraph);
+                    inside = true;
+                } else if line == "\\end_inset" {
+                    prop_assert!(inside);
+                    inside = false;
+                } else if line.starts_with(field) {
+                    prop_assert!(inside);
+                    prop_assert_eq!(line, format!("{field} \"{}\"", keys[seen]));
+                    seen += 1;
+                } else if line.contains("left") || line.contains("right") {
+                    prop_assert!(!marked, "{}", paragraph);
+                }
+            }
+            prop_assert_eq!(seen, amount);
+            prop_assert!(!inside && !marked);
+            let first = paragraph.find("\\begin_inset").unwrap();
+            prop_assert_eq!(
+                first < paragraph.find("left").unwrap(),
+                position == "prepend"
+            );
+            prop_assert_eq!(
+                first > paragraph.find("right").unwrap(),
+                position == "append"
+            );
+        }
+        prop_assert_eq!(timestamps.len(), usize::from(tracked));
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), original);
+    }
+
+    #[test]
+    fn inserting_next_to_a_run_does_not_reassign_untouched_reviewed_text(
+        position in prop::sample::select(vec!["before", "after"]),
+        author in 1..=2i32,
+        time in prop_oneof![1..1000000i64, 4_100_000_000..4_110_000_000i64],
+        kind in prop::sample::select(vec!["inserted", "deleted"]),
+        rows in 2..8usize,
+        all in any::<bool>(),
+        terminal in any::<bool>(),
+    ) {
+        let env = session(true);
+        let marker = format!("\\change_{kind} {author} {time}");
+        let words = (0..rows).map(|i| format!("word{i}\n")).collect::<String>();
+        let closer = if terminal { "" } else { "\\change_unchanged\n" };
+        let body = format!("\\begin_layout Standard\n{marker}\n{words}{closer}\\end_layout\n");
+        let file = env.write_lyx(
+            "beside.lyx",
+            &body,
+            "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+        );
+        let path = path_arg(&file);
+        let original = fs::read(&file).unwrap();
+        let selector = if all {
+            "layout text"
+        } else {
+            "layout text:first"
+        };
+        let result = env.run(&["insert", path, selector, position, "--ref", "sec:key"]);
+        prop_assert_eq!(
+            result["matched_nodes"].as_u64(),
+            Some(if all { rows as u64 } else { 1 }),
+            "{}",
+            result
+        );
+        let saved = fs::read_to_string(&file).unwrap();
+        let expected = if kind == "inserted" && author == 1 {
+            let insertions = saved
+                .lines()
+                .filter(|line| line.starts_with("\\change_inserted 1 "))
+                .collect::<Vec<_>>();
+            prop_assert_eq!(insertions.len(), 1, "{}", saved);
+            let stamp = insertions[0]
+                .split_whitespace()
+                .last()
+                .unwrap()
+                .parse::<i64>()
+                .unwrap();
+            prop_assert!(stamp >= time, "{}", saved);
+            insertions[0]
+        } else {
+            &marker
+        };
+        let mut active = "\\change_unchanged";
+        let mut count = 0;
+        for line in saved.lines().take_while(|line| *line != "\\end_layout") {
+            if line.starts_with("\\change_") {
+                active = line;
+            } else if line.starts_with("word") {
+                prop_assert_eq!(active, expected, "{}", saved);
+                count += 1;
+            } else if line.starts_with("\\begin_inset") {
+                prop_assert!(active.starts_with("\\change_inserted 1 "), "{}", saved);
+            }
+        }
+        prop_assert_eq!(count, rows);
+        prop_assert_eq!(
+            active,
+            if terminal {
+                expected
+            } else {
+                "\\change_unchanged"
+            },
+            "{}",
+            saved
+        );
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), original);
+    }
+
+    #[test]
+    fn split_at_a_word_boundary_restores_the_review_on_following_insets(
+        kind in prop::sample::select(vec!["inserted", "deleted"]),
+        ref_count in 1..6usize,
+        time in 1..i32::MAX,
+        style in any::<bool>(),
+        foot in any::<bool>(),
+    ) {
+        let env = session(true);
+        let marker = format!("\\change_{kind} 2 {time}");
+        let refs = "\\begin_inset Formula $x$\n\\end_inset\n".repeat(ref_count);
+        let style = if style { "\\series bold\n" } else { "" };
+        let layout = format!(
+            "\\begin_layout Standard\n{marker}\nword\n{style}{refs}\\change_unchanged\ntail\n\\end_layout\n"
+        );
+        let file = env.write_lyx(
+            "next.lyx",
+            &layout,
+            "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n",
+        );
+        let path = path_arg(&file);
+        let original = fs::read(&file).unwrap();
+        let action = if foot { "--footnote" } else { "--text" };
+        let result = env.run(&[
+            "insert",
+            path,
+            &format!("layout:change({kind})"),
+            "split-after",
+            "word",
+            action,
+            "new",
+        ]);
+        prop_assert_eq!(result["matched_nodes"].as_u64(), Some(1), "{}", result);
+        let saved = fs::read_to_string(&file).unwrap();
+        let left = saved.split_once(&refs).unwrap().0;
+        prop_assert_eq!(
+            left.lines().rev().find(|s| s.starts_with("\\change_")),
+            Some(marker.as_str()),
+            "{}",
+            saved
+        );
+        prop_assert!(saved.contains("\\change_unchanged\ntail\n"));
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), original);
+    }
 }

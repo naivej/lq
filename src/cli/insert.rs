@@ -4,9 +4,8 @@ use super::common::{
     CliError, UserConfig, push_warning, read_payload, read_utf8_file, resolve_document_layout_roots,
 };
 use super::mutate::{
-    MutationEnv, OpenRegion, alloc_block, alloc_prop, alloc_text, block_args, block_tag,
-    commit_and_refresh, hidden_prose_hint, no_mutation_match, open_region_info, report_edit,
-    set_prop_value,
+    MutationEnv, alloc_block, alloc_prop, alloc_text, block_args, block_tag, commit_and_refresh,
+    hidden_prose_hint, no_mutation_match, report_edit, set_prop_value,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::inline_inset::{
@@ -18,12 +17,13 @@ use crate::query::{ScopePredicate, mutation_scopes};
 use crate::registry::validate_inset_type;
 use crate::schema::{LyxSchema, extract_document_layout_context, get_schema_for_class};
 use crate::text_utils::{
-    ConcatOpts, REJECTED_TEXT_HINT, TextRegion, advance_change_depths, concatenate_text_nodes,
-    direct_text_matches, document_branches, prose_owners, rejected_text_contains, traversal_region,
+    ConcatOpts, REJECTED_TEXT_HINT, concatenate_text_nodes, direct_text_matches, document_branches,
+    is_change_marker_key, prose_owners, rejected_text_contains,
 };
 use crate::tracked_changes::{
-    ChangeKind, ensure_tracking_changes_in_header, is_change_closer, is_change_opener,
-    paragraph_break_change, restore_paragraph_break, wrap_in_change_markers, wrap_with_tracking,
+    ChangeKind, ensure_tracking_changes_in_header, is_change_opener, is_content_node,
+    paragraph_break_change, parse_change_marker, restore_paragraph_break, wrap_in_change_markers,
+    wrap_with_tracking,
 };
 use crate::undo::{SnapshotMode, begin_snapshots};
 use serde_json::json;
@@ -260,7 +260,6 @@ pub fn run_insert(
     if tracking.is_some() {
         ensure_tracking_changes_in_header(doc);
     }
-    let (insert_aid, insert_ts) = tracking.unwrap_or_default();
 
     let branches = if position == "split-after" {
         document_branches(doc)
@@ -292,19 +291,24 @@ pub fn run_insert(
     }
 
     let count = templates.len();
-    let payload = prepare_payload(
-        doc,
-        templates,
-        position,
-        env.track_changes,
-        insert_aid,
-        &insert_ts,
-    )?;
+    if let Some((author, ts)) = &tracking {
+        for &id in &templates {
+            if let NodeKind::Block { tag, .. } = &doc.node(id).kind
+                && tag != "inset"
+            {
+                let children = std::mem::take(&mut doc.node_mut(id).children);
+                let wrapped =
+                    wrap_with_tracking(doc, &children, ChangeKind::Inserted, *author, Some(ts));
+                doc.set_children(id, wrapped);
+            }
+        }
+    }
     let plan = InsertPlan {
+        inline: tracking.filter(|_| templates.iter().any(|&id| is_content_node(doc, id))),
         position,
         schema: schema.as_ref(),
         textclass: layout_ctx.textclass.as_deref(),
-        payload,
+        payload: templates,
     };
     let mut siblings = HashMap::<NodeId, HashSet<NodeId>>::new();
     for &target in nodes {
@@ -350,30 +354,22 @@ pub fn run_insert(
             context.inside_inset || block_tag(doc, parent) == Some("inset"),
         )?;
         if let Some(split) = split {
-            let owner = split.owner;
-            let paragraph_break = paragraph_break_change(doc, owner);
-            split.insert(
-                doc,
-                &plan.payload,
-                env.track_changes,
-                insert_aid,
-                &insert_ts,
-            );
-            if let Some(change) = paragraph_break {
-                let mut kids = std::mem::take(&mut doc.node_mut(owner).children);
-                restore_paragraph_break(doc, &mut kids, &change);
-                doc.set_children(owner, kids);
-            }
+            plan.insert_children(doc, split.owner, Sites::One(split.index));
         } else if matches!(position, "before" | "after") {
             siblings.entry(parent).or_default().insert(target);
         } else {
-            plan.insert_children(doc, parent, None);
+            let index = if position == "prepend" {
+                0
+            } else {
+                doc.node(parent).children.len()
+            };
+            plan.insert_children(doc, parent, Sites::One(index));
         }
     }
 
     // Rebuild each sibling list once, in source order. The edit report keeps selector order.
     for (parent, anchors) in siblings {
-        plan.insert_children(doc, parent, Some(&anchors));
+        plan.insert_children(doc, parent, Sites::Beside(&anchors));
     }
 
     let lines = commit_and_refresh(doc, &pre, env)?;
@@ -420,51 +416,8 @@ fn insertion_contexts(doc: &Document) -> Vec<InsertContext> {
     index
 }
 
-fn prepare_payload(
-    doc: &mut Document,
-    payload: Vec<NodeId>,
-    position: &str,
-    tracked: bool,
-    author: i32,
-    timestamp: &str,
-) -> Result<Vec<NodeId>, CliError> {
-    if !tracked {
-        return Ok(payload);
-    }
-    let mut prepared = Vec::new();
-    for id in payload {
-        match &doc.node(id).kind {
-            NodeKind::Block { tag, .. } if tag != "inset" => {
-                let inner = std::mem::take(&mut doc.node_mut(id).children);
-                let wrapped =
-                    wrap_with_tracking(doc, &inner, ChangeKind::Inserted, author, Some(timestamp));
-                doc.set_children(id, wrapped);
-            }
-            NodeKind::Block { .. } if position != "split-after" => {
-                prepared.extend(wrap_with_tracking(
-                    doc,
-                    &[id],
-                    ChangeKind::Inserted,
-                    author,
-                    Some(timestamp),
-                ));
-                continue;
-            }
-            NodeKind::Property { .. } | NodeKind::Block { .. } => {}
-            NodeKind::Text { .. } if position == "split-after" => {}
-            _ => {
-                return Err(CliError::new(
-                    "TRACKING_ERROR",
-                    "Cannot track bare text nodes. Wrap in a layout block.",
-                ));
-            }
-        }
-        prepared.push(id);
-    }
-    Ok(prepared)
-}
-
 struct InsertPlan<'a> {
+    inline: Option<(i32, String)>,
     position: &'a str,
     schema: Option<&'a LyxSchema>,
     textclass: Option<&'a str>,
@@ -534,47 +487,36 @@ impl InsertPlan<'_> {
         Ok(())
     }
 
-    fn insert_children(
-        &self,
-        doc: &mut Document,
-        parent: NodeId,
-        anchors: Option<&HashSet<NodeId>>,
-    ) {
+    fn insert_children(&self, doc: &mut Document, parent: NodeId, sites: Sites<'_>) {
         let change = paragraph_break_change(doc, parent);
         let old = std::mem::take(&mut doc.node_mut(parent).children);
-        let mut children =
-            Vec::with_capacity(old.len() + self.payload.len() * anchors.map_or(1, HashSet::len));
         let before = matches!(self.position, "prepend" | "before");
-        let mut place = |children: &mut Vec<NodeId>| {
-            for &template in &self.payload {
-                let layout = block_tag(doc, template) == Some("layout");
-                if layout && !before {
-                    children.push(alloc_text(doc, ""));
-                }
-                children.push(doc.clone_subtree(template));
-                if layout && before {
-                    children.push(alloc_text(doc, ""));
-                }
-            }
+        let count = match sites {
+            Sites::One(_) => 1,
+            Sites::Beside(anchors) => anchors.len(),
         };
-        if let Some(anchors) = anchors {
-            for id in old {
-                let selected = anchors.contains(&id);
-                if before && selected {
-                    place(&mut children);
+        let mut children = Vec::with_capacity(old.len() + count * self.payload.len());
+        let mut active = None;
+        // Follow the original markers, never markers emitted by earlier
+        // insertions. One pass also covers a selector matching every run.
+        for i in 0..=old.len() {
+            let next = old.get(i).copied();
+            let insert = match sites {
+                Sites::One(index) => i == index,
+                Sites::Beside(anchors) if before => next.is_some_and(|id| anchors.contains(&id)),
+                Sites::Beside(anchors) => i > 0 && anchors.contains(&old[i - 1]),
+            };
+            if insert {
+                self.place(doc, &mut children, active, next);
+            }
+            if let Some(id) = next {
+                if self.inline.is_some()
+                    && let NodeKind::Property { key, .. } = &doc.node(id).kind
+                    && is_change_marker_key(key)
+                {
+                    active = is_change_opener(key).then_some(id);
                 }
                 children.push(id);
-                if !before && selected {
-                    place(&mut children);
-                }
-            }
-        } else {
-            if before {
-                place(&mut children);
-            }
-            children.extend(old);
-            if !before {
-                place(&mut children);
             }
         }
         if let Some(change) = change {
@@ -582,14 +524,90 @@ impl InsertPlan<'_> {
         }
         doc.set_children(parent, children);
     }
+
+    fn place(
+        &self,
+        doc: &mut Document,
+        out: &mut Vec<NodeId>,
+        active: Option<NodeId>,
+        next: Option<NodeId>,
+    ) {
+        // LyX stores a flat sequence of change markers. Inserting into
+        // another reviewer's run suspends it just for the new payload.
+        let mut resume = None;
+        if let (Some((author, ts)), Some(open)) = (&self.inline, active) {
+            let NodeKind::Property { key, value } = &doc.node(open).kind else {
+                unreachable!("active markers are properties")
+            };
+            let original = parse_change_marker(value.as_deref());
+            if key == "change_inserted" && original.author_id == *author {
+                // LyX Changes::merge keeps the later timestamp.
+                if ts.parse::<i64>().unwrap_or(0) > original.ts.parse::<i64>().unwrap_or(0) {
+                    set_prop_value(
+                        doc,
+                        open,
+                        "change_inserted",
+                        Some(&format!("{author} {ts}")),
+                    );
+                }
+            } else {
+                // Move an opener directly before the inserted content to
+                // the far side instead of leaving an empty review behind.
+                let moved = out.last() == Some(&open);
+                if moved {
+                    out.pop();
+                }
+                out.push(alloc_prop(
+                    doc,
+                    "change_inserted",
+                    Some(&format!("{author} {ts}")),
+                ));
+                let switches = next.is_some_and(|id| matches!(
+                    &doc.node(id).kind, NodeKind::Property { key, .. } if is_change_marker_key(key)
+                ));
+                if !switches {
+                    resume = Some(if moved { open } else { doc.clone_subtree(open) });
+                }
+            }
+        }
+
+        let before = matches!(self.position, "prepend" | "before");
+        for &template in &self.payload {
+            let copy = doc.clone_subtree(template);
+            if active.is_none()
+                && let Some((author, ts)) = &self.inline
+                && is_content_node(doc, template)
+            {
+                out.extend(wrap_in_change_markers(
+                    doc,
+                    &[copy],
+                    ChangeKind::Inserted,
+                    *author,
+                    ts,
+                ));
+                continue;
+            }
+            let layout = block_tag(doc, template) == Some("layout");
+            if layout && !before {
+                out.push(alloc_text(doc, ""));
+            }
+            out.push(copy);
+            if layout && before {
+                out.push(alloc_text(doc, ""));
+            }
+        }
+        out.extend(resume);
+    }
+}
+
+enum Sites<'a> {
+    One(usize),
+    Beside(&'a HashSet<NodeId>),
 }
 
 struct ParagraphSplit {
     owner: NodeId,
     index: usize,
-    region: TextRegion,
-    info: Option<OpenRegion>,
-    continues: bool,
 }
 
 fn split_paragraph(
@@ -629,133 +647,22 @@ fn split_paragraph(
         unreachable!("split points refer to a prose segment");
     };
     let after = text.split_off(point.offset);
-    let mut split_region_continues = !after.is_empty();
-    if split_region_continues {
+    if !after.is_empty() {
         let right = doc.alloc(NodeKind::Text { text: after });
         doc.node_mut(owner)
             .children
             .insert(split_text_idx + 1, right);
     }
-    let split_region = point.region;
-    let split_region_info = if split_region != TextRegion::Current {
-        open_region_info(doc, owner, split_text_idx)
-    } else {
-        None
-    };
-    if !split_region_continues && split_region != TextRegion::Current {
-        let mut d_depth = if split_region == TextRegion::Deleted {
-            1
-        } else {
-            0
-        };
-        let mut i_depth = if split_region == TextRegion::Inserted {
-            1
-        } else {
-            0
-        };
-        for &c in doc.node(owner).children.iter().skip(split_text_idx + 1) {
-            match &doc.node(c).kind {
-                NodeKind::Text { .. } => {
-                    split_region_continues = true;
-                    break;
-                }
-                NodeKind::Property { key, .. }
-                    if is_change_opener(key) || is_change_closer(key) =>
-                {
-                    let d = advance_change_depths(key, d_depth, i_depth);
-                    d_depth = d.0;
-                    i_depth = d.1;
-                    if d_depth == 0 && i_depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
     Ok(ParagraphSplit {
         owner,
         index: split_text_idx + 1,
-        region: split_region,
-        info: split_region_info,
-        continues: split_region_continues,
     })
-}
-
-impl ParagraphSplit {
-    fn insert(
-        self,
-        doc: &mut Document,
-        payload: &[NodeId],
-        track_changes: bool,
-        insert_aid: i32,
-        insert_ts: &str,
-    ) {
-        let Self {
-            owner,
-            index,
-            region,
-            info,
-            continues,
-        } = self;
-        let share_closer = doc.node(owner).children.get(index).is_some_and(|&id| {
-            matches!(&doc.node(id).kind, NodeKind::Property {key, ..} if key == "change_unchanged")
-        });
-        let mut added = Vec::new();
-        for &template in payload {
-            let copy = doc.clone_subtree(template);
-            if !track_changes || matches!(doc.node(copy).kind, NodeKind::Property { .. }) {
-                added.push(copy);
-                continue;
-            }
-            let Some(ref info) = info else {
-                added.extend(wrap_in_change_markers(
-                    doc,
-                    &[copy],
-                    ChangeKind::Inserted,
-                    insert_aid,
-                    insert_ts,
-                ));
-                continue;
-            };
-            if region == TextRegion::Inserted && info.author == insert_aid {
-                added.push(copy);
-                if insert_ts.parse::<i64>().unwrap_or(0) > info.ts.parse::<i64>().unwrap_or(0) {
-                    set_prop_value(
-                        doc,
-                        info.opener,
-                        &info.key,
-                        Some(&format!("{insert_aid} {insert_ts}")),
-                    );
-                }
-            } else {
-                added.push(alloc_prop(
-                    doc,
-                    "change_inserted",
-                    Some(&format!("{insert_aid} {insert_ts}")),
-                ));
-                added.push(copy);
-                if continues {
-                    added.push(alloc_prop(
-                        doc,
-                        &info.key,
-                        Some(&format!("{} {}", info.author, info.ts)),
-                    ));
-                } else if !share_closer {
-                    added.push(alloc_prop(doc, "change_unchanged", None));
-                }
-            }
-        }
-        doc.node_mut(owner).children.splice(index..index, added);
-    }
 }
 
 struct SplitPoint {
     owner: NodeId,
     child_index: usize,
     offset: usize,
-    region: TextRegion,
 }
 
 struct SplitMatches {
@@ -799,7 +706,6 @@ fn find_split_matches(
                     owner,
                     child_index: segment.child_index,
                     offset: offset + 1,
-                    region: traversal_region(&segment.state),
                 }
             });
         }
