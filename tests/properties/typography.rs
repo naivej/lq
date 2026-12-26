@@ -156,4 +156,82 @@ proptest! {
             prop_assert_eq!(html.matches("\"TEXT\"").count(), repeats + 1, "{}", html);
         }
     }
+
+    // LyX's text and XHTML exports use the midpoint of the full string,
+    // including any spaces. The tie belongs inside the paragraph.
+    #[test]
+    fn ipa_tie_bisects_visible_unicode_text_across_styles_and_preserves_owners(
+        middle in "[aɡɪŋðʃɬʊβɚəλ&<> ]{0,9}",
+        short in any::<bool>(),
+        styled in any::<bool>(),
+        kind in prop::sample::select(vec![
+            "IPADeco toptiebar",
+            "IPADeco bottomtiebar",
+            "IPADeco",
+            "IPADeco other",
+        ]),
+    ) {
+        let word = if short {
+            "ʃ".to_owned()
+        } else {
+            format!("t{middle}ʃ")
+        };
+        let mut text = String::new();
+        for (i, ch) in word.chars().enumerate() {
+            if styled {
+                let state = if i % 2 == 0 { "on" } else { "default" };
+                text.push_str(&format!("\\emph {state}\n"));
+            }
+            text.push(ch);
+            if styled {
+                text.push('\n');
+            }
+        }
+        let deco = plain_inset(kind, &text);
+        let ipa = inset("IPA", &layout("Standard", &format!("Before\n{deco}After")));
+        let (ast, r) = render("", &layout("Standard", &ipa));
+        let mut expected = word.chars().collect::<Vec<_>>();
+        let tie = if kind.ends_with("bottomtiebar") {
+            '\u{035c}'
+        } else {
+            '\u{0361}'
+        };
+        expected.insert(expected.len() / 2, tie);
+        let want = format!("Before{}After", expected.into_iter().collect::<String>());
+        let raw = regex::Regex::new(r"<[^>]*>")
+            .unwrap()
+            .replace_all(&r.html, "");
+        prop_assert_eq!(lq::decode_entities(&raw), want, "{}", r.html);
+        prop_assert!(r.html.contains(r#"class="ipa""#));
+        prop_assert!(r.html.contains(r#"class="ipa-deco""#));
+        let id = r
+            .html
+            .split_once(tie)
+            .unwrap()
+            .0
+            .rsplit_once("data-ref=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        prop_assert!(
+            r.html
+                .split_once(tie)
+                .unwrap()
+                .0
+                .rsplit_once("data-ref=\"")
+                .unwrap()
+                .1
+                .find("</div>")
+                .is_none(),
+            "{}",
+            r.html
+        );
+        let token = r.tokens.iter().find(|t| t.id == id).unwrap();
+        prop_assert_eq!(
+            query(&ast, &token.bundle.selector).unwrap(),
+            query(&ast, "layout[Plain Layout]").unwrap()
+        );
+    }
 }

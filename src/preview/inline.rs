@@ -59,6 +59,38 @@ struct Inline {
     change: Option<Change>,
 }
 
+enum Split<'a> {
+    Description(&'a mut String),
+    Tie { remaining: usize, mark: char },
+}
+
+// InsetIPADeco bisects the plaintext. Count characters before escaping
+// them so neither formatting nor HTML entities move the combining mark.
+pub(super) fn render_tied_text(
+    parent: NodeId,
+    state: &mut TraversalState,
+    ctx: &mut RenderCtx<'_>,
+    mark: char,
+) -> String {
+    let doc = ctx.doc();
+    let len: usize = doc
+        .node(parent)
+        .children
+        .iter()
+        .filter_map(|&id| doc.node(id).kind.prose_text())
+        .map(|s| s.chars().count())
+        .sum();
+    render(
+        parent,
+        state,
+        ctx,
+        Some(Split::Tie {
+            remaining: len / 2,
+            mark,
+        }),
+    )
+}
+
 pub(super) fn render_children(
     parent: NodeId,
     state: &mut TraversalState,
@@ -72,7 +104,12 @@ pub(super) fn render_tracked_description(
     ctx: &mut RenderCtx<'_>,
 ) -> (String, String) {
     let mut term = String::new();
-    let body = render(layout, &mut create_traversal_state(), ctx, Some(&mut term));
+    let body = render(
+        layout,
+        &mut create_traversal_state(),
+        ctx,
+        Some(Split::Description(&mut term)),
+    );
     (term, body)
 }
 
@@ -80,7 +117,7 @@ fn render(
     parent: NodeId,
     state: &mut TraversalState,
     ctx: &mut RenderCtx<'_>,
-    mut description_term: Option<&mut String>,
+    mut split: Option<Split<'_>>,
 ) -> String {
     // Hold the source independently of ctx: an inset may temporarily
     // switch its active document while recursively rendering an Include.
@@ -95,9 +132,24 @@ fn render(
         match &doc.node(child).kind {
             kind if let Some(text) = kind.prose_text() => {
                 out.fonts.open(&mut out.html);
-                if description_term.is_some()
+                if let Some(Split::Tie { remaining, mark }) = &mut split {
+                    let length = text.chars().count();
+                    if *remaining > length {
+                        *remaining -= length;
+                        out.text(text);
+                    } else {
+                        let cut = text
+                            .char_indices()
+                            .nth(*remaining)
+                            .map_or(text.len(), |(i, _)| i);
+                        out.text(&text[..cut]);
+                        out.html.push(*mark);
+                        out.text(&text[cut..]);
+                        split = None;
+                    }
+                } else if split.is_some()
                     && let Some(cut) = text.find([' ', '\t'])
-                    && let Some(term) = description_term.take()
+                    && let Some(Split::Description(term)) = split.take()
                 {
                     if out.change.is_some() {
                         // One review run can span both halves. Keep its

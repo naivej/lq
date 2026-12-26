@@ -533,13 +533,26 @@ fn render_inset_body(
         );
     }
     if kind == "IPA" || kind.starts_with("IPA ") {
-        return format!(
-            r#"<span class="ipa">{}</span>"#,
-            render_inset_layouts(block, parent_state, ctx)
-        );
+        let inner = render_inline_layouts(block, ctx, |node, ctx| {
+            render_layout_inline(node, ctx, Some(parent_state))
+        });
+        return format!(r#"<span class="ipa">{inner}</span>"#);
     }
-    if kind.starts_with("IPADeco") {
-        return render_ipa_deco(block, parent_state, ctx);
+    if kind == "IPADeco" || kind.starts_with("IPADeco ") {
+        let mark = if kind == "IPADeco bottomtiebar" {
+            '\u{035c}'
+        } else {
+            '\u{0361}'
+        };
+        let inner = render_inline_layouts(block, ctx, |node, ctx| {
+            super::inline::render_tied_text(
+                node,
+                &mut enter_traversal_state(parent_state),
+                ctx,
+                mark,
+            )
+        });
+        return format!(r#"<span class="ipa-deco">{inner}</span>"#);
     }
     if kind == "FloatList" || kind.starts_with("FloatList ") {
         return render_float_list(kind.trim_start_matches("FloatList").trim(), ctx);
@@ -1208,6 +1221,16 @@ fn fill_class(arg: &str) -> Option<&'static str> {
 }
 
 fn render_flex_inline(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
+    render_inline_layouts(block, ctx, |node, ctx| {
+        render_layout_inline(node, ctx, None)
+    })
+}
+
+fn render_inline_layouts(
+    block: NodeId,
+    ctx: &mut RenderCtx<'_>,
+    render: impl Fn(NodeId, &mut RenderCtx<'_>) -> String,
+) -> String {
     let nested = flatten_flow(ctx.doc(), &ctx.doc().node(block).children, 0);
     if nested.is_empty() {
         return escape_live_html(&collect_visible_text(ctx, block));
@@ -1221,7 +1244,7 @@ fn render_flex_inline(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
                 format!(
                     "<span{}>{}</span>",
                     mapping_attrs(&id),
-                    render_layout_inline(item.node, ctx, None)
+                    render(item.node, ctx)
                 )
             })
         })
@@ -2530,42 +2553,6 @@ fn render_float_list(type_: &str, ctx: &RenderCtx<'_>) -> String {
         r#"<details class="generated-list"><summary>{}</summary><ol>{body}</ol></details>"#,
         escape_live_html(&title)
     )
-}
-
-fn render_ipa_deco(
-    block: NodeId,
-    parent_state: &TraversalState,
-    ctx: &mut RenderCtx<'_>,
-) -> String {
-    let deco = inset_kind(ctx.doc(), block)["IPADeco ".len()..]
-        .trim()
-        .to_ascii_lowercase();
-    let mark = if deco == "toptiebar" {
-        "\u{0361}"
-    } else if deco == "bottomtiebar" {
-        "\u{035c}"
-    } else {
-        ""
-    };
-    let inner = render_inset_layouts(block, parent_state, ctx);
-    if mark.is_empty() {
-        return format!(r#"<span class="ipa-deco">{inner}</span>"#);
-    }
-    let plain: String = collect_visible_text(ctx, block)
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    if plain.chars().count() >= 2 && !inner.contains('<') {
-        let mid = plain.chars().count() / 2;
-        let a: String = plain.chars().take(mid).collect();
-        let b: String = plain.chars().skip(mid).collect();
-        return format!(
-            r#"<span class="ipa-deco">{}{mark}{}</span>"#,
-            escape_live_html(&a),
-            escape_live_html(&b)
-        );
-    }
-    format!(r#"<span class="ipa-deco">{inner}{mark}</span>"#)
 }
 
 fn is_overlay_flex(name: &str) -> bool {
