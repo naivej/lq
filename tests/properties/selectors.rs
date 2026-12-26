@@ -50,6 +50,16 @@ proptest! {
             .map(|n| n as i32 * step as i32 + offset)
             .filter_map(|i| expansion.get((i - 1) as usize).copied());
         prop_assert_eq!(select(&format!(":nth-match({step}n{offset:+})")), unique(expected));
+        let descending = expansion.iter().enumerate().filter_map(|(i, &id)| {
+            let index = i + 1;
+            (index <= k && (k - index).is_multiple_of(step)).then_some(id)
+        });
+        prop_assert_eq!(select(&format!(":nth-match(-{step}n+{k})")), unique(descending));
+        prop_assert_eq!(select(&format!(":nth-match({step}n{offset:+}):last")),
+            expansion.iter().enumerate().rev().find_map(|(i, &id)| {
+                let diff = (i + 1) as i32 - offset;
+                (diff >= 0 && diff % step as i32 == 0).then_some(id)
+            }).into_iter().collect::<Vec<_>>());
         prop_assert_eq!(select(":until(layout[Section])"),
             boundary.into_iter().map(|i| all[i]).collect::<Vec<_>>());
     }

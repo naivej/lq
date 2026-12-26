@@ -1224,53 +1224,175 @@ fn adjacent_matches(
     Ok(false)
 }
 
-fn find_siblings_into(
+/// All anchors under a parent see suffixes of the same matches. The offsets
+/// include descendants of each sibling, in tree order.
+#[derive(Default)]
+struct SiblingMatches {
+    first: usize,
+    offsets: Vec<usize>,
+    hits: Vec<NodeId>,
+    // For a final an+b filter, each residue covers a suffix of the hits.
+    // Once emitted, that suffix cannot contribute a new node at the same phase.
+    emitted: HashMap<usize, usize>,
+}
+
+impl SiblingMatches {
+    fn scan(
+        &mut self,
+        doc: &Document,
+        siblings: &[NodeId],
+        part: &SelectorPart,
+        state_index: &TraversalIndex,
+        visibility: &NonOutputIndex,
+        scope: &NonOutputScope<'_>,
+    ) -> Result<(), QueryError> {
+        let default_state = create_traversal_state();
+        for &sibling in &siblings[self.first..] {
+            self.offsets.push(self.hits.len());
+            let state = state_index.get(&sibling).unwrap_or(&default_state);
+            if match_node(
+                doc,
+                sibling,
+                part,
+                region_of(state),
+                &state.properties,
+                state_index,
+                visibility,
+                scope,
+            )? {
+                self.hits.push(sibling);
+            }
+            if is_block(doc, sibling) {
+                find_descendants_into(
+                    doc,
+                    &doc.node(sibling).children,
+                    part,
+                    &mut self.hits,
+                    state_index,
+                    visibility,
+                    scope,
+                )?;
+            }
+        }
+        self.offsets.push(self.hits.len());
+        Ok(())
+    }
+
+    fn emit(
+        &mut self,
+        start: usize,
+        preceding: i64,
+        formula: (i32, i32),
+        repeats: bool,
+        out: &mut Vec<NodeId>,
+    ) {
+        let (a, b) = (i64::from(formula.0), i64::from(formula.1));
+        let lo = preceding + 1;
+        let hi = preceding + (self.hits.len() - start) as i64;
+        if a == 0 {
+            if (lo..=hi).contains(&b) {
+                out.push(self.hits[start + (b - lo) as usize]);
+            }
+            return;
+        }
+        let stride = a.abs();
+        let begin = if a > 0 { lo.max(b) } else { lo };
+        let end = if a < 0 { hi.min(b) } else { hi };
+        let first = begin + (b - begin).rem_euclid(stride);
+        if first > end {
+            return;
+        }
+        let from = start + (first - lo) as usize;
+        let mut to = start + (end - preceding) as usize;
+        let step = stride as usize;
+        if !repeats {
+            let seen = self.emitted.entry(from % step).or_insert(self.hits.len());
+            to = to.min(*seen);
+            *seen = from.min(*seen);
+        }
+        if from < to {
+            out.extend(self.hits[from..to].iter().step_by(step));
+        }
+    }
+}
+
+fn sibling_matches(
     doc: &Document,
-    siblings: &[NodeId],
-    part: &SelectorPart,
-    results: &mut Vec<NodeId>,
-    state_index: &TraversalIndex,
+    anchors: &[NodeId],
+    steps: &[SelectorPart],
+    parents: &[Option<SiblingCtx>],
+    states: &TraversalIndex,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
-) -> Result<Option<(usize, NodeId)>, QueryError> {
-    let default_state = create_traversal_state();
-    let mut last_match = None;
-    for (index, &sibling) in siblings.iter().enumerate() {
-        let previous_count = results.len();
-        let state = state_index.get(&sibling).unwrap_or(&default_state);
-        if match_node(
-            doc,
-            sibling,
-            part,
-            region_of(state),
-            &state.properties,
-            state_index,
-            visibility,
-            scope,
-        )? {
-            results.push(sibling);
-        }
-        if is_block(doc, sibling) {
-            find_descendants_into(
+) -> Result<(Vec<NodeId>, usize), QueryError> {
+    let part = &steps[0];
+    let first_filter = part.pseudos.iter().position(|p| {
+        matches!(
+            p.name,
+            PseudoName::First
+                | PseudoName::Last
+                | PseudoName::NthMatch
+                | PseudoName::Adjacent
+                | PseudoName::Until
+        )
+    });
+    let filter = first_filter.map(|i| &part.pseudos[i]);
+    let last_only = filter.is_some_and(|p| p.name == PseudoName::Last);
+    let nth = filter
+        .filter(|p| p.name == PseudoName::NthMatch)
+        .and_then(|p| p.arg_raw.as_deref())
+        .and_then(parse_nth_match_formula);
+    // match_node already applied the non-positional predicates. Only consume
+    // an ordinal here when no earlier :until or :adjacent can alter its rank.
+    let consumed = if nth.is_some() || last_only {
+        first_filter.unwrap() + 1
+    } else {
+        0
+    };
+    let repeats = steps
+        .iter()
+        .flat_map(|step| &step.pseudos)
+        .skip(consumed)
+        .any(|p| matches!(p.name, PseudoName::Last | PseudoName::NthMatch));
+    let mut ranges = HashMap::<NodeId, SiblingMatches>::new();
+    let contexts = anchors.iter().filter_map(|id| parents[id.index()]);
+    for ctx in contexts.clone() {
+        let start = ctx.index + 1;
+        ranges
+            .entry(ctx.parent)
+            .and_modify(|m| m.first = m.first.min(start))
+            .or_insert_with(|| SiblingMatches {
+                first: start,
+                ..Default::default()
+            });
+    }
+    let mut out = Vec::new();
+    let mut preceding = 0;
+    for ctx in contexts {
+        let matches = ranges.get_mut(&ctx.parent).expect("indexed parent");
+        if matches.offsets.is_empty() {
+            matches.scan(
                 doc,
-                &doc.node(sibling).children,
+                &doc.node(ctx.parent).children,
                 part,
-                results,
-                state_index,
+                states,
                 visibility,
                 scope,
             )?;
         }
-        if results.len() > previous_count {
-            last_match = Some((index, results[results.len() - 1]));
+        let start = matches.offsets[ctx.index + 1 - matches.first];
+        if start == matches.hits.len() {
+            continue;
+        }
+        if last_only {
+            out.clear();
+            out.push(matches.hits[matches.hits.len() - 1]);
+        } else {
+            matches.emit(start, preceding, nth.unwrap_or((1, 1)), repeats, &mut out);
+            preceding += (matches.hits.len() - start) as i64;
         }
     }
-    Ok(last_match)
-}
-
-struct SiblingTail {
-    start: usize,
-    last_match: Option<(usize, NodeId)>,
+    Ok((out, consumed))
 }
 
 #[derive(Clone, Copy)]
@@ -1464,71 +1586,17 @@ pub(crate) fn query_groups(
 
         for (i, part) in group.iter().enumerate() {
             let mut next_nodes: Vec<NodeId> = Vec::new();
-
+            let mut consumed = 0;
             if part.combinator == Some(Combinator::Sibling) {
-                let first_result_filter = part.pseudos.iter().find(|p| {
-                    matches!(
-                        p.name,
-                        PseudoName::First
-                            | PseudoName::Last
-                            | PseudoName::NthMatch
-                            | PseudoName::Adjacent
-                            | PseudoName::Until
-                    )
-                });
-                let last_only = first_result_filter.is_some_and(|p| p.name == PseudoName::Last);
-                // Later positional filters may observe repeats. An immediate :last only
-                // needs the final match from each anchor, in anchor order.
-                let skip_overlaps = last_only
-                    || !group[i..]
-                        .iter()
-                        .flat_map(|step| &step.pseudos)
-                        .any(|p| matches!(p.name, PseudoName::Last | PseudoName::NthMatch));
-                let mut scanned_tails = HashMap::new();
-                let mut last_result = None;
-                for &anchor in &current_nodes {
-                    let Some(ctx) = parent_index[anchor.index()] else {
-                        continue;
-                    };
-                    let siblings = &doc.node(ctx.parent).children;
-                    let start = ctx.index + 1;
-                    let tail = skip_overlaps.then(|| {
-                        scanned_tails.entry(ctx.parent).or_insert(SiblingTail {
-                            start: siblings.len(),
-                            last_match: None,
-                        })
-                    });
-                    let end = tail.as_ref().map_or(siblings.len(), |tail| tail.start);
-                    let mut new_last = None;
-                    if start < end {
-                        new_last = find_siblings_into(
-                            doc,
-                            &siblings[start..end],
-                            part,
-                            &mut next_nodes,
-                            &state_index,
-                            visibility,
-                            scope,
-                        )?;
-                    }
-                    if let Some(tail) = tail {
-                        tail.start = end.min(start);
-                        if last_only {
-                            // Newly scanned siblings precede the cached tail. Keep visiting
-                            // them in order so candidate matching reports the same errors.
-                            tail.last_match = tail
-                                .last_match
-                                .or(new_last.map(|(index, node)| (start + index, node)));
-                            if let Some((index, node)) = tail.last_match
-                                && start <= index
-                            {
-                                last_result = Some(node);
-                            }
-                            next_nodes.clear();
-                        }
-                    }
-                }
-                next_nodes.extend(last_result);
+                (next_nodes, consumed) = sibling_matches(
+                    doc,
+                    &current_nodes,
+                    &group[i..],
+                    &parent_index,
+                    &state_index,
+                    visibility,
+                    scope,
+                )?;
                 sibling_anchors.clone_from(&current_nodes);
             } else if i == 0 {
                 next_nodes =
@@ -1548,7 +1616,7 @@ pub(crate) fn query_groups(
                 }
             }
 
-            for p in &part.pseudos {
+            for p in &part.pseudos[consumed..] {
                 if p.name == PseudoName::First && !next_nodes.is_empty() {
                     next_nodes = vec![next_nodes[0]];
                 } else if p.name == PseudoName::Last && !next_nodes.is_empty() {
