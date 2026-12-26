@@ -1,6 +1,8 @@
 //! ImageMagick discovery and rasterization (DL148). Info icons (031).
 
+mod files;
 mod icons;
+use files::{PendingRaster, open_cached_raster, publish_raster, validated_png_width};
 pub(crate) use icons::Icons;
 
 use super::insets::{graphic_file_attrs, graphic_inline_attrs};
@@ -10,10 +12,9 @@ use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, Write};
+use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// Resolve ImageMagick (`magick`). Exported for discovery tests (DL148).
@@ -168,64 +169,6 @@ fn png_pixel_width_bytes(bytes: &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(bytes[16..20].try_into().ok()?))
 }
 
-fn validated_png_width(mut png: impl BufRead + Seek, size: u64) -> Option<u32> {
-    let mut options = png::DecodeOptions::default();
-    options.set_ignore_checksums(false);
-    options.set_skip_ancillary_crc_failures(false);
-    options.set_ignore_text_chunk(true);
-    options.set_ignore_iccp_chunk(true);
-    let width = {
-        let mut reader = png::Decoder::new_with_options(&mut png, options)
-            .read_info()
-            .ok()?;
-        let width = reader.info().width;
-        // Decode and unfilter each row using the decoder's bounded buffers.
-        while reader.next_row().ok()?.is_some() {}
-        reader.finish().ok()?;
-        width
-    };
-    (png.stream_position().ok()? == size).then_some(width)
-}
-
-fn open_cached_raster(path: &Path) -> Option<(BufReader<fs::File>, u64, u32)> {
-    let file = fs::File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let mut reader = BufReader::new(file);
-    let width = validated_png_width(&mut reader, meta.len())?;
-    Some((reader, meta.len(), width))
-}
-
-fn publish_raster(dest: &Path, png: &[u8]) -> io::Result<()> {
-    publish_from(dest, |file| file.write_all(png))
-}
-
-// Asset and cache readers must never see a partially written PNG.
-fn publish_from(
-    dest: &Path,
-    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
-) -> io::Result<()> {
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    let (temp, mut file) = loop {
-        let index = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let temp = dest.with_extension(format!("png.{}.{index}.tmp", std::process::id()));
-        match fs::File::create_new(&temp) {
-            Ok(file) => break (temp, file),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    };
-    let written = write(&mut file);
-    drop(file);
-    let result = written.and_then(|()| fs::rename(&temp, dest));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
-}
-
 #[derive(Debug)]
 pub(crate) enum RasterSource {
     File(PathBuf),
@@ -343,46 +286,66 @@ fn resolve_raster(
         .zip(filename.as_deref())
         .map(|(dir, name)| dir.join(name));
     if let Some(path) = &asset
-        && let Some((_, _, width)) = open_cached_raster(path)
+        && let Some(file) = open_cached_raster(path)
     {
-        return Some(RasterImage::file(path.clone(), width));
+        return Some(RasterImage::file(path.clone(), file.width));
     }
 
-    let cache = cache_dir.zip(filename.as_deref());
-    let (png, width) = if let Some((mut file, len, width)) =
-        cache.and_then(|(dir, name)| open_cached_raster(&dir.join(name)))
-    {
-        // Keep the validated handle open across eviction or replacement.
-        // Preview normally needs a private asset, never the entire PNG in RAM.
-        if let Some(path) = &asset
-            && publish_from(path, |out| copy_raster(&mut file, len, out)).is_ok()
+    let cache = cache_dir
+        .zip(filename.as_deref())
+        .map(|(dir, name)| dir.join(name));
+    let mut frame = cache.as_deref().and_then(open_cached_raster);
+    if frame.is_none() {
+        let magick = magick?;
+        // Direct stdout into the final directory. Use the private asset if
+        // caching is disabled or its directory is unavailable.
+        let render = |out| magick_to_file(source, magick, out);
+        if let Some(path) = cache.as_deref()
+            && let Some(dir) = path.parent()
+            && fs::create_dir_all(dir).is_ok()
+            && let Ok(pending) = PendingRaster::create(path)
         {
-            return Some(RasterImage::file(path.clone(), width));
+            let (file, published) = pending.convert(render)?;
+            if published {
+                prune_raster_dir(dir, max_entries);
+            }
+            frame = Some(file);
+        } else if let Some(path) = asset.as_deref()
+            && let Ok(pending) = PendingRaster::create(path)
+        {
+            let (file, published) = pending.convert(render)?;
+            if published {
+                return Some(RasterImage::file(path.to_owned(), file.width));
+            }
+            frame = Some(file);
         }
-        let mut bytes = Vec::new();
-        copy_raster(&mut file, len, &mut bytes).ok()?;
-        (bytes, width)
+    }
+
+    let (png, width) = if let Some(mut file) = frame {
+        if let Some(path) = asset
+            && file.publish(&path).is_ok()
+        {
+            return Some(RasterImage::file(path, file.width));
+        }
+        (file.bytes().ok()?, file.width)
     } else {
+        // No usable on-disk target. Cache-free callers still get inline
+        // images, even when a directory is blocked by a regular file.
         let png = magick_png_bytes(source, magick)?;
         let width = validated_png_width(Cursor::new(&png), png.len() as u64)?;
-        if let Some((dir, name)) = cache
-            && fs::create_dir_all(dir).is_ok()
-            && publish_raster(&dir.join(name), &png).is_ok()
-        {
-            prune_raster_dir(dir, max_entries);
+        if let Some(dir) = asset_dir {
+            let asset = dir.join(
+                filename
+                    .clone()
+                    .unwrap_or_else(|| format!("{}-{RASTER_RECIPE}.png", hash_bytes(&png))),
+            );
+            if publish_raster(&asset, &png).is_ok() {
+                return Some(RasterImage::file(asset, width));
+            }
         }
         (png, width)
     };
 
-    if let Some(dir) = asset_dir {
-        let asset = match &filename {
-            Some(name) => dir.join(name),
-            None => dir.join(format!("{}-{RASTER_RECIPE}.png", hash_bytes(&png))),
-        };
-        if publish_raster(&asset, &png).is_ok() {
-            return Some(RasterImage::file(asset, width));
-        }
-    }
     if let Some(legacy) = legacy {
         let id = legacy.images.len();
         // The source and recipe stay stable when ImageMagick varies PNG metadata.
@@ -544,34 +507,44 @@ fn prune_legacy_assets(dir: &Path, now: SystemTime, referenced: &HashSet<PathBuf
     }
 }
 
-fn copy_raster(input: &mut (impl Read + Seek), len: u64, dest: &mut impl Write) -> io::Result<()> {
-    input.rewind()?;
-    if io::copy(&mut input.take(len), dest)? != len {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(())
-}
-
 fn raster_name(source: &Path) -> Option<String> {
     let hash = hash_file(source).ok()?;
     Some(format!("{hash}-{RASTER_RECIPE}.png"))
+}
+
+fn magick_command(path: &Path, magick: &Path) -> std::process::Command {
+    record_magick_spawn();
+    let mut cmd = std::process::Command::new(magick);
+    cmd.args(raster_magick_args(path))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    if let Some(gs_bin) = ghostscript_bin_dir(magick)
+        && let Some(path_var) = prepend_path_dir(&gs_bin)
+    {
+        cmd.env("PATH", path_var);
+    }
+    cmd
+}
+
+fn magick_to_file(path: &Path, magick: &Path, out: fs::File) -> io::Result<()> {
+    let status = magick_command(path, magick).stdout(out).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("ImageMagick conversion failed"))
+    }
 }
 
 fn magick_png_bytes(path: &Path, magick: Option<&Path>) -> Option<Vec<u8>> {
     if !path.is_file() {
         return None;
     }
-    let magick = magick?;
-    record_magick_spawn();
-    let args = raster_magick_args(path);
-    let mut cmd = std::process::Command::new(magick);
-    cmd.args(&args);
-    if let Some(gs_bin) = ghostscript_bin_dir(magick)
-        && let Some(path_var) = prepend_path_dir(&gs_bin)
-    {
-        cmd.env("PATH", path_var);
-    }
-    let output = cmd.output().ok()?;
+    let output = magick_command(path, magick?).output().ok()?;
     if !output.status.success() || output.stdout.is_empty() {
         return None;
     }
@@ -627,6 +600,7 @@ fn base64_encode(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::files::{copy_raster, publish_from};
     use super::*;
     use flate2::write::{GzEncoder, ZlibEncoder};
     use flate2::{Compression, Crc};
@@ -752,6 +726,43 @@ mod tests {
             prop_assert_eq!(next.get(&source,None).unwrap().pixel_width,width);
             prop_assert_eq!(fs::read(&asset).unwrap(),png);
             prop_assert_eq!(fs::read_dir(&assets).unwrap().count(),1);
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        // The converter can fail after emitting a complete first frame or
+        // succeed with a truncated frame. Neither may replace a live image.
+        #[test]
+        fn conversion_requires_both_success_and_a_complete_frame(
+            cut in 0..=PNG_FIXTURE.len(),
+            complete in any::<bool>(),
+            successful in any::<bool>(),
+            suffix in prop::collection::vec(any::<u8>(), 0..4),
+        ) {
+            let dir = temp_dir("convert");
+            let path = dir.join("active.png");
+            let previous = b"previous";
+            fs::write(&path, previous).unwrap();
+            let size = if complete { PNG_FIXTURE.len() } else { cut };
+            let result = PendingRaster::create(&path).unwrap().convert(|mut file| {
+                file.write_all(&PNG_FIXTURE[..size])?;
+                file.write_all(&suffix)?;
+                if !successful { return Err(io::Error::other("converter failed")); }
+                Ok(())
+            });
+            if successful && size == PNG_FIXTURE.len() && suffix.is_empty() {
+                let (mut image, published) = result.unwrap();
+                prop_assert!(published);
+                prop_assert_eq!(fs::read(&path).unwrap(), PNG_FIXTURE);
+                fs::remove_file(&path).unwrap();
+                // The same validated handle must remain usable after eviction.
+                let asset = dir.join("copy.png");
+                image.publish(&asset).unwrap();
+                prop_assert_eq!(fs::read(asset).unwrap(), PNG_FIXTURE);
+            } else {
+                prop_assert!(result.is_none());
+                prop_assert_eq!(fs::read(&path).unwrap(), previous);
+            }
+            prop_assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
             fs::remove_dir_all(dir).unwrap();
         }
 
