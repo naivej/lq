@@ -33,6 +33,31 @@ $lists = Join-Path $dir 'lists.lyx'
 $alternating = "\begin_layout Itemize`nList item`n\end_layout`n\begin_layout Standard`nBody`n\end_layout`n" * 3000
 $sample = Get-Content -LiteralPath $large -Raw
 Set-Content -LiteralPath $lists -Encoding utf8NoBOM -Value $sample.Replace($body, $alternating)
+# Repeated inline notation and unique numbered display rows exercise
+# different costs. Navigation and labels belong to individual occurrences.
+$notation = Join-Path $dir 'notation.lyx'
+$rows = Join-Path $dir 'aligned.lyx'
+$symbols = @'
+\begin_layout Standard
+For every
+\begin_inset Formula $\boldsymbol{x}_{i}$
+\end_inset
+ in
+\begin_inset Formula $\mathbb{R}^{d}$
+\end_inset
+ we compute
+\begin_inset Formula $\frac{\exp(\beta^{T}\boldsymbol{x}_{i})}{\sum_{j=1}^{n}\exp(\beta^{T}\boldsymbol{x}_{j})}$
+\end_inset
+.
+\end_layout
+'@
+Set-Content -LiteralPath $notation -Encoding utf8NoBOM -Value $sample.Replace($body, (($symbols + [char]10) * 3000))
+if ('3k aligned rows' -match $Filter) {
+    $lines = foreach ($i in 1..3000) { "x_{$i}&=\frac{1}{$i}\label{eq:$i}" }
+    $aligned = "\begin_layout Standard`n\begin_inset Formula`n\begin{align}`n" +
+        ($lines -join "\\`n") + "`n\end{align}`n\end_inset`n\end_layout`n"
+    Set-Content -LiteralPath $rows -Encoding utf8NoBOM -Value $sample.Replace($body, $aligned)
+}
 # Repeated input of a common subdocument. The same source has a distinct
 # counter context, mapping and set of anchors at each occurrence.
 $master = Join-Path $dir 'master.lyx'
@@ -117,6 +142,9 @@ $cases = [ordered]@{
     '2k reference excerpts' = 'outline', $referencesDoc, 'brokenrefs'
     'guide audit' = 'outline', $guide, 'brokenrefs'
     'guide preview' = 'preview', $guide
+    'math manual' = 'preview', (Join-Path $root 'tests/fixtures/Help/Math.lyx')
+    '9k inline formulas' = 'preview', $notation
+    '3k aligned rows' = 'preview', $rows
     '96MiB cached graphic' = 'preview', $graphic
     '10k bib audit' = 'outline', $paper, 'brokenrefs'
     '10k bib preview' = 'preview', $paper

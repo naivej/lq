@@ -129,4 +129,68 @@ proptest! {
         );
         prop_assert_eq!(render.html.matches("<mi>").count(), text.len() + 1);
     }
+
+    // Identical formulas can have different labels, row numbers and source
+    // locations. Every inline, display and aligned occurrence is selectable.
+    #[test]
+    fn repeated_math_keeps_occurrence_specific_labels_links_and_row_numbers(
+        occurrences in prop::collection::vec((any::<bool>(), any::<bool>()), 1..16),
+        symbol in "[a-z]{1,7}",
+    ) {
+        let mut body = String::new();
+        let mut expected = Vec::new();
+        let mut math_count = 0;
+        for (i, &(aligned, skip)) in occurrences.iter().enumerate() {
+            let inner = format!("\\mathbf{{{symbol}}}");
+            body.push_str(&format!(
+                "\\begin_layout Standard\n\\begin_inset Formula ${inner}$\n\\end_inset\n\
+                 \\begin_inset Formula \\[{inner}\\]\n\\end_inset\n\\begin_inset Formula\n"
+            ));
+            let env = if aligned { "align" } else { "equation" };
+            body.push_str(&format!("\\begin{{{env}}}\n"));
+            if aligned {
+                body.push_str(&format!(
+                    "{inner}&=x\\label{{a{i}}}\\label{{alias{i}}}\\\\\n"
+                ));
+                expected.push(format!("a{i}"));
+                math_count += 1;
+            }
+            body.push_str(&format!(
+                "{inner}\\label{{b{i}}}{}\n\\end{{{env}}}\n\\end_inset\n\\end_layout\n",
+                if skip { "\\nonumber" } else { "" }
+            ));
+            if !skip {
+                expected.push(format!("b{i}"));
+            }
+            math_count += 3;
+        }
+        let (doc, render) = preview("", &body);
+        let html = &render.html;
+        prop_assert_eq!(html.matches("<math ").count(), math_count);
+        prop_assert_eq!(
+            html.matches("<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"")
+                .count(),
+            math_count - occurrences.len()
+        );
+        prop_assert_eq!(render.navigate.equations.len(), expected.len(), "{}", html);
+        for (i, (row, key)) in render.navigate.equations.iter().zip(expected).enumerate() {
+            prop_assert_eq!(row.name.as_ref(), Some(&key));
+            prop_assert_eq!(&row.number, &(i + 1).to_string());
+            prop_assert_eq!(html.matches(&format!(" id=\"{}\"", row.id)).count(), 1);
+            prop_assert_eq!(
+                html.matches(&format!("class=\"eqno\">({})", row.number))
+                    .count(),
+                1
+            );
+        }
+        let mut selected = HashSet::new();
+        for token in &render.tokens {
+            if token.bundle.selector.contains("inset[Formula") {
+                let targets = query(&doc, &token.bundle.selector).unwrap();
+                prop_assert_eq!(targets.len(), 1, "{}", token.bundle.selector);
+                prop_assert!(selected.insert(targets[0]));
+            }
+        }
+        prop_assert_eq!(selected.len(), occurrences.len() * 3);
+    }
 }
