@@ -5,7 +5,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { sameFsPath } from "./fsPath";
 import { tokenById, type LiveTokens } from "./previewTokens";
-import { isSavedSourceLine, type LiveToken, type LiveTokenBundle, type LiveTokenVia } from "./previewSession";
+import { isSavedSourceLine, type LiveToken, type LiveTokenVia } from "./previewSession";
 
 export const LQSEL_FILENAME = "lqsel.json";
 
@@ -58,58 +58,53 @@ export function isObjectOnlyCommandInsetSelector(selector: string): boolean {
     .test(selector);
 }
 
+type PreviewIdentity = Pick<LiveSelectionRecord, "file" | "diskHash" | "stale">;
+interface SelectionContext extends PreviewIdentity {
+  mode: LiveViewMode;
+  capturedAt?: string;
+}
+
+// Use the token's current location both for a new selection and after
+// a save. Never retain a line that the new revision no longer supplies.
+function recordFor(
+  token: LiveToken,
+  master: PreviewIdentity,
+  capture: Pick<LiveSelectionRecord, "mode" | "capturedAt" | "selectedText" | "multi">,
+): LiveSelectionRecord {
+  const {file, diskHash, selector, line, via} = token.bundle;
+  const record: LiveSelectionRecord = {
+    file: file ?? master.file,
+    diskHash: file ? diskHash! : master.diskHash,
+    // Dirtiness of the master does not make a saved child stale (DL136).
+    stale: file ? false : master.stale,
+    mode: capture.mode,
+    selector,
+    selectedText: isObjectOnlyCommandInsetSelector(selector) ? "" : capture.selectedText,
+    changeId: token.id.startsWith("change-") ? token.id : null,
+    multi: capture.multi,
+    capturedAt: capture.capturedAt,
+  };
+  if (line !== undefined) record.line = line;
+  if (via) {
+    record.via = {file:via.file, selector:via.selector};
+    if (via.line !== undefined) record.via.line = via.line;
+  }
+  return record;
+}
+
 export function resolveSelection(
   tokens: LiveTokens,
   id: string,
   selectedText: string,
   multi: boolean,
-  ctx: {
-    file: string;
-    diskHash: string;
-    stale: boolean;
-    mode: LiveViewMode;
-    capturedAt?: string;
-  },
+  ctx: SelectionContext,
 ): LiveSelectionRecord | undefined {
   const token = tokenById(tokens, id);
   if (!token) return undefined;
-  const foreign = typeof token.bundle.file === "string" && token.bundle.file.length > 0;
-  const file = foreign ? token.bundle.file! : ctx.file;
-  const diskHash = foreign ? (token.bundle.diskHash ?? ctx.diskHash) : ctx.diskHash;
-  // J3: stale tracks the edit-target file. Master dirtiness does not stale a child pointer.
-  const stale = foreign ? false : ctx.stale;
-  const text = isObjectOnlyCommandInsetSelector(token.bundle.selector) ? "" : selectedText;
-  const record: LiveSelectionRecord = {
-    file,
-    diskHash,
-    stale,
-    mode: ctx.mode,
-    selector: token.bundle.selector,
-    selectedText: text,
-    changeId: id.startsWith("change-") ? id : null,
-    multi,
+  return recordFor(token, ctx, {
+    mode: ctx.mode, selectedText, multi,
     capturedAt: ctx.capturedAt ?? new Date().toISOString(),
-  };
-  applyTokenLocation(record, token.bundle);
-  return record;
-}
-
-function applyTokenLocation(record: LiveSelectionRecord, { line, via }: LiveTokenBundle): void {
-  if (line === undefined) {
-    delete record.line;
-  } else {
-    record.line = line;
-  }
-  if (via) {
-    record.via = { file: via.file, selector: via.selector };
-    if (via.line !== undefined) record.via.line = via.line;
-  } else {
-    delete record.via;
-  }
-}
-
-function tokenEditFile(token: LiveToken, previewFile: string): string {
-  return token.bundle.file ?? previewFile;
+  });
 }
 
 export function rematchSelection(
@@ -124,7 +119,9 @@ export function rematchSelection(
     const { via } = token.bundle;
     // Change ordinals can be reused when a different child replaces an Include.
     // Match the target as well as the Include that exposed it.
-    if (!sameFsPath(tokenEditFile(token, previewFile), previous.file)) return false;
+    if (!sameFsPath(token.bundle.file ?? previewFile, previous.file)) return false;
+    if (token.bundle.selector !== previous.selector) return false;
+    if (!previous.changeId && token.id.startsWith("change-")) return false;
     return !origin || Boolean(via && via.selector === origin.selector && sameFsPath(via.file, origin.file));
   };
   let match: LiveToken | undefined;
@@ -133,7 +130,7 @@ export function rematchSelection(
     if (change && sameOwner(change)) match = change;
   } else {
     match = Array.isArray(tokens)
-      ? tokens.find(t => t.bundle.selector === previous.selector && sameOwner(t))
+      ? tokens.find(sameOwner)
       : tokens.findSelector(previous.selector, sameOwner);
   }
   if (!match) {
@@ -145,19 +142,7 @@ export function rematchSelection(
     }
     return next;
   }
-  const foreign = typeof match.bundle.file === "string" && match.bundle.file.length > 0;
-  const file = foreign ? match.bundle.file! : previewFile;
-  const diskHash = foreign ? (match.bundle.diskHash ?? previous.diskHash) : previewDiskHash;
-  const next: LiveSelectionRecord = {
-    ...previous,
-    file,
-    diskHash,
-    stale: foreign ? false : stale,
-    selector: match.bundle.selector,
-    changeId: match.id.startsWith("change-") ? match.id : null,
-  };
-  applyTokenLocation(next, match.bundle);
-  return next;
+  return recordFor(match, {file:previewFile, diskHash:previewDiskHash, stale}, previous);
 }
 
 export class LiveSelectionStore {
@@ -184,13 +169,7 @@ export class LiveSelectionStore {
     id: string,
     selectedText: string,
     multi: boolean,
-    ctx: {
-      file: string;
-      diskHash: string;
-      stale: boolean;
-      mode: LiveViewMode;
-      capturedAt?: string;
-    },
+    ctx: SelectionContext,
   ): LiveSelectionRecord | undefined {
     const next = resolveSelection(tokens, id, selectedText, multi, ctx);
     if (next) this.set(next, ctx.file);

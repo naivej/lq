@@ -368,6 +368,31 @@ describe("Preview column transport", () => {
     }));
   });
 
+  it("never turns a paragraph into its first change or follows a reused change number elsewhere", () => {
+    fc.assert(fc.property(fc.integer({min:1,max:5000}), fc.integer({min:1,max:5000}), fc.boolean(),
+      (rank, line, columns) => {
+        const selector = "layout[Standard]:nth-match(" + rank + ")";
+        const moved = "layout[Standard]:nth-match(" + (rank + 1) + ")";
+        const rows = (first: string) => columns
+          ? parseLiveStdout(validRender({contract, tokens:{
+            ids:[-1,1], selectors:[first,selector], includes:[], lines:[line,line+1],
+          }})).tokens
+          : [{id:"change-1", bundle:{selector:first,line}}, {id:"tok-1", bundle:{selector,line:line+1}}];
+        const first = rows(selector);
+        const change = resolveSelection(first, "change-1", "old text", false, ctx)!;
+        const stale = rematchSelection(change, rows(moved), ctx.file, "updated", false);
+        assert.equal(stale.stale, true);
+        assert.equal(stale.selector, selector);
+        assert.equal(stale.diskHash, ctx.diskHash);
+        assert.ok(!Object.hasOwn(stale, "line"));
+        const paragraph = resolveSelection(first, "tok-1", "outside", false, ctx)!;
+        const next = rematchSelection(paragraph, first, ctx.file, "updated", false);
+        assert.equal(next.changeId, null);
+        assert.equal(next.line, line + 1);
+        assert.equal(next.diskHash, "updated");
+      }));
+  });
+
   it("preserves named and numbered owners and rematches repeated and ranked selector columns", () => {
     const mixed = fc.array(fc.record({
       kind: fc.constantFrom("tok","change","named"),
