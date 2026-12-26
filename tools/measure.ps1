@@ -68,6 +68,16 @@ for ($i = 0; $i -lt 16; $i++) {
     $boxes = $item + "\begin_layout Standard`n\begin_inset Box Boxed`nstatus collapsed`n`n$boxes`n\end_inset`n\end_layout"
 }
 Set-Content -LiteralPath $nested -Encoding utf8NoBOM -Value $sample.Replace($body, "$item$boxes`n")
+# Save one large paragraph below 20 nested containers. Deleting every
+# layout used to serialize the same text once per selected ancestor.
+$deepDelete = Join-Path $dir 'deep-delete.lyx'
+if ('20 untracked boxes' -match $Filter -or '20 untracked boxes undo' -match $Filter) {
+    $open = "\begin_inset Box Frameless`nstatus open`n`n\begin_layout Plain Layout`n" * 20
+    $close = "\end_layout`n`n\end_inset`n" * 20
+    $text = 'prose with repeated words. ' * 40000
+    $deepBody = "\begin_layout Standard`n$open$text`n$($close)\end_layout`n\begin_layout Section`nsentinel`n\end_layout`n"
+    Set-Content -LiteralPath $deepDelete -Encoding utf8NoBOM -Value $sample.Replace($body, $deepBody)
+}
 # A search through nested boxes should inspect the innermost prose once,
 # even when each enclosing layout excludes paragraphs containing a word.
 $nestedText = Join-Path $dir 'nested-prose.lyx'
@@ -557,6 +567,8 @@ $cases = [ordered]@{
     '800 mixed set' = 'set', $edit, 'layout text', 'changed'
     '20k insert one' = 'insert', $edit, 'layout:last', 'after', '--layout', 'Standard', '--text', 'Inserted'
     '20k delete one' = 'delete', $edit, 'layout[Standard]:first'
+    '20 untracked boxes' = 'delete', $edit, 'layout'
+    '20 untracked boxes undo' = 'undo', $edit
     '20k untracked delete' = 'delete', $edit, 'layout[Standard]:last'
     '20k tracked replace' = $replace
     '20k undo' = 'undo', $edit
@@ -673,6 +685,9 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $dated -Destination $edit
     } elseif ($name -like '800 *') {
         Copy-Item -LiteralPath $review -Destination $edit
+    } elseif ($name -like '20 untracked boxes*') {
+        Copy-Item -LiteralPath $deepDelete -Destination $edit
+        if ($name -eq '20 untracked boxes undo') { $null = Measure-LqProcess $exe $cases['20 untracked boxes'] }
     } elseif ($name -in '20k tracked replace', '20k undo', '20k delete one', '20k untracked delete', '20k insert one') {
         # Recreate the same isolated input and use this binary's own snapshot.
         Copy-Item -LiteralPath $large -Destination $edit
