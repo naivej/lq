@@ -23,6 +23,8 @@ mod lists;
 mod mapping;
 #[path = "navigation.rs"]
 mod navigation;
+#[path = "shortcuts.rs"]
+mod shortcuts;
 #[path = "tabular.rs"]
 mod tabular;
 

@@ -1,5 +1,6 @@
 //! LyX `.bind` loader for Preview Info shortcuts (Deno `bind.ts`).
 
+use crate::inline_inset::unescape_param;
 use crate::paths::{TextReadError, read_text_file};
 use std::collections::HashSet;
 use std::fs;
@@ -131,35 +132,55 @@ fn load_bind_file(
             return;
         }
     };
-    for raw in text.split('\n') {
-        let mut line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
+    for line in text.lines().map(str::trim_start) {
+        if let Some(rest) = line.strip_prefix("\\bind_file") {
+            let rest = rest.trim_start();
+            let name = if rest.starts_with('"') {
+                let Some((name, _)) = quoted_field(rest) else {
+                    continue;
+                };
+                name
+            } else {
+                rest.split_once(|ch: char| ch.is_whitespace() || ch == '#')
+                    .map_or(rest, |(name, _)| name)
+            };
+            if !name.is_empty() {
+                load_bind_file(&bind_dir.join(name), bind_dir, out, visited, warnings);
+            }
             continue;
         }
-        if let Some(hash) = line.find('#')
-            && hash > 0
-        {
-            line = line[..hash].trim();
-        }
-        if let Some(name) = parse_bind_file(line) {
-            let name = name.trim_matches('"');
-            load_bind_file(&bind_dir.join(name), bind_dir, out, visited, warnings);
-            continue;
-        }
-        let Some((seq, lfun_full)) = parse_bind_line(line) else {
+        let Some(rest) = line.strip_prefix("\\bind") else {
             continue;
         };
-        let keys = format_bind_sequence(seq);
-        let lfun_full = lfun_full.trim();
-        if keys.is_empty() || lfun_full.is_empty() {
+        let Some((seq, rest)) = quoted_field(rest) else {
             continue;
-        }
-        let lfun = lfun_full.split_whitespace().next().unwrap_or(lfun_full);
-        push_key(out, lfun, &keys);
-        if lfun_full != lfun {
-            push_key(out, lfun_full, &keys);
+        };
+        let Some((action, _)) = quoted_field(rest) else {
+            continue;
+        };
+        let keys = format_bind_sequence(&unescape_param(seq));
+        let action = unescape_param(action.trim());
+        if !keys.is_empty() && !action.is_empty() {
+            push_key(out, &action, &keys);
         }
     }
+}
+
+// A quote or a comment marker in a binding can be typed text, as in
+// \bind "C-q" "self-insert \"". Ignore comments only outside fields.
+fn quoted_field(input: &str) -> Option<(&str, &str)> {
+    let rest = input.trim_start().strip_prefix('"')?;
+    let mut chars = rest.char_indices();
+    while let Some((index, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next()?;
+            }
+            '"' => return Some((&rest[..index], &rest[index + 1..])),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn push_key(out: &mut ShortcutMap, lfun: &str, keys: &str) {
@@ -169,43 +190,13 @@ fn push_key(out: &mut ShortcutMap, lfun: &str, keys: &str) {
     }
 }
 
-fn parse_bind_file(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix("\\bind_file")?;
-    let rest = rest.trim_start();
-    if rest.is_empty() {
-        return None;
-    }
-    Some(rest.split_whitespace().next().unwrap_or(rest))
-}
-
-fn parse_bind_line(line: &str) -> Option<(&str, &str)> {
-    let rest = line.strip_prefix("\\bind")?;
-    let rest = rest.trim_start();
-    if !rest.starts_with('"') {
-        return None;
-    }
-    let rest = &rest[1..];
-    let end1 = rest.find('"')?;
-    let seq = &rest[..end1];
-    let rest = rest[end1 + 1..].trim_start();
-    if !rest.starts_with('"') {
-        return None;
-    }
-    let rest = &rest[1..];
-    let end2 = rest.find('"')?;
-    Some((seq, &rest[..end2]))
-}
-
 pub fn lookup_shortcut(map: Option<&ShortcutMap>, arg: &str, all: bool) -> Option<String> {
     let map = map?;
     if map.is_empty() || arg.is_empty() {
         return None;
     }
-    let keys = map.get(arg).or_else(|| {
-        arg.split_whitespace()
-            .next()
-            .and_then(|first| map.get(first))
-    })?;
+    // KeyMap::findBindings compares the complete request, including arguments.
+    let keys = map.get(arg)?;
     if keys.is_empty() {
         return None;
     }
