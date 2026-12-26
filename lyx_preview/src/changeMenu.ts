@@ -151,17 +151,25 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     if (!hiddenBy.size) return el;
     notice.textContent = `Select ${Array.from(hiddenBy).join(", ")} in Changes → Tracked to see this change.`;
     const blockSelector = "[data-ref]:is(div, details, li, p, blockquote, figure, h1, h2, h3, h4, h5, h6)";
-    const blocks = Array.from(document.querySelectorAll<HTMLElement>(`article.lyx-live ${blockSelector}`));
+    // Search outward in document order. A nearby match needs only a few
+    // siblings, even for a hidden edit at the end of a long document.
+    const root = el.closest("article.lyx-live");
+    if (!root) return null;
+    const filter = (n: Node) => (n as Element).matches(blockSelector) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    const left = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, filter);
+    const right = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, filter);
     const owner = el.closest<HTMLElement>(blockSelector);
-    let index = owner ? blocks.indexOf(owner) : blocks.findIndex(block =>
-      Boolean(el.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING));
-    if (index < 0) index = blocks.length;
-    for (let distance = 0; distance <= blocks.length; distance++) {
-      for (const block of [blocks[index - distance], blocks[index + distance]]) {
-        if (block && !block.closest("del.change-unchecked, .change-hidden-paragraph")) return block;
-      }
+    left.currentNode = right.currentNode = owner ?? el;
+    const visible = (n: Node | null) => n && !(n as Element).closest("del.change-unchecked, .change-hidden-paragraph");
+    const center = owner ?? right.nextNode();
+    if (visible(center)) return center as HTMLElement;
+    for (;;) {
+      const before = left.previousNode();
+      if (visible(before)) return before as HTMLElement;
+      const after = right.nextNode();
+      if (visible(after)) return after as HTMLElement;
+      if (!before && !after) return null;
     }
-    return null;
   }
   applyFilter();
   return { setMode, revealTarget };

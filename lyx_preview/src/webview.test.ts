@@ -135,6 +135,131 @@ describe("Changes menu", () => {
       }), { numRuns: 20 });
   });
 
+  it("collects only visible text across styled, changed and generated runs in either direction", () => {
+    const kinds = ["heading-number", "layout-label", "abstract_label", "eqno", "float-caption-prefix",
+      "change-paragraph-break", "appendix-label", "bibitemlabel", "bibtexlabel"] as const;
+    fc.assert(fc.property(
+      fc.array(fc.constantFrom(...kinds), { minLength: 1, maxLength: 8 }),
+      fc.constantFrom("α", "漢字", "🎓 title", "a b"), fc.boolean(), fc.boolean(),
+      fc.constantFrom<ChangeViewMode>("original", "tracked", "clean"),
+      (labels, word, back, bob, mode) => {
+        const chrome = labels.map(name => '<span class="' + name + '">chrome</span>').join("");
+        const ui = controls('<div data-ref="p"><em>~' + word + '</em>' + chrome +
+          '<ins class="change-inserted" id="change-1">added</ins>' +
+          '<del class="change-deleted" id="change-2">gone</del>' +
+          '<span class="specialchar" data-lq-text="\\SpecialChar LyX">LyX</span><b>last~</b></div>',
+          changes.slice(0, 2), bob ? ["Bob"] : [], mode);
+        try {
+          const a = ui.$("em").firstChild!, b = ui.$("b").firstChild!;
+          const selection = ui.window.getSelection()!;
+          if (back) selection.setBaseAndExtent(b, 4, a, 1);
+          else selection.setBaseAndExtent(a, 1, b, 4);
+          ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+          const expected = word + (mode === "original" ? "" : "added") +
+            (mode === "original" || (mode === "tracked" && bob) ? "gone" : "") + "LyXlast";
+          assert.deepEqual(ui.messages.at(-1), { type: "select", id: "p", selectedText: expected, multi: false });
+        } finally {
+          ui.window.close();
+        }
+      }), { numRuns: 18 });
+  });
+
+  it("uses the LyX spelling for complete SpecialChar selections and clips cross-owner drags to the anchor", () => {
+    fc.assert(fc.property(fc.constantFrom("LyX", "LaTeX", "TeX"), fc.boolean(), fc.nat(3), (name, back, index) => {
+      const ui = controls('<div data-ref="a"><span class="specialchar" data-lq-text="\\SpecialChar ' +
+        name + '">' + name + '</span></div><div data-ref="b"><strong>more</strong> text</div>', []);
+      try {
+        const a = ui.$(".specialchar").firstChild!, b = ui.$("strong").firstChild!;
+        const selection = ui.window.getSelection()!;
+        const selected = () => {
+          ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+          return ui.messages.at(-1);
+        };
+        selection.setBaseAndExtent(a, 0, a, name.length);
+        assert.deepEqual(selected(), { type: "select", id: "a", selectedText: "\\SpecialChar " + name, multi: false });
+        const from = index % (name.length - 1) + 1;
+        selection.setBaseAndExtent(a, from, a, name.length);
+        assert.equal(selected().selectedText, name.slice(from));
+        if (back) selection.setBaseAndExtent(b, 2, a, from);
+        else selection.setBaseAndExtent(a, from, b, 2);
+        assert.deepEqual(selected(), { type: "select", id: back ? "b" : "a",
+          selectedText: back ? "mo" : name.slice(from), multi: true });
+        ui.messages.length = 0;
+        ui.window.dispatchEvent(new ui.window.Event("blur"));
+        assert.deepEqual(ui.messages, [{ type: "changeFocus", id: null }]);
+      } finally {
+        ui.window.close();
+      }
+    }), { numRuns: 12 });
+  });
+
+  it("reveals the nearest surviving paragraph when navigating to a hidden deletion", () => {
+    fc.assert(fc.property(fc.array(fc.boolean(), { minLength: 1, maxLength: 16 }), fc.nat(), (mask, index) => {
+      const target = index % mask.length;
+      const entries: LiveChangeEntry[] = [];
+      const visible = mask.map((v, i) => v && i !== target);
+      const body = visible.map((show, i) => {
+        if (show) return '<div data-ref="ok" id="p' + i + '">Visible</div>';
+        entries.push({ ...changes[1], ordinal: i + 1, anchorId: "change-" + (i + 1) });
+        return '<div data-ref="hide" class="change-deleted"><del class="change-deleted" id="change-' +
+          (i + 1) + '">Deleted</del></div>';
+      }).join("");
+      const ui = controls(body, entries, []);
+      try {
+        const nearest = visible.flatMap((v, i) => v ? [i] : [])
+          .sort((a, b) => Math.abs(a - target) - Math.abs(b - target))[0];
+        ui.receive({ type: "scrollToId", id: "change-" + (target + 1) });
+        assert.deepEqual(ui.scrolled, nearest === undefined ? [] : ["p" + nearest]);
+        assert.match(ui.$('[role="status"]').textContent!, /Select Bob/);
+      } finally {
+        ui.window.close();
+      }
+    }), { numRuns: 18 });
+  });
+
+  it("clips nested range endpoints even when the first or last character is hidden", () => {
+    const segments = fc.array(fc.record({
+      text: fc.constantFrom("a", "βλ", "漢字", "mix"),
+      hidden: fc.boolean(),
+    }), { minLength: 1, maxLength: 8 });
+    fc.assert(fc.property(segments, fc.nat(), fc.nat(), (parts, left, right) => {
+      const ui = controls('<div data-ref="p">' + parts.map(p =>
+        '<span class="' + (p.hidden ? "eqno" : "plain") + '"><b>' + p.text + "</b></span>").join("") + "</div>", []);
+      try {
+        const flattened = parts.flatMap((p, index) =>
+          [...p.text].map((char, offset) => ({ index, offset, value: p.hidden ? "" : char })));
+        const start = Math.min(left % flattened.length, right % flattened.length);
+        const end = Math.max(left % flattened.length, right % flattened.length);
+        const a = flattened[start], b = flattened[end], nodes = ui.doc.querySelectorAll("article b");
+        ui.window.getSelection()!.setBaseAndExtent(nodes[a.index].firstChild!, a.offset, nodes[b.index].firstChild!, b.offset + 1);
+        ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+        assert.equal(ui.messages.at(-1).selectedText, flattened.slice(start, end + 1).map(x => x.value).join(""));
+      } finally {
+        ui.window.close();
+      }
+    }), { numRuns: 20 });
+  });
+
+  it("dismisses on generated text and empty space without republishing the previous pointer on delayed selectionchange", () => {
+    fc.assert(fc.property(fc.constantFrom("heading-number", "eqno", "layout-label", "float-caption-prefix", "appendix-label", "padding"),
+      fc.boolean(), (cls, delayed) => {
+        const ui = controls('<div data-ref="p"><span class="' + cls + '">1</span><em>selected</em></div>', []);
+        try {
+          ui.window.Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+          ui.window.getSelection()!.selectAllChildren(ui.$("em"));
+          const dispatch = () => ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+          dispatch();
+          assert.equal(ui.messages.at(-1).selectedText, "selected");
+          ui.$("article span").click();
+          if (delayed) ui.window.getSelection()!.selectAllChildren(ui.$("em"));
+          dispatch();
+          assert.deepEqual(ui.messages.at(-1), { type: "select", id: null });
+        } finally {
+          ui.window.close();
+        }
+      }), { numRuns: 10 });
+  });
+
   it("opens the requested Outline group, then reveals the listing selected there", () => {
     const ui = controls('<button type="button" data-outline-group="listings">List of Listings</button><details id="listing-101"><summary>Gauge</summary>Code</details>', []);
     ui.$("article button").click();

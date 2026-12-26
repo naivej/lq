@@ -1,5 +1,6 @@
 import type { LiveRender } from "./previewSession";
 import { changesByAuthor, type AuthorFilter, type ChangeViewMode } from "./changeView";
+import { selectionLqText } from "./selectionText";
 import { bindChangeMenu } from "./changeMenu";
 
 export function liveWebviewCsp(imgSrc = "'none'", scriptSrc = "'none'"): string {
@@ -168,66 +169,7 @@ export function renderWebviewHtml(options: {
     if (selDismiss) selDismiss.removeAllRanges();
     vscode.postMessage({ type: "select", id: null });
   }
-  /** DL145: selection text aligned with --text-only where possible (SpecialChar / no heading counter / multi clip). */
-  function selectionLqText(sel, owner, multi) {
-    if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
-    var range;
-    try {
-      range = sel.getRangeAt(0).cloneRange();
-    } catch (e) {
-      return String(sel);
-    }
-    if (multi && owner) {
-      try {
-        var ownerRange = document.createRange();
-        ownerRange.selectNodeContents(owner);
-        if (range.compareBoundaryPoints(Range.START_TO_START, ownerRange) < 0) {
-          range.setStart(ownerRange.startContainer, ownerRange.startOffset);
-        }
-        if (range.compareBoundaryPoints(Range.END_TO_END, ownerRange) > 0) {
-          range.setEnd(ownerRange.endContainer, ownerRange.endOffset);
-        }
-      } catch (e2) { /* keep full range */ }
-    }
-    var frag = range.cloneContents();
-    var root = document.createElement("div");
-    root.appendChild(frag);
-    var specialOnly = true;
-    var out = [];
-    function walk(n, useCstSpecial) {
-      if (n.nodeType === 3) {
-        var t = n.textContent || "";
-        if (/\\S/.test(t)) specialOnly = false;
-        out.push(t);
-        return;
-      }
-      if (n.nodeType !== 1) return;
-      if (document.body.dataset.mode === "tracked" && n.matches("del.change-unchecked, .change-hidden-paragraph")) return;
-      var cls = n.classList;
-      if (
-        cls && (
-          cls.contains("heading-number") ||
-          cls.contains("change-paragraph-break") ||
-          cls.contains("float-caption-prefix") ||
-          cls.contains("layout-label") ||
-          cls.contains("eqno") ||
-          cls.contains("abstract_label") ||
-          cls.contains("appendix-label")
-        )
-      ) return;
-      if (cls && cls.contains("specialchar")) {
-        out.push(useCstSpecial ? (n.getAttribute("data-lq-text") || "") : (n.textContent || ""));
-        return;
-      }
-      for (var c = n.firstChild; c; c = c.nextSibling) walk(c, useCstSpecial);
-    }
-    walk(root, true);
-    if (specialOnly) return out.join("");
-    out = [];
-    specialOnly = true;
-    walk(root, false);
-    return out.join("");
-  }
+  var selectionLqText = (${selectionLqText.toString()});
   document.addEventListener("mousedown", function (ev) {
     var t = ev.target;
     var el = t && t.nodeType === 1 ? t : t && t.parentElement;

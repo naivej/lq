@@ -22,7 +22,10 @@ function sample(source) {
   const script = document.querySelector("script").textContent;
   const box = document.querySelector("input[name=author]");
   const mark = document.getElementById("change-1");
-  window.acquireVsCodeApi = () => ({ postMessage: () => {} });
+  let scroll, selection;
+  window.acquireVsCodeApi = () => ({ postMessage: message => { if (message.type === "select") selection = message; } });
+  window.requestAnimationFrame = fn => { fn(); return 1; };
+  window.HTMLElement.prototype.scrollIntoView = function () { scroll = this.dataset.ref; };
   global.gc();
   const base = process.memoryUsage().heapUsed;
   const start = performance.now();
@@ -30,17 +33,37 @@ function sample(source) {
   const startup = performance.now() - start;
   global.gc();
   const heap = (process.memoryUsage().heapUsed - base) / 1048576;
-  const toggles = [];
+  const toggles = [], reveals = [], selections = [];
   for (let i = 0; i < 8; ++i) {
     const t = performance.now();
     box.click();
     toggles.push(performance.now() - t);
+    if (!box.checked) {
+      scroll = undefined;
+      const before = performance.now();
+      window.dispatchEvent(new window.MessageEvent("message", { data: { type: "scrollToId", id: mark.id } }));
+      reveals.push(performance.now() - before);
+      if (scroll !== "p-1") throw Error("Missed nearby paragraph");
+    }
     if (mark.parentElement.classList.contains("change-hidden-paragraph") === box.checked) {
       throw Error("Visibility did not track author");
     }
   }
+  box.blur();
+  const owner = document.createElement("div");
+  owner.dataset.ref = "selection";
+  owner.innerHTML = "<em>hello</em><strong>world</strong>".repeat(750);
+  document.querySelector("article").appendChild(owner);
+  window.getSelection().selectAllChildren(owner);
+  for (let i = 0; i < 5; ++i) {
+    selection = undefined;
+    const t = performance.now();
+    document.dispatchEvent(new window.Event("selectionchange"));
+    selections.push(performance.now() - t);
+    if (selection?.selectedText !== "helloworld".repeat(750)) throw Error("Wrong selection");
+  }
   window.close();
-  return { startup, heap, toggle: median(toggles) };
+  return { startup, heap, toggle: median(toggles), reveal: median(reveals), select: median(selections) };
 }
 const rows = [];
 for (const dir of process.argv.slice(2)) {
@@ -53,6 +76,7 @@ for (const dir of process.argv.slice(2)) {
   rows.push({
     dir, htmlBytes: Buffer.byteLength(source), startupMs: median(samples.map(x => x.startup)),
     startupHeapMiB: median(samples.map(x => x.heap)), toggleMs: median(samples.map(x => x.toggle)),
+    revealMs: median(samples.map(x => x.reveal)), selectMs: median(samples.map(x => x.select)),
   });
 }
 console.table(rows);
