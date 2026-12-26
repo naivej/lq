@@ -8,8 +8,8 @@ use crate::latex_math::plan_formula_lines;
 use crate::paths::resolve_document_asset;
 use crate::schema::{CounterLayout, OutlineLayout, default_heading_hierarchy};
 use crate::text_utils::{
-    TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
-    formula_source, header_value, inset_args, inset_param, is_non_output_inset,
+    ChangeContext, TraversalState, formula_source, header_value, inset_args, inset_param,
+    is_non_output_inset,
 };
 use crate::tracked_changes::get_header;
 use regex::Regex;
@@ -246,14 +246,14 @@ fn has_numbered_caption(doc: &Document, node: NodeId, branches: &HashMap<String,
         doc: &Document,
         nodes: &[NodeId],
         branches: &HashMap<String, bool>,
-        inherited: &TraversalState,
+        inherited: ChangeContext,
     ) -> bool {
-        let mut state = enter_traversal_state(inherited);
+        let mut state = inherited.enter();
         for &child in nodes {
-            if let NodeKind::Property { key, value } = &doc.node(child).kind {
-                advance_traversal_state(&mut state, key, value.as_deref());
+            if let NodeKind::Property { key, .. } = &doc.node(child).kind {
+                state.advance(key);
             }
-            if is_non_output_inset(doc, child, branches) || is_deleted(&state) {
+            if is_non_output_inset(doc, child, branches) || state.deleted() {
                 continue;
             }
             if let Some(inset) = inset_args(doc, child) {
@@ -267,7 +267,7 @@ fn has_numbered_caption(doc: &Document, node: NodeId, branches: &HashMap<String,
                     continue;
                 }
             }
-            if find(doc, &doc.node(child).children, branches, &state) {
+            if find(doc, &doc.node(child).children, branches, state) {
                 return true;
             }
         }
@@ -277,7 +277,7 @@ fn has_numbered_caption(doc: &Document, node: NodeId, branches: &HashMap<String,
         doc,
         &doc.node(node).children,
         branches,
-        &create_traversal_state(),
+        ChangeContext::CURRENT,
     )
 }
 
@@ -497,7 +497,7 @@ pub(crate) fn number_document(
     };
     pass.walk(
         body,
-        &create_traversal_state(),
+        ChangeContext::CURRENT,
         None,
         ParagraphContext::default(),
     );
@@ -508,16 +508,16 @@ impl Pass<'_> {
     fn walk(
         &mut self,
         nodes: &[NodeId],
-        inherited: &TraversalState,
+        inherited: ChangeContext,
         mut parent: Option<&mut ParentFloat>,
         context: ParagraphContext,
     ) {
-        let mut state = enter_traversal_state(inherited);
+        let mut state = inherited.enter();
         let mut previous_layout = None;
         for &node in nodes {
             let data = self.doc.node(node);
-            if let NodeKind::Property { key, value } = &data.kind {
-                advance_traversal_state(&mut state, key, value.as_deref());
+            if let NodeKind::Property { key, .. } = &data.kind {
+                state.advance(key);
                 continue;
             }
             if is_non_output_inset(self.doc, node, self.branches) {
@@ -526,10 +526,7 @@ impl Pass<'_> {
             let mut nested = context;
             if let NodeKind::Block { tag, args, .. } = &data.kind {
                 if tag == "layout" {
-                    if starts_appendix(self.doc, node)
-                        && !self.state.appendix
-                        && !is_deleted(&state)
-                    {
+                    if starts_appendix(self.doc, node) && !self.state.appendix && !state.deleted() {
                         let appendix_counter = self.appendix_counter;
                         self.reset_children(appendix_counter);
                         self.state.values.remove(appendix_counter);
@@ -537,7 +534,7 @@ impl Pass<'_> {
                     }
                     if let Some(name) = args.as_deref().map(str::trim) {
                         nested.in_title |= layout_in_title(self.layout, name);
-                        if !is_deleted(&state) {
+                        if !state.deleted() {
                             self.number_layout(
                                 node,
                                 name,
@@ -560,22 +557,22 @@ impl Pass<'_> {
                 if inset == "Formula" || inset.starts_with("Formula ") {
                     let src = formula_source(self.doc, node);
                     // Display math inside a deleted float participates in work-area numbering.
-                    self.formula(node, &src, state.deleted_depth > 0);
+                    self.formula(node, &src, state.locally_deleted());
                     continue;
                 }
                 if is_caption(inset)
                     && inset != "Caption Unnumbered"
-                    && !is_deleted(&state)
+                    && !state.deleted()
                     && let Some(owner) = context.caption_owner
                 {
                     self.caption_number(node, owner, parent.as_deref_mut());
                 }
-                if inset.starts_with("Flex Subequations") && !is_deleted(&state) {
+                if inset.starts_with("Flex Subequations") && !state.deleted() {
                     let group = self.step("equation");
                     self.record(node, group.clone(), true, true);
                     let previous = self.state.subequations.take();
                     self.state.subequations = group.map(|number| (number, 0));
-                    self.walk(&data.children, &state, parent.as_deref_mut(), nested);
+                    self.walk(&data.children, state, parent.as_deref_mut(), nested);
                     self.state.subequations = previous;
                     continue;
                 }
@@ -587,7 +584,7 @@ impl Pass<'_> {
                     let has_caption = !inset_param(self.doc, node, "inline")
                         .is_some_and(|value| value.eq_ignore_ascii_case("true"))
                         && has_numbered_caption(self.doc, node, self.branches);
-                    let numbered = has_caption && !is_deleted(&state);
+                    let numbered = has_caption && !state.deleted();
                     let number = if has_caption {
                         self.next_value("listing", numbered)
                     } else {
@@ -597,18 +594,18 @@ impl Pass<'_> {
                 } else if inset.starts_with("CommandInset include")
                     && include_is_listings(self.doc, node)
                 {
-                    let numbered = !is_deleted(&state);
+                    let numbered = !state.deleted();
                     let number = self.next_value("listing", numbered);
                     self.record(node, number, numbered, numbered);
                 } else if matches!(inset, "CommandInset include" | "CommandInset input")
-                    && !is_deleted(&state)
+                    && !state.deleted()
                 {
-                    self.include(node, &state, parent.as_deref_mut());
+                    self.include(node, state, parent.as_deref_mut());
                 } else if inset == "Foot" || inset.starts_with("Flex ") {
-                    self.number_local_inset(node, inset, context, &state);
+                    self.number_local_inset(node, inset, context, state);
                 }
                 if let Some(kind) = float_kind(inset) {
-                    let deleted = is_deleted(&state);
+                    let deleted = state.deleted();
                     let has_caption = has_numbered_caption(self.doc, node, self.branches);
                     nested.caption_owner = Some(CaptionOwner {
                         node,
@@ -634,7 +631,7 @@ impl Pass<'_> {
                                 },
                             );
                         }
-                        self.walk(&data.children, &state, Some(owner), nested);
+                        self.walk(&data.children, state, Some(owner), nested);
                     } else {
                         let number = if has_caption {
                             self.next_value(kind, !deleted)
@@ -645,7 +642,7 @@ impl Pass<'_> {
                         self.record(node, number.clone(), shown, shown);
                         self.walk(
                             &data.children,
-                            &state,
+                            state,
                             Some(&mut ParentFloat {
                                 number,
                                 subfloats: 0,
@@ -661,18 +658,20 @@ impl Pass<'_> {
                     });
                     let number = self.step("table");
                     let shown =
-                        !is_deleted(&state) && has_numbered_caption(self.doc, node, self.branches);
+                        !state.deleted() && has_numbered_caption(self.doc, node, self.branches);
                     self.record(node, number, shown, shown);
                 }
             }
-            self.walk(&data.children, &state, parent.as_deref_mut(), nested);
+            if !data.children.is_empty() {
+                self.walk(&data.children, state, parent.as_deref_mut(), nested);
+            }
         }
     }
 
     fn include(
         &mut self,
         node: NodeId,
-        inherited: &TraversalState,
+        inherited: ChangeContext,
         parent: Option<&mut ParentFloat>,
     ) {
         let Some(filename) = inset_param(self.doc, node, "filename") else {
@@ -878,7 +877,7 @@ impl Pass<'_> {
         node: NodeId,
         inset: &str,
         context: ParagraphContext,
-        state: &TraversalState,
+        state: ChangeContext,
     ) {
         let foot = inset == "Foot";
         let layout = if foot && context.in_title {
@@ -897,7 +896,7 @@ impl Pass<'_> {
                 })
             });
         if let Some(counter) = counter {
-            let active = !is_deleted(state);
+            let active = !state.deleted();
             let value = self.next_value(counter, active);
             if active
                 && style.and_then(|style| style.step_parent_counter) == Some(true)

@@ -39,6 +39,51 @@ pub(crate) fn advance_region(current: TextRegion, inherited: TextRegion, key: &s
     }
 }
 
+/// Read-only walks need the local marker and the change on the
+/// enclosing inset. Counters distinguish a deleted formula from a
+/// live formula inside a deleted float. Neither requires a copy of
+/// the author's timestamp or the paragraph's font properties.
+#[derive(Clone, Copy)]
+pub(crate) struct ChangeContext {
+    outer: TextRegion,
+    local: TextRegion,
+}
+
+impl ChangeContext {
+    pub const CURRENT: Self = Self::within(TextRegion::Current);
+
+    pub const fn within(outer: TextRegion) -> Self {
+        Self {
+            outer,
+            local: TextRegion::Current,
+        }
+    }
+
+    pub fn enter(self) -> Self {
+        Self::within(self.region())
+    }
+
+    pub fn advance(&mut self, key: &str) {
+        self.local = advance_region(self.local, TextRegion::Current, key);
+    }
+
+    pub fn region(self) -> TextRegion {
+        if self.local == TextRegion::Current {
+            self.outer
+        } else {
+            self.local
+        }
+    }
+
+    pub fn locally_deleted(self) -> bool {
+        self.local == TextRegion::Deleted
+    }
+
+    pub fn deleted(self) -> bool {
+        self.outer == TextRegion::Deleted || self.locally_deleted()
+    }
+}
+
 pub fn invisible_inset_type(tag: &str, args: Option<&str>) -> Option<&'static str> {
     if tag != "inset" {
         return None;
@@ -746,6 +791,42 @@ pub(crate) fn rejected_text_contains(
 mod tests {
     use super::*;
     use crate::parse;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn nested_marker_visibility_matches_the_full_edit_state(
+            actions in prop::collection::vec(0..8usize, 1..180),
+        ) {
+            let mut stack = Vec::new();
+            let mut reader = ChangeContext::CURRENT;
+            let mut editor = create_traversal_state();
+            for event in actions {
+                match event {
+                    0 | 1 => {
+                        let inner = enter_traversal_state(&editor);
+                        stack.push((editor, reader));
+                        editor = inner;
+                        reader = reader.enter();
+                    }
+                    2 => {
+                        if let Some(pair) = stack.pop() {
+                            (editor, reader) = pair;
+                        }
+                    }
+                    _ => {
+                        let key = ["change_deleted", "change_inserted", "change_unchanged",
+                            "family", "color"][event - 3];
+                        advance_traversal_state(&mut editor, key, Some("3 123"));
+                        reader.advance(key);
+                    }
+                }
+                prop_assert_eq!(reader.region(), traversal_region(&editor));
+                prop_assert_eq!(reader.locally_deleted(), editor.deleted_depth > 0);
+                prop_assert_eq!(reader.deleted(), crate::counters::is_deleted(&editor));
+            }
+        }
+    }
 
     #[test]
     fn change_depths_zero_opposite() {
