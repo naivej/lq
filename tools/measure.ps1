@@ -293,6 +293,23 @@ if ('2k cell formulas read' -match $Filter -or '2k cell formulas patch' -match $
 if ('2k cell repeats patch' -match $Filter) {
     Write-FormulaCell $repeatCell $repeatPatch $false
 }
+# Status insets such as footnotes are omitted from the editable run list.
+# Insert prose at the beginning and map each note to its unchanged suffix.
+$noteCell = Join-Path $dir 'note-cell.lyx'
+$notePatch = Join-Path $dir 'note-cell.json'
+if ('2k cell notes patch' -match $Filter) {
+    $note = "\begin_inset Foot`nstatus collapsed`n\begin_layout Plain Layout`nNote`n\end_layout`n\end_inset`n"
+    $xml = $tiny.Replace('item', ("abc`n$note" * 2000) + 'end')
+    Set-Content -LiteralPath $noteCell -Encoding utf8NoBOM -Value $sample.Replace($body, $xml)
+    $json = ConvertTo-Json -InputObject @{ '1,1' = 'added ' + ('abc' * 2000) + 'end' }
+    Set-Content -LiteralPath $notePatch -Encoding utf8NoBOM -Value $json
+}
+$symbolCell = Join-Path $dir 'symbol-cell.lyx'
+if ('4k cell symbols' -match $Filter) {
+    $fragment = "nested\SpecialChar ldots`n\SpecialChar ldots`n"
+    $xml = $tiny.Replace('item', $fragment * 2000)
+    Set-Content -LiteralPath $symbolCell -Encoding utf8NoBOM -Value $sample.Replace($body, $xml)
+}
 $anchors = Join-Path $dir 'anchors.lyx'
 if ('8k shared heading labels' -match $Filter -or '8k label counts' -match $Filter -or '8k label audit' -match $Filter) {
     # Exercise shared nameref metadata. Each label needs the same heading
@@ -514,6 +531,8 @@ $cases = [ordered]@{
     '2k cell formulas read' = 'table', $formulaCell
     '2k cell formulas patch' = 'table', $edit, 'set', '--data-file', $formulaPatch
     '2k cell repeats patch' = 'table', $edit, 'set', '--data-file', $repeatPatch
+    '2k cell notes patch' = 'table', $edit, 'set', '--data-file', $notePatch
+    '4k cell symbols' = 'table', $symbolCell
     '400 table rows replay' = 'undo', $edit, 'inset[Tabular]'
     '800 pending text' = 'set', $edit, 'layout text:change(inserted)', 'new'
     '800 mixed find' = 'set', $edit, 'layout text', 'changed', '--find', '.'
@@ -621,6 +640,8 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $formulaCell -Destination $edit
     } elseif ($name -eq '2k cell repeats patch') {
         Copy-Item -LiteralPath $repeatCell -Destination $edit
+    } elseif ($name -eq '2k cell notes patch') {
+        Copy-Item -LiteralPath $noteCell -Destination $edit
     } elseif ($name -eq '400 table rows replay') {
         Copy-Item -LiteralPath $table -Destination $edit
     } elseif ($name -in '40k dated edit', '40k dated deletion', '40k replace paragraph') {

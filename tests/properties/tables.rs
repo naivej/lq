@@ -876,4 +876,117 @@ proptest! {
             );
         }
     }
+
+    #[test]
+    fn special_characters_resolve_to_their_source_line_after_nested_notes_and_footnotes(
+        pieces in prop::collection::vec((0..4u8, any::<bool>()), 1..20),
+        hidden in any::<bool>(),
+    ) {
+        let mut body = String::new();
+        let mut expected = Vec::new();
+        for (i, &(kind, alone)) in pieces.iter().enumerate() {
+            match kind {
+                1 => body.push_str(&format!("{FOOT}\n")),
+                2 => body.push_str("\\begin_inset Note Note\nstatus open\n\\begin_layout Plain Layout\nprivate\\SpecialChar LaTeX\n\\SpecialChar TeX\n\\end_layout\n\\end_inset\n"),
+                3 => body.push_str("\\begin_inset Formula $x$\n\\end_inset\n"),
+                _ => body.push_str("ordinary text\n"),
+            };
+            let symbol = ["LaTeX", "LyX", "ldots", "slash"][i % 4];
+            expected.push((body.lines().count(), symbol));
+            if !alone {
+                body.push_str(&format!("inline {i}"));
+            }
+            body.push_str(&format!("\\SpecialChar {symbol}\n"));
+        }
+        let cell = single_cell(body.trim_end());
+        let content = if hidden {
+            format!(
+                "\\begin_layout Standard\n\\begin_inset Note Note\nstatus collapsed\n{cell}\\end_inset\n\\end_layout\n"
+            )
+        } else {
+            cell
+        };
+        let env = MutationSession::new();
+        let file = env.write_lyx("symbols.lyx", &content, HEADER);
+        let path = path_arg(&file);
+        let raw = read_file(&file);
+        let doc = parse(&raw, false).unwrap();
+        let start = raw[..raw.find(body.trim_end()).unwrap()].lines().count() + 1;
+        let grid = if hidden {
+            env.run(&["table", path, "--scope", "inset[Note Note]"])
+        } else {
+            env.run(&["table", path])
+        };
+        let runs: Vec<_> = grid["data"][0][0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|run| {
+                run["inset"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("SpecialChar "))
+            })
+            .collect();
+        prop_assert_eq!(runs.len(), expected.len(), "{}", grid);
+        for (run, (offset, symbol)) in runs.iter().zip(expected) {
+            prop_assert_eq!(&run["inset"], &json!(format!("SpecialChar {symbol}")));
+            let at = run["at"].as_str().unwrap();
+            let matches = query(&doc, at).unwrap();
+            prop_assert_eq!(matches.len(), 1, "{}", at);
+            prop_assert_eq!(
+                doc.line(matches[0]),
+                Some((start + offset) as u32),
+                "{}\n{}",
+                at,
+                raw
+            );
+        }
+    }
+
+    #[test]
+    fn footnotes_in_unchanged_suffixes_follow_their_text_between_formulas(
+        contents in prop::collection::vec(prop::collection::vec("[a-zλ字]{1,6}", 1..7), 1..8),
+        prefix in "[A-Zé]{1,6}",
+        tracked in any::<bool>(),
+    ) {
+        let env = if tracked {
+            MutationSession::tracked("Alice")
+        } else {
+            MutationSession::new()
+        };
+        let mut input = String::new();
+        let mut runs = Vec::new();
+        let mut expected = String::new();
+        for (i, pieces) in contents.iter().enumerate() {
+            let formula = format!("$x_{i}$");
+            input.push_str(&format!("\\begin_inset Formula {formula}\n\\end_inset\n"));
+            runs.push(json!({"formula":formula}));
+            runs.push(json!(format!("{prefix}{}.", pieces.concat())));
+            expected.push_str(&formula);
+            expected.push_str(&prefix);
+            for piece in pieces {
+                input.push_str(&format!("{piece}\n{FOOT}\n"));
+                expected.push_str(piece);
+                expected.push_str("[Foot]");
+            }
+            input.push_str(".\n");
+            expected.push('.');
+        }
+        let file = env.write_lyx("anchors.lyx", &single_cell(input.trim_end()), HEADER);
+        let path = path_arg(&file);
+        let rejected = projected_cell(&file, true);
+        let result = env.run(&[
+            "table",
+            path,
+            "set",
+            "--data",
+            &json!({"1,1":runs}).to_string(),
+        ]);
+        prop_assert_eq!(&result["op"], "set", "{}", result);
+        prop_assert!(json_warnings(&result).is_empty(), "{}", result);
+        prop_assert_eq!(projected_cell(&file, false), expected);
+        if tracked {
+            prop_assert_eq!(projected_cell(&file, true), rejected);
+        }
+    }
 }
