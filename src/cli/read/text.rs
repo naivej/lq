@@ -85,7 +85,7 @@ pub(super) fn read_selected(
 
 fn block_prefix(doc: &Document, id: NodeId) -> String {
     if matches!(doc.kind(id), Syntax::Block { .. }) {
-        doc.kind(id).label()
+        doc.kind(id).label().to_string()
     } else {
         String::new()
     }

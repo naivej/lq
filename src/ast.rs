@@ -96,6 +96,29 @@ impl NodeKind {
     }
 }
 
+/// Group by the two borrowed parts of a label. Layouts often share both
+/// parts, but the argument of a branch or formula may be unique to one node.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum NodeLabel<'a> {
+    Bare(&'a str),
+    Qualified(&'a str, &'a str),
+}
+
+impl std::fmt::Display for NodeLabel<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bare(name) => f.write_str(name),
+            Self::Qualified(tag, args) => write!(f, "{tag}[{args}]"),
+        }
+    }
+}
+
+impl serde::Serialize for NodeLabel<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 impl<'a> Syntax<'a> {
     /// A literal backslash occupies one character, stored on a directive line.
     pub(crate) fn prose_text(self) -> Option<&'a str> {
@@ -109,12 +132,12 @@ impl<'a> Syntax<'a> {
         }
     }
 
-    pub(crate) fn label(self) -> String {
+    pub(crate) fn label(self) -> NodeLabel<'a> {
         match self {
-            Self::Block { tag, args, .. } => format!("{tag}[{}]", args.unwrap_or("").trim()),
-            Self::Property { key, .. } => format!("property[{key}]"),
-            Self::Text(_) => "text".into(),
-            Self::Document => "document".into(),
+            Self::Block { tag, args, .. } => NodeLabel::Qualified(tag, args.unwrap_or("").trim()),
+            Self::Property { key, .. } => NodeLabel::Qualified("property", key),
+            Self::Text(_) => NodeLabel::Bare("text"),
+            Self::Document => NodeLabel::Bare("document"),
         }
     }
 

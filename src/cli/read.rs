@@ -14,7 +14,7 @@ use crate::traversal::TraversalIndex;
 use serde_json::{Map, Value, json};
 
 fn increment(tally: &mut Map<String, Value>, kind: Syntax<'_>) {
-    let entry = tally.entry(kind.label()).or_insert(Value::Null);
+    let entry = tally.entry(kind.label().to_string()).or_insert(Value::Null);
     *entry = json!(entry.as_u64().unwrap_or_default() + 1);
 }
 

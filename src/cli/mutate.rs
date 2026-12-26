@@ -1,7 +1,7 @@
 //! Shared mutation CLI helpers (Deno `cli.ts` mutation preamble).
 
 use super::common::{CliError, ParsedArgs, Sequence, print_json, push_warning};
-use crate::ast::{Document, NodeId, NodeKind, Syntax};
+use crate::ast::{Document, NodeId, NodeKind, NodeLabel, Syntax};
 use crate::excerpt::brief_text;
 use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::{StatePaths, StateScope};
@@ -107,7 +107,7 @@ pub fn now_ts() -> String {
         .unwrap_or_else(|_| "0".into())
 }
 
-pub fn node_label(doc: &Document, node: NodeId) -> String {
+pub fn node_label(doc: &Document, node: NodeId) -> NodeLabel<'_> {
     doc.kind(node).label()
 }
 
@@ -271,7 +271,7 @@ pub(super) fn report_edit(
 ) {
     #[derive(serde::Serialize)]
     struct Edit<'a> {
-        label: String,
+        label: NodeLabel<'a>,
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         line: Option<u32>,

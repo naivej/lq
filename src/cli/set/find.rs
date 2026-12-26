@@ -2,10 +2,10 @@
 //! reach it through a surrounding block, a layout and individual text nodes.
 
 use super::{Edit, TextParents, inset_tracking_error, replace_current_runs};
-use crate::ast::{Document, NodeId, Syntax};
+use crate::ast::{Document, NodeId, NodeLabel, Syntax};
 use crate::cli::common::{CliError, push_warning};
 use crate::cli::mutate::{
-    MutationEnv, count_occurrences, hidden_prose_hint, node_label, set_prop_value, set_text,
+    MutationEnv, count_occurrences, hidden_prose_hint, set_prop_value, set_text,
 };
 use crate::query::ScopePredicate;
 use crate::text_utils::direct::TextRun;
@@ -15,6 +15,7 @@ use crate::text_utils::{
 };
 use crate::tracked_changes::apply_cross_node_replace_in_selection;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 #[derive(Default)]
 struct Stats {
@@ -264,14 +265,21 @@ fn report(
 ) -> Result<usize, CliError> {
     let total_find_matches: usize = stats.hits.values().sum();
     let find_nodes_with_hits = stats.hits.len();
-    let mut find_per_node = Vec::new();
+    // The warning follows the first successful selection of each label,
+    // independently of the order in which paragraphs were rewritten.
+    let mut indices = HashMap::new();
+    let mut groups = Vec::new();
     for &node in nodes {
         if let Some(&count) = stats.hits.get(&node) {
-            match doc.kind(node) {
-                Syntax::Property { .. } => add_count(&mut find_per_node, "property", count),
-                Syntax::Text(_) => add_count(&mut find_per_node, "text", count),
-                _ => add_count(&mut find_per_node, &node_label(doc, node), count),
-            }
+            let label = match doc.kind(node) {
+                Syntax::Property { .. } => NodeLabel::Bare("property"),
+                kind => kind.label(),
+            };
+            let index = *indices.entry(label).or_insert_with(|| {
+                groups.push((label, 0));
+                groups.len() - 1
+            });
+            groups[index].1 += count;
         }
     }
     if total_find_matches == 0 {
@@ -293,25 +301,17 @@ fn report(
         return Err(CliError::new("NO_MATCH", msg));
     }
     let plural = if total_find_matches == 1 { "" } else { "s" };
-    let node_list = find_per_node
-        .iter()
-        .map(|(k, c)| {
-            let occ = if *c == 1 { "" } else { "s" };
-            format!("{k} ({c} occurrence{occ})")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let find_msg = format!(
-        "--find matched {total_find_matches} occurrence{plural} of '{find}' across {find_nodes_with_hits} node(s): {node_list}. To target a specific occurrence, use a longer unique substring (include surrounding words)."
+    let mut message = format!(
+        "--find matched {total_find_matches} occurrence{plural} of '{find}' across {find_nodes_with_hits} node(s): "
     );
-    push_warning(find_msg);
-    Ok(find_nodes_with_hits)
-}
-
-fn add_count(find_per_node: &mut Vec<(String, usize)>, key: &str, count: usize) {
-    if let Some((_, n)) = find_per_node.iter_mut().find(|(k, _)| k == key) {
-        *n += count;
-    } else {
-        find_per_node.push((key.to_string(), count));
+    for (index, (label, count)) in groups.iter().enumerate() {
+        if index != 0 {
+            message.push_str(", ");
+        }
+        let suffix = if *count == 1 { "" } else { "s" };
+        write!(message, "{label} ({count} occurrence{suffix})").unwrap();
     }
+    message.push_str(". To target a specific occurrence, use a longer unique substring (include surrounding words).");
+    push_warning(message);
+    Ok(find_nodes_with_hits)
 }
