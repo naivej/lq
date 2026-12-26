@@ -1,7 +1,7 @@
 //! Each :contains() belongs to a single selector arm and visibility scope.
 //! Cache only blocks reached by that test in this query. Enclosing blocks,
 //! exclusions and ranges can ask about the same subtree many times.
-use super::{Matcher, NodeId, NodeKind, NonOutputScope, TextRegion};
+use super::{Matcher, NodeId, NonOutputScope, Syntax, TextRegion};
 use crate::text_utils::advance_region;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
@@ -77,8 +77,8 @@ impl Projection {
         // revision markers may split prose, while blocks break the span.
         let mut span = Cow::Borrowed("");
         let mut region = inherited;
-        for &child in &doc.node(node).children {
-            match &doc.node(child).kind {
+        for &child in doc.children(node) {
+            match doc.kind(child) {
                 kind if let Some(text) = kind.prose_text()
                     && region != self.excluded =>
                 {
@@ -88,8 +88,8 @@ impl Projection {
                         span.to_mut().push_str(text);
                     }
                 }
-                NodeKind::Property { key, .. } => region = advance_region(region, inherited, key),
-                NodeKind::Block { .. } => {
+                Syntax::Property { key, .. } => region = advance_region(region, inherited, key),
+                Syntax::Block { .. } => {
                     if span.contains(needle)
                         || (scope.permits(doc, matcher.visibility, child)
                             && self.search(matcher, scope, needle, child, region))

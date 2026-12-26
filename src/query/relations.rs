@@ -1,8 +1,7 @@
 //! A node's eligibility for :adjacent and :until is independent of how many
 //! sibling ranges reach it. Determine it once in saved order, before counting.
 use super::{
-    Matcher, NodeId, NodeKind, NonOutputScope, Part, PseudoClass, PseudoName,
-    inner_non_output_scope,
+    Matcher, NodeId, NonOutputScope, Part, PseudoClass, PseudoName, Syntax, inner_non_output_scope,
 };
 use crate::ast::Document;
 
@@ -55,9 +54,9 @@ fn adjacent(
     allowed: &mut [bool],
 ) {
     let mut previous = false;
-    for &node in &doc.node(parent).children {
+    for &node in doc.children(parent) {
         allowed[node.index()] = previous;
-        if matches!(doc.node(node).kind, NodeKind::Block { .. }) {
+        if matches!(doc.kind(node), Syntax::Block { .. }) {
             previous = matches(node);
             adjacent(doc, node, matches, allowed);
         }
@@ -83,13 +82,13 @@ fn until(
     mut state: Range,
 ) -> bool {
     let mut hit = false;
-    for &node in &doc.node(parent).children {
+    for &node in doc.children(parent) {
         if state == Range::Open && matches(node) {
             state = Range::Closed;
             hit = true;
         }
         allowed[node.index()] = state != Range::Closed;
-        if !doc.node(node).children.is_empty()
+        if !doc.children(node).is_empty()
             && until(doc, node, matches, starts, allowed, state)
             && state == Range::Open
         {

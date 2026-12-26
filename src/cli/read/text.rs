@@ -1,7 +1,7 @@
 //! The selector engine and the streaming structural reader share the
 //! same excerpt formatter, count semantics and UTF-16 output warning.
 use super::increment;
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::cli::common::{CliError, print_json, push_warning};
 use crate::cli::projection::visit_selected;
 use crate::excerpt::extract_all_text;
@@ -30,7 +30,7 @@ impl TextOutput {
 
     pub(super) fn add(&mut self, doc: &Document, id: NodeId, region: TextRegion) {
         if let Some(tally) = &mut self.count {
-            increment(tally, doc.node(id).kind.syntax());
+            increment(tally, doc.kind(id));
         }
         self.matches += 1;
         self.line = doc.line(id);
@@ -84,8 +84,8 @@ pub(super) fn read_selected(
 }
 
 fn block_prefix(doc: &Document, id: NodeId) -> String {
-    if matches!(doc.node(id).kind, NodeKind::Block { .. }) {
-        doc.node(id).kind.syntax().label()
+    if matches!(doc.kind(id), Syntax::Block { .. }) {
+        doc.kind(id).label()
     } else {
         String::new()
     }
@@ -115,15 +115,15 @@ fn append_contextual_children(
 ) {
     let mut state = inherited;
     let mut after_paragraph = false;
-    for &child in &doc.node(node).children {
+    for &child in doc.children(node) {
         let start = out.len();
-        match &doc.node(child).kind {
-            NodeKind::Property { key, .. } if is_change_marker_key(key) => {
+        match doc.kind(child) {
+            Syntax::Property { key, .. } if is_change_marker_key(key) => {
                 set_inline_region(out, open, TextRegion::Current);
                 state = advance_region(state, inherited, key);
                 set_inline_region(out, open, state);
             }
-            NodeKind::Block { tag, .. } if tag != "inset" => {
+            Syntax::Block { tag, .. } if tag != "inset" => {
                 append_contextual_children(doc, child, state, out, open);
                 set_inline_region(out, open, state);
             }
@@ -154,10 +154,7 @@ fn selected_text(doc: &Document, node: NodeId) -> String {
 }
 
 fn contextual_text(doc: &Document, node: NodeId, state: TextRegion) -> String {
-    if matches!(
-        doc.node(node).kind,
-        NodeKind::Property { .. } | NodeKind::Document
-    ) {
+    if matches!(doc.kind(node), Syntax::Property { .. } | Syntax::Document) {
         return extract_all_text(doc, node, usize::MAX, false);
     }
     if state == TextRegion::Current {
@@ -166,7 +163,7 @@ fn contextual_text(doc: &Document, node: NodeId, state: TextRegion) -> String {
     let mut text = String::new();
     let mut open = TextRegion::Current;
     set_inline_region(&mut text, &mut open, state);
-    if matches!(&doc.node(node).kind, NodeKind::Block { tag, .. } if tag != "inset") {
+    if matches!(doc.kind(node), Syntax::Block { tag, .. } if tag != "inset") {
         append_contextual_children(doc, node, state, &mut text, &mut open);
     } else {
         text.push_str(&selected_text(doc, node));
@@ -177,13 +174,13 @@ fn contextual_text(doc: &Document, node: NodeId, state: TextRegion) -> String {
 
 fn text_of_node(doc: &Document, id: NodeId, inherited: TextRegion) -> String {
     let prefix = block_prefix(doc, id);
-    if matches!(&doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "inset") {
+    if matches!(doc.kind(id), Syntax::Block { tag: "inset", .. }) {
         let mut prose = String::new();
         let mut state = inherited;
-        for &child in &doc.node(id).children {
-            match &doc.node(child).kind {
-                NodeKind::Property { key, .. } => state = advance_region(state, inherited, key),
-                NodeKind::Block { tag, .. } if tag == "layout" => {
+        for &child in doc.children(id) {
+            match doc.kind(child) {
+                Syntax::Property { key, .. } => state = advance_region(state, inherited, key),
+                Syntax::Block { tag: "layout", .. } => {
                     if prose.is_empty() {
                         prose.push_str(&prefix);
                         prose.push(' ');

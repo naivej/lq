@@ -85,7 +85,7 @@ fn read_tree(
     if count_only && !text_only {
         let mut tally = Counts::default();
         for &node in &nodes {
-            increment(&mut tally.count, ast.node(node).kind.syntax());
+            increment(&mut tally.count, ast.kind(node));
         }
         print_json(tally);
         return Ok(());

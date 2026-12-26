@@ -777,7 +777,10 @@ fn walk_layout_context(
 ) {
     for &n in ast.children(id) {
         match ast.kind(n) {
-            Syntax::Property { key, value } if key == "textclass" => {
+            Syntax::Property {
+                key: "textclass",
+                value,
+            } => {
                 if textclass.is_none()
                     && let Some(v) = value
                     && !v.is_empty()

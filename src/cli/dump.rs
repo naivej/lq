@@ -5,7 +5,7 @@ use super::common::{
     read_lyx_source,
 };
 use crate::annotated::Annotated;
-use crate::ast::{Document, NodeId, NodeKind};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::query::query;
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::traversal::TraversalIndex;
@@ -37,8 +37,8 @@ fn depth_up_to(doc: &Document, children: &[NodeId], limit: usize) -> usize {
         if max == limit {
             break;
         }
-        if matches!(doc.node(child).kind, NodeKind::Block { .. }) {
-            max = max.max(1 + depth_up_to(doc, &doc.node(child).children, limit - 1));
+        if matches!(doc.kind(child), Syntax::Block { .. }) {
+            max = max.max(1 + depth_up_to(doc, doc.children(child), limit - 1));
         }
     }
     max

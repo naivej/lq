@@ -294,7 +294,7 @@ impl Expansion<'_, '_> {
     /// descendants or the suffix *after* its subtree. The suffix is
     /// shared by all earlier anchors under the same parent.
     fn walk(&mut self, parent: NodeId, inherited: bool) -> Hits {
-        let children = &self.matcher.doc.node(parent).children;
+        let children = self.matcher.doc.children(parent);
         let sibling = self.part.syntax.combinator == Some(Combinator::Sibling);
         let descendants = inherited || !sibling && self.anchors[parent.index()];
         let first = if sibling {

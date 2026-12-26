@@ -127,10 +127,10 @@ pub(crate) fn document_branches(doc: &Document) -> HashMap<String, bool> {
         .iter()
         .filter_map(|&id| match doc.kind(id) {
             Syntax::Block {
-                tag,
+                tag: "branch",
                 args: Some(name),
                 ..
-            } if tag == "branch" => {
+            } => {
                 let selected = doc.children(id).iter().any(|&child| {
                     matches!(
                         doc.kind(child),
@@ -271,15 +271,20 @@ impl NonOutputScope<'_> {
 
 pub(crate) fn find_body(ast: &Document) -> Vec<NodeId> {
     let root_kids = ast.children(ast.root());
-    let doc = root_kids
-        .iter()
-        .copied()
-        .find(|&id| matches!(ast.kind(id), Syntax::Block { tag, .. } if tag == "document"));
+    let doc = root_kids.iter().copied().find(|&id| {
+        matches!(
+            ast.kind(id),
+            Syntax::Block {
+                tag: "document",
+                ..
+            }
+        )
+    });
     let search = doc.map(|id| ast.children(id)).unwrap_or(root_kids);
     if let Some(body) = search
         .iter()
         .copied()
-        .find(|&id| matches!(ast.kind(id), Syntax::Block { tag, .. } if tag == "body"))
+        .find(|&id| matches!(ast.kind(id), Syntax::Block { tag: "body", .. }))
     {
         return ast.children(body).to_vec();
     }
@@ -288,7 +293,9 @@ pub(crate) fn find_body(ast: &Document) -> Vec<NodeId> {
 
 pub(crate) fn inset_args(doc: &Document, node: NodeId) -> Option<&str> {
     match doc.kind(node) {
-        Syntax::Block { tag, args, .. } if tag == "inset" => Some(args.unwrap_or("").trim()),
+        Syntax::Block {
+            tag: "inset", args, ..
+        } => Some(args.unwrap_or("").trim()),
         _ => None,
     }
 }

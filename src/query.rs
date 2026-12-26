@@ -11,7 +11,7 @@ use self::plan::{Part, Plan, Test};
 use self::positions::Positions;
 use self::relations::{is_ordinal, is_relation};
 pub(crate) use self::scan::{FlatSelector, Selection};
-use crate::ast::{Document, NodeId, NodeKind, Syntax};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
 use crate::text_utils::direct::TextRun;
 use crate::text_utils::{
@@ -501,7 +501,7 @@ fn unquote_once(s: &str) -> String {
 }
 
 fn is_block(doc: &Document, id: NodeId) -> bool {
-    matches!(doc.node(id).kind, NodeKind::Block { .. })
+    matches!(doc.kind(id), Syntax::Block { .. })
 }
 
 const INACTIVE_PROPERTY_VALUES: &[&str] = &["default", "off", "no", "inherit"];
@@ -562,12 +562,12 @@ pub fn property_state_at(
     index: usize,
 ) -> HashMap<String, Option<String>> {
     let mut state = HashMap::new();
-    let children = &doc.node(parent).children;
+    let children = doc.children(parent);
     for &id in children.iter().take(index) {
-        if let NodeKind::Property { key, value } = &doc.node(id).kind
+        if let Syntax::Property { key, value } = doc.kind(id)
             && is_inline_style_key(key)
         {
-            state.insert(key.clone(), value.clone());
+            state.insert(key.to_owned(), value.map(str::to_owned));
         }
     }
     state
@@ -831,7 +831,7 @@ fn block_contains_property(
         state_index: &TraversalIndex,
     ) -> bool {
         for &c in list {
-            match &doc.node(c).kind {
+            match doc.kind(c) {
                 kind if kind.prose_text().is_some() => {
                     if let Some(state) = state_index.get(&c)
                         && matches_property(prop_from_state(state, &prop.key), prop)
@@ -839,7 +839,7 @@ fn block_contains_property(
                         return true;
                     }
                 }
-                NodeKind::Block { .. } if walk(doc, &doc.node(c).children, prop, state_index) => {
+                Syntax::Block { .. } if walk(doc, doc.children(c), prop, state_index) => {
                     return true;
                 }
                 _ => {}
@@ -847,7 +847,7 @@ fn block_contains_property(
         }
         false
     }
-    walk(doc, &doc.node(node).children, prop, state_index)
+    walk(doc, doc.children(node), prop, state_index)
 }
 
 fn block_contains_region(
@@ -863,7 +863,7 @@ fn block_contains_region(
         state_index: &TraversalIndex,
     ) -> bool {
         for &c in list {
-            match &doc.node(c).kind {
+            match doc.kind(c) {
                 kind if kind.prose_text().is_some() => {
                     if let Some(state) = state_index.get(&c)
                         && traversal_region(state) == want
@@ -871,7 +871,7 @@ fn block_contains_region(
                         return true;
                     }
                 }
-                NodeKind::Block { .. } if walk(doc, &doc.node(c).children, want, state_index) => {
+                Syntax::Block { .. } if walk(doc, doc.children(c), want, state_index) => {
                     return true;
                 }
                 _ => {}
@@ -879,7 +879,7 @@ fn block_contains_region(
         }
         false
     }
-    walk(doc, &doc.node(node).children, want, state_index)
+    walk(doc, doc.children(node), want, state_index)
 }
 
 struct Matcher<'a> {
@@ -893,18 +893,18 @@ impl Matcher<'_> {
     fn eligible(&self, node: NodeId, part: &Part<'_>) -> bool {
         // Text outside paragraphs has no change or formatting state.
         !part.uses_state
-            || !matches!(self.doc.node(node).kind, NodeKind::Text { .. })
+            || !matches!(self.doc.kind(node), Syntax::Text(_))
             || self.states.get(&node).is_some()
     }
 
     fn matches(&self, node: NodeId, part: &Part<'_>, scope: &NonOutputScope<'_>) -> bool {
         let doc = self.doc;
-        let kind = &doc.node(node).kind;
-        if !part.syntax.matches_syntax(kind.syntax()) {
+        let kind = doc.kind(node);
+        if !part.syntax.matches_syntax(kind) {
             return false;
         }
         if part.syntax.tag.as_deref() == Some("text")
-            && matches!(kind, NodeKind::Text { .. })
+            && matches!(kind, Syntax::Text(_))
             && !part.uses_state
             && !scope.permits(doc, self.visibility, node)
         {
@@ -927,8 +927,8 @@ impl Matcher<'_> {
                     && !(inner.contains && self.matches(node, inner, &inner_scope))
             }
             Test::Change(want) => match kind {
-                NodeKind::Text { .. } => traversal_region(state) == *want,
-                NodeKind::Block { .. } => {
+                Syntax::Text(_) => traversal_region(state) == *want,
+                Syntax::Block { .. } => {
                     traversal_region(state) == *want
                         || block_contains_region(doc, node, *want, self.states)
                 }
@@ -937,8 +937,8 @@ impl Matcher<'_> {
             Test::Property(prop) => {
                 let active = matches_property(prop_from_state(state, &prop.key), prop);
                 match kind {
-                    NodeKind::Text { .. } => active,
-                    NodeKind::Block { .. } => {
+                    Syntax::Text(_) => active,
+                    Syntax::Block { .. } => {
                         active || block_contains_property(doc, node, prop, self.states)
                     }
                     _ => false,
@@ -953,7 +953,7 @@ impl Matcher<'_> {
     }
 
     fn any_descendant(&self, parent: NodeId, part: &Part<'_>, scope: &NonOutputScope<'_>) -> bool {
-        self.doc.node(parent).children.iter().any(|&child| {
+        self.doc.children(parent).iter().any(|&child| {
             self.eligible(child, part) && self.matches(child, part, scope)
                 || is_block(self.doc, child) && self.any_descendant(child, part, scope)
         })
@@ -971,7 +971,7 @@ impl Matcher<'_> {
                 results.push(node);
             }
             if is_block(self.doc, node) {
-                self.collect(&self.doc.node(node).children, part, scope, results);
+                self.collect(self.doc.children(node), part, scope, results);
             }
         }
     }
@@ -1012,7 +1012,7 @@ pub(crate) fn query_in_document_order(
             if pending.is_empty() {
                 break;
             }
-            append_matches(doc, &doc.node(child).children, pending, result);
+            append_matches(doc, doc.children(child), pending, result);
         }
     }
 
@@ -1021,12 +1021,7 @@ pub(crate) fn query_in_document_order(
         return Ok(pending.into_iter().collect());
     }
     let mut result = Vec::with_capacity(pending.len());
-    append_matches(
-        doc,
-        &doc.node(doc.root()).children,
-        &mut pending,
-        &mut result,
-    );
+    append_matches(doc, doc.children(doc.root()), &mut pending, &mut result);
     Ok(result)
 }
 
@@ -1110,7 +1105,7 @@ fn match_groups(
             && part.relations.is_empty()
         {
             let mut nodes = Vec::new();
-            matcher.collect(&doc.node(root).children, part, scope, &mut nodes);
+            matcher.collect(doc.children(root), part, scope, &mut nodes);
             if part.syntax.pseudos.iter().any(is_ordinal) {
                 let positions = Positions::select(nodes.len() as u128, &part.syntax.pseudos)?;
                 nodes = positions

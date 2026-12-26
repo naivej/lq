@@ -4,7 +4,7 @@ mod scan;
 
 use super::common::{CliError, ParsedArgs, print_json, read_lyx_source, scoped_nodes};
 use crate::address::{QueryIndex, build_query_index, node_selector};
-use crate::ast::{Document, NodeId, NodeKind, Syntax};
+use crate::ast::{Document, NodeId, Syntax};
 use crate::prose::{ErtLines, Prose, search_text};
 use crate::text_utils::{ChangeContext, NonOutputIndex, find_body, inset_args};
 use regex::{Regex, RegexBuilder};
@@ -153,8 +153,8 @@ impl<'a> Search<'a> {
 fn matches_owner(doc: &Document, node: NodeId, pattern: &Pattern<'_>, word: bool) -> bool {
     let mut search = Search::new(inset_args(doc, node) == Some("ERT"));
     let mut state = ChangeContext::CURRENT;
-    for &child in &doc.node(node).children {
-        let kind = doc.node(child).kind.syntax();
+    for &child in doc.children(node) {
+        let kind = doc.kind(child);
         search.node(kind, !state.deleted(), pattern, word);
         if search.matched {
             return true;
@@ -181,10 +181,10 @@ fn owners<'a>(
                 pending.pop();
                 continue;
             };
-            match &doc.node(node).kind {
-                NodeKind::Property { key, .. } => state.advance(key),
-                NodeKind::Block { tag, .. }
-                    if !state.deleted() && !matches!(tag.as_str(), "header" | "preamble") =>
+            match doc.kind(node) {
+                Syntax::Property { key, .. } => state.advance(key),
+                Syntax::Block { tag, .. }
+                    if !state.deleted() && !matches!(tag, "header" | "preamble") =>
                 {
                     let ert = inset_args(doc, node) == Some("ERT");
                     let eligible = (tag == "layout" || ert)
@@ -192,7 +192,7 @@ fn owners<'a>(
                             .map_or_else(|| visibility.is_visible(node), |set| set.contains(&node));
                     if !ert {
                         let child_state = state.enter();
-                        pending.push((doc.node(node).children.iter(), child_state));
+                        pending.push((doc.children(node).iter(), child_state));
                     }
                     if eligible {
                         return Some(node);

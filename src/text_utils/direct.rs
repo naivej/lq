@@ -81,7 +81,7 @@ pub(crate) fn text_runs<'a>(
     // Non-paragraph text (such as inset parameters) has no index. A second
     // edit in the same paragraph may also have introduced new children.
     let saved = traversal.filter(|index| {
-        matches!(doc.kind(parent), Syntax::Block {tag, ..} if tag == "layout")
+        matches!(doc.kind(parent), Syntax::Block { tag: "layout", .. })
             && children.iter().all(|id| index.get(id).is_some())
     });
     let mut local = saved
