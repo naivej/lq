@@ -199,6 +199,7 @@ pub(crate) struct OutlineStyle {
     pub resume_counter: Option<bool>,
     pub step_parent_counter: Option<bool>,
     pub in_title: Option<bool>,
+    pub in_toc: Option<bool>,
     pub pass_thru: Option<bool>,
     pub inset_counter: Option<String>,
 }
@@ -668,6 +669,7 @@ fn parse_style_body(
                 "labelcounter" => style.html.label_counter = Some(value.to_string()),
                 "addtotoc" => style.outline.add_to_toc = Some(value.to_string()),
                 "resetargs" if layout_true(value) => style.outline.arguments.clear(),
+                "intoc" => style.outline.in_toc = Some(layout_true(value)),
                 "istoccaption" => style.outline.is_toc_caption = Some(layout_true(value)),
                 "latextype" => style.outline.latex_type = Some(value.to_ascii_lowercase()),
                 "resumecounter" => style.outline.resume_counter = Some(layout_true(value)),

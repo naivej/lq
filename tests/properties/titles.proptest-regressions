@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8fa4d369746def3ccc353abe09ccd259626510928d51096b4beaecf42ebce211 # shrinks to base = false, override_value = None, token = "ééé"
+cc b3ce011beb4eabc1ebf26945048675ab4f30598d53f7fa0d8fdfa0b7eb9609b7 # shrinks to name = None, german = false, term = "DOY", keys = ["oitacc"], n = 28
+cc da6802c64de1c228ff5b766b789fb00ff36c5bade722b311bafade40e05fac4a # shrinks to selected = false, short = false, hidden = "Note Note", prefix = "q字ékéesréé", suffix = "βββββββF", left = false

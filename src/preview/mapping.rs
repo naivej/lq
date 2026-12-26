@@ -188,8 +188,7 @@ pub(crate) fn special_char(name: &str) -> &str {
         .map_or(name, |(_, v)| *v)
 }
 
-pub(crate) fn expand_special_in_text(text: &str) -> String {
-    let mut out = String::new();
+pub(crate) fn push_special_text(out: &mut String, text: &str) {
     let mut last = 0;
     for (start, end, name) in special_char_spans(text) {
         out.push_str(&text[last..start]);
@@ -197,7 +196,6 @@ pub(crate) fn expand_special_in_text(text: &str) -> String {
         last = end;
     }
     out.push_str(&text[last..]);
-    out
 }
 
 pub(crate) fn is_omitted_inset_kind(kind: &str) -> bool {

@@ -18,6 +18,7 @@ pub(crate) mod mapping;
 mod quotes;
 mod references;
 mod resources;
+mod titles;
 mod tokens;
 pub(crate) use tokens::{COLUMN_FORMAT, PreviewTokens};
 

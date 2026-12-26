@@ -138,7 +138,7 @@ impl Term {
                     text.push_str(mapping::special_char(value.as_deref().unwrap_or("")));
                 }
                 NodeKind::Text { text: value } if mapping::is_paragraph(doc, node) => {
-                    text.push_str(&mapping::expand_special_in_text(value));
+                    mapping::push_special_text(text, value);
                 }
                 NodeKind::Block { tag, args, .. } if tag == "inset" => {
                     let kind = args.as_deref().unwrap_or("").trim();

@@ -41,6 +41,8 @@ mod navigation;
 mod shortcuts;
 #[path = "tabular.rs"]
 mod tabular;
+#[path = "titles.rs"]
+mod titles;
 #[path = "typography.rs"]
 mod typography;
 

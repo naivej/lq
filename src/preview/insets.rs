@@ -13,6 +13,7 @@ use super::mapping::{
     self, argument_text, collect_blocks, emit_token, find_property, flex_native_class, inset_kind,
     layout_slug, mapping_attrs, take_owner_id, token_owner, with_layout, xml_id,
 };
+use super::titles::visible as collect_visible_text;
 use super::{FloatListEntry, LiveNavEntry, LiveTokenVia, RenderCtx, escape_live_html};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{author_surnames, format_bibliography_entry};
@@ -22,8 +23,8 @@ use crate::latex_math::{FormulaLinePlan, plan_formula_lines};
 use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
 use crate::text_utils::{
-    ChangeContext, TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
-    enter_traversal_state, is_non_output_inset, split_keys, traversal_region,
+    ChangeContext, TraversalState, create_traversal_state, enter_traversal_state,
+    is_non_output_inset, split_keys,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -189,15 +190,7 @@ fn render_inset_body(
             return wrap_disclosure(ctx, "argument", &label, &inner, None);
         }
         if kind == "Argument 1" || label.is_some() {
-            let text = {
-                let ast = ctx.doc();
-                let n = mapping::nomencl_text(ast, block);
-                if n.is_empty() {
-                    collect_visible_text(ctx, block)
-                } else {
-                    n
-                }
-            };
+            let text = super::titles::outline(ctx, block);
             return wrap_plain_text_marker(ctx, "argument short-title", "Short Title", &text);
         }
         return String::new();
@@ -921,63 +914,6 @@ fn ert_plain_text(ast: &Document, block: NodeId) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-pub(crate) fn collect_visible_text(ctx: &RenderCtx<'_>, block: NodeId) -> String {
-    let mut out = String::new();
-    walk_visible(
-        ctx.doc(),
-        block,
-        &mut create_traversal_state(),
-        &mut out,
-        ctx.branches(),
-    );
-    out
-}
-
-fn walk_visible(
-    ast: &Document,
-    id: NodeId,
-    state: &mut TraversalState,
-    out: &mut String,
-    branches: &HashMap<String, bool>,
-) {
-    for &c in &ast.node(id).children {
-        match &ast.node(c).kind {
-            NodeKind::Property { key, value } => {
-                advance_traversal_state(state, key, value.as_deref());
-            }
-            NodeKind::Text { text } => {
-                if traversal_region(state) == TextRegion::Deleted {
-                    continue;
-                }
-                if mapping::is_paragraph(ast, id) {
-                    out.push_str(text);
-                }
-            }
-            NodeKind::Block { tag, args, .. } => {
-                if traversal_region(state) == TextRegion::Deleted {
-                    continue;
-                }
-                if tag == "inset" {
-                    let kind = args.as_deref().unwrap_or("").trim();
-                    if kind == "ERT"
-                        || is_non_output_inset(ast, c, branches)
-                        || kind == "Index"
-                        || kind.starts_with("Index ")
-                        || kind.starts_with("IndexMacro")
-                        || kind == "Nomenclature"
-                        || kind.starts_with("Nomenclature ")
-                    {
-                        continue;
-                    }
-                }
-                let mut child = enter_traversal_state(state);
-                walk_visible(ast, c, &mut child, out, branches);
-            }
-            _ => {}
-        }
-    }
 }
 
 fn width_to_css(width: Option<&str>) -> String {

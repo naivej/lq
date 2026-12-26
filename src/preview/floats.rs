@@ -1,9 +1,7 @@
 //! Build navigation rows in document order. A single LyX float can
 //! contain several numbered captions, e.g. two side-by-side minipages.
 //! Repeated longtable captions still belong to the same counter.
-use super::insets::{
-    captions_are_unnumbered, collect_visible_text, float_nameref_prefix, subfloat_nameref_prefix,
-};
+use super::insets::{captions_are_unnumbered, float_nameref_prefix, subfloat_nameref_prefix};
 use super::mapping::layout_slug;
 use super::{FloatListEntry, RenderCtx};
 use crate::ast::NodeId;
@@ -60,10 +58,7 @@ pub(super) fn open(
         let Some(value) = ctx.number_at(node).and_then(|n| n.counter.as_deref()) else {
             continue;
         };
-        let text = collect_visible_text(ctx, node)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let text = super::titles::outline(ctx, node);
         if !seen || table {
             if !first.text.is_empty() && !text.is_empty() {
                 first.text.push(' ');

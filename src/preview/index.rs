@@ -36,7 +36,7 @@ impl Target {
                 } => name.trim(),
                 _ => "",
             };
-            flow::heading_plain_text(ctx, node, name).into()
+            super::titles::heading(ctx, node, name).into()
         });
         (!title.is_empty()).then(|| title.clone())
     }
@@ -201,7 +201,7 @@ fn walk_index(
                 format!("{prefix} {taken}")
             } else {
                 caps.iter()
-                    .map(|&c| insets::collect_visible_text(ctx, c))
+                    .map(|&c| super::titles::outline(ctx, c))
                     .collect::<Vec<_>>()
                     .join(" ")
                     .split_whitespace()
@@ -566,7 +566,7 @@ fn index_generated_inset(
         if let Some(number) = ctx.number_at(id).and_then(|n| n.counter.clone()) {
             let text = insets::float_own_captions(ctx.doc(), id)
                 .iter()
-                .map(|&c| insets::collect_visible_text(ctx, c))
+                .map(|&c| super::titles::outline(ctx, c))
                 .collect::<Vec<_>>()
                 .join(" ");
             note_listing(ctx, id, &number, &text);

@@ -215,71 +215,6 @@ pub(crate) fn section_id(number: &str, text: &str) -> String {
     format!("sec-{}", if slug.is_empty() { "x" } else { &slug })
 }
 
-pub(crate) fn heading_plain_text(ctx: &RenderCtx<'_>, layout: NodeId, name: &str) -> String {
-    let ast = ctx.doc();
-    let style = ctx.numbering.styles.get(name);
-    let mut short = None;
-    let mut state = create_traversal_state();
-    for &node in &ast.node(layout).children {
-        if let NodeKind::Property { key, value } = &ast.node(node).kind {
-            advance_traversal_state(&mut state, key, value.as_deref());
-        } else if let Some(slot) =
-            crate::text_utils::inset_args(ast, node).and_then(|kind| kind.strip_prefix("Argument "))
-            && traversal_region(&state) != TextRegion::Deleted
-            && style.map_or(slot == "1", |s| {
-                s.arguments.get(slot).is_some_and(|a| a.is_toc_caption)
-            })
-        {
-            short = Some(node);
-        }
-    }
-    let mut out = String::new();
-    if let Some(id) = short {
-        walk_heading_text(ast, id, &mut out);
-    }
-    if out.trim().is_empty() {
-        walk_heading_text(ast, layout, &mut out);
-    }
-    collapse_ws(&out)
-}
-
-fn walk_heading_text(ast: &Document, id: NodeId, out: &mut String) {
-    for &c in &ast.node(id).children {
-        match &ast.node(c).kind {
-            NodeKind::Text { text } => {
-                if mapping::is_paragraph(ast, id) {
-                    out.push_str(&mapping::expand_special_in_text(text));
-                }
-            }
-            NodeKind::Property { key, value } if key == "SpecialChar" => {
-                out.push_str(mapping::special_char(value.as_deref().unwrap_or("")));
-            }
-            NodeKind::Block { tag, args, .. } => {
-                if tag == "inset" {
-                    let kind = args.as_deref().unwrap_or("").trim();
-                    // InsetRef::forOutliner uses the plain-text key even
-                    // when the reference has a formatted display value.
-                    if kind == "CommandInset ref" {
-                        if let Some(key) = mapping::find_property(ast, c, "reference") {
-                            write!(out, "[{key}]").unwrap();
-                        }
-                        continue;
-                    }
-                    if kind == "space" || kind.starts_with("space ") {
-                        out.push(' ');
-                        continue;
-                    }
-                    if mapping::is_omitted_inset_kind(kind) {
-                        continue;
-                    }
-                }
-                walk_heading_text(ast, c, out);
-            }
-            _ => {}
-        }
-    }
-}
-
 fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -427,7 +362,7 @@ pub(super) fn write_flow(
                         ctx.outline[row].id.clone_from(&id);
                         id
                     } else {
-                        let text = heading_plain_text(ctx, item.node, &item.layout);
+                        let text = super::titles::heading(ctx, item.node, &item.layout);
                         mapping::take_owner_id(ctx, Some(&section_id(&number, &text)))
                     };
                     mapping::emit_token(ctx, &id, owner);
