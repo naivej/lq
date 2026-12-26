@@ -139,4 +139,20 @@ proptest! {
         };
         prop_assert_eq!(&r.outline[0].text, &format!("Heading{shown}Top"));
     }
+
+    #[test]
+    fn unnumbered_heading_anchors_use_only_public_words_and_single_separators(
+        words in prop::collection::vec("[A-Za-z]{1,9}", 2..10),
+        glue in "[ ._/#?@-]{1,6}",
+        note in prop::sample::select(vec!["Foot", "Note Note", "Note Comment"]),
+        text in "[A-Za-z]{4,23}",
+    ) {
+        let sep = format!("\n{}{glue}\n", plain_inset(note, &text));
+        let heading = words.join(&sep);
+        let (_, r) = render("", &layout("Subsection*", &heading));
+        let expected = words.join("-").to_ascii_lowercase();
+        let slug = format!("sec-{}", &expected[..expected.len().min(40)]);
+        prop_assert_eq!(&r.outline[0].id, &slug);
+        prop_assert!(r.html.contains(&format!("id=\"{slug}\"")), "{}", r.html);
+    }
 }

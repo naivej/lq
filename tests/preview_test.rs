@@ -764,13 +764,25 @@ fn live_itemize_bullets_section_id_collapses_punctuation_runs() {
             return;
         }
     };
-    let slug = "sec-maths-amsamerican-mathematical-society-s";
+    // In LyX's table of contents the footnote stays in the document,
+    // outside the title that generates the navigation anchor.
+    let slug = "sec-maths-ams-symbols";
+    assert!(
+        result
+            .response
+            .html
+            .contains("American Mathematical Society")
+    );
     assert!(
         result.response.html.contains(&format!(r#"id="{slug}""#)),
         "html should contain collapsed slug {slug}"
     );
     assert!(
-        result.response.outline.iter().any(|e| e.id == slug),
+        result
+            .response
+            .outline
+            .iter()
+            .any(|e| e.id == slug && e.text == "Maths (AMS-symbols)"),
         "outline should contain collapsed slug {slug}"
     );
 }
