@@ -1,18 +1,14 @@
-import { mkdtempSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import { normalizeFsPath, sameFsPath } from "./fsPath";
 import {
-  AdapterError,
-  PreviewSession,
   formatChangeTime,
   type LiveChangeEntry,
 } from "./previewSession";
-import { discoverLqBinary, ensureCompanionLq } from "./lqClient";
-import { runLivePreview } from "./lqRunner";
+import { ensureCompanionLq } from "./lqClient";
+import { PreviewDocument } from "./previewDocument";
 import {
   forgetOutline,
   getCachedChanges,
@@ -54,13 +50,11 @@ interface LiveSelectionHost {
 class LivePreviewPanel {
   private static readonly panels = new PreviewPanels<LivePreviewPanel>();
   private readonly disposables: vscode.Disposable[] = [];
-  private readonly session = new PreviewSession();
-  private pending = false;
+  private readonly preview: PreviewDocument;
+  private get document(): vscode.TextDocument { return this.preview.document; }
+  private get session() { return this.preview.session; }
   private disposed = false;
   private webviewReady = false;
-  private abort: AbortController | undefined;
-  private assetDir: string | undefined;
-  private diskTimer: ReturnType<typeof setTimeout> | undefined;
   /** DL133 per-session view mode: default Tracked, reset when the panel closes. */
   private mode: ChangeViewMode = "tracked";
   private authors: AuthorFilter = null;
@@ -69,7 +63,7 @@ class LivePreviewPanel {
 
   private constructor(
     private readonly panel: vscode.WebviewPanel,
-    private document: vscode.TextDocument,
+    document: vscode.TextDocument,
     private readonly outlineTree: LyxOutlineTreeProvider,
     private readonly host: LiveSelectionHost,
     private readonly resourceRoots: vscode.Uri[],
@@ -77,12 +71,12 @@ class LivePreviewPanel {
     token?: vscode.CancellationToken,
   ) {
     this.filePath = normalizeFsPath(document.uri.fsPath);
+    this.preview = LivePreviewPanel.find(this.filePath)?.preview ?? new PreviewDocument(document, host.selection);
     if (LivePreviewPanel.panels.add(this, this.filePath)) roster.open(this.filePath);
     if (panel.active) {
       LivePreviewPanel.panels.activate(this);
       roster.activatePreview(this.filePath);
     }
-    if (document.isDirty) this.session.markStale();
     if (token) this.disposables.push(token.onCancellationRequested(() => this.dispose()));
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
     this.panel.onDidChangeViewState((e) => {
@@ -121,6 +115,10 @@ class LivePreviewPanel {
       }
       if (msg !== null && typeof msg === "object" && (msg as { type?: unknown }).type === "ready") {
         this.webviewReady = true;
+        // A save may have started while the previous page was still loading.
+        if (this.preview.pending && this.session.lastValid) {
+          void this.panel.webview.postMessage({ type: "pending" });
+        }
         return;
       }
       if (msg !== null && typeof msg === "object" && (msg as { type?: unknown }).type === "changeFocus") {
@@ -156,53 +154,35 @@ class LivePreviewPanel {
       }
     }, null, this.disposables);
 
-    this.disposables.push(vscode.workspace.onDidSaveTextDocument((saved) => {
-      const file = saved.uri.fsPath;
-      if (sameFsPath(file, this.filePath)) {
-        this.document = saved;
-      } else {
-        const selection = this.host.selection;
-        const owner = selection.get();
-        if (!owner || !selection.belongsToPreview(this.filePath) || !sameFsPath(file, owner.file)) return;
-      }
-      void this.refresh();
-    }));
-
-    this.disposables.push(vscode.workspace.onDidChangeTextDocument((change) => {
-      if (!sameFsPath(change.document.uri.fsPath, this.filePath)) return;
-      this.document = change.document;
-      if (change.contentChanges.length === 0) return;
-      if (!change.document.isDirty) {
-        if (this.session.stale) void this.refresh();
+    this.disposables.push(this.preview.attach((event, first) => {
+      if (this.disposed) return;
+      const render = this.session.lastValid;
+      if (event === "pending" && render) {
+        if (this.webviewReady) void this.panel.webview.postMessage({ type: "pending" });
         return;
       }
-      this.session.markStale();
-      // DL132 P2: update the stale banner without rebuilding the whole webview.
-      if (this.webviewReady) {
+      if (event === "stale" && this.webviewReady) {
         void this.panel.webview.postMessage({ type: "stale" });
-      } else {
-        this.paint();
+        return;
       }
+      if (render && (event === "rendered" || event === "attached")) {
+        const dir = this.preview.assetDir;
+        if (dir) this.panel.webview.options = {
+          enableScripts: true,
+          localResourceRoots: [...this.resourceRoots, vscode.Uri.file(dir)],
+        };
+        this.authors = retainAuthors(this.authors, render.changes);
+        if (first) {
+          this.publishOutline(render.outline, render.navigate, render.changes);
+          this.rematchSelection();
+        } else if (event === "attached" && this.panel.active) {
+          this.syncOutline();
+        }
+      } else if (first && event === "failed") {
+        this.publishOutline(scanLyxHeadingLines(this.document.getText().split(/\r?\n/)), undefined);
+      }
+      this.paint();
     }));
-
-    const watcher = vscode.workspace.createFileSystemWatcher(
-      new vscode.RelativePattern(vscode.Uri.file(dirname(this.filePath)), basename(this.filePath)),
-    );
-    this.disposables.push(watcher);
-    const scheduleDiskRefresh = () => {
-      if (this.diskTimer) clearTimeout(this.diskTimer);
-      this.diskTimer = setTimeout(() => {
-        this.diskTimer = undefined;
-        if (this.isOpenDocDirty()) return;
-        void this.refresh();
-      }, 150);
-    };
-    watcher.onDidChange(scheduleDiskRefresh, this, this.disposables);
-    watcher.onDidCreate(scheduleDiskRefresh, this, this.disposables);
-    watcher.onDidDelete(scheduleDiskRefresh, this, this.disposables);
-
-    this.paint();
-    void this.refresh();
   }
 
   static resolve(
@@ -317,67 +297,15 @@ class LivePreviewPanel {
     this.publishOutline(scanLyxHeadingLines(this.document.getText().split(/\r?\n/)), undefined);
   }
 
-  private async refresh(): Promise<void> {
-    if (this.disposed) return;
-    const generation = this.session.nextGeneration();
-    this.abort?.abort();
-    const abort = new AbortController();
-    this.abort = abort;
-    this.pending = true;
-    this.paint();
-    const timeoutMs = vscode.workspace.getConfiguration("lyx-preview", this.document.uri).get<number>("timeoutMs") ?? 30000;
-    let assetDir: string | undefined;
-    let previousAssetDir: string | undefined;
-    try {
-      await ensureCompanionLq(this.document.uri);
-      if (this.disposed || abort.signal.aborted) return;
-      const lqPath = discoverLqBinary(this.document.uri);
-      assetDir = mkdtempSync(join(tmpdir(), "lyx-preview-"));
-      const render = await runLivePreview(
-        lqPath, this.filePath, timeoutMs, abort.signal, undefined, undefined, undefined, assetDir,
-      );
-      if (abort.signal.aborted || generation !== this.session.generation) return;
-      if (!this.session.applySuccess(generation, render)) return;
-      previousAssetDir = this.assetDir;
-      this.assetDir = assetDir;
-      this.panel.webview.options = {
-        enableScripts: true,
-        localResourceRoots: [...this.resourceRoots, vscode.Uri.file(assetDir)],
-      };
-      this.authors = retainAuthors(this.authors, render.changes);
-      // A successful render reflects the saved file; keep the banner when the
-      // editor buffer still differs (edits during the render) — DL132 P2.
-      this.session.stale = this.document.isDirty;
-      this.publishOutline(render.outline, render.navigate, render.changes);
-      const rec = this.host.selection.get();
-      if (!rec || this.host.selection.belongsToPreview(this.filePath)) {
-        this.publishSelection(
-          rec
-            ? this.host.selection.rematch(
-              render.tokens,
-              this.filePath,
-              render.source.diskHash,
-              this.session.stale,
-            )
-            : undefined,
-        );
-      }
-      this.pending = false;
-      this.paint();
-    } catch (error) {
-      if (abort.signal.aborted || generation !== this.session.generation) return;
-      if (!this.session.applyFailure(generation)) return;
-      this.pending = false;
-      // Still populate Explorer outline from the buffer when lq fails.
-      this.publishOutline(scanLyxHeadingLines(this.document.getText().split(/\r?\n/)), undefined);
-      const message = error instanceof AdapterError
-        ? error.message
-        : error instanceof Error ? error.message : String(error);
-      this.paint(message);
-    } finally {
-      if (this.abort === abort) this.abort = undefined;
-      removePreviewAssets(previousAssetDir);
-      if (assetDir !== this.assetDir) removePreviewAssets(assetDir);
+  private rematchSelection(): void {
+    const render = this.session.lastValid;
+    if (!render) return;
+    const selection = this.host.selection;
+    const record = selection.get();
+    if (!record || selection.belongsToPreview(this.filePath)) {
+      this.publishSelection(record
+        ? selection.rematch(render.tokens, this.filePath, render.source.diskHash, this.session.stale)
+        : undefined);
     }
   }
 
@@ -389,7 +317,7 @@ class LivePreviewPanel {
     this.host.persistSelection(record, this.filePath);
   }
 
-  private paint(error?: string): void {
+  private paint(): void {
     this.webviewReady = false;
     this.panel.title = titleFor(this.document);
     const html = this.session.lastValid
@@ -403,10 +331,10 @@ class LivePreviewPanel {
     this.panel.webview.html = renderWebviewHtml({
       title: this.panel.title,
       stale: this.session.stale,
-      pending: this.pending,
+      pending: this.preview.pending,
       mode: this.mode,
       authors: this.authors,
-      error,
+      error: this.preview.error,
       render,
       imgCsp: `${this.panel.webview.cspSource} data:`,
       scriptNonce: nonce,
@@ -428,11 +356,6 @@ class LivePreviewPanel {
   private dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.diskTimer) clearTimeout(this.diskTimer);
-    this.abort?.abort();
-    this.abort = undefined;
-    removePreviewAssets(this.assetDir);
-    this.assetDir = undefined;
     const wasActive = LivePreviewPanel.active() === this;
     const ownedOutline = roster.showsOutline(this.filePath);
     const lastPanel = LivePreviewPanel.panels.remove(this);
@@ -463,10 +386,6 @@ class LivePreviewPanel {
     }
     for (const d of this.disposables) d.dispose();
   }
-}
-
-function removePreviewAssets(dir: string | undefined): void {
-  if (dir) void rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
 }
 
 function addLqCacheRoot(roots: Map<string, vscode.Uri>, dir: string): void {

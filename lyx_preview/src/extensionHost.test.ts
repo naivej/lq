@@ -409,7 +409,7 @@ describe("native Preview provider and commands", () => {
     assert.equal(rendered.length, before);
     savedEvent.fire(doc);
     await new Promise<void>((done) => setImmediate(done));
-    assert.equal(rendered.length, before + 2);
+    assert.equal(rendered.length, before + 1);
     assert.match(first.webview.html, /body data-mode="original"/);
     assert.match(second.webview.html, /body data-mode="clean"/);
     assert.ok(getCachedOutline(A));
@@ -422,6 +422,54 @@ describe("native Preview provider and commands", () => {
     assert.deepEqual(second.webview.messages.at(-1), { type: "setMode", mode: "tracked" });
     second.dispose();
     assert.equal(getCachedOutline(A), undefined);
+  });
+
+  it("shares pending, current and replacement renders until the last split closes", async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 8 }), fc.boolean(), async (count, reverse) => {
+      const doc = document(A);
+      const splits = Array.from({ length: count }, (_, i) => panel(i === 0));
+      const dirs: string[] = [];
+      const finishes: (() => void)[] = [];
+      pending = (file, dir) => new Promise<LiveRender>(done => {
+        dirs.push(dir!);
+        const name = "revision " + dirs.length;
+        finishes.push(() => {
+          writeFileSync(join(dir!, "converted.png"), name);
+          done({ ...render(file), html: "<article>" + name + "</article>" });
+        });
+      });
+      try {
+        for (const split of splits) await resolve(doc, split);
+        assert.equal(dirs.length, 1);
+        finishes[0]!();
+        await new Promise<void>(done => setImmediate(done));
+        for (const p of splits) {
+          assert.match(p.webview.html, /revision 1/);
+          assert.ok(p.webview.options.localResourceRoots.some((uri: Uri) => uri.fsPath === dirs[0]));
+          if (p !== splits[0]) p.message.fire({ type: "ready" });
+        }
+        const before = splits[0]!.webview.html;
+        await doc.save();
+        await new Promise<void>(done => setImmediate(done));
+        assert.equal(dirs.length, 2);
+        assert.equal(splits[0]!.webview.html, before, "keep the current webview during refresh");
+        splits[0]!.message.fire({ type: "ready" });
+        for (const p of splits) assert.deepEqual(p.webview.messages.at(-1), { type: "pending" });
+        if (reverse) splits.reverse();
+        splits.pop()!.dispose();
+        assert.ok(existsSync(dirs[0]!));
+        finishes[1]!();
+        await waitUntilRemoved(dirs[0]!);
+        for (const p of splits) {
+          assert.match(p.webview.html, /revision 2/);
+          assert.ok(existsSync(dirs[1]!));
+          p.dispose();
+        }
+        await waitUntilRemoved(dirs[1]!);
+      } finally {
+        for (const p of splits) p.dispose();
+      }
+    }), { numRuns: 8 });
   });
 
   it("preserves each panel's author choices across mode switches, saves and author turnover", async () => {

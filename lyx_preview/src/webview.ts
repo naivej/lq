@@ -77,16 +77,15 @@ export function renderWebviewHtml(options: {
     if (focusedChangeId && !markedChange(document.getElementById(focusedChangeId))) postChangeFocus(null);
   });
   vscode.postMessage({ type: "ready" });
-  function setStaleBanner() {
+  function setBanner(kind, text) {
     var b = document.getElementById("lyx-banner");
-    var text = "Unsaved edits — save to refresh the preview.";
     if (b) {
-      b.className = "banner stale";
+      b.className = "banner " + kind;
       b.textContent = text;
     } else {
       b = document.createElement("div");
       b.id = "lyx-banner";
-      b.className = "banner stale";
+      b.className = "banner " + kind;
       b.textContent = text;
       var controls = document.getElementById("lyx-controls");
       if (controls) controls.after(b); else document.body.prepend(b);
@@ -124,7 +123,11 @@ export function renderWebviewHtml(options: {
       return;
     }
     if (msg.type === "stale") {
-      setStaleBanner();
+      setBanner("stale", "Unsaved edits — save to refresh the preview.");
+      return;
+    }
+    if (msg.type === "pending") {
+      setBanner("pending", "Rendering…");
       return;
     }
     if (msg.type !== "scrollToId" || !msg.id) return;
