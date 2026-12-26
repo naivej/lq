@@ -22,8 +22,9 @@ use crate::help::{find_by_alias, find_by_reach, home_page};
 use crate::help_render::{RichMode, render_page};
 use crate::lyxserver::RefreshMode;
 use crate::paths::{StateScope, resolve_state_paths};
-use crate::query::{build_traversal_state_index, query_with_prose_scope};
+use crate::query::query_with_prose_scope;
 use crate::tracked_changes::{has_layout_ancestor, is_content_node};
+use crate::traversal::TraversalIndex;
 use common::{
     BIB_SPEC, CliError, DUMP_SPEC, EMPTY_SPEC, FIND_SPEC, INIT_SPEC, INSERT_SPEC, OUTLINE_SPEC,
     READ_SPEC, SET_SPEC, TABLE_SPEC, assert_no_selector_mistakes, author_name_problem,
@@ -354,7 +355,7 @@ or create a local .lq directory and run the command from that project.",
             return Ok(());
         }
         "table" => {
-            let traversal = build_traversal_state_index(&ast, ast.root());
+            let traversal = TraversalIndex::styles(&ast);
             let table_rest = parsed.positional.get(1..).unwrap_or(&[]);
             let env = MutationEnv {
                 file_path,
@@ -394,7 +395,7 @@ or create a local .lq directory and run the command from that project.",
     };
     assert_no_selector_mistakes(selector)?;
 
-    let traversal = build_traversal_state_index(&ast, ast.root());
+    let traversal = TraversalIndex::styles(&ast);
 
     let unsafe_nodes = nodes.iter().any(|&n| is_core_node(&ast, n));
     if unsafe_nodes && matches!(command, "set" | "delete" | "insert") {

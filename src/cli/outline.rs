@@ -9,13 +9,12 @@ use super::common::{
 use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::counters::{DocumentNumbers, float_kind, heading_levels, number_document};
-use crate::query::build_traversal_state_index;
+use crate::traversal::TraversalIndex;
+
 use crate::schema::{
     OutlineLayout, OutlineStyle, extract_document_layout_context, get_outline_layout,
 };
-use crate::text_utils::{
-    NonOutputIndex, TraversalState, document_branches, find_body, inset_args, inset_param,
-};
+use crate::text_utils::{NonOutputIndex, document_branches, find_body, inset_args, inset_param};
 use crate::tracked_changes::extract_all_text;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -40,7 +39,7 @@ struct Source<'a> {
     doc: &'a Document,
     addresses: QueryIndex,
     output_visibility: Option<NonOutputIndex>,
-    traversal: HashMap<NodeId, TraversalState>,
+    traversal: TraversalIndex,
     levels: HashMap<String, i32>,
     layout: Arc<OutlineLayout>,
     numbers: Arc<DocumentNumbers>,
@@ -369,7 +368,7 @@ impl<'a> Source<'a> {
             addresses: build_query_index(doc, doc.root()),
             output_visibility: branches
                 .map(|branches| NonOutputIndex::with_branches(doc, doc.root(), branches)),
-            traversal: build_traversal_state_index(doc, doc.root()),
+            traversal: TraversalIndex::changes(doc),
             levels: heading_levels(&layout),
             layout,
             numbers,

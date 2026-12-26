@@ -12,6 +12,7 @@ use crate::text_utils::{
     concatenate_text_nodes, direct_text_matches, inset_args,
 };
 use crate::tracked_changes::{self, AuthorError, extract_all_text, extract_children_text};
+use crate::traversal::TraversalIndex;
 use crate::undo::{SnapshotEntry, commit_mutation_with_lines};
 use std::collections::HashMap;
 use std::path::Path;
@@ -27,7 +28,7 @@ pub struct MutationEnv<'a> {
     pub source_lines: bool,
     pub author_name: &'a str,
     pub refresh: RefreshMode,
-    pub traversal: &'a HashMap<NodeId, TraversalState>,
+    pub traversal: &'a TraversalIndex,
 }
 
 impl MutationEnv<'_> {
@@ -229,7 +230,7 @@ pub(crate) fn hidden_prose_hint(
         visibility: &NonOutputIndex,
         scopes: &[NonOutputScope<'_>],
         phrase: &str,
-        traversal: &HashMap<NodeId, TraversalState>,
+        traversal: &TraversalIndex,
         hidden: &mut (bool, bool),
     ) -> bool {
         let item = doc.node(node);

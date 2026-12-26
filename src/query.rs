@@ -4,9 +4,10 @@ use crate::ast::{Document, NodeId, NodeKind};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
 use crate::text_utils::{
     NonOutputIndex, NonOutputScope, TextRegion, TextSegment, TraversalState,
-    advance_traversal_state, args_match_selector, clone_traversal_state, create_traversal_state,
-    enter_traversal_state, inset_args, invisible_inset_type, traversal_region,
+    advance_traversal_state, args_match_selector, create_traversal_state, enter_traversal_state,
+    inset_args, invisible_inset_type, traversal_region,
 };
+use crate::traversal::TraversalIndex;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -514,42 +515,24 @@ fn node_contains_text(
     span.contains(search)
 }
 
-pub fn build_traversal_state_index(
-    doc: &Document,
-    root: NodeId,
-) -> HashMap<NodeId, TraversalState> {
-    let mut index = HashMap::new();
-    fn walk(
-        doc: &Document,
-        list: &[NodeId],
-        inherited: &TraversalState,
-        collect_text: bool,
-        index: &mut HashMap<NodeId, TraversalState>,
-    ) {
-        let mut state = enter_traversal_state(inherited);
-        for &node in list {
-            if !matches!(doc.node(node).kind, NodeKind::Text { .. }) || collect_text {
-                index.insert(node, clone_traversal_state(&state));
+/// Structural selectors never inspect formatting or change history. Nested
+/// tests can contain arbitrary predicates, so give those full style state.
+fn selector_states(doc: &Document, groups: &Selector) -> TraversalIndex {
+    let mut changes = false;
+    for p in groups.iter().flatten().flat_map(|part| &part.pseudos) {
+        match p.name {
+            PseudoName::Property | PseudoName::Not | PseudoName::Until | PseudoName::Adjacent => {
+                return TraversalIndex::styles(doc);
             }
-            if let NodeKind::Block { tag, .. } = &doc.node(node).kind {
-                let child_collect = if tag == "layout" {
-                    true
-                } else if tag == "inset" {
-                    false
-                } else {
-                    collect_text
-                };
-                let children = doc.node(node).children.clone();
-                walk(doc, &children, &state, child_collect, index);
-            }
-            if let NodeKind::Property { key, value } = &doc.node(node).kind {
-                crate::text_utils::advance_traversal_state(&mut state, key, value.as_deref());
-            }
+            PseudoName::Change | PseudoName::Contains => changes = true,
+            _ => {}
         }
     }
-    let children = doc.node(root).children.clone();
-    walk(doc, &children, &create_traversal_state(), false, &mut index);
-    index
+    if changes {
+        TraversalIndex::changes(doc)
+    } else {
+        TraversalIndex::default()
+    }
 }
 
 const INACTIVE_PROPERTY_VALUES: &[&str] = &["default", "off", "no", "inherit"];
@@ -869,13 +852,13 @@ fn block_contains_property(
     doc: &Document,
     node: NodeId,
     prop: &PropertyArg,
-    state_index: &HashMap<NodeId, TraversalState>,
+    state_index: &TraversalIndex,
 ) -> bool {
     fn walk(
         doc: &Document,
         list: &[NodeId],
         prop: &PropertyArg,
-        state_index: &HashMap<NodeId, TraversalState>,
+        state_index: &TraversalIndex,
     ) -> bool {
         for &c in list {
             match &doc.node(c).kind {
@@ -901,13 +884,13 @@ fn block_contains_region(
     doc: &Document,
     node: NodeId,
     want: TextRegion,
-    state_index: &HashMap<NodeId, TraversalState>,
+    state_index: &TraversalIndex,
 ) -> bool {
     fn walk(
         doc: &Document,
         list: &[NodeId],
         want: TextRegion,
-        state_index: &HashMap<NodeId, TraversalState>,
+        state_index: &TraversalIndex,
     ) -> bool {
         for &c in list {
             match &doc.node(c).kind {
@@ -940,7 +923,7 @@ fn match_node(
     part: &SelectorPart,
     region: TextRegion,
     prop_state: &HashMap<String, Option<String>>,
-    state_index: &HashMap<NodeId, TraversalState>,
+    state_index: &TraversalIndex,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
 ) -> Result<bool, QueryError> {
@@ -1019,7 +1002,7 @@ fn match_node(
                 let inner_scope = inner_non_output_scope(scope, &inner);
                 let matches = find_descendants(
                     doc,
-                    &doc.node(node).children.clone(),
+                    &doc.node(node).children,
                     &inner,
                     state_index,
                     visibility,
@@ -1116,7 +1099,7 @@ fn find_descendants(
     doc: &Document,
     nodes: &[NodeId],
     part: &SelectorPart,
-    state_index: &HashMap<NodeId, TraversalState>,
+    state_index: &TraversalIndex,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
 ) -> Result<Vec<NodeId>, QueryError> {
@@ -1138,7 +1121,7 @@ fn find_descendants_into(
     nodes: &[NodeId],
     part: &SelectorPart,
     results: &mut Vec<NodeId>,
-    state_index: &HashMap<NodeId, TraversalState>,
+    state_index: &TraversalIndex,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
 ) -> Result<(), QueryError> {
@@ -1146,7 +1129,7 @@ fn find_descendants_into(
         let default_state = create_traversal_state();
         let state = state_index.get(&node).unwrap_or(&default_state);
         if matches!(doc.node(node).kind, NodeKind::Text { .. })
-            && !state_index.contains_key(&node)
+            && state_index.get(&node).is_none()
             && part
                 .pseudos
                 .iter()
@@ -1167,10 +1150,9 @@ fn find_descendants_into(
             results.push(node);
         }
         if is_block(doc, node) {
-            let children = doc.node(node).children.clone();
             find_descendants_into(
                 doc,
-                &children,
+                &doc.node(node).children,
                 part,
                 results,
                 state_index,
@@ -1208,7 +1190,7 @@ fn adjacent_matches(
     n: NodeId,
     inner: &SelectorPart,
     parent_index: &[Option<SiblingCtx>],
-    state_index: &HashMap<NodeId, TraversalState>,
+    state_index: &TraversalIndex,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
     default_state: &TraversalState,
@@ -1247,7 +1229,7 @@ fn find_siblings_into(
     siblings: &[NodeId],
     part: &SelectorPart,
     results: &mut Vec<NodeId>,
-    state_index: &HashMap<NodeId, TraversalState>,
+    state_index: &TraversalIndex,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
 ) -> Result<Option<(usize, NodeId)>, QueryError> {
@@ -1303,12 +1285,12 @@ fn subtree_has_match_before_or_at(
     block: NodeId,
     target: NodeId,
     inner: &SelectorPart,
-    state_index: &HashMap<NodeId, TraversalState>,
+    state_index: &TraversalIndex,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
 ) -> Result<SpanHit, QueryError> {
     let default_state = create_traversal_state();
-    for &child in &doc.node(block).children.clone() {
+    for &child in &doc.node(block).children {
         if child == target {
             let state = state_index.get(&child).unwrap_or(&default_state);
             return if match_node(
@@ -1457,7 +1439,7 @@ pub(crate) fn query_groups(
 ) -> Result<Vec<Vec<NodeId>>, QueryError> {
     let root = doc.root();
     let root_children = doc.node(root).children.clone();
-    let state_index = build_traversal_state_index(doc, root);
+    let state_index = selector_states(doc, groups);
 
     let needs_index = groups.iter().any(|g| {
         g.iter().any(|p| {
@@ -1556,7 +1538,7 @@ pub(crate) fn query_groups(
                     if is_block(doc, cn) {
                         next_nodes.extend(find_descendants(
                             doc,
-                            &doc.node(cn).children.clone(),
+                            &doc.node(cn).children,
                             part,
                             &state_index,
                             visibility,
@@ -1725,7 +1707,7 @@ fn until_keep(
     inner: &SelectorPart,
     anchor_groups: &HashMap<NodeId, Vec<AnchorEntry>>,
     parent_index: &[Option<SiblingCtx>],
-    state_index: &HashMap<NodeId, TraversalState>,
+    state_index: &TraversalIndex,
     visibility: &NonOutputIndex,
     scope: &NonOutputScope<'_>,
 ) -> Result<bool, QueryError> {

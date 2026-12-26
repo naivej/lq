@@ -27,6 +27,7 @@ mod serializer;
 mod table;
 mod text_utils;
 mod tracked_changes;
+mod traversal;
 mod undo;
 
 pub use ast::{Document, NodeData, NodeId, NodeKind};
@@ -68,8 +69,8 @@ pub use prose::{
 };
 pub use query::{
     Combinator, PseudoClass, PseudoName, QueryError, ScopePredicate, ScopeState, Selector,
-    SelectorPart, build_scope_predicate, build_traversal_state_index, is_valid_nth_match_formula,
-    parse_change_arg, parse_selector, property_state_at, query, selector_note_scope,
+    SelectorPart, build_scope_predicate, is_valid_nth_match_formula, parse_change_arg,
+    parse_selector, property_state_at, query, selector_note_scope,
 };
 pub use registry::{
     CHANGE_AXIS_KEYS, INLINE_PROPERTIES, INSET_CATALOG, InsetKind, InsetMeta,
@@ -95,6 +96,7 @@ pub use tracked_changes::{
     has_tracked_changes, is_change_closer, is_change_opener, is_content_node, parse_change_marker,
     resolve_author_id, scan_region_end, wrap_with_tracking,
 };
+pub use traversal::build_traversal_state_index;
 pub use undo::{
     CommitResult, SnapshotEntry, SnapshotFile, SnapshotMode, clear_snapshot, collect_snapshots,
     commit_mutation, find_node_path, load_snapshot, node_at_path, save_snapshot,

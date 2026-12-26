@@ -3,8 +3,9 @@
 use super::common::{CliError, ParsedArgs, assert_no_selector_mistakes, print_json, push_warning};
 use crate::annotated::Annotated;
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::query::{build_traversal_state_index, query};
+use crate::query::query;
 use crate::text_utils::{TextRegion, traversal_region};
+use crate::traversal::TraversalIndex;
 use serde::Serialize;
 
 fn parse_depth(raw: &str) -> Result<usize, CliError> {
@@ -89,7 +90,7 @@ pub fn run_dump(
         return Ok(());
     }
 
-    let traversal = build_traversal_state_index(ast, ast.root());
+    let traversal = TraversalIndex::changes(ast);
     let mut documents = Vec::with_capacity(roots.len());
     for root in roots {
         if let Some(limit) = depth {

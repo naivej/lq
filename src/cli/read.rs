@@ -3,14 +3,14 @@
 use super::common::{CliError, assert_no_selector_mistakes, print_json, push_warning};
 use crate::annotated::Annotated;
 use crate::ast::{Document, NodeId, NodeKind};
-use crate::query::{build_traversal_state_index, query_in_document_order};
+use crate::query::query_in_document_order;
 use crate::text_utils::{
     TextRegion, TraversalState, advance_traversal_state, enter_traversal_state, is_paragraph_block,
     separate_paragraph, traversal_region,
 };
 use crate::tracked_changes::{extract_all_text, is_change_closer, is_change_opener};
+use crate::traversal::TraversalIndex;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
 
 fn node_label(doc: &Document, id: NodeId) -> String {
     match &doc.node(id).kind {
@@ -104,7 +104,7 @@ fn contextual_text(doc: &Document, node: NodeId, state: Option<&TraversalState>)
     text
 }
 
-fn text_of_node(doc: &Document, id: NodeId, traversal: &HashMap<NodeId, TraversalState>) -> String {
+fn text_of_node(doc: &Document, id: NodeId, traversal: &TraversalIndex) -> String {
     let prefix = block_prefix(doc, id);
     if let NodeKind::Block { tag, .. } = &doc.node(id).kind
         && tag == "inset"
@@ -173,9 +173,9 @@ pub fn run_read(
 
     let mut result = Map::new();
     let traversal = if !count_only || text_only {
-        build_traversal_state_index(ast, ast.root())
+        TraversalIndex::changes(ast)
     } else {
-        HashMap::new()
+        TraversalIndex::default()
     };
 
     if count_only {

@@ -648,7 +648,7 @@ pub fn advance_change_depths(key: &str, deleted_depth: i32, inserted_depth: i32)
     }
 }
 
-fn is_change_marker_key(key: &str) -> bool {
+pub(crate) fn is_change_marker_key(key: &str) -> bool {
     key == "change_deleted" || key == "change_inserted" || key == "change_unchanged"
 }
 
