@@ -459,7 +459,10 @@ proptest! {
         let path = find_node_path(&doc, layout).unwrap();
         // The old writer puts the owner at EOF. Include escaped delimiters
         // and cross both the first and last read buffer boundaries.
-        let text = format!(r#"{text}{}],"filePath":"other.lyx"}}"#, "字🙂".repeat(padding));
+        let text = format!(
+            r#"{text}{}],"filePath":"other.lyx"}}"#,
+            "字🙂".repeat(padding)
+        );
         let mut property = json!({"type":"property","key":"series"});
         if value {
             property["value"] = json!("bold");
@@ -847,5 +850,59 @@ proptest! {
             .unwrap()
             .0;
         prop_assert_eq!(after, format!("<\n{first}\n{original}\n>\n"));
+    }
+
+    #[test]
+    fn restoring_wide_child_lists_preserves_interleaved_text_properties_and_insets(
+        copies in 30..155usize,
+        word in "[a-zé字🙂\"\\\\]{1,16}",
+        tracked in any::<bool>(),
+        insert in any::<bool>(),
+        wrapped in any::<bool>(),
+    ) {
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let mut body = String::new();
+        for n in 0..copies {
+            if !wrapped || n == 0 {
+                body.push_str("\\begin_layout Standard\n");
+            }
+            body.push_str(&format!(
+                "before {n}\n\\series bold\nword {word}\n\\series default\n"
+            ));
+            if n % 2 == 0 {
+                body.push_str(&format!(
+                    "\\begin_inset Foot\nstatus collapsed\n\n\\begin_layout Plain Layout\nnote {n} {word}\n\\end_layout\n\n\\end_inset\n"
+                ));
+            }
+            body.push_str(&format!(
+                "\\change_deleted 2 {}\nold {word}\n\\change_unchanged\nafter {n}\n",
+                900 + n
+            ));
+            if !wrapped || n + 1 == copies {
+                body.push_str("\\end_layout\n");
+            }
+        }
+        let file = env.write_lyx("wide.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        if insert {
+            env.run(&[
+                "insert",
+                path,
+                "layout[Standard]:last",
+                "after",
+                "--layout",
+                "Standard",
+                "--text",
+                "added",
+            ]);
+        } else {
+            env.run(&["set", path, "layout[Standard]", "start", "--find", "before"]);
+        }
+        prop_assert_ne!(fs::read(&file).unwrap(), before.clone());
+        let undo = env.run(&["undo", path]);
+        prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 }
