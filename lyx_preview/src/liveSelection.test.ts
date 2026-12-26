@@ -22,6 +22,7 @@ import {
   writeLiveSelectionFile,
   type LiveSelectionRecord,
 } from "./liveSelection";
+import { TokenIndex } from "./previewTokens";
 import type { LiveToken } from "./previewSession";
 
 const tokens: LiveToken[] = [
@@ -157,6 +158,40 @@ describe("resolveSelection / store", () => {
     const change = resolveSelection(tokens, "change-3", "x", false, baseCtx);
     assert.equal(change?.changeId, "change-3");
     assert.equal(change?.selector, "layout[Standard]:nth-match(4)");
+  });
+
+  it("only shifts a saved Include selection into the same child occurrence", () => {
+    fc.assert(fc.property(fc.integer({min:1,max:25}), fc.integer({min:1,max:9}),
+      fc.constantFrom("same","other-file","other-include","other-parent"), fc.boolean(),
+      (occurrence, count, origin, compact) => {
+        const store = new LiveSelectionStore();
+        const file = "/tmp/child.lyx";
+        const selector = "layout[Standard]:nth-match(1)";
+        const via = {file:baseCtx.file, selector:"inset[CommandInset include]:nth-match("+occurrence+")", line:2};
+        const token = {id:"tok-2", bundle:{selector, file, diskHash:"before", via, line:3}};
+        store.applySelect([token], token.id, "word", false, baseCtx);
+        const after = Array.from({length:count+1}, (_,i) => ({id:"tok-"+(i+1), deleted:false, children:["part "+i]}));
+        const nextVia = {...via, line:9};
+        if (origin === "other-parent") nextVia.file = "/tmp/another-master.lyx";
+        if (origin === "other-include") nextVia.selector += "2";
+        const child = {file:origin === "other-file" ? "/tmp/other.lyx" : file, diskHash:"after", via:nextVia};
+        const target = {id:"tok-"+(count+2), bundle:{selector, ...child, line:8}};
+        const rows = [...after.map(({id})=>({id,bundle:{selector}})),target];
+        const tokens = compact ? new TokenIndex({
+          ids:rows.map((_,i)=>i+1), selectors:rows.map(()=>selector),
+          lines:rows.map((_,i)=>i === rows.length-1 ? 8 : null),
+          includes:[{start:after.length,end:rows.length,...child}],
+        }, message => assert.fail(message)) : rows;
+        const source = {path:baseCtx.file, hashAlgorithm:"sha256", hashInput:"raw-file-bytes",
+          diskHash:"parent", lineEnding:"lf", lineCount:100, fresh:true} as const;
+        const next = store.rematch({html:"before"}, {html:"after",tokens,source}, true,
+          {edits:[],paragraphs:{before:[{id:"tok-1",deleted:false,children:["joined"]}],after,tail:1}})!;
+        assert.equal(next.file,file);
+        assert.equal(next.stale,origin !== "same");
+        assert.equal(next.line,origin === "same" ? 8 : undefined);
+        assert.equal(next.diskHash,origin === "same" ? "after" : "before");
+        assert.deepEqual(next.via,origin === "same" ? nextVia : {file:via.file,selector:via.selector});
+      }));
   });
 
   it("keeps the record when applySelect gets an unknown id", () => {

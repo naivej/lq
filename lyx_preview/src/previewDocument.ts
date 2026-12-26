@@ -55,7 +55,7 @@ export class PreviewDocument {
   get assetRoot(): string | undefined { return this.root; }
   error?: string;
 
-  constructor(public document: vscode.TextDocument, selection: LiveSelectionStore) {
+  constructor(public document: vscode.TextDocument, private readonly selection: LiveSelectionStore) {
     this.filePath = normalizeFsPath(document.uri.fsPath);
     if (document.isDirty) this.session.markStale();
     this.disposables.push(vscode.workspace.onDidSaveTextDocument(saved => {
@@ -190,7 +190,11 @@ export class PreviewDocument {
       directory = previous;
       this.session.stale = this.document.isDirty;
       this.abort = undefined;
-      this.notify("rendered", prior && pageUpdate(prior, render));
+      const update = prior && pageUpdate(prior, render);
+      if (prior && this.selection.belongsToPreview(this.filePath)) {
+        this.selection.rematch(prior, render, this.session.stale, update);
+      }
+      this.notify("rendered", update);
     } catch (error) {
       if (abort.signal.aborted || !this.session.applyFailure(generation)) return;
       this.abort = undefined;

@@ -616,6 +616,93 @@ describe("native Preview provider and commands", () => {
     }), {numRuns: 12});
   });
 
+  it("never publishes a recycled paragraph selector as fresh on a full repaint", async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({min:2,max:9}),
+      fc.constantFrom("before","after","reordered","duplicate"), fc.boolean(), fc.boolean(),
+      async (at, where, caret, partial) => {
+        const doc = document(A), view = panel(true);
+        let changed = false;
+        const selector = (i:number) => "layout[Standard]:nth-match(" + i + ")";
+        pending = async path => {
+          const rows = Array.from({length:12}, (_,i) => "Paragraph "+(i+1)+" &amp; 字");
+          if (changed) {
+            if (where === "reordered") rows.reverse();
+            else rows.splice(where === "before" ? 0 : rows.length,0,where === "duplicate" ? rows[at-1] : "Extra");
+          }
+          const page = rows.map((text,i) => `<div class="standard" id="tok-${i+1}" data-ref="tok-${i+1}"><em>${text}</em></div>`).join("");
+          return {...render(path),
+            html:`<article class="lyx-live"><h1>${changed?"After":"Before"}</h1>${page}</article>`,
+            tokens:rows.map((_,i) => ({id:"tok-"+(i+1),bundle:{selector:selector(i+1),line:3*i+11}}))};
+        };
+        try {
+          await resolve(doc,view);
+          view.message.fire({type:"ready"});
+          const selectedText = caret ? "" : partial ? "Paragraph" : "Paragraph "+at+" & 字";
+          view.message.fire({type:"select",id:"tok-"+at,selectedText});
+          changed = true;
+          await doc.save();
+          await new Promise<void>(done => setImmediate(done));
+          assert.ok(view.webview.html.includes("<h1>After</h1>"));
+          const record = selectionWrites.at(-1)?.record;
+          assert.equal(record?.selectedText,selectedText);
+          const ambiguous = where !== "after" || caret;
+          assert.equal(record?.stale,ambiguous);
+          assert.equal(record?.line,ambiguous ? undefined : 3*(at-1)+11);
+        } finally { view.dispose(); }
+      }), {numRuns:48});
+  });
+
+  it("moves saved selections with the unchanged tail and leaves a cut owner stale until reselected", async () => {
+    const tick = () => new Promise<void>(done => setImmediate(done));
+    await fc.assert(fc.asyncProperty(fc.integer({min:2,max:9}), fc.integer({min:1,max:6}),
+      fc.integer({min:2,max:13}), fc.boolean(), async (splitBy, start, suffix, merging) => {
+        const doc = document(A), view = panel(true);
+        let split = merging;
+        const selector = (n:number) => "layout[Standard]:nth-match("+n+")";
+        const position = () => start + (split ? splitBy : 0) + suffix;
+        pending = async file => {
+          const text = Array.from({length:start-1}, (_,i) => "first "+i)
+            .concat(split ? Array.from({length:splitBy+1}, (_,i) => "part "+i) : ["joined"])
+            .concat(Array.from({length:suffix+1}, (_,i) => "last "+i));
+          const html = text.map((t,i) => `<div class="standard" id="tok-${i+1}" data-ref="tok-${i+1}">${t}</div>`).join("");
+          return {...render(file), html:'<article class="lyx-live">'+html+'</article>',
+            tokens:text.map((_,i) => ({id:"tok-"+(i+1),bundle:{selector:selector(i+1),line:(i+1)*3}}))};
+        };
+        try {
+          await resolve(doc,view);
+          let page = view.page();
+          view.message.fire({type:"ready",page});
+          const selectedText = "last "+(suffix-1);
+          view.message.fire({type:"select",id:"tok-"+position(),selectedText,page});
+          async function save() {
+            split = !split;
+            await doc.save();
+            await tick();
+            const update = view.webview.messages.at(-1);
+            assert.equal(update.type,"refreshText");
+            page = update.page;
+            view.message.fire({type:"ready",page});
+            return selectionWrites.at(-1)?.record;
+          }
+          for (let round=0; round<3; round++) {
+            const next = await save();
+            assert.equal(next?.selectedText,selectedText);
+            assert.equal(next?.selector,selector(position()));
+            assert.equal(next?.line,3*position());
+            assert.equal(next?.stale,false);
+          }
+          view.message.fire({type:"select",id:"tok-"+start,selectedText:split ? "part 0" : "joined",page});
+          for (let round=0; round<2; round++) {
+            const cut = await save();
+            assert.equal(cut?.stale,true);
+            assert.ok(cut && !Object.hasOwn(cut,"line"));
+          }
+          view.message.fire({type:"select",id:"tok-"+position(),selectedText,page});
+          assert.equal((await save())?.stale,false);
+        } finally { view.dispose(); }
+      }), {numRuns:14});
+  });
+
   it("shares a tracked paragraph revision but keeps the surviving authors of each split", async () => {
     const choice = fc.option(fc.subarray(["Alice","Bob","Renée"]),{nil:null});
     await fc.assert(fc.asyncProperty(fc.array(choice,{minLength:2,maxLength:5}), async filters => {

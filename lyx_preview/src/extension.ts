@@ -217,7 +217,10 @@ class LivePreviewPanel {
         this.authors = retainAuthors(this.authors, render.changes);
         if (first) {
           this.publishOutline(render);
-          this.rematchSelection();
+          const selection = this.host.selection;
+          if (!selection.get() || selection.belongsToPreview(this.filePath)) {
+            this.publishSelection(selection.get());
+          }
         } else if (event === "attached" && this.panel.active) {
           this.syncOutline();
         }
@@ -340,18 +343,6 @@ class LivePreviewPanel {
       this.publishOutline(this.session.lastValid);
     } else {
       this.outlineTree.refresh(this.filePath, bufferHeadings(this.document));
-    }
-  }
-
-  private rematchSelection(): void {
-    const render = this.session.lastValid;
-    if (!render) return;
-    const selection = this.host.selection;
-    const record = selection.get();
-    if (!record || selection.belongsToPreview(this.filePath)) {
-      this.publishSelection(record
-        ? selection.rematch(render.tokens, this.filePath, render.source.diskHash, this.session.stale)
-        : undefined);
     }
   }
 

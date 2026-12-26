@@ -3,9 +3,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { confirmsParagraph, type PageUpdate } from "./previewUpdate";
+import type { ParagraphUpdate } from "./paragraphUpdate";
 import { sameFsPath } from "./fsPath";
 import { tokenById, type LiveTokens } from "./previewTokens";
-import { isSavedSourceLine, type LiveToken, type LiveTokenVia } from "./previewSession";
+import { isSavedSourceLine, type LiveRender, type LiveToken, type LiveTokenVia } from "./previewSession";
 
 export const LQSEL_FILENAME = "lqsel.json";
 
@@ -107,6 +109,40 @@ export function resolveSelection(
   });
 }
 
+function sameOrigin(previous: LiveSelectionRecord, token: LiveToken, previewFile: string): boolean {
+  const origin = previous.via;
+  const { file, via } = token.bundle;
+  return sameFsPath(file ?? previewFile, previous.file) &&
+    (!origin || Boolean(via && via.selector === origin.selector && sameFsPath(via.file, origin.file)));
+}
+
+function matchToken(previous: LiveSelectionRecord, tokens: LiveTokens, file: string, id?: string): LiveToken | undefined {
+  const sameOwner = (token: LiveToken) => sameOrigin(previous, token, file) &&
+    token.bundle.selector === previous.selector && (!!previous.changeId || !token.id.startsWith("change-"));
+  if (previous.changeId) {
+    const change = tokenById(tokens, previous.changeId);
+    return change && sameOwner(change) ? change : undefined;
+  }
+  if (id && !Array.isArray(tokens)) {
+    const sameId = tokens.get(id);
+    if (sameId && sameOwner(sameId)) return sameId;
+  }
+  return Array.isArray(tokens)
+    ? tokens.find(sameOwner)
+    : tokens.findSelector(previous.selector, sameOwner);
+}
+
+function refreshRecord(previous: LiveSelectionRecord, token: LiveToken | undefined, master: PreviewIdentity) {
+  if (token) return recordFor(token, master, previous);
+  const next = { ...previous, stale: true };
+  delete next.line;
+  if (previous.via) {
+    const { file, selector } = previous.via;
+    next.via = { file, selector };
+  }
+  return next;
+}
+
 export function rematchSelection(
   previous: LiveSelectionRecord,
   tokens: LiveTokens,
@@ -114,39 +150,28 @@ export function rematchSelection(
   previewDiskHash: string,
   stale: boolean,
 ): LiveSelectionRecord {
-  const origin = previous.via;
-  const sameOwner = (token: LiveToken) => {
-    const { via } = token.bundle;
-    // Change ordinals can be reused when a different child replaces an Include.
-    // Match the target as well as the Include that exposed it.
-    if (!sameFsPath(token.bundle.file ?? previewFile, previous.file)) return false;
-    if (token.bundle.selector !== previous.selector) return false;
-    if (!previous.changeId && token.id.startsWith("change-")) return false;
-    return !origin || Boolean(via && via.selector === origin.selector && sameFsPath(via.file, origin.file));
-  };
-  let match: LiveToken | undefined;
-  if (previous.changeId) {
-    const change = tokenById(tokens, previous.changeId);
-    if (change && sameOwner(change)) match = change;
-  } else {
-    match = Array.isArray(tokens)
-      ? tokens.find(sameOwner)
-      : tokens.findSelector(previous.selector, sameOwner);
+  return refreshRecord(previous, matchToken(previous, tokens, previewFile),
+    {file:previewFile, diskHash:previewDiskHash, stale});
+}
+
+// A paragraph split reuses positional selectors for different text. Follow
+// an owner only through an unchanged suffix verified by paragraphUpdate.
+// Inside the splice the original selection may no longer have one owner.
+function movedOwner(id: string | undefined, update: ParagraphUpdate | undefined): string | null | undefined {
+  if (!update || !id || update.before.length === update.after.length) return;
+  const index = update.before.findIndex(p => p.id === id);
+  if (index !== -1) {
+    return JSON.stringify(update.before[index]) === JSON.stringify(update.after[index]) ? undefined : null;
   }
-  if (!match) {
-    const next = { ...previous, stale: true };
-    delete next.line;
-    if (previous.via) {
-      const { file, selector } = previous.via;
-      next.via = { file, selector };
-    }
-    return next;
-  }
-  return recordFor(match, {file:previewFile, diskHash:previewDiskHash, stale}, previous);
+  if (!update.tail || !/^tok-[1-9]\d*$/.test(id)) return;
+  const start = Number(update.before[0].id.slice(4));
+  const offset = Number(id.slice(4)) - start - update.before.length;
+  if (offset >= 0 && offset < update.tail) return "tok-" + (start + update.after.length + offset);
+  return;
 }
 
 export class LiveSelectionStore {
-  private current: { record: LiveSelectionRecord; previewFile: string } | undefined;
+  private current: { record: LiveSelectionRecord; previewFile: string; id?: string; detached?: boolean } | undefined;
 
   get(): LiveSelectionRecord | undefined {
     return this.current?.record;
@@ -172,7 +197,7 @@ export class LiveSelectionStore {
     ctx: SelectionContext,
   ): LiveSelectionRecord | undefined {
     const next = resolveSelection(tokens, id, selectedText, multi, ctx);
-    if (next) this.set(next, ctx.file);
+    if (next) this.current = { record: next, id, previewFile: ctx.file };
     return this.get();
   }
 
@@ -190,14 +215,33 @@ export class LiveSelectionStore {
   }
 
   rematch(
-    tokens: LiveTokens,
-    file: string,
-    diskHash: string,
+    previous: Pick<LiveRender, "html">,
+    render: Pick<LiveRender, "html" | "tokens" | "source">,
     stale: boolean,
+    update?: PageUpdate,
   ): LiveSelectionRecord | undefined {
     const current = this.current;
-    if (!current) return undefined;
-    current.record = rematchSelection(current.record, tokens, file, diskHash, stale);
+    if (!current || current.detached) return current?.record;
+    const { tokens, html, source: { diskHash } } = render;
+    const { record, id, previewFile: file } = current;
+    const moved = movedOwner(id, update?.paragraphs);
+    let token: LiveToken | undefined;
+    if (moved === undefined) {
+      token = matchToken(record, tokens, file, id);
+      if (!update && id && previous.html !== html &&
+          /layout\[Standard\]:nth-match\(\d+\)$/.test(record.selector) &&
+          (!token || !confirmsParagraph(previous.html, id, html, token.id, record.selectedText))) {
+        token = undefined;
+      }
+    } else if (moved) {
+      const candidate = tokenById(tokens, moved);
+      if (candidate && sameOrigin(record, candidate, file)) token = candidate;
+    }
+    // A later save can reuse the old selector. Wait for an explicit
+    // selection before publishing a fresh pointer to an ambiguous edit.
+    current.detached = !token;
+    current.id = token?.id;
+    current.record = refreshRecord(record, token, {file, diskHash, stale});
     return current.record;
   }
 

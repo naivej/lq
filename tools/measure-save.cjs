@@ -10,7 +10,9 @@ const { runLivePreview } = require("../lyx_preview/out/lqRunner");
 const { pageUpdate } = require("../lyx_preview/out/previewUpdate");
 
 const binary = resolve(process.argv[2] || "target/release/lq");
-const paragraphs = 5000;
+const paragraphs = Number(process.argv.find(arg => arg.startsWith("--paragraphs="))?.slice(13) ?? 5000);
+assert.ok(Number.isSafeInteger(paragraphs) && paragraphs >= 6 && paragraphs % 2 === 0, "Use an even paragraph count of 6 or more.");
+const split = process.argv.includes("--split");
 // Alternate the first tracked replacement with accepting every pending change.
 const review = process.argv.includes("--review");
 const styled = process.argv.includes("--styled");
@@ -47,8 +49,8 @@ async function measure() {
       writeFileSync(file, "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n" +
         "\\textclass article\n\\author 1 \"Alice\"\n\\end_header\n\\begin_body\n" +
         unchanged.repeat(paragraphs/2-Number(graphic)) + figure +
-        paragraph("Revised\n" + edit) +
-        unchanged.repeat(paragraphs/2-1) + "\\end_body\n\\end_document\n");
+        (split && n%2 ? paragraph("Revised") + paragraph(edit) : paragraph("Revised\n" + edit)) +
+        unchanged.repeat(paragraphs/2-2) + paragraph("End") + "\\end_body\n\\end_document\n");
     }
     const read = () => runLivePreview(binary, file, 30000, undefined, undefined, undefined, undefined, dir);
     write(0);
@@ -76,10 +78,10 @@ async function measure() {
         } else {
           const update = pageUpdate(previous, next);
           assert.ok(update);
-          assert.equal(!!update.paragraphs, review);
+          assert.equal(!!update.paragraphs, review || split);
           const edits = update.edits.map(edit =>
             edit.image ? {...edit, src: require("node:url").pathToFileURL(edit.after).href} : edit);
-          assert.equal(edits.length, Number(!review) + Number(graphic));
+          assert.equal(edits.length, Number(!review && !split) + Number(graphic));
           const data = {type:"refreshText", base: String(page-1), page: String(page), ...update, edits, stale:false};
           bytes = Buffer.byteLength(JSON.stringify(data));
           const {window} = current;
@@ -88,10 +90,12 @@ async function measure() {
         const end = performance.now();
         assert.equal(current.ready(), String(page));
         const doc = current.window.document;
+        const extra = Number(split && page%2 === 1);
+        assert.equal(doc.getElementById("tok-"+(paragraphs+Number(graphic)+extra)).textContent,"End");
         if (review && page%2) {
           assert.equal(doc.getElementById("lyx-authors"),null);
           assert.equal(doc.querySelector("ins,del"),null);
-          assert.equal(doc.getElementById("tok-"+(paragraphs/2+1+Number(graphic))).textContent,"Revisedaccepted");
+          assert.equal(doc.getElementById("tok-"+(paragraphs/2+1+Number(graphic))).textContent,split ? "Revised" : "Revisedaccepted");
         } else {
           assert.equal(doc.querySelector("ins").textContent, "text <" + page + "> & more");
           if (review) assert.equal(doc.querySelector("del").textContent,"old");
@@ -106,7 +110,7 @@ async function measure() {
     console.table([true,false].map(full => {
       const samples = rows.filter(row => row.full === full);
       const mid = k => median(samples.map(row=>row[k]));
-      return {paragraphs, review, styled, graphic, method:full?"full":"update", pageBytes:mid("bytes"),
+      return {paragraphs, split, review, styled, graphic, method:full?"full":"update", pageBytes:mid("bytes"),
         cliAndParseMs:mid("host"), pageMs:mid("dom"), combinedMs:mid("total")};
     }));
   } finally {

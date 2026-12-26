@@ -206,6 +206,65 @@ describe("Changes menu", () => {
     }), {numRuns:20});
   });
 
+  it("keeps the unchanged tail and its selection targets after a split or merge", () => {
+    const div = (n:number, text:string) =>
+      `<div class="standard" id="tok-${n}" data-ref="tok-${n}">${text}</div>`;
+    const page = (html:string) => ({html, diagnostics:[], changes:[]} as unknown as LiveRender);
+    fc.assert(fc.property(fc.integer({min:1,max:120}), fc.integer({min:1,max:6}),
+      fc.integer({min:2,max:18}), fc.boolean(), fc.boolean(), (start, added, tail, merge, overlap) => {
+        const body = (split:boolean) => {
+          const count = split ? added + 1 : 1;
+          const prose = Array.from({length:count}, (_,i) => div(start+i, overlap && i === count-1
+            ? "Last" : split ? "<strong>new "+i+"</strong>" : "original")).join("");
+          const rest = Array.from({length:tail}, (_,i) => div(start+count+i, "Later &amp; "+i)).join("");
+          return "<header>Heading</header>" + prose +
+            '<details><summary>Keep open</summary></details>' + rest;
+        };
+        const before = body(merge), after = body(!merge);
+        const update = pageUpdate(page(before),page(after));
+        assert.ok(update?.paragraphs);
+        assert.equal(update.paragraphs.before.length,merge ? added+1 : 1);
+        assert.equal(update.paragraphs.after.length,merge ? 1 : added+1);
+        const ui = controls(before, [], null, "tracked", 12);
+        try {
+          const request = {type:"refreshText",base:"12",page:"13",...update};
+          const original = ui.$("article").innerHTML;
+          const details = ui.$<HTMLDetailsElement>("details");
+          const nodes = Array.from(ui.doc.querySelectorAll<HTMLElement>("article div.standard")).slice(-tail);
+          const last = nodes.at(-1)!;
+          last.dataset.ref = "tok-0";
+          ui.receive(request);
+          assert.deepEqual(ui.messages.at(-1),{type:"repaint",page:"13"});
+          last.dataset.ref = last.id;
+          assert.equal(ui.$("article").innerHTML,original);
+          if (!merge) {
+            const extra = ui.doc.createElement("div");
+            extra.id = "tok-"+(start+tail+added);
+            ui.doc.body.append(extra);
+            ui.receive(request);
+            assert.deepEqual(ui.messages.at(-1),{type:"repaint",page:"13"});
+            extra.remove();
+            assert.equal(ui.$("article").innerHTML,original);
+          }
+
+          details.open = true;
+          ui.receive(request);
+          assert.deepEqual(ui.messages.at(-1),{type:"ready",page:"13"});
+          assert.equal(ui.$("details"),details);
+          assert.equal(details.open,true);
+          for (const [i,node] of nodes.entries()) {
+            const id = "tok-"+(start+(merge ? 1 : added+1)+i);
+            assert.equal(ui.doc.getElementById(id),node);
+            assert.equal(node.dataset.ref,id);
+          }
+          details.open = false;
+          const expected = ui.doc.createElement("template");
+          expected.innerHTML = after;
+          assert.equal(ui.$("article").innerHTML, expected.innerHTML);
+        } finally { ui.window.close(); }
+      }), {numRuns:28});
+  });
+
   it("reconciles tracked edits, reviewer lists and filters with a fresh page in each view mode", () => {
     const entry = fc.record({
       who: fc.constantFrom("Alice","Bob","Dana & <co>","'\"字"),

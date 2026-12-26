@@ -30,6 +30,33 @@ function plain(html: string): boolean {
   return !/[<>\r\0]|&(?!(?:amp|lt|gt|quot|#39);)/.test(html);
 }
 
+// When structural changes force a repaint an old ordinal may name a
+// different paragraph. Require the entire formatted paragraph to survive
+// uniquely in both revisions. Shared words alone cannot confirm a match.
+function uniqueBody(html: string, id: string) {
+  if (!/^tok-[1-9]\d*$/.test(id)) return;
+  const marker = ' id="' + id + '" data-ref="' + id + '"';
+  const at = html.indexOf(marker);
+  if (at < 0 || !html.startsWith('<div class="standard"', html.lastIndexOf("<", at))) return;
+  const start = html.indexOf(">", at);
+  const end = html.indexOf("</div>", start);
+  if (start < 0 || end <= start || end - start > 65536) return;
+  const body = html.slice(start, end + 6);
+  if (html.indexOf(body) !== start || html.indexOf(body, start + 1) >= 0) return;
+  return body;
+}
+
+export function confirmsParagraph(previous: string, oldId: string, html: string, id: string, selected: string): boolean {
+  if (!selected) return false;
+  const body = uniqueBody(previous, oldId);
+  if (!body || body !== uniqueBody(html, id)) return false;
+  const text = body.slice(1, -6).replace(/<\/?(?:em|strong|s|u)>/g, "");
+  if (!plain(text)) return false;
+  const decoded = decodePreviewText(text);
+  const pos = decoded.indexOf(selected);
+  return pos >= 0 && pos === decoded.lastIndexOf(selected);
+}
+
 const mapped = /^<(div|p|li|dt|dd|h[1-6]|ins|del|blockquote)\b[^<>]*? id="([\w-]+)" data-ref="\2"[^<>]*>$/;
 const font = /^<(\/?)(em|strong|s|u|span)(?: [\w-]+="[^"<>]*")*>$/;
 
