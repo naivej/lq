@@ -177,4 +177,91 @@ proptest! {
             phantom
         );
     }
+
+    // LyX 2.5.0 XHTML emits an empty <mtd> with <mrow/> for D&
+    // in a two-column matrix. Only the final entirely blank row goes
+    // away. An empty first cell or a blank row inside the matrix stays.
+    #[test]
+    fn explicit_empty_cells_keep_their_positions_across_row_breaks(
+        cols in 2..14usize,
+        rows in prop::collection::vec(any::<u16>(), 2..14),
+        empty_tail in any::<bool>(),
+        array in any::<bool>(),
+    ) {
+        let mut expected = String::from("<mtable>");
+        let mut lines = Vec::new();
+        for (i, mask) in rows.iter().enumerate() {
+            expected.push_str("<mtr>");
+            let mut cells = Vec::new();
+            for j in 0..cols {
+                let occupied = if i + 1 == rows.len() {
+                    j == 0
+                } else if i == 0 {
+                    j == cols - 1
+                } else {
+                    mask & (1 << j) != 0
+                };
+                if occupied {
+                    let value = i * cols + j;
+                    cells.push(value.to_string());
+                    expected.push_str(&format!("<mtd><mn>{value}</mn></mtd>"));
+                } else {
+                    cells.push(String::new());
+                    expected.push_str("<mtd><mrow/></mtd>");
+                }
+            }
+            lines.push(cells.join("&"));
+            expected.push_str("</mtr>");
+        }
+        expected.push_str("</mtable>");
+        if empty_tail {
+            lines.push("&".repeat(cols - 1));
+        }
+        let (env, spec) = if array {
+            ("array", format!("{{{}}}", "c".repeat(cols)))
+        } else {
+            ("matrix", String::new())
+        };
+        let tex = format!(
+            "\\begin{{{env}}}{spec}{}\\end{{{env}}}",
+            lines.join("\\\\\n")
+        );
+        prop_assert_eq!(math(&tex), expected, "{}", tex);
+    }
+
+    #[test]
+    fn chained_atoms_wrap_exactly_once_and_bind_scripts_to_their_bases(
+        atoms in prop::collection::vec(
+            (
+                prop::sample::select(vec![
+                    ("x", "<mi>x</mi>"),
+                    ("+", "<mo>+</mo>"),
+                    ("\\alpha ", "<mi>α</mi>"),
+                    ("{2}", "<mn>2</mn>"),
+                    ("{}", "<mrow/>"),
+                ]),
+                prop::option::of(0..50usize),
+            ),
+            1..110,
+        ),
+    ) {
+        let mut source = String::new();
+        let mut expected = String::new();
+        if atoms.len() > 1 {
+            expected.push_str("<mrow>");
+        }
+        for ((tex, atom), script) in &atoms {
+            source.push_str(tex);
+            if let Some(value) = script {
+                source.push_str(&format!("_{{{value}}}"));
+                expected.push_str(&format!("<msub>{atom}<mn>{value}</mn></msub>"));
+            } else {
+                expected.push_str(atom);
+            }
+        }
+        if atoms.len() > 1 {
+            expected.push_str("</mrow>");
+        }
+        prop_assert_eq!(math(&source), expected, "{}", source);
+    }
 }

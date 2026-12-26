@@ -875,38 +875,34 @@ fn strip_cmd_word(s: &str, name: &str) -> String {
     out
 }
 
-fn line_to_mathml(clean: &str, macros: Option<&MathMacroMap>) -> String {
-    if clean.contains('&') {
-        let cells: Vec<String> = split_top_level(clean, "&")
-            .into_iter()
-            .map(|c| {
-                let inner = latex_to_mathml(c, macros, 0);
-                let inner = if inner.is_empty() {
-                    "<mrow/>".into()
-                } else {
-                    inner
-                };
-                format!("<mtd>{inner}</mtd>")
-            })
-            .collect();
-        format!("<mtable><mtr>{}</mtr></mtable>", cells.join(""))
-    } else {
-        latex_to_mathml(clean, macros, 0)
-    }
-}
-
-fn math_html(tex: &str, display: bool, multiline: bool, macros: Option<&MathMacroMap>) -> String {
+fn write_math_html(
+    out: &mut String,
+    tex: &str,
+    display: bool,
+    multiline: bool,
+    macros: Option<&MathMacroMap>,
+) {
     let body = strip_line_commands(tex);
-    let inner = if multiline {
-        line_to_mathml(&body, macros)
+    out.push_str("<math xmlns=\"http://www.w3.org/1998/Math/MathML\"");
+    if display {
+        out.push_str(" display=\"block\"");
+    }
+    out.push_str("><semantics>");
+    if multiline && body.contains('&') {
+        out.push_str("<mtable><mtr>");
+        for cell in split_top_level(&body, "&") {
+            let inner = latex_to_mathml(cell, macros, 0);
+            out.push_str("<mtd>");
+            out.push_str(if inner.is_empty() { "<mrow/>" } else { &inner });
+            out.push_str("</mtd>");
+        }
+        out.push_str("</mtr></mtable>");
     } else {
-        latex_to_mathml(&body, macros, 0)
-    };
-    let display_attr = if display { " display=\"block\"" } else { "" };
-    format!(
-        "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"{display_attr}><semantics>{inner}<annotation encoding=\"application/x-tex\">{}</annotation></semantics></math>",
-        escape_live_html(&body)
-    )
+        out.push_str(&latex_to_mathml(&body, macros, 0));
+    }
+    out.push_str("<annotation encoding=\"application/x-tex\">");
+    crate::html_escape::push_escaped(out, &body);
+    out.push_str("</annotation></semantics></math>");
 }
 
 fn line_eqno_html(line: &FormulaLine<'_>, no: Option<&str>) -> String {
@@ -966,14 +962,15 @@ impl MathCache {
             out.push_str(html);
             return;
         }
-        let html = math_html(tex, display, false, macros);
-        out.push_str(&html);
+        let start = out.len();
+        write_math_html(out, tex, display, false, macros);
+        let html = &out[start..];
         // Limit both entry overhead and payloads on documents full of
         // unique expressions. Large aligned displays bypass the cache.
         let size = tex.len() + html.len();
         if cache.len() < 256 && self.bytes + size <= 256 * 1024 {
             self.bytes += size;
-            cache.insert(tex.to_owned(), html);
+            cache.insert(tex.to_owned(), html.to_owned());
         }
     }
 }
@@ -1007,7 +1004,7 @@ impl FormulaLinePlan<'_> {
             if !multiline && let Some(cache) = cache.as_deref_mut() {
                 cache.append(&mut out, line.tex, self.display, macros);
             } else {
-                out.push_str(&math_html(line.tex, self.display, multiline, macros));
+                write_math_html(&mut out, line.tex, self.display, multiline, macros);
             }
             out.push_str(&line_eqno_html(line, equation_no.get(i).copied().flatten()));
             out.push_str("</span>");
@@ -1016,6 +1013,36 @@ impl FormulaLinePlan<'_> {
             out.push_str("</span>");
         }
         out
+    }
+}
+
+/// MathML needs a row only for two or more atoms. Keep the last one
+/// pending for a following script or infix fraction and append completed
+/// atoms in order. Long formulas never need a vector of individual strings.
+#[derive(Default)]
+struct MathRow {
+    html: String,
+    pending: Option<String>,
+}
+
+impl MathRow {
+    fn push(&mut self, next: String) {
+        if let Some(last) = self.pending.replace(next) {
+            if self.html.is_empty() {
+                self.html.push_str("<mrow>");
+            }
+            self.html.push_str(&last);
+        }
+    }
+
+    fn finish(mut self) -> String {
+        let last = self.pending.unwrap_or_default();
+        if self.html.is_empty() {
+            return last;
+        }
+        self.html.push_str(&last);
+        self.html.push_str("</mrow>");
+        self.html
     }
 }
 

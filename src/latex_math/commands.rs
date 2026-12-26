@@ -111,7 +111,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn optional_argument(&mut self) -> Option<String> {
+    pub(super) fn optional_argument(&mut self) -> Option<String> {
         if self.peek() != Some('[') {
             return None;
         }
@@ -401,7 +401,7 @@ impl<'a> Parser<'a> {
 
     fn parse_left(&mut self) -> String {
         let open = self.read_delimiter();
-        let mut parts = Vec::new();
+        let mut parts = MathRow::default();
         let mut close = None;
         while self.i < self.s.len() && self.peek() != Some('}') {
             self.skip_space();
@@ -415,11 +415,7 @@ impl<'a> Parser<'a> {
             }
             parts.push(self.parse_with_scripts());
         }
-        let inner = match parts.len() {
-            0 => String::new(),
-            1 => parts.remove(0),
-            _ => format!("<mrow>{}</mrow>", parts.join("")),
-        };
+        let inner = parts.finish();
         self.wrap_fences(&open, &inner, close.as_deref())
     }
 }

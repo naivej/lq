@@ -62,7 +62,7 @@ fn parse_cd_arrow(line: &str, at: usize, work: &mut MathWork) -> (String, usize)
 fn expand_chem_expr(tex: &str, work: &mut MathWork) -> String {
     let s = tex.trim();
     let b = s.as_bytes();
-    let mut parts: Vec<String> = Vec::new();
+    let mut parts = MathRow::default();
     let mut i = 0usize;
     while i < b.len() {
         if s[i..].starts_with("<=>") || s[i..].starts_with("<->") {
@@ -82,7 +82,7 @@ fn expand_chem_expr(tex: &str, work: &mut MathWork) -> String {
             let tag = if b[i] == b'^' { "msup" } else { "msub" };
             i += 1;
             let script = take_group(s, &mut i, '{', '}').unwrap_or_else(|| take_scalar(s, &mut i));
-            let prev = parts.pop().unwrap_or_else(|| "<mrow/>".into());
+            let prev = parts.pending.take().unwrap_or_else(|| "<mrow/>".into());
             parts.push(format!(
                 "<{tag}>{prev}{}</{tag}>",
                 mathml_with_work(script, None, 0, work)
@@ -95,11 +95,8 @@ fn expand_chem_expr(tex: &str, work: &mut MathWork) -> String {
                 n.push(b[i] as char);
                 i += 1;
             }
-            if parts
-                .last()
-                .is_some_and(|p| p.starts_with("<mi"))
-            {
-                let prev = parts.pop().unwrap();
+            if parts.pending.as_ref().is_some_and(|p| p.starts_with("<mi")) {
+                let prev = parts.pending.take().unwrap();
                 parts.push(format!("<msub>{prev}<mn>{n}</mn></msub>"));
             } else {
                 parts.push(format!("<mn>{n}</mn>"));
@@ -137,11 +134,10 @@ fn expand_chem_expr(tex: &str, work: &mut MathWork) -> String {
         let ch = take_scalar(s, &mut i);
         parts.push(format!("<mtext>{}</mtext>", escape_live_html(ch)));
     }
-    match parts.len() {
-        0 => "<mrow/>".into(),
-        1 => parts.remove(0),
-        _ => format!("<mrow>{}</mrow>", parts.join("")),
+    if parts.pending.is_none() {
+        return "<mrow/>".into();
     }
+    parts.finish()
 }
 
 struct Parser<'a> {
@@ -226,7 +222,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr(&mut self) -> String {
-        let mut parts: Vec<String> = Vec::new();
+        let mut parts = MathRow::default();
         while self.i < self.s.len() {
             if self.peek() == Some('}') {
                 break;
@@ -249,7 +245,7 @@ impl<'a> Parser<'a> {
                 };
                 self.i += 1 + which.len();
                 let right = self.parse_with_scripts();
-                let left = parts.pop().unwrap_or_default();
+                let left = parts.pending.take().unwrap_or_default();
                 let (open, close) = if which == "brack" {
                     ("[", "]")
                 } else {
@@ -260,11 +256,7 @@ impl<'a> Parser<'a> {
                 ));
             }
         }
-        match parts.len() {
-            0 => String::new(),
-            1 => parts.remove(0),
-            _ => format!("<mrow>{}</mrow>", parts.join("")),
-        }
+        parts.finish()
     }
 
     fn parse_with_scripts(&mut self) -> String {
@@ -366,20 +358,7 @@ impl<'a> Parser<'a> {
         }
         if matches!(
             ch,
-            '=' | '+'
-                | '-'
-                | '*'
-                | '/'
-                | ','
-                | ':'
-                | ';'
-                | '('
-                | ')'
-                | '['
-                | ']'
-                | '|'
-                | '<'
-                | '>'
+            '=' | '+' | '-' | '*' | '/' | ',' | ':' | ';' | '(' | ')' | '[' | ']' | '|' | '<' | '>'
         ) {
             return format!("<mo>{}</mo>", escape_live_html(&ch.to_string()));
         }
@@ -402,90 +381,63 @@ impl<'a> Parser<'a> {
         } else {
             self.s.len()
         };
-        let rows: Vec<String> = raw
-            .split("\\\\")
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(|line| {
-                let cells = self.parse_cd_line(line);
-                format!(
-                    "<mtr>{}</mtr>",
-                    cells
-                        .into_iter()
-                        .map(|c| format!("<mtd>{c}</mtd>"))
-                        .collect::<Vec<_>>()
-                        .join("")
-                )
-            })
-            .collect();
-        format!(
-            "<mtable columnspacing=\"0.4em\" rowspacing=\"0.4em\">{}</mtable>",
-            rows.join("")
-        )
+        let mut table = String::from("<mtable columnspacing=\"0.4em\" rowspacing=\"0.4em\">");
+        for line in raw.split("\\\\").map(str::trim).filter(|l| !l.is_empty()) {
+            table.push_str("<mtr>");
+            self.write_cd_line(line, &mut table);
+            table.push_str("</mtr>");
+        }
+        table.push_str("</mtable>");
+        table
     }
 
-    fn parse_cd_line(&mut self, line: &str) -> Vec<String> {
-        let mut cells = Vec::new();
-        let mut i = 0usize;
-        let take_text = |i: &mut usize, work: &mut MathWork| -> String {
-            let start = *i;
-            while *i < line.len() && line.as_bytes()[*i] != b'@' {
-                *i += 1;
-            }
-            let raw = line[start..*i].trim();
-            if raw.is_empty() {
-                String::new()
-            } else {
-                mathml_with_work(raw, None, 0, work)
-            }
-        };
-        if !line.starts_with('@') {
-            cells.push(take_text(&mut i, self.work));
-        }
+    fn write_cd_line(&mut self, line: &str, table: &mut String) {
+        let vertical = line.starts_with('@');
+        let mut i = 0;
         while i < line.len() {
-            if line.as_bytes()[i] != b'@' {
-                cells.push(take_text(&mut i, self.work));
-                continue;
+            // The horizontal-arrow columns are empty in vertical rows.
+            if vertical && i != 0 {
+                table.push_str("<mtd></mtd>");
             }
-            let (html, next) = parse_cd_arrow(line, i, self.work);
-            i = next;
-            cells.push(html);
-            if i < line.len() && line.as_bytes()[i] != b'@' {
-                cells.push(take_text(&mut i, self.work));
-            }
-        }
-        if line.starts_with('@') {
-            let mut padded = Vec::new();
-            for (c, cell) in cells.iter().enumerate() {
-                padded.push(cell.clone());
-                if c < cells.len() - 1 {
-                    padded.push(String::new());
+            table.push_str("<mtd>");
+            if line.as_bytes()[i] == b'@' {
+                let (html, next) = parse_cd_arrow(line, i, self.work);
+                table.push_str(&html);
+                i = next;
+            } else {
+                let end = line[i..].find('@').map_or(line.len(), |at| i + at);
+                let cell = line[i..end].trim();
+                if !cell.is_empty() {
+                    table.push_str(&mathml_with_work(cell, None, 0, self.work));
                 }
+                i = end;
             }
-            return padded;
+            table.push_str("</mtd>");
         }
-        cells
     }
 
     fn parse_matrix(&mut self, env: &str) -> String {
         self.skip_space();
         // Match LyX's MathParser. In a matrix, split or cases the first
         // bracket or group is already part of the first cell.
-        if matches!(env, "array" | "subarray" | "aligned" | "alignedat" | "gathered")
-            && self.peek() == Some('[')
-        {
-            self.i += 1;
-            self.parse_expr_until(']');
-            if self.peek() == Some(']') {
-                self.i += 1;
-            }
+        if matches!(
+            env,
+            "array" | "subarray" | "aligned" | "alignedat" | "gathered"
+        ) {
+            self.optional_argument();
         }
         self.skip_space();
         if matches!(env, "array" | "subarray" | "alignedat") {
             self.read_group_text();
         }
-        let mut rows: Vec<Vec<String>> = Vec::new();
-        let mut row: Vec<String> = Vec::new();
+        let (open, close) = matrix_fences(env).unwrap_or(("", ""));
+        let mut table = String::new();
+        if !open.is_empty() {
+            table.push_str("<mrow>");
+            table.push_str(&fence_mo(open));
+        }
+        table.push_str("<mtable>");
+        let start = table.len();
         loop {
             self.skip_space();
             if matches!(self.peek(), Some('\n' | '\r')) {
@@ -495,77 +447,53 @@ impl<'a> Parser<'a> {
             if self.starts_command("end") {
                 self.i += 1 + "end".len();
                 self.read_group_text();
-                if !row.is_empty() {
-                    rows.push(std::mem::take(&mut row));
-                }
                 break;
             }
             if self.i >= self.s.len() {
-                if !row.is_empty() {
-                    rows.push(std::mem::take(&mut row));
-                }
                 break;
             }
-            let cell = self.parse_matrix_cell();
-            row.push(if cell.is_empty() {
-                "<mrow/>".into()
-            } else {
-                cell
-            });
-            self.skip_space();
-            if self.peek() == Some('&') {
+            let row_start = table.len();
+            let mut populated = false;
+            table.push_str("<mtr>");
+            loop {
+                let at = self.i;
+                let cell = self.parse_matrix_cell();
+                populated |= !self.s[at..self.i].trim().is_empty();
+                table.push_str("<mtd>");
+                table.push_str(if cell.is_empty() { "<mrow/>" } else { &cell });
+                table.push_str("</mtd>");
+                if self.peek() != Some('&') {
+                    break;
+                }
+                // Even '&\end{matrix}' introduces one more cell.
                 self.i += 1;
-                continue;
             }
+            table.push_str("</mtr>");
             if self.starts_lit("\\\\") {
                 self.i += 2;
                 self.skip_space();
-                if self.peek() == Some('[') {
-                    self.i += 1;
-                    self.parse_expr_until(']');
-                    if self.peek() == Some(']') {
-                        self.i += 1;
-                    }
-                }
-                rows.push(std::mem::take(&mut row));
+                self.optional_argument();
                 continue;
             }
-            if !row.is_empty() {
-                rows.push(std::mem::take(&mut row));
+            if !self.starts_command("end") {
+                break;
             }
-            if self.starts_command("end") {
-                continue;
+            // As in LyX's delEmptyLastRow, a blank final row is not a
+            // change to the matrix shape. Inner blank rows are explicit.
+            if !populated && row_start > start {
+                table.truncate(row_start);
             }
-            break;
         }
-        let table = format!(
-            "<mtable>{}</mtable>",
-            rows.iter()
-                .map(|r| format!(
-                    "<mtr>{}</mtr>",
-                    r.iter()
-                        .map(|c| format!("<mtd>{c}</mtd>"))
-                        .collect::<String>()
-                ))
-                .collect::<String>()
-        );
-        let (open, close) = matrix_fences(env).unwrap_or(("", ""));
-        if open.is_empty() && close.is_empty() {
-            return table;
+        table.push_str("</mtable>");
+        if !open.is_empty() {
+            table.push_str(&fence_mo(close));
+            table.push_str("</mrow>");
         }
-        let close_html = if close.is_empty() {
-            String::new()
-        } else {
-            format!("<mo>{}</mo>", escape_live_html(close))
-        };
-        format!(
-            "<mrow><mo>{}</mo>{table}{close_html}</mrow>",
-            escape_live_html(open)
-        )
+        table
     }
 
     fn parse_matrix_cell(&mut self) -> String {
-        let mut parts: Vec<String> = Vec::new();
+        let mut parts = MathRow::default();
         while self.i < self.s.len() {
             self.skip_space();
             if self.peek() == Some('&') {
@@ -583,11 +511,7 @@ impl<'a> Parser<'a> {
             }
             parts.push(self.parse_with_scripts());
         }
-        match parts.len() {
-            0 => String::new(),
-            1 => parts.remove(0),
-            _ => format!("<mrow>{}</mrow>", parts.join("")),
-        }
+        parts.finish()
     }
 
     fn expand_macro(&mut self, start: usize, name: &str, definition: &MathMacro) -> String {
@@ -768,18 +692,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_until(&mut self, stop: char) -> String {
-        let mut parts: Vec<String> = Vec::new();
+        let mut parts = MathRow::default();
         while self.i < self.s.len() && self.peek() != Some(stop) {
             if self.peek() == Some('}') {
                 break;
             }
             parts.push(self.parse_with_scripts());
         }
-        match parts.len() {
-            0 => String::new(),
-            1 => parts.remove(0),
-            _ => format!("<mrow>{}</mrow>", parts.join("")),
-        }
+        parts.finish()
     }
 
     fn starts_command(&self, name: &str) -> bool {
