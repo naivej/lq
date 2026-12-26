@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fc from "fast-check";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, it } from "node:test";
@@ -354,14 +354,15 @@ describe("native Preview provider and commands", () => {
     await resolve(doc, first);
     await resolve(document(B), second);
     assert.equal(dirs.length, 2);
-    assert.notEqual(dirs[0], dirs[1]);
+    assert.notEqual(dirname(dirs[0]), dirname(dirs[1]));
 
     const asset = join(dirs[0], "converted.png");
     const hasRoot = (p: ReturnType<typeof panel>, dir: string) =>
       p.webview.options.localResourceRoots.some((uri: Uri) => uri.fsPath === dir);
-    assert.ok(hasRoot(first, dirs[0]));
-    assert.ok(hasRoot(second, dirs[1]));
-    assert.ok(!hasRoot(first, dirs[1]));
+    assert.ok(hasRoot(first, dirname(dirs[0])));
+    assert.ok(hasRoot(second, dirname(dirs[1])));
+    assert.ok(!hasRoot(first, dirname(dirs[1])));
+    const options = first.webview.options;
     assert.ok(first.webview.html.includes(asset));
 
     await doc.save();
@@ -373,17 +374,20 @@ describe("native Preview provider and commands", () => {
 
     await doc.save();
     await new Promise<void>(done => setImmediate(done));
-    assert.ok(hasRoot(first, dirs[3]));
+    assert.equal(first.webview.options, options);
+    assert.equal(dirname(dirs[3]),dirname(dirs[0]));
+    assert.notEqual(dirs[3],dirs[0]);
+    assert.ok(hasRoot(first, dirname(dirs[3])));
     assert.ok(!hasRoot(first, dirs[0]));
     assert.ok(first.webview.html.includes(join(dirs[3], "converted.png")));
     await waitUntilRemoved(dirs[0]);
     assert.ok(existsSync(dirs[1]));
 
     first.dispose();
-    await waitUntilRemoved(dirs[3]);
+    await waitUntilRemoved(dirname(dirs[3]));
     assert.ok(existsSync(dirs[1]));
     second.dispose();
-    await waitUntilRemoved(dirs[1]);
+    await waitUntilRemoved(dirname(dirs[1]));
   });
 
   it("remaps graphics through each split's own webview URI before retiring old rasters", async () => {
@@ -405,6 +409,7 @@ describe("native Preview provider and commands", () => {
           await resolve(doc,view);
           view.message.fire({type:"ready"});
         }
+        const options = views.map(v => v.webview.options);
         await doc.save();
         await new Promise<void>(done=>setImmediate(done));
         assert.equal(dirs.length,2);
@@ -416,7 +421,8 @@ describe("native Preview provider and commands", () => {
           assert.equal(image.before,paths[0]);
           assert.equal(image.after,paths[1]);
           assert.equal(image.src,"https://local-"+i+"/"+encodeURIComponent(paths[1]));
-          assert.ok(view.webview.options.localResourceRoots.some((root:Uri)=>root.fsPath===dirs[1]));
+          assert.equal(view.webview.options, options[i]);
+          assert.ok(view.webview.options.localResourceRoots.some((root:Uri)=>root.fsPath===dirname(dirs[1])));
           view.message.fire({type:"ready",page:message.page});
         }
         await waitUntilRemoved(dirs[0]);
@@ -516,12 +522,17 @@ describe("native Preview provider and commands", () => {
     await doc.save();
     await new Promise<void>(done => setImmediate(done));
     assert.equal(renders.length, 2);
+    const root = dirname(renders[0].dir);
+    assert.equal(dirname(renders[1].dir), root);
+    assert.notEqual(root, tmpdir());
     renders[0].finish();
     await waitUntilRemoved(renders[0].dir);
 
     p.dispose();
+    await new Promise<void>(done => setImmediate(done));
+    assert.ok(existsSync(renders[1].dir));
     renders[1].finish();
-    await waitUntilRemoved(renders[1].dir);
+    await waitUntilRemoved(root);
   });
 
   it("clears the unsaved-edits banner when undo returns to the saved document", async () => {
@@ -573,6 +584,7 @@ describe("native Preview provider and commands", () => {
           view.message.fire({type:"ready"});
         }
         const original = views.map(view => view.webview.html);
+        const options = views.map(view => view.webview.options);
         const pages = views.map(view => view.page());
         for (let i = 0; i < saves; ++i) {
           revision++;
@@ -585,6 +597,7 @@ describe("native Preview provider and commands", () => {
             assert.notEqual(message.page, message.base);
             assert.deepEqual(message.edits, [{id:"tok-1", before:"Rev & " + (revision-1), after:"Rev & " + revision}]);
             assert.equal(view.webview.html, original[index]);
+            assert.equal(view.webview.options, options[index], "new resource roots trigger a VS Code webview reload");
             const before = selectionWrites.length;
             view.message.fire({page: message.base, type:"select", id:"tok-1", selectedText:"old"});
             assert.equal(selectionWrites.length, before);
@@ -760,7 +773,7 @@ describe("native Preview provider and commands", () => {
         await new Promise<void>(done => setImmediate(done));
         for (const p of splits) {
           assert.match(p.webview.html, /revision 1/);
-          assert.ok(p.webview.options.localResourceRoots.some((uri: Uri) => uri.fsPath === dirs[0]));
+          assert.ok(p.webview.options.localResourceRoots.some((uri: Uri) => uri.fsPath === dirname(dirs[0])));
           if (p !== splits[0]) p.message.fire({ type: "ready" });
         }
         const before = splits[0]!.webview.html;
@@ -780,7 +793,7 @@ describe("native Preview provider and commands", () => {
           assert.ok(existsSync(dirs[1]!));
           p.dispose();
         }
-        await waitUntilRemoved(dirs[1]!);
+        await waitUntilRemoved(dirname(dirs[1]!));
       } finally {
         for (const p of splits) p.dispose();
       }

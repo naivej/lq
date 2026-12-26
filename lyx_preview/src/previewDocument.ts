@@ -48,7 +48,11 @@ export class PreviewDocument {
   private saveRefresh?: {time: number; done: Promise<void>};
   private diskCheck?: AbortController;
   private diskTimer?: ReturnType<typeof setTimeout>;
-  assetDir?: string;
+  private root?: string;
+  private assetDir?: string;
+  private renderCount = 0;
+
+  get assetRoot(): string | undefined { return this.root; }
   error?: string;
 
   constructor(public document: vscode.TextDocument, selection: LiveSelectionStore) {
@@ -108,8 +112,14 @@ export class PreviewDocument {
       this.cancelDiskCheck();
       this.abort?.abort();
       for (const disposable of this.disposables) disposable.dispose();
-      removeAssets(this.assetDir);
+      this.release(this.assetDir);
     } };
+  }
+
+  // A cancelled process can still be finishing a write. Retire only
+  // this generation until every process and the final panel are gone.
+  private release(directory: string | undefined): void {
+    removeAssets(this.renderCount || this.listeners.size ? directory : this.root);
   }
 
   private notify(event: Update, edits?: PageEdit[]): void {
@@ -161,11 +171,13 @@ export class PreviewDocument {
     const uri = this.document.uri;
     const timeoutMs = vscode.workspace.getConfiguration("lyx-preview", uri).get<number>("timeoutMs") ?? 30000;
     let directory: string | undefined;
+    this.renderCount++;
     try {
       await ensureCompanionLq(uri);
       if (abort.signal.aborted) return;
       const path = discoverLqBinary(uri);
-      directory = mkdtempSync(join(tmpdir(), "lyx-preview-"));
+      this.root ??= mkdtempSync(join(tmpdir(), "lyx-preview-"));
+      directory = mkdtempSync(join(this.root, "render-"));
       const render = await runLivePreview(
         path, this.filePath, timeoutMs, abort.signal, undefined, undefined, undefined, directory,
       );
@@ -186,7 +198,8 @@ export class PreviewDocument {
       this.notify("failed");
     } finally {
       // The runner waits for the process to close before returning on abort.
-      removeAssets(directory);
+      this.renderCount--;
+      this.release(directory);
     }
   }
 }

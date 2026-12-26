@@ -56,6 +56,7 @@ class LivePreviewPanel {
   private get session() { return this.preview.session; }
   private disposed = false;
   private webviewReady = false;
+  private assetRoot?: string;
   private page = 0;
   private htmlPage = 0;
   private textTimer?: ReturnType<typeof setTimeout>;
@@ -203,11 +204,16 @@ class LivePreviewPanel {
         return;
       }
       if (render && (event === "rendered" || event === "attached")) {
-        const dir = this.preview.assetDir;
-        if (dir) this.panel.webview.options = {
-          enableScripts: true,
-          localResourceRoots: [...this.resourceRoots, vscode.Uri.file(dir)],
-        };
+        // VS Code reloads webview content when localResourceRoots change.
+        // Grant this document's private parent once for all generations.
+        const root = this.preview.assetRoot;
+        if (root && root !== this.assetRoot) {
+          this.panel.webview.options = {
+            enableScripts: true,
+            localResourceRoots: [...this.resourceRoots, vscode.Uri.file(root)],
+          };
+          this.assetRoot = root;
+        }
         this.authors = retainAuthors(this.authors, render.changes);
         if (first) {
           this.publishOutline(render);

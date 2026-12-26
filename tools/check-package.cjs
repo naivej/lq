@@ -3,7 +3,7 @@
 // Requires tar.exe on Windows, unzip elsewhere, and the extension dev dependencies.
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } = require("node:fs");
+const { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -85,19 +85,24 @@ async function run() {
     const file = join(root, "Παράδειγμα % #.lyx");
     mkdirSync(join(root, ".lq"));
     writeFileSync(join(root, ".lq", "config.json"), JSON.stringify({ refresh: "none" }));
+    const image = join(root,"figure # & 1.png");
+    copyFileSync(join(__dirname,"../tests/fixtures/Synthetic/live-figure.png"), image);
     let source = [
       "#LyX 2.5", "\\lyxformat 643", "\\begin_document", "\\begin_header",
       "\\textclass article", "\\author 1 \"Alice\"", "\\end_header",
       "\\begin_body", "\\begin_layout Section", "Heading", "\\end_layout",
       "\\begin_layout Standard", "Sample words", "\\change_inserted 1 1700000000",
-      "Edited", "\\change_unchanged", "\\end_layout", "\\end_body", "\\end_document", "",
+      "Edited", "\\change_unchanged", "\\end_layout",
+      "\\begin_layout Standard", "\\begin_inset Graphics", "\tfilename figure # & 1.png",
+      "\\end_inset", "\\end_layout", "\\end_body", "\\end_document", "",
     ].join("\n");
     writeFileSync(file, source);
     const document = { uri: Uri.file(file), fileName: file, isDirty: false, getText: () => source };
     host.workspace.textDocuments.push(document);
+    let mapping = 1;
     const webview = {
       html: "", cspSource: "vscode-webview:", onDidReceiveMessage: received.listen,
-      asWebviewUri: uri => uri,
+      asWebviewUri: uri => ({toString: () => "vscode-webview://assets/" + mapping + "/" + encodeURIComponent(uri.fsPath)}),
       async postMessage(data) {
         if (!dom) return false;
         dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data }));
@@ -130,6 +135,11 @@ async function run() {
     doc.querySelector('input[name="author"]').click();
     assert.ok(doc.querySelector("ins.change-unchecked"));
     const first = webview.html;
+    const options = webview.options;
+    const assets = options.localResourceRoots.at(-1).fsPath;
+    const figure = doc.querySelector("img[data-filepath]");
+    assert.equal(figure.getAttribute("src"),webview.asWebviewUri(Uri.file(image)).toString());
+    mapping++;
     const revision = doc.body.dataset.page;
     const edited = doc.querySelector("ins.change-unchecked");
     source = source.replace("Edited", "Edited twice <α> & again");
@@ -138,6 +148,9 @@ async function run() {
     await until(() => doc.body.dataset.page !== revision || webview.html !== first,
       () => "No response to a saved text edit.");
     assert.equal(webview.html === first, true, "replaced the entire page for a tracked text edit");
+    assert.equal(webview.options,options,"changing localResourceRoots reloads the VS Code page");
+    assert.equal(doc.querySelector("img[data-filepath]"),figure);
+    assert.equal(figure.getAttribute("src"),webview.asWebviewUri(Uri.file(image)).toString());
     assert.equal(edited.textContent, "Edited twice <α> & again");
     assert.equal(edited.childElementCount, 0);
     assert.equal(doc.querySelector("ins.change-unchecked"), edited);
@@ -152,7 +165,8 @@ async function run() {
     assert.deepEqual(errors, []);
     closed.fire();
     await until(() => !existsSync(path), () => "Selection outlived closed panel.");
-    console.log("Verified packaged activation, commands, CLI render, outline, nonce, selection, author filter, text update, full repaint and close.");
+    await until(() => !existsSync(assets), () => "Preview files outlived closed panel.");
+    console.log("Verified packaged activation, commands, CLI render, outline, nonce, selection, author filter, text and image updates, full repaint and close.");
   } finally {
     closed.fire();
     await extension?.deactivate();
