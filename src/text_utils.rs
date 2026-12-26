@@ -11,6 +11,16 @@ pub(crate) fn split_keys(keys: &str) -> impl Iterator<Item = &str> {
     keys.split(',').map(str::trim).filter(|key| !key.is_empty())
 }
 
+/// A reference list can mix local and external labels. LyX stores
+/// label@file pairs separately, with only the first @ acting as a separator.
+pub(crate) fn external_references(filenames: &str) -> HashMap<&str, &str> {
+    split_keys(filenames)
+        .filter_map(|pair| pair.split_once('@'))
+        .map(|(key, path)| (key.trim(), path.trim()))
+        .filter(|(key, path)| !key.is_empty() && !path.is_empty())
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextRegion {
     Deleted,

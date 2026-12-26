@@ -9,10 +9,9 @@ use crate::counters::{
 use crate::latex_math::{literal_commands, plan_formula_lines};
 use crate::paths::{read_text_file, resolve_document_asset};
 use crate::prose::{MarkerExcerpts, Prose, project_ert};
-use crate::text_utils::split_keys;
 use crate::text_utils::{
-    document_branches, formula_source_node_at, formula_source_parts, inset_args, inset_param,
-    is_non_output_inset, listing_param,
+    document_branches, external_references, formula_source_node_at, formula_source_parts,
+    inset_args, inset_param, is_non_output_inset, listing_param, split_keys,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -100,6 +99,7 @@ struct Reference {
     origin: Origin,
     active: bool,
     citation: bool,
+    external_file: Option<Box<str>>,
 }
 
 #[derive(Default)]
@@ -269,7 +269,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
     fn reference(&mut self, mut reference: Reference) {
         if !reference.citation {
             reference.nth = self.nth();
-            if reference.active {
+            if reference.active && reference.external_file.is_none() {
                 *self.uses.entry(reference.key.clone()).or_default() += 1;
             }
         }
@@ -372,6 +372,11 @@ impl<'a, 'doc> Audit<'a, 'doc> {
             {
                 let citation = inset == "CommandInset citation";
                 let keys = param(if citation { "key" } else { "reference" }).unwrap_or("");
+                let external = if citation {
+                    HashMap::new()
+                } else {
+                    external_references(param("filenames").unwrap_or_default())
+                };
                 for key in split_keys(keys) {
                     self.reference(Reference {
                         site: Site::native(node),
@@ -383,6 +388,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                         origin: Origin::Native,
                         active,
                         citation,
+                        external_file: external.get(key).map(|&file| Box::from(file)),
                     });
                 }
             } else if inset == "Formula" || inset.starts_with("Formula ") || inset == "ERT" {
@@ -581,6 +587,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                     origin,
                     active,
                     citation: false,
+                    external_file: None,
                 });
             }
         }
@@ -652,6 +659,10 @@ impl<'a, 'doc> Audit<'a, 'doc> {
     fn issue(&self, reference: &Reference) -> Option<Status> {
         if !reference.active {
             return None;
+        }
+        if reference.external_file.is_some() {
+            // This document's definitions cannot confirm another file's key.
+            return Some(Status::Unverified);
         }
         let complete = if reference.citation {
             if self.cite_keys.contains(&reference.key)
@@ -767,7 +778,11 @@ impl<'a, 'doc> Audit<'a, 'doc> {
             .iter()
             .filter(|r| !r.citation && r.site.eligible(eligible))
         {
-            let target = self.resolved(&reference.key);
+            let target = if reference.external_file.is_some() {
+                None
+            } else {
+                self.resolved(&reference.key)
+            };
             let group = target.and_then(|index| shown.get(&index).copied());
             let mut value = excerpts.reference(reference, reference.nth);
             if let Some(group) = group {
@@ -864,7 +879,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
     }
 
     fn attach_evidence(&self, reference: &Reference, value: &mut Value) {
-        if reference.citation {
+        if reference.citation || reference.external_file.is_some() {
             return;
         }
         if let Some(choices) = self.keys.get(&reference.key) {
@@ -1004,6 +1019,9 @@ impl<'a, 'doc> Excerpts<'a, 'doc> {
             }),
             self.source.line(reference.site.source_node),
         );
+        if let Some(file) = &reference.external_file {
+            value["external_file"] = json!(file);
+        }
         let Some(host) = self.source.addresses.ancestors(node).find(|&id| {
             matches!(&self.source.doc.node(id).kind, NodeKind::Block { tag, .. } if tag == "layout")
         }) else { return value };

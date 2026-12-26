@@ -23,7 +23,8 @@ use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
 use crate::text_utils::{
     TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
-    enter_traversal_state, is_non_output_inset, split_keys, traversal_region,
+    enter_traversal_state, external_references, inset_param, is_non_output_inset, split_keys,
+    traversal_region,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2271,16 +2272,14 @@ fn page_reference<'a>(
     };
     // InsetRef::addToToc treats a list as one reference and uses the first
     // available label. An external file is outside Preview's label index.
-    let files = find_property(ctx.doc(), block, "filenames").unwrap_or_default();
-    let external: std::collections::HashSet<_> = split_keys(&files)
-        .filter_map(|pair| pair.split_once('@').map(|(label, _)| label))
-        .collect();
-    let known = |key: &str| !external.contains(key) && ctx.labels.contains(key);
+    let external =
+        external_references(inset_param(ctx.doc(), block, "filenames").unwrap_or_default());
+    let known = |key: &str| !external.contains_key(key) && ctx.labels.contains(key);
     let resolved = split_keys(target).find(|key| known(key));
     let (class, status) = if resolved.is_some() {
         ("ref pageref", "")
     } else if ctx.labels.incomplete
-        || split_keys(target).any(|key| external.contains(key) || ctx.labels.ert.contains(key))
+        || split_keys(target).any(|key| external.contains_key(key) || ctx.labels.ert.contains(key))
     {
         ("ref pageref unverified", "UNVERIFIED: ")
     } else {

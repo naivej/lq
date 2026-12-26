@@ -1051,7 +1051,9 @@ Lookups include readable child documents. Resolve each reported `file` path
 relative to the directory of the audited document, then pass that path
 and its `at` selector to `lq read`. `--scope` limits the occurrences shown.
 `use_count` and `unused` describe the whole named file. Check `coverage`
-and the `source` field for unverified results."#,
+and the `source` field for unverified results. If a reference names an
+`external_file`, check that document for the label. External targets
+are unverified and do not count as uses of a local label."#,
             },
         ],
         further_reading: &[

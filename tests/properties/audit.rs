@@ -350,4 +350,72 @@ proptest! {
             prop_assert_eq!(actual, expected);
         }
     }
+
+    // LyX exports a separate externaldocument for the named file. A
+    // matching local key cannot establish that the other document defines it.
+    #[test]
+    fn foreign_targets_do_not_claim_a_matching_local_label_or_hide_typos(
+        key in "fig:[a-zé]{1,9}",
+        companion in "[A-Z字]{1,6}",
+        uses in 0..5usize,
+        file_exists in any::<bool>(),
+        reverse in any::<bool>(),
+        cmd in prop::sample::select(vec!["pageref", "ref", "nameref", "cpageref"]),
+    ) {
+        let session = MutationSession::new();
+        let path = format!("other @{companion}.lyx");
+        if file_exists {
+            session.write_lyx(
+                &path,
+                &layout("Section", &format!("Away\n{}", label(&key))),
+                "\\textclass article\n",
+            );
+        }
+        let mut keys = [key.as_str(), "sec:foreign", "sec:typo", "sec:known"];
+        if reverse {
+            keys.reverse();
+        }
+        let references = inset(
+            "CommandInset ref",
+            &format!(
+                "LatexCommand {cmd}\nreference \"{}\"\nfilenames \"sec:foreign@{path},{key}@{path}\"\n",
+                keys.join(",")
+            ),
+        );
+        let body = layout(
+            "Section",
+            &format!("Home\n{}{}", label(&key), label("sec:known")),
+        ) + &layout(
+            "Standard",
+            &format!("{references}{}", reference(&key).repeat(uses)),
+        );
+        let file = session.write_lyx("home.lyx", &body, "\\textclass article\n");
+        let broken = outline(&session, &file, &["brokenrefs"]);
+        let rows = broken["items"].as_array().unwrap();
+        prop_assert_eq!(rows.len(), 3, "{}", broken);
+        for (row, k) in rows
+            .iter()
+            .zip(keys.into_iter().filter(|k| *k != "sec:known"))
+        {
+            prop_assert_eq!(&row["key"], k);
+            if k == "sec:typo" {
+                prop_assert_eq!(&row["status"], "missing");
+                prop_assert!(row.get("external_file").is_none());
+            } else {
+                prop_assert_eq!(&row["status"], "unverified");
+                prop_assert_eq!(row["external_file"].as_str(), Some(path.as_str()));
+                prop_assert!(row.get("target").is_none());
+            }
+        }
+        let report = outline(&session, &file, &["label"]);
+        prop_assert_eq!(&report["labels"][0]["use_count"], uses);
+        prop_assert_eq!(&report["labels"][1]["use_count"], 1);
+        prop_assert_eq!(report["unverified"].as_array().unwrap().len(), 2);
+        prop_assert_eq!(&report["missing"][0]["key"], "sec:typo");
+        prop_assert_eq!(
+            report["unused"].as_array().unwrap().len(),
+            usize::from(uses == 0)
+        );
+        prop_assert_eq!(&report["coverage"]["scanned_files"], &json!(["home.lyx"]));
+    }
 }

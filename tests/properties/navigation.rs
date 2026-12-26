@@ -268,4 +268,98 @@ proptest! {
         }
         prop_assert!(items.next().is_none());
     }
+
+    // Work-area labels clip before adding the status. Formatted cpageref
+    // keeps the whole saved list for each unresolved member.
+    #[test]
+    fn page_link_lists_distinguish_external_coverage_and_resolve_the_first_local_key(
+        roles in prop::collection::vec(0..3usize, 1..7),
+        command in prop::sample::select(vec!["cpageref", "pageref", "vpageref"]),
+        formatted in any::<bool>(),
+        list in any::<bool>(),
+        star in any::<bool>(),
+        prefix in "[a-zé字]{1,18}",
+    ) {
+        let mut body = String::new();
+        let mut known = Vec::new();
+        let mut foreign = Vec::new();
+        let mut keys = Vec::new();
+        for (i, &role) in roles.iter().enumerate() {
+            let key = format!("{prefix}{i}");
+            if role == 0 {
+                body.push_str(&layout("Standard", &format!("Title {i}\n{}", label(&key))));
+                known.push(i);
+            }
+            if role == 1 {
+                foreign.push(format!("{key}@other {i}.lyx"));
+            }
+            keys.push(key);
+        }
+        let target = keys.join(",");
+        let mut options = format!("nolink \"{star}\"\nfilenames \"{}\"\n", foreign.join(","));
+        if list {
+            options.push_str("tuple \"list\"\n");
+        }
+        body.push_str(&layout("Standard", &reference(command, &target, &options)));
+        let header = format!(
+            "\\crossref_package cleveref\n\\use_formatted_ref {}\n",
+            u8::from(formatted)
+        );
+        let (_, r) = render(&header, &body);
+        let (destination, text, attributes) = links(&r.html).next().unwrap();
+        prop_assert!(
+            attributes.contains(&format!("title=\"{target} — ")),
+            "{}",
+            r.html
+        );
+        if let Some(&index) = known.first() {
+            let row = r
+                .navigate
+                .labels
+                .iter()
+                .find(|row| row.name.as_ref() == Some(&keys[index]))
+                .unwrap();
+            prop_assert_eq!(destination, &row.id);
+        }
+        let expected = if command == "cpageref" && formatted && !known.is_empty() {
+            let mut parts = roles
+                .iter()
+                .map(|&role| {
+                    if role == 0 {
+                        "elsewhere"
+                    } else {
+                        target.as_str()
+                    }
+                })
+                .collect::<Vec<_>>();
+            match parts.len() {
+                1 => parts[0].to_owned(),
+                2 => parts.join(if list { " and " } else { "–" }),
+                _ => {
+                    let last = parts.pop().unwrap();
+                    format!("{}, and {last}", parts.join(", "))
+                }
+            }
+        } else {
+            let prefix = match command {
+                "pageref" => "Page",
+                "cpageref" => "PrefPage",
+                _ => "TextPage",
+            };
+            let mut label = format!("{prefix}{}: {target}", if star { "*" } else { "" });
+            if label.chars().count() > 24 {
+                label = label.chars().take(23).collect();
+                label.push('…');
+            }
+            let status = if !known.is_empty() {
+                ""
+            } else if !foreign.is_empty() {
+                "UNVERIFIED: "
+            } else {
+                "BROKEN: "
+            };
+            format!("{status}{label}")
+        };
+        prop_assert_eq!(text, expected, "{}", r.html);
+    }
 }
