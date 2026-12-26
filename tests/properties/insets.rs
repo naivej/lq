@@ -815,4 +815,83 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(file).unwrap(), before);
     }
+
+    // DL99. The selected layout is unrelated. Suggest expansion of a
+    // hidden scope only when every saved occurrence needs that expansion.
+    #[test]
+    fn no_match_distinguishes_absent_visible_and_hidden_styled_phrases(
+        phrase in "Q[a-zλ字]{1,12}",
+        owners in prop::collection::vec(0..4usize, 0..8),
+        tracked in any::<bool>(),
+        note in prop::sample::select(vec!["Note", "Comment"]),
+        invert in any::<bool>(),
+    ) {
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let header = format!(
+            "\\branch Draft\n\\selected {}\n\\end_branch\n",
+            u8::from(invert)
+        );
+        let mut body = String::from("\\begin_layout Standard\nSelected\n\\end_layout\n");
+        let wrap = |kind: &str, params: &str, text: &str| {
+            format!(
+                "\\begin_inset {kind}\n{params}status open\n\\begin_layout Plain Layout\n{text}\n\\end_layout\n\\end_inset\n"
+            )
+        };
+        for &kind in &owners {
+            let mut text = format!("Q\n\\emph on\n{}\n\\emph default\n", &phrase[1..]);
+            if kind & 1 != 0 {
+                text = wrap(&format!("Note {note}"), "", &text);
+            }
+            if kind & 2 != 0 {
+                text = wrap(
+                    "Branch Draft",
+                    &format!("inverted {}\n", u8::from(invert)),
+                    &text,
+                );
+            }
+            body.push_str(&format!("\\begin_layout Standard\n{text}\\end_layout\n"));
+        }
+        let file = env.write_lyx("hidden.lyx", &body, &header);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let target = "layout[Standard]:first";
+        for (args, code) in [
+            (
+                vec!["set", path, target, "updated", "--find", &phrase],
+                "NO_MATCH",
+            ),
+            (
+                vec![
+                    "insert",
+                    path,
+                    target,
+                    "split-after",
+                    &phrase,
+                    "--text",
+                    "!",
+                ],
+                "SPLIT_NO_MATCH",
+            ),
+        ] {
+            let result = env.run(&args);
+            prop_assert_eq!(&result["code"], code, "{}", result);
+            let msg = result["message"].as_str().unwrap();
+            let hidden = !owners.contains(&0);
+            prop_assert_eq!(
+                msg.contains(":note"),
+                hidden && owners.iter().any(|k| k & 1 != 0),
+                "{}",
+                msg
+            );
+            prop_assert_eq!(
+                msg.contains("inset[Branch"),
+                hidden && owners.iter().any(|k| k & 2 != 0),
+                "{}",
+                msg
+            );
+            prop_assert!(json_warnings(&result).is_empty());
+            prop_assert_eq!(&fs::read(&file).unwrap(), &before);
+        }
+    }
 }
