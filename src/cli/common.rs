@@ -604,7 +604,7 @@ pub(super) fn scoped_nodes(
     let invalid_selector =
         |e: crate::query::QueryError| CliError::new("INVALID_SELECTOR", e.message);
     let groups = parse_selector(selector).map_err(invalid_selector)?;
-    let roots = query_groups(doc, &groups, visibility, false).map_err(invalid_selector)?;
+    let roots = query_groups(doc, &groups, visibility).map_err(invalid_selector)?;
     let mut selected = HashSet::new();
     for (group, roots) in groups.iter().zip(roots) {
         let scope = group_non_output_scope(group);

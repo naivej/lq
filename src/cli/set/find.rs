@@ -7,7 +7,7 @@ use crate::cli::common::{CliError, push_warning};
 use crate::cli::mutate::{
     MutationEnv, count_occurrences, hidden_prose_hint, node_label, set_prop_value, set_text,
 };
-use crate::query::{ScopePredicate, mutation_scopes};
+use crate::query::ScopePredicate;
 use crate::text_utils::direct::TextRun;
 use crate::text_utils::{
     REJECTED_TEXT_HINT, TextRegion, document_branches, prose_owners, rejected_text_contains,
@@ -132,13 +132,11 @@ pub(super) fn replace(
     edit: &Edit<'_>,
 ) -> Result<usize, CliError> {
     let selector = env.selector.expect("invariant: set requires a selector");
-    let scopes = mutation_scopes(doc, selector, nodes, true)
-        .map_err(|e| CliError::new("INVALID_SELECTOR", e.message))?;
     let branches = document_branches(doc);
     let mut plan = Plan::default();
     let mut stats = Stats::default();
     for &node in nodes {
-        let scope = scopes.get(&node);
+        let scope = env.scopes.get(&node);
         let deleted = scope.is_some_and(ScopePredicate::includes_deleted);
         match &doc.node(node).kind {
             NodeKind::Block { tag, .. } => {

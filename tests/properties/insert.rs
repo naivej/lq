@@ -868,4 +868,72 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(file).unwrap(), original);
     }
+
+    // Different arms can select the same paragraph with different style
+    // scopes. Only the matching style in each original paragraph may split.
+    #[test]
+    fn split_uses_each_arms_original_targets_and_repeated_arms_only_once(
+        classes in prop::collection::vec(any::<bool>(), 1..14),
+        marker in "[a-zé字]{1,8}",
+        repeat_arm in any::<bool>(),
+        reverse in any::<bool>(),
+        tracked in any::<bool>(),
+    ) {
+        let env = session(tracked);
+        let mut body = String::new();
+        for &section in &classes {
+            let layout = if section { "Section" } else { "Standard" };
+            body.push_str(&format!("\\begin_layout {layout}\n\\emph on\n{marker}A\n\\emph default\n\\series bold\n{marker}B\n\\series default\n{marker}C\n\\end_layout\n"));
+        }
+        let file = env.write_lyx("multi-scope.lyx", &body, "");
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let mut arms = vec![
+            "layout[Section]:property(series=bold)",
+            "layout[Standard]:property(emph)",
+        ];
+        if reverse {
+            arms.reverse();
+        }
+        if repeat_arm {
+            arms.push(arms[0]);
+        }
+        let result = env.run(&[
+            "insert",
+            path,
+            &arms.join(","),
+            "split-after",
+            &marker,
+            "--text",
+            "NEW",
+        ]);
+        prop_assert_eq!(
+            result["inserted_blocks"].as_u64(),
+            Some(classes.len() as u64),
+            "{}",
+            result
+        );
+        let saved = fs::read_to_string(&file).unwrap();
+        let paragraphs: Vec<_> = saved
+            .split("\\begin_layout ")
+            .skip(1)
+            .map(|p| {
+                p.lines()
+                    .skip(1)
+                    .take_while(|line| *line != "\\end_layout")
+                    .filter(|line| !line.starts_with('\\'))
+                    .collect::<String>()
+            })
+            .collect();
+        prop_assert_eq!(paragraphs.len(), classes.len());
+        for (actual, section) in paragraphs.iter().zip(classes) {
+            let (first, second) = if section { ("", "NEW") } else { ("NEW", "") };
+            prop_assert_eq!(
+                actual,
+                &format!("{marker}{first}A{marker}{second}B{marker}C")
+            );
+        }
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
+    }
 }

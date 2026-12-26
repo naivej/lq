@@ -414,8 +414,7 @@ fn select_grid<'a>(
             let invalid =
                 |error: crate::query::QueryError| CliError::new("INVALID_SELECTOR", error.message);
             let groups = parse_selector(selector).map_err(invalid)?;
-            let matches =
-                query_groups(doc, &groups, &addresses.visibility, false).map_err(invalid)?;
+            let matches = query_groups(doc, &groups, &addresses.visibility).map_err(invalid)?;
             let by_node: HashMap<_, _> = entries
                 .iter()
                 .enumerate()

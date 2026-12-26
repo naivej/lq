@@ -5,7 +5,7 @@ use crate::ast::{Document, NodeId, NodeKind};
 use crate::excerpt::brief_text;
 use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::{StatePaths, StateScope};
-use crate::query::{group_non_output_scope, parse_selector, query};
+use crate::query::{EditScopes, group_non_output_scope, parse_selector, query};
 use crate::serializer::SavedLines;
 use crate::text_utils::direct::{direct_text_matches, joined_text, text_runs};
 use crate::text_utils::{NonOutputIndex, NonOutputScope, args_match_selector, inset_args};
@@ -26,6 +26,7 @@ pub struct MutationEnv<'a> {
     pub author_name: &'a str,
     pub refresh: RefreshMode,
     pub traversal: &'a TraversalIndex,
+    pub scopes: &'a EditScopes,
 }
 
 impl MutationEnv<'_> {

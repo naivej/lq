@@ -540,8 +540,7 @@ fn node_contains_text(
 
 /// Structural selectors never inspect formatting or change history. Nested
 /// tests can contain arbitrary predicates, so give those full style state.
-fn selector_states(doc: &Document, groups: &Selector) -> TraversalIndex {
-    let mut changes = false;
+fn selector_states(doc: &Document, groups: &Selector, mut changes: bool) -> TraversalIndex {
     for p in groups.iter().flatten().flat_map(|part| &part.pseudos) {
         match p.name {
             PseudoName::Property | PseudoName::Not | PseudoName::Until | PseudoName::Adjacent => {
@@ -771,41 +770,48 @@ pub fn build_scope_predicate(selector_str: &str) -> Result<Option<ScopePredicate
         .then_some(ScopePredicate { groups }))
 }
 
-pub(crate) fn mutation_scopes(
-    doc: &Document,
-    selector: &str,
-    nodes: &[NodeId],
-    prose_targets: bool,
-) -> Result<HashMap<NodeId, ScopePredicate>, QueryError> {
-    let groups = parse_selector(selector)?;
-    let predicates = groups
-        .iter()
-        .map(|group| group_scope(group))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut scopes = HashMap::new();
-    if predicates.iter().all(Vec::is_empty) {
-        return Ok(scopes);
+/// Keep the predicates of the arms that selected each target, before any
+/// mutation can change the matches. Single-arm queries share one predicate.
+#[derive(Default)]
+pub(crate) enum EditScopes {
+    #[default]
+    None,
+    Shared(ScopePredicate),
+    ByNode(HashMap<NodeId, ScopePredicate>),
+}
+
+impl EditScopes {
+    fn new(groups: &Selector, matches: &[Vec<NodeId>]) -> Result<Self, QueryError> {
+        let predicates = groups
+            .iter()
+            .map(|group| group_scope(group))
+            .collect::<Result<Vec<_>, _>>()?;
+        if predicates.iter().all(Vec::is_empty) {
+            return Ok(Self::None);
+        }
+        if predicates.len() == 1 {
+            return Ok(Self::Shared(ScopePredicate { groups: predicates }));
+        }
+        let mut scopes = HashMap::new();
+        for (group, targets) in predicates.into_iter().zip(matches) {
+            for &target in targets {
+                scopes
+                    .entry(target)
+                    .or_insert_with(|| ScopePredicate { groups: Vec::new() })
+                    .groups
+                    .push(group.clone());
+            }
+        }
+        Ok(Self::ByNode(scopes))
     }
-    let matched = if groups.len() == 1 {
-        vec![nodes.to_vec()]
-    } else {
-        query_groups(
-            doc,
-            &groups,
-            &NonOutputIndex::new(doc, doc.root()),
-            prose_targets,
-        )?
-    };
-    for (group, targets) in predicates.into_iter().zip(matched) {
-        for target in targets {
-            scopes
-                .entry(target)
-                .or_insert_with(|| ScopePredicate { groups: Vec::new() })
-                .groups
-                .push(group.clone());
+
+    pub(crate) fn get(&self, target: &NodeId) -> Option<&ScopePredicate> {
+        match self {
+            Self::None => None,
+            Self::Shared(scope) => Some(scope),
+            Self::ByNode(scopes) => scopes.get(target),
         }
     }
-    Ok(scopes)
 }
 
 pub fn selector_note_scope(selector_str: &str) -> Result<bool, QueryError> {
@@ -935,7 +941,7 @@ fn region_of(state: &TraversalState) -> TextRegion {
 
 struct Matcher<'a> {
     doc: &'a Document,
-    states: TraversalIndex,
+    states: &'a TraversalIndex,
     visibility: &'a NonOutputIndex,
     default_state: TraversalState,
 }
@@ -949,7 +955,7 @@ impl Matcher<'_> {
     ) -> Result<bool, QueryError> {
         let doc = self.doc;
         let visibility = self.visibility;
-        let state_index = &self.states;
+        let state_index = self.states;
         let state = state_index.get(&node).unwrap_or(&self.default_state);
         let region = region_of(state);
         let prop_state = &state.properties;
@@ -1121,7 +1127,8 @@ impl Matcher<'_> {
 }
 
 pub fn query(doc: &Document, selector_str: &str) -> Result<Vec<NodeId>, QueryError> {
-    query_with_prose_scope(doc, selector_str, false)
+    let groups = parse_selector(selector_str)?;
+    Ok(unique_in_arm_order(select_groups(doc, &groups)?))
 }
 
 pub(crate) fn query_in_document_order(
@@ -1129,7 +1136,7 @@ pub(crate) fn query_in_document_order(
     selector_str: &str,
 ) -> Result<Vec<NodeId>, QueryError> {
     let groups = parse_selector(selector_str)?;
-    let matches = select_groups(doc, &groups, false)?;
+    let matches = select_groups(doc, &groups)?;
     // Read gives structural selections saved-file order. Text selector arms
     // still control the order of individual runs, including tracked changes.
     if groups
@@ -1172,30 +1179,42 @@ pub(crate) fn query_in_document_order(
     Ok(result)
 }
 
-pub(crate) fn query_with_prose_scope(
+#[derive(Default)]
+pub(crate) struct EditSelection {
+    pub nodes: Vec<NodeId>,
+    pub traversal: TraversalIndex,
+    pub scopes: EditScopes,
+}
+
+pub(crate) fn select_edits(
     doc: &Document,
     selector_str: &str,
     prose_targets: bool,
-) -> Result<Vec<NodeId>, QueryError> {
+    need_changes: bool,
+) -> Result<EditSelection, QueryError> {
     let groups = parse_selector(selector_str)?;
-    Ok(unique_in_arm_order(select_groups(
+    let traversal = selector_states(doc, &groups, need_changes || prose_targets);
+    let matches = match_groups(
         doc,
         &groups,
+        &NonOutputIndex::new(doc, doc.root()),
+        &traversal,
         prose_targets,
-    )?))
+    )?;
+    let scopes = if prose_targets {
+        EditScopes::new(&groups, &matches)?
+    } else {
+        EditScopes::None
+    };
+    Ok(EditSelection {
+        nodes: unique_in_arm_order(matches),
+        traversal,
+        scopes,
+    })
 }
 
-fn select_groups(
-    doc: &Document,
-    groups: &Selector,
-    prose_targets: bool,
-) -> Result<Vec<Vec<NodeId>>, QueryError> {
-    query_groups(
-        doc,
-        groups,
-        &NonOutputIndex::new(doc, doc.root()),
-        prose_targets,
-    )
+fn select_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, QueryError> {
+    query_groups(doc, groups, &NonOutputIndex::new(doc, doc.root()))
 }
 
 fn unique_in_arm_order(matches: Vec<Vec<NodeId>>) -> Vec<NodeId> {
@@ -1211,13 +1230,28 @@ pub(crate) fn query_groups(
     doc: &Document,
     groups: &Selector,
     visibility: &NonOutputIndex,
+) -> Result<Vec<Vec<NodeId>>, QueryError> {
+    match_groups(
+        doc,
+        groups,
+        visibility,
+        &selector_states(doc, groups, false),
+        false,
+    )
+}
+
+fn match_groups(
+    doc: &Document,
+    groups: &Selector,
+    visibility: &NonOutputIndex,
+    states: &TraversalIndex,
     prose_targets: bool,
 ) -> Result<Vec<Vec<NodeId>>, QueryError> {
     let root = doc.root();
     let matcher = Matcher {
         doc,
         visibility,
-        states: selector_states(doc, groups),
+        states,
         default_state: create_traversal_state(),
     };
     let mut results = Vec::new();

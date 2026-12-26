@@ -23,7 +23,7 @@ use crate::help::{find_by_alias, find_by_reach, home_page};
 use crate::help_render::{RichMode, render_page};
 use crate::lyxserver::RefreshMode;
 use crate::paths::{StateScope, resolve_state_paths};
-use crate::query::query_with_prose_scope;
+use crate::query::{EditScopes, EditSelection, select_edits};
 use crate::tracked_changes::{has_layout_ancestor, is_content_node};
 use crate::traversal::TraversalIndex;
 use common::{
@@ -371,6 +371,7 @@ or create a local .lq directory and run the command from that project.",
                 author_name: &author_name,
                 refresh: refresh_mode,
                 traversal: &traversal,
+                scopes: &EditScopes::None,
             };
             table::run_table(&mut ast, &env, &user_config)?;
             return Ok(());
@@ -385,27 +386,21 @@ or create a local .lq directory and run the command from that project.",
         ));
     }
 
-    let nodes = if let Some(sel) = selector {
+    let EditSelection {
+        nodes,
+        traversal,
+        scopes,
+    } = if let Some(sel) = selector {
         let prose_targets = (command == "set" && parsed.str("find").is_some())
             || (command == "insert"
                 && rest_args.first().map(String::as_str) == Some("split-after"));
-        match query_with_prose_scope(&ast, sel, prose_targets) {
-            Ok(n) => n,
-            Err(e) => return Err(CliError::new("INVALID_SELECTOR", e.message)),
-        }
+        let need_changes = command == "set" || (command == "delete" && track_changes);
+        select_edits(&ast, sel, prose_targets, need_changes)
+            .map_err(|e| CliError::new("INVALID_SELECTOR", e.message))?
     } else {
-        Vec::new()
+        EditSelection::default()
     };
     assert_no_selector_mistakes(selector)?;
-
-    let traversal = match command {
-        "set" => TraversalIndex::styles(&ast),
-        "insert" if rest_args.first().map(String::as_str) == Some("split-after") => {
-            TraversalIndex::styles(&ast)
-        }
-        "delete" if track_changes => TraversalIndex::changes(&ast),
-        _ => TraversalIndex::default(),
-    };
 
     let unsafe_nodes = nodes.iter().any(|&n| is_core_node(&ast, n));
     if unsafe_nodes && matches!(command, "set" | "delete" | "insert") {
@@ -450,6 +445,7 @@ or create a local .lq directory and run the command from that project.",
         author_name: &author_name,
         refresh: refresh_mode,
         traversal: &traversal,
+        scopes: &scopes,
     };
 
     match command {

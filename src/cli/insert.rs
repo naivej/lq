@@ -13,7 +13,7 @@ use crate::inline_inset::{
     build_label, build_ref, prose_nodes, valid_inset_key, validate_formula,
 };
 use crate::parser::parse;
-use crate::query::{ScopePredicate, mutation_scopes};
+use crate::query::ScopePredicate;
 use crate::registry::validate_inset_type;
 use crate::schema::{LyxSchema, extract_document_layout_context, get_schema_for_class};
 use crate::text_utils::direct::{direct_text_matches, joined_text, text_runs};
@@ -43,7 +43,6 @@ pub fn run_insert(
         };
         return Err(no_mutation_match(doc, env, "insert around", phrase));
     }
-    let selector = env.selector.expect("invariant: insert requires a selector");
 
     let position = env.rest.first().map(String::as_str).unwrap_or("");
     let mut split_match: Option<String> = None;
@@ -267,12 +266,6 @@ pub fn run_insert(
     } else {
         HashMap::new()
     };
-    let split_scopes = if position == "split-after" {
-        mutation_scopes(doc, selector, nodes, true)
-            .map_err(|e| CliError::new("INVALID_SELECTOR", e.message))?
-    } else {
-        HashMap::new()
-    };
     if position == "split-after"
         && nodes.len() > 1
         && nodes
@@ -286,7 +279,6 @@ pub fn run_insert(
             split_match
                 .as_deref()
                 .expect("invariant: split-after match string is set"),
-            &split_scopes,
             &branches,
         )?;
     }
@@ -340,7 +332,7 @@ pub fn run_insert(
                 target,
                 env,
                 needle,
-                split_scopes.get(&target),
+                env.scopes.get(&target),
                 &branches,
             )?)
         } else {
@@ -739,7 +731,6 @@ fn pre_scan_split(
     nodes: &[NodeId],
     env: &MutationEnv<'_>,
     needle: &str,
-    scopes: &HashMap<NodeId, ScopePredicate>,
     branches: &HashMap<String, bool>,
 ) -> Result<(), CliError> {
     let mut k = 0usize;
@@ -747,7 +738,8 @@ fn pre_scan_split(
     let mut z = 0usize;
     let mut rejected_text_match = false;
     for &target in nodes {
-        let matches = find_split_matches(doc, target, env, needle, scopes.get(&target), branches);
+        let matches =
+            find_split_matches(doc, target, env, needle, env.scopes.get(&target), branches);
         let total = matches.count;
         if total == 0 {
             z += 1;
