@@ -11,9 +11,7 @@ import { ensureCompanionLq } from "./lqClient";
 import { PreviewDocument } from "./previewDocument";
 import {
   forgetOutline,
-  getCachedChanges,
-  getCachedNavigate,
-  getCachedOutline,
+  getCachedNavigation,
   rememberOutline,
 } from "./outlineProvider";
 import { PreviewRoster } from "./previewRoster";
@@ -291,7 +289,14 @@ class LivePreviewPanel {
   syncOutline(): void {
     const render = this.session.lastValid;
     if (render) {
-      this.publishOutline(render.outline, render.navigate, render.changes);
+      const cached = getCachedNavigation(this.filePath);
+      if (cached?.outline === render.outline && render.outline.every(entry => entry.line !== undefined)) {
+        if (roster.showsOutline(this.filePath)) {
+          this.outlineTree.refresh(this.filePath, cached.outline, cached.navigate, cached.changes);
+        }
+      } else {
+        this.publishOutline(render.outline, render.navigate, render.changes);
+      }
       return;
     }
     this.publishOutline(scanLyxHeadingLines(this.document.getText().split(/\r?\n/)), undefined);
@@ -434,26 +439,16 @@ function refreshOutlineForPath(
   if (document && document.fileName.toLowerCase().endsWith(".lyx")) {
     let buffer: string[] | undefined;
     const lines = () => buffer ??= document.getText().split(/\r?\n/);
-    const live = getCachedOutline(document.uri.fsPath);
+    const live = getCachedNavigation(document.uri.fsPath);
     const { outline, navigate } = locateOutline(
-      live?.length ? live : scanLyxHeadingLines(lines()), getCachedNavigate(document.uri.fsPath), lines,
+      live?.outline.length ? live.outline : scanLyxHeadingLines(lines()), live?.navigate, lines,
     );
-    outlineTree.refresh(
-      document.uri.fsPath,
-      outline,
-      navigate,
-      getCachedChanges(document.uri.fsPath),
-    );
+    outlineTree.refresh(document.uri.fsPath, outline, navigate, live?.changes);
     return;
   }
-  const live = getCachedOutline(filePath);
-  if (live && live.length > 0) {
-    outlineTree.refresh(
-      filePath,
-      live,
-      getCachedNavigate(filePath),
-      getCachedChanges(filePath),
-    );
+  const live = getCachedNavigation(filePath);
+  if (live) {
+    outlineTree.refresh(filePath, live.outline, live.navigate, live.changes);
     return;
   }
   outlineTree.clear();

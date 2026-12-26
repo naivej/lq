@@ -6,6 +6,7 @@
  */
 
 import * as vscode from "vscode";
+import { fsPathKey } from "./fsPath";
 import {
   formatChangeTime,
   type LiveChangeEntry,
@@ -134,29 +135,71 @@ export class NavigateTreeItem extends vscode.TreeItem {
 export class LyxOutlineTreeProvider implements vscode.TreeDataProvider<NavigateTreeItem> {
   private readonly _onDidChange = new vscode.EventEmitter<NavigateTreeItem | undefined | null>();
   readonly onDidChangeTreeData = this._onDidChange.event;
-  private roots: NavigateTreeItem[] = [];
+  private source?: {
+    key?: string; outline: OutlineEntryLike[]; navigate?: LiveNavigate; changes?: LiveChangeEntry[];
+  };
+  private roots?: NavigateTreeItem[];
+  private readonly pending = new Map<string, { item: NavigateTreeItem; node: NavNode }>();
   private readonly childrenById = new Map<string, NavigateTreeItem[]>();
   private readonly parents = new Map<string, NavigateTreeItem>();
 
   refresh(
-    _filePath: string | undefined,
+    filePath: string | undefined,
     outline: OutlineEntryLike[],
     navigate?: LiveNavigate,
     changes?: LiveChangeEntry[],
   ): void {
+    // Render arrays are immutable. Splits and focus changes can republish the same snapshot.
+    const key = filePath && fsPathKey(filePath);
+    const previous = this.source;
+    if (previous && previous.key === key && previous.outline === outline &&
+        previous.navigate === navigate && previous.changes === changes) return;
+    this.source = { key, outline, navigate, changes };
+    this.roots = undefined;
+    this.pending.clear();
     this.childrenById.clear();
     this.parents.clear();
-    const register = (node: NavNode, parent?: NavigateTreeItem): NavigateTreeItem => {
-      const item = new NavigateTreeItem(node);
-      const id = nodeId(node);
-      if (parent) this.parents.set(id, parent);
-      this.childrenById.set(id, childNodes(node).map(child => register(child, item)));
-      return item;
-    };
-    this.roots = buildNavigateRoots(outline, navigate, changes).map(node => register(node));
-    const has = this.roots.length > 0;
+    const has = outline.length > 0 || Boolean(changes?.length) ||
+      Boolean(navigate && Object.values(navigate).some(entries => Array.isArray(entries) && entries.length));
     void vscode.commands.executeCommand("setContext", "lyxPreview.hasOutline", has);
     this._onDidChange.fire(undefined);
+  }
+
+  private register(node: NavNode, parent?: NavigateTreeItem): NavigateTreeItem {
+    const item = new NavigateTreeItem(node);
+    if (parent) this.parents.set(item.id!, parent);
+    if (item.collapsibleState !== vscode.TreeItemCollapsibleState.None) {
+      this.pending.set(item.id!, { item, node });
+    }
+    return item;
+  }
+
+  private groups(): NavigateTreeItem[] {
+    if (!this.source) return [];
+    const { outline, navigate, changes } = this.source;
+    return this.roots ??= buildNavigateRoots(outline, navigate, changes).map(node => this.register(node));
+  }
+
+  private expand(id: string): NavigateTreeItem[] {
+    const branch = this.pending.get(id);
+    if (!branch) return this.childrenById.get(id) ?? [];
+    this.pending.delete(id);
+    const children = childNodes(branch.node).map(node => this.register(node, branch.item));
+    this.childrenById.set(id, children);
+    return children;
+  }
+
+  private resolve(element: NavigateTreeItem): string {
+    const id = element.id ?? "";
+    this.groups();
+    if (!id || this.parents.has(id) || this.pending.has(id) || this.childrenById.has(id)) return id;
+    // VS Code can restore an old row before requesting its new ancestors.
+    // Map iteration also visits branches registered while walking to that ID.
+    for (const key of this.pending.keys()) {
+      this.expand(key);
+      if (this.parents.has(id)) break;
+    }
+    return id;
   }
 
   clear(): void {
@@ -168,15 +211,15 @@ export class LyxOutlineTreeProvider implements vscode.TreeDataProvider<NavigateT
   }
 
   getChildren(element?: NavigateTreeItem): NavigateTreeItem[] {
-    return element ? this.childrenById.get(element.id ?? "") ?? [] : this.roots;
+    return element ? this.expand(this.resolve(element)) : this.groups();
   }
 
   getParent(element: NavigateTreeItem): NavigateTreeItem | undefined {
-    return this.parents.get(element.id ?? "");
+    return this.parents.get(this.resolve(element));
   }
 
   rootGroup(key: string): NavigateTreeItem | undefined {
-    return this.roots.find(root => root.id === `group:${key}`);
+    return this.groups().find(root => root.id === `group:${key}`);
   }
 }
 

@@ -233,7 +233,7 @@ export function dedupeNavigateLabels(
     if (!title && l.number.trim() && floatNums.has(l.number.trim())) return false;
     return true;
   });
-  return { ...navigate, labels };
+  return labels.length === navigate.labels.length ? navigate : { ...navigate, labels };
 }
 
 /**

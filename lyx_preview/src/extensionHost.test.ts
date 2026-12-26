@@ -63,9 +63,10 @@ const windowHost: any = {
   onDidChangeActiveTextEditor: editorEvent.listen,
 };
 const env = { uiKind: 1, remoteName: undefined as string | undefined };
+let createdRows = 0;
 const fakeVscode = {
   EventEmitter: class { private changed = event(); event = this.changed.listen; fire(value: any) { this.changed.fire(value); } },
-  TreeItem: class { constructor(public label: string, public collapsibleState: number) {} },
+  TreeItem: class { constructor(public label: string, public collapsibleState: number) { ++createdRows; } },
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
   ThemeIcon: class { constructor(public id: string) {} },
   Uri, TabInputText: TextInput, TabInputCustom: CustomInput,
@@ -555,5 +556,61 @@ describe("native Preview provider and commands", () => {
     env.remoteName = undefined;
     await commands.get("lyx-preview.openInLyx")!(new Uri("untitled", A));
     assert.deepEqual(opened, []);
+  });
+});
+
+describe("Explorer tree identity", () => {
+  const { LyxOutlineTreeProvider } = require("./outlineTree") as typeof import("./outlineTree");
+
+  it("only constructs requested rows and reuses them when the same render regains focus", () => {
+    fc.assert(fc.property(fc.integer({min: 2, max: 100}), fc.integer({min: 1, max: 12}), (count, branches) => {
+      const provider = new LyxOutlineTreeProvider();
+      const changes: LiveRender["changes"] = Array.from({length: count}, (_, i) => ({
+        ordinal: i + 1, type: i % 2 ? "deleted" : "inserted", author: "A" + (i % branches),
+        ts: "1720000000", anchorId: "c" + i, snippet: "body" + i, paragraph_break: i % 3 === 0,
+      }));
+      const headings: LiveRender["outline"] = [];
+      createdRows = 0;
+      provider.refresh(A, headings, undefined, changes);
+      assert.equal(createdRows, 0);
+      const group = provider.rootGroup("changes")!;
+      assert.equal(createdRows, 1);
+      const authors = provider.getChildren(group);
+      assert.equal(createdRows, 1 + Math.min(count, branches));
+      assert.equal(provider.getParent(authors[0]!), group);
+      const rows = provider.getChildren(authors[0]!);
+      const own = changes.filter(e => e.author === "A0");
+      assert.deepEqual(rows.map(r => r.command?.arguments?.[0]), own.map(c => c.anchorId));
+      assert.equal(createdRows, 1 + authors.length + own.length);
+      for (const [i,row] of rows.entries()) {
+        assert.equal(provider.getParent(row),authors[0]);
+        assert.equal(Boolean(row.accessibilityInformation), own[i].paragraph_break);
+      }
+      provider.refresh(A, headings, undefined, changes);
+      assert.equal(provider.getChildren(authors[0]!), rows);
+      assert.equal(createdRows, 1 + authors.length + own.length);
+    }));
+  });
+
+  it("resolves stale rows by ID after a heading moves, including before expansion", () => {
+    fc.assert(fc.property(fc.integer({min:1,max:20}), fc.integer({min:0,max:50}), (siblings,line) => {
+      const tree = new LyxOutlineTreeProvider();
+      const heading = (id:string, level = 1) => ({id, level, number:"", text:id, line});
+      tree.refresh(A,[heading("top"),heading("moved",2),heading("gone",3)]);
+      const [top] = tree.getChildren(tree.rootGroup("outline"));
+      const [moved] = tree.getChildren(top);
+      const [gone] = tree.getChildren(moved);
+      tree.refresh(A,[...Array.from({length: siblings}, (_,i) => heading("p"+i)),heading("moved",2),heading("new",3)]);
+      const [child] = tree.getChildren(moved);
+      assert.equal(child.id, "h:new");
+      assert.equal(tree.getParent(moved)?.id, "h:p" + (siblings-1));
+      assert.equal(tree.getParent(child)?.id, moved.id);
+      assert.deepEqual(child.command?.arguments, ["new",line]);
+      assert.equal(tree.getParent(gone),undefined);
+      assert.deepEqual(tree.getChildren(gone),[]);
+      tree.clear();
+      assert.equal(tree.getParent(child), undefined);
+      assert.deepEqual(tree.getChildren(moved), []);
+    }));
   });
 });
