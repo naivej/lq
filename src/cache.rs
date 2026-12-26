@@ -2,6 +2,7 @@
 
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
@@ -16,9 +17,12 @@ pub(crate) fn max_cache_entries() -> usize {
     MAX_CACHE_ENTRIES.load(Ordering::Relaxed)
 }
 
-pub(crate) fn hash_bytes(data: &[u8]) -> String {
-    let digest = Sha256::digest(data);
+fn hex_digest(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn hash_bytes(data: &[u8]) -> String {
+    hex_digest(&Sha256::digest(data))
 }
 
 pub fn hash_text(text: &str) -> String {
@@ -26,8 +30,17 @@ pub fn hash_text(text: &str) -> String {
 }
 
 pub(crate) fn hash_file(path: &Path) -> std::io::Result<String> {
-    let data = fs::read(path)?;
-    Ok(hash_bytes(&data))
+    let mut hash = Sha256::new();
+    let mut file = fs::File::open(path)?;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(hex_digest(&hash.finalize())),
+            Ok(n) => hash.update(&buffer[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Prune cached PNGs to the configured limit.

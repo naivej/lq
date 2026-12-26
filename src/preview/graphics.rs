@@ -197,6 +197,14 @@ fn open_cached_raster(path: &Path) -> Option<(BufReader<fs::File>, u64, u32)> {
 }
 
 fn publish_raster(dest: &Path, png: &[u8]) -> io::Result<()> {
+    publish_from(dest, |file| file.write_all(png))
+}
+
+// Asset and cache readers must never see a partially written PNG.
+fn publish_from(
+    dest: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     let (temp, mut file) = loop {
         let index = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
@@ -207,7 +215,7 @@ fn publish_raster(dest: &Path, png: &[u8]) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     };
-    let written = file.write_all(png);
+    let written = write(&mut file);
     drop(file);
     let result = written.and_then(|()| fs::rename(&temp, dest));
     if result.is_err() {
@@ -329,19 +337,29 @@ fn resolve_raster(
     let filename = (cache_dir.is_some() || asset_dir.is_some() || legacy.is_some())
         .then(|| raster_name(source))
         .flatten();
-    if let Some(asset) = asset_dir
+    let asset = asset_dir
         .zip(filename.as_deref())
-        .map(|(dir, name)| dir.join(name))
-        && let Some((_, _, width)) = open_cached_raster(&asset)
+        .map(|(dir, name)| dir.join(name));
+    if let Some(path) = &asset
+        && let Some((_, _, width)) = open_cached_raster(path)
     {
-        return Some(RasterImage::file(asset, width));
+        return Some(RasterImage::file(path.clone(), width));
     }
 
     let cache = cache_dir.zip(filename.as_deref());
-    let (png, width) = if let Some((png, width)) =
-        cache.and_then(|(dir, name)| read_cached_raster(&dir.join(name)))
+    let (png, width) = if let Some((mut file, len, width)) =
+        cache.and_then(|(dir, name)| open_cached_raster(&dir.join(name)))
     {
-        (png, width)
+        // Keep the validated handle open across eviction or replacement.
+        // Preview normally needs a private asset, never the entire PNG in RAM.
+        if let Some(path) = &asset
+            && publish_from(path, |out| copy_raster(&mut file, len, out)).is_ok()
+        {
+            return Some(RasterImage::file(path.clone(), width));
+        }
+        let mut bytes = Vec::new();
+        copy_raster(&mut file, len, &mut bytes).ok()?;
+        (bytes, width)
     } else {
         let png = magick_png_bytes(source, magick)?;
         let width = validated_png_width(Cursor::new(&png), png.len() as u64)?;
@@ -523,13 +541,12 @@ fn prune_legacy_assets(dir: &Path, now: SystemTime, referenced: &HashSet<PathBuf
     }
 }
 
-fn read_cached_raster(path: &Path) -> Option<(Vec<u8>, u32)> {
-    let (mut file, len, width) = open_cached_raster(path)?;
-    let mut png = Vec::new();
-    // Read from the validated handle so a concurrent eviction or replacement cannot change it.
-    file.rewind().ok()?;
-    let read = file.take(len).read_to_end(&mut png).ok()?;
-    (read as u64 == len).then_some((png, width))
+fn copy_raster(input: &mut (impl Read + Seek), len: u64, dest: &mut impl Write) -> io::Result<()> {
+    input.rewind()?;
+    if io::copy(&mut input.take(len), dest)? != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
 }
 
 fn raster_name(source: &Path) -> Option<String> {
@@ -887,6 +904,18 @@ mod tests {
             prop_assert_eq!(next.get(&source,None).unwrap().pixel_width,width);
             prop_assert_eq!(fs::read(&asset).unwrap(),png);
             prop_assert_eq!(fs::read_dir(&assets).unwrap().count(),1);
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn short_asset_copies_preserve_the_last_complete_frame(cut in 0..PNG_FIXTURE.len()) {
+            let dir = temp_dir("short-copy");
+            let dest = dir.join("figure.png");
+            publish_raster(&dest,PNG_FIXTURE).unwrap();
+            let err = publish_from(&dest,|out|copy_raster(&mut Cursor::new(&PNG_FIXTURE[..cut]),PNG_FIXTURE.len() as u64,out)).unwrap_err();
+            prop_assert_eq!(err.kind(),io::ErrorKind::UnexpectedEof);
+            prop_assert_eq!(fs::read(dest).unwrap(),PNG_FIXTURE);
+            prop_assert_eq!(fs::read_dir(&dir).unwrap().count(),1);
             fs::remove_dir_all(dir).unwrap();
         }
 
