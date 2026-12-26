@@ -26,6 +26,12 @@ syn = { version = "3", features = ["full", "visit"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }
 
 [profile.release]
-lto = "thin"
+lto = "fat"
+opt-level = 2
+panic = "abort"
 codegen-units = 1
 strip = "symbols"
+
+# Keep the CLI optimized for throughput and limit the size of bundled libraries.
+[profile.release.package."*"]
+opt-level = "s"
