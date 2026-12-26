@@ -391,14 +391,21 @@ fn select_grid<'a>(
                 })
                 .collect();
             if matches.len() > 1 {
-                let mut choices = matches.clone();
-                choices.extend(entries.iter().enumerate().filter_map(|(index, entry)| {
-                    (eligible(entry.node)
-                        && matches
-                            .iter()
-                            .any(|&owner| under_entry(entries, index, owner)))
-                    .then_some(index)
-                }));
+                // Parents precede children, so a single pass expands every
+                // matching float, including nested subtables.
+                let mut included = vec![false; entries.len()];
+                for i in matches {
+                    included[i] = true;
+                }
+                let mut choices = Vec::new();
+                for (i, entry) in entries.iter().enumerate() {
+                    if entry.parent.is_some_and(|p| included[p]) {
+                        included[i] = true;
+                    }
+                    if included[i] && eligible(entry.node) {
+                        choices.push(i);
+                    }
+                }
                 return Err(choice_error(
                     "More than one Outline item has that displayed number.",
                     entries,
@@ -406,7 +413,7 @@ fn select_grid<'a>(
                 ));
             }
             for entry in matches {
-                add_grids(entry, entries, &eligible, &mut grids)?;
+                add_grids(entry, entries, addresses, &eligible, &mut grids)?;
             }
         }
         Picker::Selector(selector) => {
@@ -428,19 +435,21 @@ fn select_grid<'a>(
                         |scope| scope.contains(&node),
                     )
                 };
+                let mut expanded = HashSet::new();
                 for node in nodes.into_iter().filter(|&node| eligible(node)) {
                     let nearest = std::iter::once(node)
                         .chain(addresses.ancestors(node))
                         .find_map(|node| by_node.get(&node).copied());
                     if let Some(entry) = nearest {
-                        add_grids(entry, entries, &eligible, &mut grids)?;
+                        if !entries[entry].container || expanded.insert(entry) {
+                            add_grids(entry, entries, addresses, &eligible, &mut grids)?;
+                        }
                     } else {
-                        grids.extend(entries.iter().enumerate().filter_map(|(index, entry)| {
-                            (!entry.container
-                                && eligible(entry.node)
-                                && addresses.ancestors(entry.node).any(|id| id == node))
-                            .then_some(index)
-                        }));
+                        grids.extend(
+                            addresses
+                                .descendants(node, entries, |e| e.node)
+                                .filter(|&i| !entries[i].container && eligible(entries[i].node)),
+                        );
                     }
                 }
             }
@@ -464,6 +473,7 @@ fn under_entry(entries: &[Entry], index: usize, owner: usize) -> bool {
 fn add_grids(
     index: usize,
     entries: &[Entry],
+    addresses: &QueryIndex,
     eligible: &impl Fn(NodeId) -> bool,
     grids: &mut HashSet<usize>,
 ) -> Result<(), CliError> {
@@ -475,18 +485,17 @@ fn add_grids(
         grids.insert(index);
         return Ok(());
     }
-    let children: Vec<_> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(child, entry)| {
-            (entry.parent == Some(index) && !entry.container && eligible(entry.node))
-                .then_some(child)
+    let descendants = addresses.descendants(entry.node, entries, |e| e.node);
+    let mut children = descendants
+        .clone()
+        .filter(|&child| {
+            let item = &entries[child];
+            item.parent == Some(index) && !item.container && eligible(item.node)
         })
-        .collect();
-    if children.is_empty() {
-        let alternatives = entries.iter().enumerate().filter_map(|(child, entry)| {
-            (eligible(entry.node) && under_entry(entries, child, index)).then_some(child)
-        });
+        .peekable();
+    if children.peek().is_none() {
+        let alternatives = descendants
+            .filter(|&child| eligible(entries[child].node) && under_entry(entries, child, index));
         return Err(choice_error(
             "This Outline item has no editable grid directly inside it.",
             entries,
@@ -523,7 +532,9 @@ fn choice_error(
         format!("{message} Run 'lq outline FILE table' and pass --nth N or the grid_at selector."),
     );
     if !options.is_empty() {
-        error.details.insert("candidates".into(), json!(options));
+        error
+            .details
+            .insert("candidates".into(), Value::Array(options));
     }
     error
 }

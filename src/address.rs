@@ -146,6 +146,21 @@ impl QueryIndex {
         .skip(1)
     }
 
+    /// Entries for one subtree, excluding the owner itself. The catalog
+    /// must follow document preorder, even when node IDs do not.
+    pub(crate) fn descendants<T>(
+        &self,
+        owner: NodeId,
+        ordered: &[T],
+        node: impl Fn(&T) -> NodeId,
+    ) -> std::ops::Range<usize> {
+        let span = self.links[owner.index()];
+        let offset = |entry: &T| self.links[node(entry).index()].start;
+        let first = ordered.partition_point(|e| offset(e) <= span.start);
+        let count = ordered[first..].partition_point(|e| offset(e) < span.end);
+        first..first + count
+    }
+
     fn add_layout_path(&self, doc: &impl Names, node: NodeId, path: &mut Vec<NodeId>) {
         if let Some(owner) = self.ancestors(node).find(|&id| doc.inset(id).is_some()) {
             let kind = doc.inset(owner).unwrap_or("");
