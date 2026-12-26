@@ -11,7 +11,7 @@ $executables = foreach ($path in $Binary) {
     if ($IsWindows -and !$path.EndsWith('.exe')) { $path += '.exe' }
     Get-Item -LiteralPath $path
 }
-$dir = Join-Path $root "target/measure/run-$PID"
+$dir = Join-Path $root "target/measure/run-$([Guid]::NewGuid().ToString('N'))"
 $state = New-Item -ItemType Directory -Path "$dir/.lq" -Force
 Set-Content -LiteralPath "$state/config.json" -Value '{"refresh":"none"}' -Encoding utf8NoBOM
 $guide = Join-Path $root 'tests/fixtures/Help/UserGuide.lyx'
@@ -33,6 +33,8 @@ $lists = Join-Path $dir 'lists.lyx'
 $alternating = "\begin_layout Itemize`nList item`n\end_layout`n\begin_layout Standard`nBody`n\end_layout`n" * 3000
 $sample = Get-Content -LiteralPath $large -Raw
 Set-Content -LiteralPath $lists -Encoding utf8NoBOM -Value $sample.Replace($body, $alternating)
+$edit = Join-Path $dir 'edit.lyx'
+$replace = 'set', $edit, 'layout[Standard]', 'revised', '--find', 'repeated'
 $cases = [ordered]@{
     'guide dump shallow' = 'dump', $guide, '--depth', '2'
     'guide dump full' = 'dump', $guide
@@ -48,6 +50,8 @@ $cases = [ordered]@{
     '20k read' = 'read', $large, 'layout'
     '20k find' = 'find', $large, 'repeated'
     '3k list breaks' = 'preview', $lists
+    '20k tracked replace' = $replace
+    '20k undo' = 'undo', $edit
     '20k preview' = 'preview', $large
     'guide odd last' = 'read', $guide, 'layout ~ layout:nth-match(odd):last', '--count'
     'guide section ranges' = 'read', $guide, 'layout[Section] ~ layout:until(layout[Section]):nth-match(3n+1):last', '--count'
@@ -85,16 +89,24 @@ function Measure-LqProcess($exe, $arguments) {
         $process.Dispose()
     }
 }
+function Measure-Workload($exe, $name) {
+    if ($name -eq '20k tracked replace' -or $name -eq '20k undo') {
+        # Recreate the same isolated input and use this binary's own snapshot.
+        Copy-Item -LiteralPath $large -Destination $edit
+        if ($name -eq '20k undo') { $null = Measure-LqProcess $exe $replace }
+    }
+    Measure-LqProcess $exe $cases[$name]
+}
 foreach ($name in $cases.Keys) {
     if ($name -notmatch $Filter) { continue }
     $runs = @{}
     foreach ($exe in $executables) {
-        $null = Measure-LqProcess $exe $cases[$name]
+        $null = Measure-Workload $exe $name
         $runs[$exe.FullName] = @()
     }
     for ($i = 0; $i -lt $Samples; $i++) {
         foreach ($exe in $executables) {
-            $runs[$exe.FullName] += Measure-LqProcess $exe $cases[$name]
+            $runs[$exe.FullName] += Measure-Workload $exe $name
         }
     }
     foreach ($exe in $executables) {
