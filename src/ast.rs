@@ -5,6 +5,10 @@
 pub struct NodeId(u32);
 
 impl NodeId {
+    pub(crate) fn from_index(index: usize) -> Self {
+        Self(index as u32)
+    }
+
     pub fn index(self) -> usize {
         self.0 as usize
     }
@@ -198,7 +202,7 @@ impl Document {
     }
 
     pub(crate) fn alloc_at(&mut self, kind: NodeKind, line: u32) -> NodeId {
-        let id = NodeId(self.nodes.len() as u32);
+        let id = NodeId::from_index(self.nodes.len());
         self.nodes.push(NodeData {
             kind,
             children: Vec::new(),

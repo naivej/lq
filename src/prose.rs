@@ -2,6 +2,7 @@
 
 use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::excerpt::inset_excerpt;
+use crate::text_utils::branches::HiddenInsets;
 use crate::text_utils::{
     ChangeContext, TextRegion, TraversalState, document_branches, inset_args, is_non_output_inset,
     special_char_spans, traversal_region,
@@ -125,16 +126,28 @@ pub(crate) fn search_text<'a>(
     None
 }
 
+enum Visibility<'a> {
+    Tree(HashMap<String, bool>),
+    Scanned(&'a HiddenInsets),
+}
+
 pub struct Prose<'a> {
     doc: &'a Document,
-    branches: HashMap<String, bool>,
+    visibility: Visibility<'a>,
 }
 
 impl<'a> Prose<'a> {
     pub fn new(doc: &'a Document) -> Self {
         Self {
             doc,
-            branches: document_branches(doc),
+            visibility: Visibility::Tree(document_branches(doc)),
+        }
+    }
+
+    pub(crate) fn scanned(doc: &'a Document, hidden: &'a HiddenInsets) -> Self {
+        Self {
+            doc,
+            visibility: Visibility::Scanned(hidden),
         }
     }
 
@@ -160,7 +173,16 @@ impl<'a> Prose<'a> {
             if let Some(args) = search_text(kind, accepted, |s| projection.append_text(child, s)) {
                 projection.continue_run = false;
                 if accepted {
-                    let hidden = is_non_output_inset(self.doc, child, &self.branches);
+                    let hidden = match &self.visibility {
+                        Visibility::Tree(branches) => {
+                            is_non_output_inset(self.doc, child, branches)
+                        }
+                        Visibility::Scanned(index) => index.hidden(
+                            self.doc.line(child).unwrap_or_default(),
+                            "inset",
+                            Some(args),
+                        ),
+                    };
                     projection.append_marker(
                         child,
                         &inset_excerpt(self.doc, child, args, usize::MAX, |_, owner, budget| {

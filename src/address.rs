@@ -1,7 +1,10 @@
 //! Full-document selectors for nodes reported by the CLI and Preview.
 
-use crate::ast::{Document, NodeId, NodeKind};
-use crate::text_utils::{NonOutputIndex, args_match_selector, inset_args};
+mod blocks;
+
+use crate::ast::{Document, NodeId, Syntax};
+use crate::text_utils::{NonOutputIndex, args_match_selector};
+pub(crate) use blocks::{BlockId, SourceAddresses};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -11,16 +14,16 @@ enum Tag {
 }
 
 impl Tag {
-    fn of(doc: &Document, node: NodeId) -> Option<(Self, &str)> {
-        let NodeKind::Block { tag, args, .. } = &doc.node(node).kind else {
+    fn parse(kind: Syntax<'_>) -> Option<(Self, &str)> {
+        let Syntax::Block { tag, args, .. } = kind else {
             return None;
         };
-        let tag = match tag.as_str() {
+        let tag = match tag {
             "layout" => Self::Layout,
             "inset" => Self::Inset,
             _ => return None,
         };
-        Some((tag, args.as_deref().unwrap_or("").trim()))
+        Some((tag, args.unwrap_or("").trim()))
     }
 
     fn name(self) -> &'static str {
@@ -31,6 +34,21 @@ impl Tag {
     }
 }
 
+trait Names {
+    fn name(&self, node: NodeId) -> Option<(Tag, &str)>;
+
+    fn inset(&self, node: NodeId) -> Option<&str> {
+        self.name(node)
+            .and_then(|(tag, args)| (tag == Tag::Inset).then_some(args))
+    }
+}
+
+impl Names for Document {
+    fn name(&self, node: NodeId) -> Option<(Tag, &str)> {
+        Tag::parse(self.node(node).kind.syntax())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Link {
     parent: NodeId,
@@ -38,6 +56,7 @@ struct Link {
     end: u32,
 }
 
+#[derive(Default)]
 pub(crate) struct QueryIndex {
     pub(crate) visibility: NonOutputIndex,
     links: Vec<Link>,
@@ -49,21 +68,8 @@ pub(crate) fn build_query_index(doc: &Document, root: NodeId) -> QueryIndex {
     fn walk(doc: &Document, node: NodeId, parent: NodeId, index: &mut QueryIndex, next: &mut u32) {
         let start = *next;
         *next += 1;
-        if let Some((tag, args)) = Tag::of(doc, node) {
-            let candidates = index.candidates.entry(tag).or_default();
-            // Addresses use bare tags, first arguments or the complete argument.
-            // Formula bodies can be large and are never part of an address.
-            let first = args.split(' ').next().unwrap_or("");
-            let keys = ["", first, selector_arg(tag, args)];
-            for (i, key) in keys.into_iter().enumerate() {
-                if !keys[..i].contains(&key) {
-                    if let Some(hits) = candidates.get_mut(key) {
-                        hits.push(start);
-                    } else {
-                        candidates.insert(key.to_owned(), vec![start]);
-                    }
-                }
-            }
+        if let Some((tag, args)) = doc.name(node) {
+            index.record(tag, args, start);
         }
         for &child in &doc.node(node).children {
             walk(doc, child, node, index, next);
@@ -107,6 +113,23 @@ fn selector_arg(tag: Tag, args: &str) -> &str {
 }
 
 impl QueryIndex {
+    fn record(&mut self, tag: Tag, args: &str, start: u32) {
+        let candidates = self.candidates.entry(tag).or_default();
+        // Addresses use bare tags, first arguments or the complete argument.
+        // Formula bodies can be large and are never part of an address.
+        let first = args.split(' ').next().unwrap_or("");
+        let keys = ["", first, selector_arg(tag, args)];
+        for (i, key) in keys.into_iter().enumerate() {
+            if !keys[..i].contains(&key) {
+                if let Some(hits) = candidates.get_mut(key) {
+                    hits.push(start);
+                } else {
+                    candidates.insert(key.to_owned(), vec![start]);
+                }
+            }
+        }
+    }
+
     /// Includes hidden and deleted occurrences. The reading pane can
     /// expand these too, so callers may need resources for them.
     pub(crate) fn has_inset(&self, name: &str) -> bool {
@@ -123,12 +146,9 @@ impl QueryIndex {
         .skip(1)
     }
 
-    fn add_layout_path(&self, doc: &Document, node: NodeId, path: &mut Vec<NodeId>) {
-        if let Some(owner) = self
-            .ancestors(node)
-            .find(|&id| inset_args(doc, id).is_some())
-        {
-            let kind = inset_args(doc, owner).unwrap_or("");
+    fn add_layout_path(&self, doc: &impl Names, node: NodeId, path: &mut Vec<NodeId>) {
+        if let Some(owner) = self.ancestors(node).find(|&id| doc.inset(id).is_some()) {
+            let kind = doc.inset(owner).unwrap_or("");
             let containers: &[&str] = match kind.split(' ').next() {
                 Some("Text") => &["Tabular"],
                 Some("Caption") => &["Float", "Tabular", "Wrap", "listings"],
@@ -136,7 +156,7 @@ impl QueryIndex {
                 Some("Flex") => {
                     if let Some(host) = self
                         .ancestors(owner)
-                        .find(|&id| matches!(Tag::of(doc, id), Some((Tag::Layout, _))))
+                        .find(|&id| matches!(doc.name(id), Some((Tag::Layout, _))))
                     {
                         self.add_layout_path(doc, host, path);
                     }
@@ -146,7 +166,7 @@ impl QueryIndex {
             };
             if !containers.is_empty()
                 && let Some(container) = self.ancestors(owner).find(|&id| {
-                    let args = inset_args(doc, id);
+                    let args = doc.inset(id);
                     containers
                         .iter()
                         .any(|kind| args_match_selector(args, kind))
@@ -159,8 +179,8 @@ impl QueryIndex {
         path.push(node);
     }
 
-    fn part(&self, doc: &Document, node: NodeId, parent: Option<NodeId>) -> String {
-        let (tag, args) = Tag::of(doc, node).expect("addressable layout or inset");
+    fn part(&self, doc: &impl Names, node: NodeId, parent: Option<NodeId>) -> String {
+        let (tag, args) = doc.name(node).expect("addressable layout or inset");
         let arg = selector_arg(tag, args);
         let label = if arg.is_empty() {
             tag.name().to_owned()
@@ -188,13 +208,17 @@ impl QueryIndex {
 }
 
 pub(crate) fn node_selector(doc: &Document, node: NodeId, index: &QueryIndex) -> String {
+    selector(doc, node, index)
+}
+
+fn selector(doc: &impl Names, node: NodeId, index: &QueryIndex) -> String {
     let mut path: Vec<_> = index.visibility.enclosing(node).collect();
-    if matches!(Tag::of(doc, node), Some((Tag::Layout, _))) {
+    if matches!(doc.name(node), Some((Tag::Layout, _))) {
         index.add_layout_path(doc, node, &mut path);
     } else {
-        if inset_args(doc, node) == Some("Graphics")
+        if doc.inset(node) == Some("Graphics")
             && let Some(owner) = index.ancestors(node).find(|&id| {
-                let args = inset_args(doc, id);
+                let args = doc.inset(id);
                 args_match_selector(args, "Float") || args_match_selector(args, "Wrap")
             })
         {
@@ -226,7 +250,7 @@ mod tests {
         let mut pending = vec![doc.root()];
         while let Some(node) = pending.pop() {
             pending.extend_from_slice(&doc.node(node).children);
-            if Tag::of(&doc, node).is_none() {
+            if doc.name(node).is_none() {
                 continue;
             }
             let at = node_selector(&doc, node, &index);

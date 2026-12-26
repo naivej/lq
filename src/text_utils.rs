@@ -198,6 +198,7 @@ pub(crate) fn is_non_output_inset(
 }
 
 /// Links each hidden node to its closest non-output inset, including itself.
+#[derive(Default)]
 pub(crate) struct NonOutputIndex {
     closest: HashMap<NodeId, NodeId>,
     outer: HashMap<NodeId, NodeId>,
@@ -233,10 +234,7 @@ impl NonOutputIndex {
                 walk(doc, child, boundary, branches, index);
             }
         }
-        let mut index = Self {
-            closest: HashMap::new(),
-            outer: HashMap::new(),
-        };
+        let mut index = Self::default();
         walk(doc, root, None, branches, &mut index);
         index
     }

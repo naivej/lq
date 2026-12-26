@@ -1,9 +1,12 @@
 //! Find in the borrowed source. Retain only open paragraphs, and keep
 //! validating delimiters even when every open paragraph already matched.
-use super::{Pattern, Search};
-use crate::ast::{Document, NodeId, Syntax};
+use super::{Pattern, Query, Search};
+use crate::address::{BlockId, SourceAddresses};
+use crate::ast::Syntax;
 use crate::parser::{DocumentSection, ParseError, TreeBuilder, visit_document};
+use crate::prose::Prose;
 use crate::text_utils::{ChangeContext, branches::HiddenInsets};
+use serde::{Serialize, Serializer, ser::SerializeSeq};
 
 struct Frame<'a> {
     line: u32,
@@ -18,7 +21,7 @@ pub(super) fn search(
     pattern: &Pattern<'_>,
     word: bool,
     mut hits: Option<&mut Vec<u32>>,
-) -> Result<Option<usize>, ParseError> {
+) -> Result<Option<(usize, HiddenInsets)>, ParseError> {
     let hidden = HiddenInsets::scan(source)?;
     let mut frames: Vec<Frame<'_>> = Vec::new();
     let mut total = 0;
@@ -79,38 +82,103 @@ pub(super) fn search(
         }
     })?;
     close(&mut frames, 0);
-    Ok(body.then_some(total))
+    Ok(body.then_some((total, hidden)))
 }
 
-/// Replay hits in document order. Keep a matched paragraph's entire
-/// subtree for its excerpt, and every block for global selector ranks.
-/// Branch definitions and parameters are needed even outside a hit, e.g.
-/// a match inside an inverted branch must still have a visible address.
-pub(super) fn excerpts(
-    source: &str,
+/// Relative to the outermost matched owner, so nested matches share
+/// one copy of the syntax. The text itself stays in the input buffer.
+struct Row<'a> {
+    depth: usize,
+    line: u32,
+    kind: Syntax<'a>,
+    address: Option<BlockId>,
+}
+
+pub(super) struct Excerpts<'a> {
+    query: Query<'a>,
+    hidden: HiddenInsets,
+    addresses: SourceAddresses<'a>,
+    rows: Vec<Row<'a>>,
+}
+
+pub(super) fn excerpts<'a>(
+    source: &'a str,
     hits: &mut [u32],
-) -> Result<(Document, Vec<NodeId>), ParseError> {
+    query: Query<'a>,
+    hidden: HiddenInsets,
+) -> Result<Excerpts<'a>, ParseError> {
     hits.sort_unstable();
-    let mut nodes = Vec::with_capacity(hits.len());
-    let mut tree = TreeBuilder::new();
+    let mut hits = hits.iter().copied().peekable();
+    let mut addresses = SourceAddresses::default();
+    let mut rows = Vec::new();
     let mut outer = None;
-    let mut parameters = None;
     visit_document(source, |depth, line, kind| {
         if outer.is_some_and(|start| depth <= start) {
             outer = None;
         }
-        if let Syntax::Block { tag, args, .. } = kind {
-            let id = tree.push(depth, line, kind);
-            if hits.get(nodes.len()) == Some(&line) {
-                nodes.push(id);
-                outer.get_or_insert(depth);
-            }
-            parameters = (tag == "branch"
-                || (tag == "inset" && args.is_some_and(|s| s.trim().starts_with("Branch "))))
-            .then_some(depth + 1);
-        } else if outer.is_some() || parameters == Some(depth) {
-            tree.push(depth, line, kind);
+        let block = addresses.record(depth, kind);
+        let address = if hits.next_if_eq(&line).is_some() {
+            outer.get_or_insert(depth);
+            block
+        } else {
+            None
+        };
+        if let Some(start) = outer {
+            rows.push(Row {
+                depth: depth - start,
+                line,
+                kind,
+                address,
+            });
         }
     })?;
-    Ok((tree.doc, nodes))
+    addresses.finish();
+    Ok(Excerpts {
+        query,
+        hidden,
+        addresses,
+        rows,
+    })
+}
+
+impl Serialize for Excerpts<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut paragraphs = serializer.serialize_seq(None)?;
+        let mut tree = TreeBuilder::new();
+        let mut owners = Vec::new();
+        for rows in self.rows.chunk_by(|_, next| next.depth > 0) {
+            // A single ordinary line already has the desired text and
+            // source position. Only structured excerpts need a tree.
+            if let [owner, child] = rows
+                && let Syntax::Block { tag: "layout", .. } = owner.kind
+                && let Some(address) = owner.address
+                && let Syntax::Text(text) = child.kind
+                && !text.contains("\\SpecialChar")
+            {
+                self.query.plain(
+                    &mut paragraphs,
+                    self.addresses.visible_selector(address),
+                    text,
+                    owner.line,
+                    child.line,
+                )?;
+                continue;
+            }
+            for row in rows {
+                let node = tree.push(row.depth, row.line, row.kind);
+                if let Some(address) = row.address {
+                    owners.push((node, address));
+                }
+            }
+            let prose = Prose::scanned(&tree.doc, &self.hidden);
+            for (node, address) in owners.drain(..) {
+                self.query
+                    .paragraph(&mut paragraphs, &tree.doc, &prose, node, || {
+                        self.addresses.visible_selector(address)
+                    })?;
+            }
+            tree.clear();
+        }
+        paragraphs.end()
+    }
 }

@@ -5,7 +5,7 @@ mod scan;
 use super::common::{CliError, ParsedArgs, print_json, read_lyx_source, scoped_nodes};
 use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, NodeKind, Syntax};
-use crate::prose::{ErtLines, Prose, ProseProjection, search_text};
+use crate::prose::{ErtLines, Prose, search_text};
 use crate::text_utils::{ChangeContext, NonOutputIndex, find_body, inset_args};
 use regex::{Regex, RegexBuilder};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
@@ -214,38 +214,87 @@ struct Hit<'a> {
     line: Option<u32>,
 }
 
-fn match_values<'a>(
-    projection: &'a ProseProjection,
-    pattern: &Pattern<'_>,
+struct Query<'a> {
+    pattern: &'a Pattern<'a>,
     word: bool,
-    source: Option<&Document>,
-) -> Vec<Hit<'a>> {
-    let mut matches = Vec::new();
-    for run in &projection.runs {
-        let text = &projection.text[run.bytes.clone()];
+    source_lines: bool,
+}
+
+impl Query<'_> {
+    fn add_hits<'a>(
+        &self,
+        matches: &mut Vec<Hit<'a>>,
+        text: &'a str,
+        mut cursor_char: usize,
+        line: impl Fn(usize) -> Option<u32>,
+    ) {
         let mut cursor_byte = 0;
-        let mut cursor_char = run.chars.start;
-        for span in pattern.matches(text, word) {
+        for span in self.pattern.matches(text, self.word) {
             let found = &text[span.clone()];
             let start = cursor_char + text[cursor_byte..span.start].chars().count();
             let end = start + found.chars().count();
-            let line = source.and_then(|doc| {
-                let slice = run
-                    .sources
-                    .partition_point(|slice| slice.chars.end <= start);
-                doc.line(run.sources.get(slice)?.node)
-            });
             matches.push(Hit {
                 text: found,
                 start,
                 end,
-                line,
+                line: if self.source_lines { line(start) } else { None },
             });
             cursor_byte = span.end;
             cursor_char = end;
         }
     }
-    matches
+
+    fn plain<S: SerializeSeq>(
+        &self,
+        paragraphs: &mut S,
+        at: String,
+        text: &str,
+        owner: u32,
+        line: u32,
+    ) -> Result<(), S::Error> {
+        let mut matches = Vec::new();
+        self.add_hits(&mut matches, text, 0, |_| Some(line));
+        paragraphs.serialize_element(&Paragraph {
+            at,
+            text,
+            matches,
+            line: self.source_lines.then_some(owner),
+        })
+    }
+
+    fn paragraph<S: SerializeSeq>(
+        &self,
+        paragraphs: &mut S,
+        doc: &Document,
+        prose: &Prose<'_>,
+        node: NodeId,
+        address: impl FnOnce() -> String,
+    ) -> Result<(), S::Error> {
+        let projection = prose.accepted(node);
+        let mut matches = Vec::new();
+        for run in &projection.runs {
+            self.add_hits(
+                &mut matches,
+                &projection.text[run.bytes.clone()],
+                run.chars.start,
+                |start| {
+                    let slice = run
+                        .sources
+                        .partition_point(|slice| slice.chars.end <= start);
+                    doc.line(run.sources.get(slice)?.node)
+                },
+            );
+        }
+        if !matches.is_empty() {
+            paragraphs.serialize_element(&Paragraph {
+                at: address(),
+                text: &projection.text,
+                matches,
+                line: self.source_lines.then(|| doc.line(node)).flatten(),
+            })?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -258,35 +307,27 @@ struct Paragraph<'a> {
 }
 
 #[derive(Serialize)]
-struct Output<'a> {
-    paragraphs: Paragraphs<'a>,
+struct Output<T> {
+    paragraphs: T,
 }
 
 struct Paragraphs<'a> {
     doc: &'a Document,
     index: &'a QueryIndex,
-    nodes: Vec<NodeId>,
-    pattern: Pattern<'a>,
-    word: bool,
-    source_lines: bool,
+    selected: Option<&'a HashSet<NodeId>>,
+    query: Query<'a>,
 }
 
 impl Serialize for Paragraphs<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut paragraphs = serializer.serialize_seq(None)?;
-        let source = self.source_lines.then_some(self.doc);
         let prose = Prose::new(self.doc);
-        for &node in &self.nodes {
-            let projection = prose.accepted(node);
-            let matches = match_values(&projection, &self.pattern, self.word, source);
-            if !matches.is_empty() {
-                paragraphs.serialize_element(&Paragraph {
-                    at: node_selector(self.doc, node, self.index),
-                    text: &projection.text,
-                    matches,
-                    line: source.and_then(|doc| doc.line(node)),
+        let body = find_body(self.doc);
+        for node in owners(self.doc, &body, &self.index.visibility, self.selected) {
+            self.query
+                .paragraph(&mut paragraphs, self.doc, &prose, node, || {
+                    node_selector(self.doc, node, self.index)
                 })?;
-            }
         }
         paragraphs.end()
     }
@@ -306,7 +347,7 @@ pub(super) fn run_find(
     let mut hits = Vec::new();
     if scope.is_none()
         && let Ok(pattern) = &pattern
-        && let Some(total) =
+        && let Some((total, hidden)) =
             scan::search(&source, pattern, word, (!count).then_some(&mut hits)).map_err(error)?
     {
         if count {
@@ -315,17 +356,20 @@ pub(super) fn run_find(
         }
         if total == 0 {
             print_json(json!({ "paragraphs": [] }));
-            return Ok(());
+        } else {
+            let query = Query {
+                pattern,
+                word,
+                source_lines,
+            };
+            let paragraphs = scan::excerpts(&source, &mut hits, query, hidden).map_err(error)?;
+            print_json(Output { paragraphs });
         }
+        return Ok(());
     }
     // Arbitrary scopes and fragments require the general query engine.
     // Keep parse errors ahead of invalid patterns for broken documents.
-    let (doc, matched) = if hits.is_empty() {
-        (crate::parser::parse(&source, false).map_err(error)?, None)
-    } else {
-        let (doc, nodes) = scan::excerpts(&source, &mut hits).map_err(error)?;
-        (doc, Some(nodes))
-    };
+    let doc = crate::parser::parse(&source, false).map_err(error)?;
     drop(source);
     let pattern = pattern?;
     let index = (!count).then(|| build_query_index(&doc, doc.root()));
@@ -337,17 +381,16 @@ pub(super) fn run_find(
         .map(|selector| scoped_nodes(&doc, selector, visibility))
         .transpose()?;
     if let Some(index) = &index {
-        let nodes = matched.unwrap_or_else(|| {
-            owners(&doc, &find_body(&doc), visibility, selected.as_ref()).collect()
-        });
         print_json(Output {
             paragraphs: Paragraphs {
                 doc: &doc,
                 index,
-                nodes,
-                pattern,
-                word,
-                source_lines,
+                selected: selected.as_ref(),
+                query: Query {
+                    pattern: &pattern,
+                    word,
+                    source_lines,
+                },
             },
         });
     } else {
