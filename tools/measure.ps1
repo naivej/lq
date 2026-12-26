@@ -134,7 +134,9 @@ $cases = [ordered]@{
     '12k direct text' = 'set', $edit, 'layout text:property(emph)', 'new'
     '400 table rows replay' = 'undo', $edit, 'inset[Tabular]'
     '800 pending text' = 'set', $edit, 'layout text:change(inserted)', 'new'
+    '20k insert one' = 'insert', $edit, 'layout:last', 'after', '--layout', 'Standard', '--text', 'Inserted'
     '20k delete one' = 'delete', $edit, 'layout[Standard]:first'
+    '20k untracked delete' = 'delete', $edit, 'layout[Standard]:last'
     '20k tracked replace' = $replace
     '20k undo' = 'undo', $edit
     '80 includes preview' = 'preview', $master
@@ -185,7 +187,7 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $table -Destination $edit
     } elseif ($name -eq '800 pending text') {
         Copy-Item -LiteralPath $review -Destination $edit
-    } elseif ($name -in '20k tracked replace', '20k undo', '20k delete one') {
+    } elseif ($name -in '20k tracked replace', '20k undo', '20k delete one', '20k untracked delete', '20k insert one') {
         # Recreate the same isolated input and use this binary's own snapshot.
         Copy-Item -LiteralPath $large -Destination $edit
         if ($name -eq '20k undo') { $null = Measure-LqProcess $exe $replace }
@@ -194,6 +196,8 @@ function Measure-Workload($exe, $name) {
 }
 foreach ($name in $cases.Keys) {
     if ($name -notmatch $Filter) { continue }
+    $config = @{ refresh = 'none'; trackChanges = $name -ne '20k untracked delete' }
+    Set-Content -LiteralPath "$state/config.json" -Value (ConvertTo-Json $config) -Encoding utf8NoBOM
     $runs = @{}
     foreach ($exe in $executables) {
         $null = Measure-Workload $exe $name

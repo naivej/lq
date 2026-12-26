@@ -243,4 +243,42 @@ proptest! {
         let new: serde_json::Value = serde_json::from_slice(&fs::read(state.undo.join("fresh.json")).unwrap()).unwrap();
         prop_assert_eq!(new,legacy);
     }
+
+
+    // A snapshot of the body and one of a nested paragraph can cover the
+    // same nodes. Neither may reflect later edits to the other or the header.
+    #[test]
+    fn overlapping_snapshot_paths_restore_the_original_body_and_author_header(
+        n in 1..12usize, reverse in any::<bool>(), tracked in any::<bool>(),
+        suffix in "[a-zé字🙂]{1,15}", old_author in any::<bool>()
+    ) {
+        let env = MutationSession::with_config(json!({"trackChanges":tracked, "authorName":"Alice"}));
+        let mut body = String::new();
+        for i in 0..n {
+            body.push_str(&format!(
+                "\\begin_layout Standard\nprefix{i}\n\\begin_inset Foot\nstatus collapsed\n\n\
+                 \\begin_layout Plain Layout\nsecret{i}{suffix}\n\\end_layout\n\n\\end_inset\n\
+                 \\series bold\nafter{i}\n\\series default\n\\end_layout\n\n"
+            ));
+        }
+        body.push_str("\\begin_layout Section\nsentinel\n\\end_layout\n");
+        let header = if old_author { AUTHORS } else { "\\author 2 \"Bob\"\n" };
+        let file = env.write_lyx("nested.lyx",&body,header);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let selector = if reverse {
+            "inset[Foot] layout text, layout[Standard]:first"
+        } else {
+            "layout[Standard]:first, inset[Foot] layout text"
+        };
+        let report = env.run(&["delete",path,selector]);
+        let count = if tracked { "tracked_deleted_nodes" } else { "deleted_nodes" };
+        prop_assert_eq!(report[count].as_u64(),Some(1+n as u64),"{}",report);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert!(saved.contains("\nsentinel\n"));
+        prop_assert_eq!(saved.matches("secret").count(),if tracked {n} else {0});
+        let undo = env.run(&["undo",path]);
+        prop_assert_eq!(undo["method"].as_str(), Some("snapshot"),"{}",undo);
+        prop_assert_eq!(fs::read(&file).unwrap(),before);
+    }
 }
