@@ -220,8 +220,10 @@ fn run_cli_inner(args: &[String]) -> Result<(), CliError> {
         _ => {}
     }
 
-    let direct_bib = command == "bib" && file_path.to_ascii_lowercase().ends_with(".bib");
-    if !file_path.ends_with(".lyx") && !direct_bib {
+    // Match Preview and included documents without changing the path on disk.
+    let extension = file_path.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let direct_bib = command == "bib" && extension.eq_ignore_ascii_case("bib");
+    if !extension.eq_ignore_ascii_case("lyx") && !direct_bib {
         let message = if command == "bib" {
             format!(
                 "Target file '{file_path}' must be a .lyx document or a .bib file. \

@@ -192,4 +192,47 @@ proptest! {
         prop_assert!(err_message(&invalid).contains("--rich"));
         prop_assert!(!work.path().join(".lq").exists());
     }
+
+    #[test]
+    fn documents_keep_their_literal_path_and_unrelated_files_are_never_edited(
+        suffix in
+            prop::sample::select(vec!["LYX", "LyX", "lyX", "lyx", "lYx", "LYx", "lYX", "Lyx"]),
+        other in prop::sample::select(vec!["txt", "lyx.bak", "lyx~", "bib", "pdf", "lyx.gz"]),
+        name in "A[αé 字.]{1,7}",
+        retired in prop::sample::select(vec!["new", "grep", "accept", "changes"]),
+        dest in prop::sample::select(vec!["", "  ", "missing file", "unknown.lyx"]),
+    ) {
+        let env = MutationSession::new();
+        let file = env.write_lyx(
+            &format!("{name}.{suffix}"),
+            "\\begin_layout Standard\nKeep\n\\end_layout\n",
+            "\\textclass article\n",
+        );
+        let path = path_arg(&file);
+        let original = fs::read(&file).unwrap();
+        let rejected = file.with_extension(other);
+        fs::write(&rejected, &original).unwrap();
+        let error = env.run(&["delete", path_arg(&rejected), "layout"]);
+        prop_assert_eq!(&error["code"], "INVALID_EXTENSION");
+        prop_assert_eq!(&fs::read(&rejected).unwrap(), &original);
+
+        let result = env.run(&[retired, dest, "--template", "missing.lyx"]);
+        prop_assert_eq!(&result["code"], "UNKNOWN_COMMAND");
+        prop_assert!(result.get("availableTemplates").is_none());
+        prop_assert_eq!(fs::read_dir(env.work.path()).unwrap().count(), 2);
+        let preview = env.run(&["preview", path]);
+        let digest = lq::hash_text(std::str::from_utf8(&original).unwrap());
+        prop_assert_eq!(
+            preview["source"]["diskHash"].as_str(),
+            Some(digest.as_str()),
+            "{}",
+            preview
+        );
+        let edit = env.run(&["set", path, "layout", "After"]);
+        prop_assert_eq!(&edit["modified_nodes"], 1);
+        prop_assert!(fs::read_to_string(&file).unwrap().contains("After"));
+        env.run(&["undo", path]);
+        prop_assert_eq!(&fs::read(file).unwrap(), &original);
+        prop_assert_eq!(fs::read(rejected).unwrap(), original);
+    }
 }
