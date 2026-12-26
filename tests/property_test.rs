@@ -19,6 +19,9 @@ mod layouts;
 mod math;
 #[path = "properties/notation.rs"]
 mod notation;
+#[cfg(windows)]
+#[path = "properties/patch.rs"]
+mod patch;
 #[path = "properties/read.rs"]
 mod read;
 #[path = "properties/selectors.rs"]
