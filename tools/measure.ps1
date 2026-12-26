@@ -71,7 +71,7 @@ Set-Content -LiteralPath $nested -Encoding utf8NoBOM -Value $sample.Replace($bod
 # A search through nested boxes should inspect the innermost prose once,
 # even when each enclosing layout excludes paragraphs containing a word.
 $nestedText = Join-Path $dir 'nested-prose.lyx'
-if ('16 nested exclusions' -match $Filter) {
+if ('16 nested exclusions' -match $Filter -or '16 nested find' -match $Filter -or '16 nested count' -match $Filter) {
     $prose = "\emph on`nRevised`n\emph default`n draft.`n" * 3000
     $content = $boxes.Replace("Body text", $prose)
     Set-Content -LiteralPath $nestedText -Encoding utf8NoBOM -Value $sample.Replace($body, "$content`n")
@@ -168,7 +168,7 @@ Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($bod
 # to one of two familiar states in each paragraph. The selector asks for
 # two of the styles. Both visible and deleted runs exercise the query plan.
 $rich = Join-Path $dir 'styled-notes.lyx'
-if ('12k styled notes' -match $Filter -or '12k nested filters' -match $Filter -or '12k filtered text' -match $Filter -or '12k filtered blocks' -match $Filter) {
+if ('12k styled notes' -match $Filter -or '12k note count' -match $Filter -or '12k note find' -match $Filter -or '12k nested filters' -match $Filter -or '12k filtered text' -match $Filter -or '12k filtered blocks' -match $Filter) {
     $sheet = @'
 \begin_layout Standard
 \family sans
@@ -203,7 +203,7 @@ if ('400k untracked hits' -match $Filter) {
     $paragraph = "\begin_layout Standard`n$text`n\end_layout`n"
     Set-Content -LiteralPath $dense -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
 }
-if ('120k wrapped lines' -match $Filter) {
+if ('120k wrapped lines' -match $Filter -or '120k wrapped count' -match $Filter) {
     $text = "Each line in this styled paragraph has words. `n" * 120000
     $paragraph = "\begin_layout Standard`n\emph on`n${text}once`n\end_layout`n"
     Set-Content -LiteralPath $manyLines -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
@@ -404,6 +404,11 @@ $cases = [ordered]@{
     '20k count' = 'read', $large, 'layout[Standard]', '--count'
     '20k read' = 'read', $large, 'layout'
     '20k prose' = 'read', $large, 'layout', '--text-only'
+    '16 nested find' = 'find', $nestedText, 'missing'
+    '16 nested count' = 'find', $nestedText, 'missing', '--count'
+    '12k note find' = 'find', $rich, 'Removed'
+    '12k note count' = 'find', $rich, 'Detail', '--count'
+    '120k wrapped count' = 'find', $manyLines, 'once', '--count'
     '20k find' = 'find', $large, 'repeated'
     '6MiB regex sparse' = 'find', $revision, '--regex', '--count', 'references?\s+\d+'
     '6MiB regex phrases' = 'find', $revision, '--regex', '--count', '(edited|missing) (reference|word)'

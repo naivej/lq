@@ -189,4 +189,91 @@ proptest! {
             );
         }
     }
+
+    #[test]
+    fn only_accepted_runs_and_ert_lines_count_once_per_owner(
+        parts in prop::collection::vec((0..11u8, any::<bool>(), any::<bool>()), 1..18),
+        pattern in prop::sample::select(vec![
+            "a",
+            "ab",
+            "A…b",
+            "a\\.b",
+            "a b",
+            "a\"b",
+            r"a\\b",
+            r"(?s)a.*b",
+            r"^ab$",
+            "a\nb",
+            r"\p{L}+",
+            "absent",
+            "^",
+        ]),
+        word in any::<bool>(),
+        folded in any::<bool>(),
+        crlf in any::<bool>(),
+    ) {
+        let env = MutationSession::new();
+        let mut body = String::new();
+        for (kind, deleted, active) in parts {
+            let middle = match kind {
+                0 => "\\series bold\n",
+                1 => "\\SpecialChar ldots\n",
+                2 => "\\begin_inset Quotes eld\n\\end_inset\n",
+                3 => "\\begin_inset space ~\n\\end_inset\n",
+                4 => "\\backslash\n",
+                5 => "\\begin_inset Formula $ab$\n\\end_inset\n",
+                6 => {
+                    "\\begin_inset ERT\nstatus open\n\\begin_layout Plain Layout\na\n\\end_layout\n\\begin_layout Plain Layout\nb\n\\end_layout\n\\end_inset\n"
+                }
+                7 => {
+                    "\\begin_inset Note Note\n\\begin_layout Plain Layout\nab\n\\end_layout\n\\end_inset\n"
+                }
+                8 => {
+                    "\\begin_inset Foot\n\\begin_layout Plain Layout\nab ab\n\\end_layout\n\\end_inset\n"
+                }
+                9 if active => {
+                    "\\begin_inset Branch future\ninverted \"true\"\n\\begin_layout Plain Layout\nab\n\\end_layout\n\\end_inset\n"
+                }
+                9 => {
+                    "\\begin_inset Branch future\n\\inverted false\n\\begin_layout Plain Layout\nab\n\\end_layout\n\\end_inset\n"
+                }
+                _ => {
+                    "\\begin_inset ERT\n\\begin_layout Plain Layout\na\n\\backslash\nb\n\\end_layout\n\\end_inset\n"
+                }
+            };
+            body.push_str("\\begin_layout Standard\n");
+            body.push_str(if active { "a\n" } else { "A\n" });
+            if deleted {
+                body.push_str("\\change_deleted 1 10\n");
+            }
+            body.push_str(middle);
+            body.push_str("\\change_unchanged\nb\n\\end_layout\n");
+        }
+        let path = env.write_lyx(
+            "runs.lyx",
+            &body,
+            "\\branch future\n\\selected 0\n\\end_branch\n",
+        );
+        if crlf {
+            let saved = fs::read_to_string(&path).unwrap();
+            fs::write(&path, saved.replace('\n', "\r\n")).unwrap();
+        }
+        let mut args = vec!["find", path_arg(&path), pattern, "--regex"];
+        if folded {
+            args.push("--ignore-case");
+        }
+        if word {
+            args.push("--word");
+        }
+        let result = env.run(&args);
+        let n = result["paragraphs"].as_array().unwrap().len();
+        args.push("--count");
+        prop_assert_eq!(env.run(&args)["count"].as_u64(), Some(n as u64));
+        args.pop();
+        args.extend(["--scope", "layout"]);
+        let scoped = env.run(&args);
+        prop_assert_eq!(scoped, result);
+        args.push("--count");
+        prop_assert_eq!(env.run(&args)["count"].as_u64(), Some(n as u64));
+    }
 }
