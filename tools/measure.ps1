@@ -50,6 +50,7 @@ $cases = [ordered]@{
     '20k read' = 'read', $large, 'layout'
     '20k find' = 'find', $large, 'repeated'
     '3k list breaks' = 'preview', $lists
+    '3k insert after' = 'insert', $edit, 'layout[Standard]', 'after', '--layout', 'Standard', '--text', 'Inserted'
     '20k tracked replace' = $replace
     '20k undo' = 'undo', $edit
     '20k preview' = 'preview', $large
@@ -90,7 +91,9 @@ function Measure-LqProcess($exe, $arguments) {
     }
 }
 function Measure-Workload($exe, $name) {
-    if ($name -eq '20k tracked replace' -or $name -eq '20k undo') {
+    if ($name -eq '3k insert after') {
+        Copy-Item -LiteralPath $lists -Destination $edit
+    } elseif ($name -eq '20k tracked replace' -or $name -eq '20k undo') {
         # Recreate the same isolated input and use this binary's own snapshot.
         Copy-Item -LiteralPath $large -Destination $edit
         if ($name -eq '20k undo') { $null = Measure-LqProcess $exe $replace }

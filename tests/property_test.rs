@@ -17,3 +17,5 @@ mod preview;
 mod selectors;
 #[path = "properties/undo.rs"]
 mod undo;
+#[path = "properties/insert.rs"]
+mod insert;
