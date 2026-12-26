@@ -229,4 +229,43 @@ proptest! {
             prop_assert_eq!(actual.node(id), expected.node(id));
         }
     }
+
+    #[test]
+    fn sparse_edits_across_page_boundaries_do_not_materialize_other_nodes(
+        at in 1..2048usize,
+        append in 1..560usize,
+        keep in 0..270usize,
+    ) {
+        let source = "#LyX\n".to_owned() + &"saved\n".repeat(2048);
+        let mut doc = parse_saved(Arc::new(source), false).unwrap().document;
+        let id = NodeId::from_index(at + 1);
+        doc.begin_edit();
+        doc.set_kind(
+            id,
+            NodeKind::Text {
+                text: "changed".into(),
+            },
+        );
+        prop_assert_eq!(doc.before_edit(id).kind, Syntax::Text("saved"));
+        prop_assert_eq!(doc.kind(id), Syntax::Text("changed"));
+        let Arena::Saved(tree) = &doc.arena else {
+            unreachable!()
+        };
+        prop_assert_eq!(tree.touched_pages(), 1);
+        let start = doc.node_count();
+        for _ in 0..append {
+            let added = alloc_text(&mut doc, "old");
+            doc.node_mut(added).kind = NodeKind::Document;
+        }
+        let checkpoint = start + keep.min(append);
+        doc.discard_appended_nodes(checkpoint);
+        for index in checkpoint..start + append {
+            let added = alloc_text(&mut doc, "new");
+            prop_assert_eq!(added.index(), index);
+            prop_assert_eq!(doc.kind(added), Syntax::Text("new"));
+        }
+        for index in start..checkpoint {
+            prop_assert_eq!(doc.kind(NodeId::from_index(index)), Syntax::Document);
+        }
+    }
 }

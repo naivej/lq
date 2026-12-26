@@ -47,6 +47,12 @@ struct Added {
     lengths: Fields<usize>,
 }
 
+// One small edit should allocate only the page containing its target.
+// Slots must be stable even for shared callers of Document::node.
+const PAGE: usize = 256;
+type Slot = OnceLock<Box<NodeData>>;
+type Page = OnceLock<Box<[Slot]>>;
+
 #[derive(Clone, Debug)]
 pub(super) struct Source {
     text: Arc<String>,
@@ -54,14 +60,19 @@ pub(super) struct Source {
     children: Vec<NodeId>,
     added: Vec<Added>,
     buffer: String,
-    // Shared callers of Document::node need stable references. Keep even
-    // the slots out of memory until a caller asks for an owned node.
-    owned: OnceLock<Vec<OnceLock<Box<NodeData>>>>,
+    pages: OnceLock<Vec<Page>>,
 }
 
 impl Source {
+    #[cfg(test)]
+    pub(super) fn touched_pages(&self) -> usize {
+        self.pages.get().map_or(0, |pages| {
+            pages.iter().filter(|page| page.get().is_some()).count()
+        })
+    }
+
     pub(super) fn clean(&self) -> bool {
-        self.owned.get().is_none()
+        self.pages.get().is_none()
     }
 
     pub(super) fn original(&self, id: NodeId) -> NodeRef<'_> {
@@ -93,8 +104,10 @@ impl Source {
             value.len()
         });
         self.added.push(Added { start, lengths });
-        if let Some(nodes) = self.owned.get_mut() {
-            nodes.push(OnceLock::new());
+        if let Some(pages) = self.pages.get_mut()
+            && self.rows.len() + self.added.len() > pages.len() * PAGE
+        {
+            pages.push(OnceLock::new());
         }
     }
 
@@ -103,15 +116,24 @@ impl Source {
         if let Some(first) = self.added.get(keep) {
             self.buffer.truncate(first.start);
             self.added.truncate(keep);
-            if let Some(nodes) = self.owned.get_mut() {
-                nodes.truncate(checkpoint);
+            if let Some(pages) = self.pages.get_mut() {
+                pages.truncate(checkpoint.div_ceil(PAGE));
+                // The first node in the next complete batch can reuse a
+                // slot in the partially occupied last page.
+                if let Some(last) = pages.get_mut(checkpoint / PAGE).and_then(Page::get_mut) {
+                    for slot in &mut last[checkpoint % PAGE..] {
+                        slot.take();
+                    }
+                }
             }
         }
     }
 
     pub(super) fn view(&self, id: NodeId) -> NodeRef<'_> {
-        if let Some(nodes) = self.owned.get()
-            && let Some(node) = nodes[id.index()].get()
+        let i = id.index();
+        if let Some(pages) = self.pages.get()
+            && let Some(page) = pages[i / PAGE].get()
+            && let Some(node) = page[i % PAGE].get()
         {
             return node.view();
         }
@@ -119,12 +141,14 @@ impl Source {
     }
 
     pub(super) fn node(&self, id: NodeId) -> &NodeData {
-        let nodes = self.owned.get_or_init(|| {
-            std::iter::repeat_with(OnceLock::new)
-                .take(self.rows.len() + self.added.len())
-                .collect()
+        let i = id.index();
+        let pages = self.pages.get_or_init(|| {
+            let count = (self.rows.len() + self.added.len()).div_ceil(PAGE);
+            std::iter::repeat_with(Page::new).take(count).collect()
         });
-        nodes[id.index()].get_or_init(|| {
+        let page =
+            pages[i / PAGE].get_or_init(|| std::iter::repeat_with(Slot::new).take(PAGE).collect());
+        page[i % PAGE].get_or_init(|| {
             let node = self.original(id);
             Box::new(NodeData {
                 kind: node.kind.into_owned(),
@@ -135,7 +159,10 @@ impl Source {
 
     pub(super) fn node_mut(&mut self, id: NodeId) -> &mut NodeData {
         self.node(id);
-        self.owned.get_mut().unwrap()[id.index()].get_mut().unwrap()
+        let i = id.index();
+        let pages = self.pages.get_mut().unwrap();
+        let page = pages[i / PAGE].get_mut().unwrap();
+        page[i % PAGE].get_mut().unwrap()
     }
 }
 
@@ -164,7 +191,7 @@ impl SourceBuilder {
             children: Vec::new(),
             buffer: String::new(),
             added: Vec::new(),
-            owned: OnceLock::new(),
+            pages: OnceLock::new(),
         };
         Self {
             doc,
