@@ -659,7 +659,9 @@ Content tag for text nodes:
 Pseudo-classes fall into two kinds.
 
 - `:contains()`, `:not()`, `:change()`, `:property()`, and `:note()` match each node independently, so their order in a chain does not matter.
-- Positional filters `:first`, `:last`, `:nth-match()`, `:adjacent()`, and `:until()` filter the matched sequence and apply in the order written, so chaining order matters."#,
+- Positional filters `:first`, `:last`, `:nth-match()`, `:adjacent()`, and `:until()` filter the matched sequence and apply in the order written, so chaining order matters.
+
+Use one node selector inside `:not()`, `:adjacent()`, or `:until()`. Put positional filters on the outer selector, as in `layout:not(inset[Formula]):first`. lq validates every filter before matching, even when the document contains no matching insets."#,
             },
             HelpSection {
                 heading: "Content and visibility filters",

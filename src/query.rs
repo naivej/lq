@@ -201,6 +201,20 @@ fn parse_pseudo_classes(suffix: &str) -> Result<Vec<PseudoClass>, QueryError> {
                 ":property() requires an argument, e.g. :property(emph) or :property(family=roman)",
             ));
         }
+        // Validate arguments before the document has a chance to short-circuit
+        // a predicate. A missing inset must never hide a malformed exclusion.
+        match (name, p_arg.as_deref()) {
+            (PseudoName::Change, Some(arg)) => {
+                parse_change_arg(arg)?;
+            }
+            (PseudoName::Property, Some(arg)) => {
+                parse_property_arg(arg)?;
+            }
+            (PseudoName::Contains, Some(arg)) if unquote_once(arg).is_empty() => {
+                return Err(err("Empty string not allowed in :contains()"));
+            }
+            _ => {}
+        }
         if name == PseudoName::NthMatch {
             let Some(arg) = &p_arg else {
                 return Err(err(
@@ -230,8 +244,23 @@ Use an integer, 'odd', 'even', or a formula like '2n+1'."
                     ":{p_name}() requires a selector argument, e.g. :{p_name}(layout[Section])"
                 )));
             };
-            if parse_selector_part(arg, true).is_err() {
-                return Err(err(format!("Invalid selector inside :{p_name}(): {arg}")));
+            let inner = parse_selector_part(arg, true)
+                .map_err(|e| err(format!("Invalid selector inside :{p_name}(): {arg}. {e}")))?;
+            if inner
+                .pseudos
+                .iter()
+                .any(|p| is_ordinal(p) || is_relation(p))
+            {
+                return Err(err(format!(
+                    "A positional filter inside :{p_name}() has no sequence to filter. Apply it to the outer selector."
+                )));
+            }
+            if inner.tag.as_deref() == Some("text")
+                && inner.pseudos.iter().any(|p| p.name == PseudoName::Contains)
+            {
+                return Err(err(format!(
+                    "text:contains() cannot match inside :{p_name}(). Use a block such as layout:contains(needle)."
+                )));
             }
         }
 

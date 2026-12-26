@@ -607,6 +607,51 @@ proptest! {
 proptest! {
     #![proptest_config(crate::common::property_cases(12))]
 
+    // DL090/091/104. Invalid arguments are errors even in arms with
+    // no possible matches. A later matching arm must not validate the edit.
+    #[test]
+    fn unmatched_subexpressions_cannot_hide_argument_errors(
+        op in prop::sample::select(vec!["delete", "set"]),
+        tracked in any::<bool>(),
+        key in "unknown[a-z]{0,8}",
+        n in 1..5usize,
+    ) {
+        use crate::common::{MutationSession, path_arg};
+        let env = if tracked {
+            MutationSession::tracked("Alice")
+        } else {
+            MutationSession::new()
+        };
+        let raw = "\\begin_layout Standard\nKeep me\n\\end_layout\n".repeat(n);
+        let file = env.write_lyx("no-match.lyx", &raw, "\\textclass article\n");
+        let before = std::fs::read(&file).unwrap();
+        let bad = [
+            format!("layout:not(inset[Foot]:property({key}))"),
+            format!("layout, inset[Note]:change({key})"),
+            format!("inset[Foot]:property(emph):change({key}), layout"),
+            format!("layout:adjacent(inset[Note]:property({key})), layout"),
+            format!("layout ~ layout:until(layout[Section]:change({key})),layout"),
+            "layout:not(inset[Note]:contains(''))".to_owned(),
+            "layout:not(text:contains(needle))".to_owned(),
+            "layout:not(inset[Foot]:first)".to_owned(),
+        ];
+        for selector in bad {
+            let mut args = vec![op, path_arg(&file), &selector];
+            if op == "set" {
+                args.push("overwritten");
+            }
+            let result = env.run(&args);
+            prop_assert_eq!(
+                &result["code"],
+                "INVALID_SELECTOR",
+                "{}: {}",
+                selector,
+                result
+            );
+            prop_assert_eq!(std::fs::read(&file).unwrap(), before.clone());
+        }
+    }
+
     #[test]
     fn incomplete_filters_or_ranges_never_broaden_a_mutation(
         gap in "[ \t]{0,4}",
