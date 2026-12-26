@@ -11,6 +11,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Integration tests have no lib.rs or main.rs. Keep minimized failing seeds
+/// beside each property module so reruns work both locally and in CI.
+pub fn property_cases(cases: u32) -> proptest::test_runner::Config {
+    use proptest::test_runner::{Config, FileFailurePersistence};
+    Config {
+        cases,
+        failure_persistence: Some(Box::new(FileFailurePersistence::WithSource(
+            "proptest-regressions",
+        ))),
+        ..Config::default()
+    }
+}
+
 fn next_id() -> u64 {
     SEQ.fetch_add(1, Ordering::Relaxed)
 }

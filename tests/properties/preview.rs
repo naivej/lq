@@ -28,18 +28,22 @@ fn preview(header: &str, body: &str) -> (lq::Document, LivePreviewResponse) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
+    #![proptest_config(crate::common::property_cases(32))]
 
     #[test]
     fn list_lookahead_never_consumes_tokens_or_changes(
-        runs in prop::collection::vec((0..3usize, any::<bool>(), any::<bool>()), 1..14)
+        runs in prop::collection::vec((0..3usize, any::<bool>(), any::<bool>()), 1..14),
     ) {
         let mut body = String::new();
         for (i, &(layout, delete, gap)) in runs.iter().enumerate() {
             let style = ["Itemize", "Enumerate", "Description"][layout];
             let kind = if delete { "deleted" } else { "inserted" };
-            body.push_str(&format!("\\begin_layout {style}\nTerm{i} definition\n\\end_layout\n"));
-            if gap { body.push_str("\\begin_layout Standard\n\\end_layout\n"); }
+            body.push_str(&format!(
+                "\\begin_layout {style}\nTerm{i} definition\n\\end_layout\n"
+            ));
+            if gap {
+                body.push_str("\\begin_layout Standard\n\\end_layout\n");
+            }
             body.push_str(&format!("\\begin_layout Standard\n\\change_{kind} 17 {i}\nword{i}\n\\change_unchanged\n\\begin_inset Formula $x_{i}$\n\\end_inset\n\\end_layout\n"));
         }
         let (doc, render) = preview("\\author 17 \"Test Reader\"\n", &body);
@@ -47,7 +51,11 @@ proptest! {
         let mut ids = HashSet::new();
         for token in &render.tokens {
             prop_assert!(ids.insert(&token.id));
-            prop_assert!(render.html.contains(&format!("data-ref=\"{}\"", token.id)), "missing {}", token.id);
+            prop_assert!(
+                render.html.contains(&format!("data-ref=\"{}\"", token.id)),
+                "missing {}",
+                token.id
+            );
             let selected = query(&doc, &token.bundle.selector).unwrap();
             prop_assert_eq!(selected.len(), 1, "{}", token.bundle.selector);
         }
@@ -61,7 +69,7 @@ proptest! {
 
     #[test]
     fn navigation_uses_master_lines_even_for_repeated_or_formatted_titles(
-        gaps in prop::collection::vec(0usize..8, 1..12)
+        gaps in prop::collection::vec(0usize..8, 1..12),
     ) {
         let mut body = String::new();
         for (i, gap) in gaps.iter().enumerate() {
@@ -70,20 +78,26 @@ proptest! {
             body.push_str(&format!("\\begin_layout Standard\n\\begin_inset CommandInset label\nLatexCommand label\nname \"label-{i}\"\n\\end_inset\n\\end_layout\n"));
         }
         let (_, response) = preview("", &body);
-        let saved = format!("#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n{body}");
+        let saved = format!(
+            "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n{body}"
+        );
         let rows: Vec<_> = saved.lines().collect();
         let value = serde_json::to_value(response).unwrap();
         let headings = value["outline"].as_array().unwrap();
         let labels = value["navigate"]["labels"].as_array().unwrap();
         prop_assert_eq!(headings.len(), gaps.len());
         prop_assert_eq!(labels.len(), gaps.len());
-        for (heading, (index, _)) in headings.iter().zip(rows.iter().enumerate().filter(|(_, text)| **text == "\\begin_layout Section")) {
+        for (heading, (index, _)) in headings.iter().zip(
+            rows.iter()
+                .enumerate()
+                .filter(|(_, text)| **text == "\\begin_layout Section"),
+        ) {
             prop_assert_eq!(&heading["line"], &serde_json::json!(index));
         }
         for label in labels {
             let line = label["line"].as_u64().unwrap() as usize;
             prop_assert_eq!(rows[line], "\\begin_inset CommandInset label");
-            prop_assert!(rows[line+2].contains(label["name"].as_str().unwrap()));
+            prop_assert!(rows[line + 2].contains(label["name"].as_str().unwrap()));
         }
     }
 }

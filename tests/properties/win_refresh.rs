@@ -2,26 +2,37 @@ use super::*;
 use proptest::prelude::*;
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
+    #![proptest_config(crate::common::property_cases(12))]
 
     #[test]
     fn only_confirmed_switches_allow_saving_and_post_errors_keep_the_written_edit(
-        save_first in any::<bool>(), error_at in 0usize..5,
-        disabled in any::<bool>(), crlf in any::<bool>(),
-        noise_len in 0usize..1300, stem in "[a-zA-Z0-9]{1,12}",
+        save_first in any::<bool>(),
+        error_at in 0usize..5,
+        disabled in any::<bool>(),
+        crlf in any::<bool>(),
+        noise_len in 0usize..1300,
+        stem in "[a-zA-Z0-9]{1,12}",
     ) {
         let mode = if save_first { "save-reload" } else { "reload" };
         let env = MutationSession::with_config(serde_json::json!({"refresh": mode}));
         let name = format!("LyX 2.5 文档 {stem}.lyx");
-        let doc = env.write_lyx(&name, "\\begin_layout Standard\nOriginal\n\\end_layout\n", "");
+        let doc = env.write_lyx(
+            &name,
+            "\\begin_layout Standard\nOriginal\n\\end_layout\n",
+            "",
+        );
         let before = fs::read(&doc).unwrap();
         let switch = format!("buffer-switch:{}", doc.display());
         let mut expected = Vec::new();
-        if save_first { expected.extend([switch.as_str(), "buffer-write"]); }
+        if save_first {
+            expected.extend([switch.as_str(), "buffer-write"]);
+        }
         expected.extend([switch.as_str(), "buffer-reload"]);
         let fail = error_at < expected.len() && !(disabled && expected[error_at] == "buffer-write");
         let blocked = save_first && fail && error_at < 2;
-        if fail { expected.truncate(error_at + 1); }
+        if fail {
+            expected.truncate(error_at + 1);
+        }
 
         let mut number = 0;
         let (result, commands) = refresh_mutation(&env, &doc, |client, function| {
@@ -30,7 +41,11 @@ proptest! {
             let noise = "x".repeat(noise_len);
             let foreign = format!("ERROR:{client}0:{function}:{noise}\nINFO:{client}:other:\n");
             let reply = if number == error_at {
-                let reason = if disabled { "Command disabled" } else { "Document not loaded" };
+                let reason = if disabled {
+                    "Command disabled"
+                } else {
+                    "Document not loaded"
+                };
                 format!("ERROR:{client}:{function}:{reason}")
             } else {
                 format!("INFO:{client}:{function}:")

@@ -35,12 +35,14 @@ fn cut(node: &mut Value, depth: usize) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+    #![proptest_config(crate::common::property_cases(24))]
 
     #[test]
     fn depth_is_a_projection_of_the_same_tracked_tree(
         layouts in prop::collection::vec((any::<bool>(), 0..5usize, "[a-zéλ ]{0,10}"), 1..6),
-        depth in 0..9usize, select in any::<bool>(), crlf in any::<bool>()
+        depth in 0..9usize,
+        select in any::<bool>(),
+        crlf in any::<bool>(),
     ) {
         let work = WorkDir::new();
         let home = IsolatedHome::new();
@@ -48,7 +50,9 @@ proptest! {
         let mut src = String::from("#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_body\n");
         for (deleted, count, text) in layouts {
             let marker = if deleted { "deleted" } else { "inserted" };
-            src.push_str(&format!("\\begin_layout Standard\n\\change_{marker} 1 42\n{text}\n"));
+            src.push_str(&format!(
+                "\\begin_layout Standard\n\\change_{marker} 1 42\n{text}\n"
+            ));
             for _ in 0..count {
                 src.push_str("\\begin_inset Foot\n\\begin_layout Plain Layout\n𐐀\n\\change_inserted 2 43\nadd\n\\change_unchanged\nrest\n\\end_layout\n\\end_inset\n");
             }
@@ -70,7 +74,9 @@ proptest! {
         args.extend(["--depth", &s]);
         let actual = dump(&args);
         if let Some(docs) = expected["data"].as_array_mut() {
-            for doc in docs { cut(doc, depth); }
+            for doc in docs {
+                cut(doc, depth);
+            }
         } else {
             cut(&mut expected["data"], depth);
         }
@@ -80,13 +86,18 @@ proptest! {
 
     #[test]
     fn non_integer_depth_always_fails_without_output(
-        prefix in 0..1000, suffix in "[a-z.λ+][a-z0-9]{0,5}"
+        prefix in 0..1000,
+        suffix in "[a-z.λ+][a-z0-9]{0,5}",
     ) {
         let work = WorkDir::new();
         let home = IsolatedHome::new();
         fs::write(work.path().join("depth.lyx"), "#LyX\n").unwrap();
         let value = format!("{prefix}{suffix}");
-        let out = run_cli_with(&["dump", "depth.lyx", "--depth", &value], &home, work.path());
+        let out = run_cli_with(
+            &["dump", "depth.lyx", "--depth", &value],
+            &home,
+            work.path(),
+        );
         prop_assert_eq!(out.code, 1);
         let error = json_stdout(&out);
         prop_assert_eq!(&error["code"], "INVALID_FLAG");

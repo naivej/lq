@@ -2,10 +2,14 @@ use super::*;
 use proptest::prelude::*;
 
 proptest! {
+    #![proptest_config(crate::common::property_cases(256))]
+
     #[test]
     fn lyx_commands_preserve_the_entire_path_and_split_only_the_first_space(
-        pid in any::<u32>(), nonce in any::<u64>(),
-        name in "[^\\u{0000}\\r\\n]{0,50}", reload in any::<bool>(),
+        pid in any::<u32>(),
+        nonce in any::<u64>(),
+        name in "[^\\u{0000}\\r\\n]{0,50}",
+        reload in any::<bool>(),
     ) {
         let client = format!("lq{pid}-{nonce}");
         let path = format!(r"C:\LyX 2.5\用户\{name}.lyx");
@@ -13,10 +17,18 @@ proptest! {
         let line = build_pipe_command(&client, &switch);
         let expected = format!("LYXCMD:{client}:buffer-switch:{path}\n");
         prop_assert_eq!(line, expected);
-        let function = if reload { "buffer-reload" } else { "buffer-write" };
+        let function = if reload {
+            "buffer-reload"
+        } else {
+            "buffer-write"
+        };
         let expected = format!("LYXCMD:{client}:{function}\n");
         prop_assert_eq!(build_pipe_command(&client, function), expected);
-        let mode = if reload { RefreshMode::Reload } else { RefreshMode::None };
+        let mode = if reload {
+            RefreshMode::Reload
+        } else {
+            RefreshMode::None
+        };
         prop_assert_eq!(refresh_pre_step(&path, mode), RefreshPreStep::Ok);
     }
 
@@ -45,7 +57,9 @@ proptest! {
             rows.push(row);
         }
         let mut stream = rows.join("\n");
-        if trailing { stream.push('\n'); }
+        if trailing {
+            stream.push('\n');
+        }
         prop_assert_eq!(filter_responses(&stream, &client), expected);
     }
 }

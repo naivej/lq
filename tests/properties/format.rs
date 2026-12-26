@@ -4,91 +4,164 @@ use proptest::prelude::*;
 use std::fs;
 
 proptest! {
+    #![proptest_config(crate::common::property_cases(256))]
+
     // An opaque body may contain apparent commands and unbalanced delimiters.
     // Only its own terminator closes it. Preserve empty lines and trailing LF.
     #[test]
     fn round_trip_preserves_opaque_payloads_and_saved_line_numbers(
-        opaque in prop::sample::select(vec!["preamble","inset ERT","inset Formula"]),
-        content in prop::collection::vec(prop::sample::select(vec![
-            "", "status open", "   ", "é字🙂", "\\series bold", "\\end_layout", "\\begin_body",
-            "\\end_document", "\\begin_inset Foot", "\\change_deleted 8 72", "\\backslash"
-        ]),1..14),
-        spaces in 0..6usize, crlf in any::<bool>(), ends in 0..5usize,
-        block in prop::sample::select(vec!["index Index","branch Draft","modules"])
+        opaque in prop::sample::select(vec!["preamble", "inset ERT", "inset Formula"]),
+        content in prop::collection::vec(
+            prop::sample::select(vec![
+                "",
+                "status open",
+                "   ",
+                "é字🙂",
+                "\\series bold",
+                "\\end_layout",
+                "\\begin_body",
+                "\\end_document",
+                "\\begin_inset Foot",
+                "\\change_deleted 8 72",
+                "\\backslash",
+            ]),
+            1..14,
+        ),
+        spaces in 0..6usize,
+        crlf in any::<bool>(),
+        ends in 0..5usize,
+        block in prop::sample::select(vec!["index Index", "branch Draft", "modules"]),
     ) {
         let key = block.split_whitespace().next().unwrap();
         let closer = opaque.split_whitespace().next().unwrap();
         let padding = "\n".repeat(spaces);
-        let mut source = format!("#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\{block}\nvalue\n\\end_{key}\n\\end_header\n\\begin_body\n{padding}\\begin_layout Standard\n\\begin_{opaque}\n");
+        let mut source = format!(
+            "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\{block}\nvalue\n\\end_{key}\n\\end_header\n\\begin_body\n{padding}\\begin_layout Standard\n\\begin_{opaque}\n"
+        );
         let line = source.lines().count();
         source.push_str(&content.join("\n"));
-        source.push_str(&format!("\n\\end_{closer}\n\\end_layout\n\\end_body\n\\end_document{}", "\n".repeat(ends)));
-        let input = if crlf { source.replace('\n',"\r\n") } else { source.clone() };
-        let doc = parse(&input,false).unwrap();
-        let owner = query(&doc,closer).unwrap()[0];
+        source.push_str(&format!(
+            "\n\\end_{closer}\n\\end_layout\n\\end_body\n\\end_document{}",
+            "\n".repeat(ends)
+        ));
+        let input = if crlf {
+            source.replace('\n', "\r\n")
+        } else {
+            source.clone()
+        };
+        let doc = parse(&input, false).unwrap();
+        let owner = query(&doc, closer).unwrap()[0];
         prop_assert_eq!(doc.line(owner), Some(line as u32));
         let children = &doc.node(owner).children;
-        prop_assert_eq!(children.len(),content.len());
-        for (i,&child) in children.iter().enumerate() {
-            prop_assert_eq!(doc.line(child),Some((line+i+1) as u32));
-            let NodeKind::Text { text } = &doc.node(child).kind else { panic!("non-text opaque child") };
+        prop_assert_eq!(children.len(), content.len());
+        for (i, &child) in children.iter().enumerate() {
+            prop_assert_eq!(doc.line(child), Some((line + i + 1) as u32));
+            let NodeKind::Text { text } = &doc.node(child).kind else {
+                panic!("non-text opaque child")
+            };
             prop_assert_eq!(text, content[i]);
         }
-        prop_assert_eq!(serialize(&doc),source.clone());
-        prop_assert_eq!(parse(&source,false).unwrap(),doc);
+        prop_assert_eq!(serialize(&doc), source.clone());
+        prop_assert_eq!(parse(&source, false).unwrap(), doc);
     }
 
     #[test]
     fn strict_and_preview_parsing_disagree_only_at_recoverable_boundaries(
-        blanks in 0..15usize, header in any::<bool>(), crlf in any::<bool>(),
-        extra in prop::sample::select(vec!["layout","body","deeper"]), depth in 1..6usize
+        blanks in 0..15usize,
+        header in any::<bool>(),
+        crlf in any::<bool>(),
+        extra in prop::sample::select(vec!["layout", "body", "deeper"]),
+        depth in 1..6usize,
     ) {
-        let mut source = if header { "#LyX\n".to_owned() } else { String::new() };
-        source.push_str(&format!("{}\\lyxformat 643\n\\begin_document\n\\begin_body\n{}", "\n".repeat(blanks), "\\begin_deeper\n".repeat(depth)));
-        let opener = source.lines().count()+1;
+        let mut source = if header {
+            "#LyX\n".to_owned()
+        } else {
+            String::new()
+        };
+        source.push_str(&format!(
+            "{}\\lyxformat 643\n\\begin_document\n\\begin_body\n{}",
+            "\n".repeat(blanks),
+            "\\begin_deeper\n".repeat(depth)
+        ));
+        let opener = source.lines().count() + 1;
         source.push_str("\\begin_layout Standard\nvisible\n");
         let missing_end = parse_recovering(&source).unwrap_err();
         prop_assert!(missing_end.message.contains("unexpectedly"));
         let bad = format!("{source}\\end_inset\n\\end_document");
         let error = parse_recovering(&bad).unwrap_err();
-        prop_assert!(error.message.contains(&format!("line {}",opener+2)), "{}",error.message);
+        prop_assert!(
+            error.message.contains(&format!("line {}", opener + 2)),
+            "{}",
+            error.message
+        );
         let full = format!("{source}\\end_document\nignored");
-        let full = if crlf {full.replace('\n',"\r\n")} else {full};
-        let error = parse(&full,false).unwrap_err();
+        let full = if crlf {
+            full.replace('\n', "\r\n")
+        } else {
+            full
+        };
+        let error = parse(&full, false).unwrap_err();
         if header {
-            prop_assert!(error.message.contains(&format!("line {}",opener+2)), "{}",error.message);
-        } else { prop_assert!(error.message.contains("header")); }
+            prop_assert!(
+                error.message.contains(&format!("line {}", opener + 2)),
+                "{}",
+                error.message
+            );
+        } else {
+            prop_assert!(error.message.contains("header"));
+        }
         let recovered = parse_recovering(&full).unwrap();
         prop_assert!(recovered.structure_recovered());
-        prop_assert!(recovered.notes.iter().any(|n| n.contains(&format!("line {opener})"))), "{:?}",recovered.notes);
+        prop_assert!(
+            recovered
+                .notes
+                .iter()
+                .any(|n| n.contains(&format!("line {opener})"))),
+            "{:?}",
+            recovered.notes
+        );
         let canonical = serialize(&recovered.document);
         prop_assert!(canonical.contains("visible"));
         prop_assert!(!canonical.contains("ignored"));
-        prop_assert_eq!(parse(&canonical,!header).unwrap(),recovered.document);
+        prop_assert_eq!(parse(&canonical, !header).unwrap(), recovered.document);
         let stray = format!("#LyX\n\\begin_document\n\\end_{extra}\n\\end_document");
-        prop_assert!(parse(&stray,false).is_err());
+        prop_assert!(parse(&stray, false).is_err());
         prop_assert!(parse_recovering(&stray).unwrap().structure_recovered());
     }
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
+    #![proptest_config(crate::common::property_cases(12))]
+
     #[test]
     fn unreadable_utf8_and_unclosed_blocks_are_errors_without_partial_writes(
-        lines in 0..12usize, invalid in any::<bool>(), byte in 0xf5..=0xffu8
+        lines in 0..12usize,
+        invalid in any::<bool>(),
+        byte in 0xf5..=0xffu8,
     ) {
         let env = MutationSession::new();
-        let mut bytes = format!("#LyX\n{}\\begin_layout Standard\nbody", "\n".repeat(lines)).into_bytes();
-        if invalid { bytes.push(byte); }
+        let mut bytes =
+            format!("#LyX\n{}\\begin_layout Standard\nbody", "\n".repeat(lines)).into_bytes();
+        if invalid {
+            bytes.push(byte);
+        }
         let file = env.work.path().join("corrupted.lyx");
-        fs::write(&file,&bytes).unwrap();
+        fs::write(&file, &bytes).unwrap();
         let path = path_arg(&file);
-        for command in [vec!["read",path,"layout"],vec!["delete",path,"layout"],vec!["set",path,"layout","new"]] {
+        for command in [
+            vec!["read", path, "layout"],
+            vec!["delete", path, "layout"],
+            vec!["set", path, "layout", "new"],
+        ] {
             let result = env.run(&command);
-            prop_assert_eq!(result["code"].as_str(),Some("PARSE_ERROR"));
-            let expected = if invalid { "UTF-8".into() } else { format!("line {}",lines+2) };
+            prop_assert_eq!(result["code"].as_str(), Some("PARSE_ERROR"));
+            let expected = if invalid {
+                "UTF-8".into()
+            } else {
+                format!("line {}", lines + 2)
+            };
             prop_assert!(result["message"].as_str().unwrap().contains(&expected));
-            prop_assert_eq!(fs::read(&file).unwrap(),bytes.clone());
+            prop_assert_eq!(fs::read(&file).unwrap(), bytes.clone());
         }
     }
 }

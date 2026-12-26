@@ -3,214 +3,351 @@ use lq::{ProseProjection, extract_sentence_excerpt, parse, query};
 use proptest::prelude::*;
 
 proptest! {
+    #![proptest_config(crate::common::property_cases(256))]
+
     // A deliberately simple model clips the enclosing sentence to the
     // requested budget. All offsets count Unicode scalars, including emoji.
     #[test]
     fn excerpt_boundaries_preserve_the_exact_selected_slice(
-        raw in "[ab é中🙂。!?.！？\t\n]{0,240}", start in 0..240usize, len in 0..26usize,
-        budget in 0..100usize
+        raw in "[ab é中🙂。!?.！？\t\n]{0,240}",
+        start in 0..240usize,
+        len in 0..26usize,
+        budget in 0..100usize,
     ) {
         let mut prose = ProseProjection::default();
         prose.text = raw;
         let chars: Vec<_> = prose.text.chars().collect();
-        let start = start%(chars.len()+1);
-        let end = start+len;
-        let actual = extract_sentence_excerpt(&prose,start..end,budget);
-        if end>chars.len() || len>budget {
+        let start = start % (chars.len() + 1);
+        let end = start + len;
+        let actual = extract_sentence_excerpt(&prose, start..end, budget);
+        if end > chars.len() || len > budget {
             prop_assert!(actual.is_none());
             return Ok(());
         }
         let result = actual.unwrap();
-        let stop = |i:usize| ".!?\n。！？".contains(chars[i])
-            && chars.get(i+1).is_none_or(|ch|ch.is_whitespace());
+        let stop = |i: usize| {
+            ".!?\n。！？".contains(chars[i]) && chars.get(i + 1).is_none_or(|ch| ch.is_whitespace())
+        };
         let mut left = start;
-        while left>0 && !stop(left-1) {left-=1;}
+        while left > 0 && !stop(left - 1) {
+            left -= 1;
+        }
         let mut right = end;
-        if len==0 || !stop(end-1) {
-            while right<chars.len() {
-                right+=1;
-                if stop(right-1) {break;}
+        if len == 0 || !stop(end - 1) {
+            while right < chars.len() {
+                right += 1;
+                if stop(right - 1) {
+                    break;
+                }
             }
         }
-        while left<start && chars[left].is_whitespace(){left+=1;}
-        while right>end && chars[right-1].is_whitespace(){right-=1;}
-        if right-left>budget {
-            let before = (start-left).min((budget-len)/2);
-            left = (start-before).min(right-budget);
-            right = left+budget;
+        while left < start && chars[left].is_whitespace() {
+            left += 1;
         }
-        prop_assert_eq!(result.start,start-left);
-        prop_assert_eq!(result.end,end-left);
-        prop_assert_eq!(result.text,chars[left..right].iter().collect::<String>());
+        while right > end && chars[right - 1].is_whitespace() {
+            right -= 1;
+        }
+        if right - left > budget {
+            let before = (start - left).min((budget - len) / 2);
+            left = (start - before).min(right - budget);
+            right = left + budget;
+        }
+        prop_assert_eq!(result.start, start - left);
+        prop_assert_eq!(result.end, end - left);
+        prop_assert_eq!(result.text, chars[left..right].iter().collect::<String>());
     }
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig {cases:12, ..ProptestConfig::default()})]
+    #![proptest_config(crate::common::property_cases(12))]
 
     #[test]
     fn repeated_references_have_distinct_scalar_offsets_and_stable_global_positions(
-        keys in prop::collection::vec(0..5usize,2..26), pick in any::<usize>(),
-        prefix in "[字é🙂a ]{1,50}", punctuation in prop::sample::select(vec![".","!","。","？",""])
+        keys in prop::collection::vec(0..5usize, 2..26),
+        pick in any::<usize>(),
+        prefix in "[字é🙂a ]{1,50}",
+        punctuation in prop::sample::select(vec![".", "!", "。", "？", ""]),
     ) {
         let session = MutationSession::new();
         let mut body = String::from("Prior sentence. ");
         body.push('\n');
-        for (i,key) in keys.iter().enumerate() {
-            body.push_str(&format!("Index{i} {prefix}\n{}{punctuation} \n",reference(&format!("sec:{key}"))));
+        for (i, key) in keys.iter().enumerate() {
+            body.push_str(&format!(
+                "Index{i} {prefix}\n{}{punctuation} \n",
+                reference(&format!("sec:{key}"))
+            ));
         }
-        let file = session.write_lyx("refs.lyx",&layout("Standard",&body),"\\textclass article\n");
-        let report = outline(&session,&file,&["brokenrefs"]);
+        let file = session.write_lyx(
+            "refs.lyx",
+            &layout("Standard", &body),
+            "\\textclass article\n",
+        );
+        let report = outline(&session, &file, &["brokenrefs"]);
         let refs = report["items"].as_array().unwrap();
-        prop_assert_eq!(refs.len(),keys.len());
-        let doc = parse(&fs::read_to_string(&file).unwrap(),false).unwrap();
-        let insets = query(&doc,"inset[CommandInset ref]").unwrap();
-        for (i,row) in refs.iter().enumerate() {
-            prop_assert_eq!(&row["nth"],i+1);
-            prop_assert_eq!(&row["status"],"missing");
+        prop_assert_eq!(refs.len(), keys.len());
+        let doc = parse(&fs::read_to_string(&file).unwrap(), false).unwrap();
+        let insets = query(&doc, "inset[CommandInset ref]").unwrap();
+        for (i, row) in refs.iter().enumerate() {
+            prop_assert_eq!(&row["nth"], i + 1);
+            prop_assert_eq!(&row["status"], "missing");
             let excerpt = row["excerpt"].as_str().unwrap();
-            prop_assert!(excerpt.chars().count()<=200);
+            prop_assert!(excerpt.chars().count() <= 200);
             let start = row["start"].as_u64().unwrap() as usize;
             let end = row["end"].as_u64().unwrap() as usize;
-            prop_assert_eq!(excerpt.chars().skip(start).take(end-start).collect::<String>(),
-                format!("inset[CommandInset ref] (sec:{})",keys[i]));
-            prop_assert!(excerpt.chars().take(start).collect::<String>().contains(&format!("Index{i} ")), "{}",row);
-            prop_assert_eq!(query(&doc,row["at"].as_str().unwrap()).unwrap(),vec![insets[i]]);
+            prop_assert_eq!(
+                excerpt
+                    .chars()
+                    .skip(start)
+                    .take(end - start)
+                    .collect::<String>(),
+                format!("inset[CommandInset ref] (sec:{})", keys[i])
+            );
+            prop_assert!(
+                excerpt
+                    .chars()
+                    .take(start)
+                    .collect::<String>()
+                    .contains(&format!("Index{i} ")),
+                "{}",
+                row
+            );
+            prop_assert_eq!(
+                query(&doc, row["at"].as_str().unwrap()).unwrap(),
+                vec![insets[i]]
+            );
         }
-        let slot = pick%refs.len();
-        let selected = outline(&session,&file,&["brokenrefs","--nth",&(slot+1).to_string()]);
-        prop_assert_eq!(&selected["items"],&json!([refs[slot]]));
+        let slot = pick % refs.len();
+        let selected = outline(
+            &session,
+            &file,
+            &["brokenrefs", "--nth", &(slot + 1).to_string()],
+        );
+        prop_assert_eq!(&selected["items"], &json!([refs[slot]]));
     }
 
     #[test]
     fn first_active_definition_wins_and_usage_counts_ignore_deleted_and_hidden_insets(
-        copies in 1..7usize, uses in 1..8usize, key in "sec:[a-z]{1,10}", hidden in 1..6usize
+        copies in 1..7usize,
+        uses in 1..8usize,
+        key in "sec:[a-z]{1,10}",
+        hidden in 1..6usize,
     ) {
         let session = MutationSession::new();
-        let note = inset("Branch draft",&format!("inverted 0\nstatus open\n{}",
-            layout("Plain Layout",&(label(&key)+&reference(&key)))));
-        let mut body = layout("Standard",&note.repeat(hidden));
-        body.push_str(&layout("Standard",&format!("\\change_deleted 1 12\n{}{}\\change_unchanged\n",
-            label(&key),reference(&key))));
+        let note = inset(
+            "Branch draft",
+            &format!(
+                "inverted 0\nstatus open\n{}",
+                layout("Plain Layout", &(label(&key) + &reference(&key)))
+            ),
+        );
+        let mut body = layout("Standard", &note.repeat(hidden));
+        body.push_str(&layout(
+            "Standard",
+            &format!(
+                "\\change_deleted 1 12\n{}{}\\change_unchanged\n",
+                label(&key),
+                reference(&key)
+            ),
+        ));
         for i in 0..copies {
-            body.push_str(&layout("Section",&format!("Heading {i}\n{}",label(&key))));
+            body.push_str(&layout("Section", &format!("Heading {i}\n{}", label(&key))));
         }
-        body.push_str(&layout("Standard",&reference(&key).repeat(uses)));
-        let file = session.write_lyx("duplicate.lyx",&body,
-            "\\textclass article\n\\branch draft\n\\selected 0\n\\end_branch\n");
-        let report = outline(&session,&file,&["label"]);
-        let winner = report["labels"].as_array().unwrap().iter()
-            .find(|row|row["active"]==true).unwrap();
-        prop_assert_eq!(&winner["caption"],"Heading 0");
-        prop_assert_eq!(&winner["use_count"],uses);
+        body.push_str(&layout("Standard", &reference(&key).repeat(uses)));
+        let file = session.write_lyx(
+            "duplicate.lyx",
+            &body,
+            "\\textclass article\n\\branch draft\n\\selected 0\n\\end_branch\n",
+        );
+        let report = outline(&session, &file, &["label"]);
+        let winner = report["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["active"] == true)
+            .unwrap();
+        prop_assert_eq!(&winner["caption"], "Heading 0");
+        prop_assert_eq!(&winner["use_count"], uses);
         let duplicates = report["duplicates"].as_array().unwrap();
-        prop_assert_eq!(duplicates.len(),usize::from(copies>1));
-        if copies>1 {prop_assert_eq!(duplicates[0]["definitions"].as_array().unwrap().len(),copies);}
-        let scoped = outline(&session,&file,&["label","--scope","layout[Standard]:last"]);
-        let refs = scoped["references"].as_array().unwrap();
-        prop_assert_eq!(refs.len(),uses);
-        for row in refs {
-            prop_assert_eq!(&row["target"]["caption"],"Heading 0");
-            prop_assert_eq!(&row["target"]["use_count"],uses);
+        prop_assert_eq!(duplicates.len(), usize::from(copies > 1));
+        if copies > 1 {
+            prop_assert_eq!(
+                duplicates[0]["definitions"].as_array().unwrap().len(),
+                copies
+            );
         }
-        let private = outline(&session,&file,&["label","--scope","inset[Branch draft]"]);
-        prop_assert_eq!(private["labels"].as_array().unwrap().len(),hidden);
-        prop_assert!(private["references"].as_array().unwrap().iter().all(|r|r["active"]==false));
+        let scoped = outline(
+            &session,
+            &file,
+            &["label", "--scope", "layout[Standard]:last"],
+        );
+        let refs = scoped["references"].as_array().unwrap();
+        prop_assert_eq!(refs.len(), uses);
+        for row in refs {
+            prop_assert_eq!(&row["target"]["caption"], "Heading 0");
+            prop_assert_eq!(&row["target"]["use_count"], uses);
+        }
+        let private = outline(
+            &session,
+            &file,
+            &["label", "--scope", "inset[Branch draft]"],
+        );
+        prop_assert_eq!(private["labels"].as_array().unwrap().len(), hidden);
+        prop_assert!(
+            private["references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["active"] == false)
+        );
     }
 
     #[test]
     fn partial_includes_downgrade_missing_targets_and_preserve_saved_numbers(
-        suffix in "[a-zé]{1,7}", kind in prop::sample::select(vec!["input","include"]),
-        gap in 0..3usize, count in 1..5usize
+        suffix in "[a-zé]{1,7}",
+        kind in prop::sample::select(vec!["input", "include"]),
+        gap in 0..3usize,
+        count in 1..5usize,
     ) {
         let session = MutationSession::new();
         let path = format!("child %26 {suffix}.lyx");
-        let child = session.write_lyx(&path,&layout("Section",&("Child target\n".to_owned()+&label("sec:child"))),
-            "\\textclass article\n");
-        let mut body = layout("Section","Parent\n").repeat(count);
-        body.push_str(&layout("Standard",&inset("CommandInset include",
-            &format!("LatexCommand {kind}\nfilename \"{path}\"\n"))));
-        body.push_str(&layout("Standard",&(reference("sec:child")+&reference("sec:typo"))));
-        let file = session.write_lyx("parent.lyx",&body,"\\textclass article\n");
-        let report = outline(&session,&file,&["label"]);
+        let child = session.write_lyx(
+            &path,
+            &layout(
+                "Section",
+                &("Child target\n".to_owned() + &label("sec:child")),
+            ),
+            "\\textclass article\n",
+        );
+        let mut body = layout("Section", "Parent\n").repeat(count);
+        body.push_str(&layout(
+            "Standard",
+            &inset(
+                "CommandInset include",
+                &format!("LatexCommand {kind}\nfilename \"{path}\"\n"),
+            ),
+        ));
+        body.push_str(&layout(
+            "Standard",
+            &(reference("sec:child") + &reference("sec:typo")),
+        ));
+        let file = session.write_lyx("parent.lyx", &body, "\\textclass article\n");
+        let report = outline(&session, &file, &["label"]);
         let item = &report["references"][0];
-        prop_assert_eq!(&item["target"]["file"],&path,"{}",report);
-        prop_assert_eq!(&item["target"]["number"],&(count+1).to_string());
-        prop_assert_eq!(&item["nth"],1);
+        prop_assert_eq!(&item["target"]["file"], &path, "{}", report);
+        prop_assert_eq!(&item["target"]["number"], &(count + 1).to_string());
+        prop_assert_eq!(&item["nth"], 1);
         prop_assert!(item["target"].get("nth").is_none());
-        prop_assert_eq!(&report["missing"][0]["key"],"sec:typo");
+        prop_assert_eq!(&report["missing"][0]["key"], "sec:typo");
         let reason = match gap {
-            0 => {fs::remove_file(&child).unwrap(); "missing"}
-            1 => {fs::write(&child,[0xff]).unwrap(); "unreadable"}
-            _ => {fs::write(&child,"# Interrupted save\n").unwrap(); "parse_error"}
+            0 => {
+                fs::remove_file(&child).unwrap();
+                "missing"
+            }
+            1 => {
+                fs::write(&child, [0xff]).unwrap();
+                "unreadable"
+            }
+            _ => {
+                fs::write(&child, "# Interrupted save\n").unwrap();
+                "parse_error"
+            }
         };
-        let audit = outline(&session,&file,&["brokenrefs","--scope",item["host_at"].as_str().unwrap()]);
-        prop_assert_eq!(&audit["coverage"]["unscanned"][0]["reason"],reason);
+        let audit = outline(
+            &session,
+            &file,
+            &["brokenrefs", "--scope", item["host_at"].as_str().unwrap()],
+        );
+        prop_assert_eq!(&audit["coverage"]["unscanned"][0]["reason"], reason);
         let rows = audit["items"].as_array().unwrap();
-        prop_assert_eq!(rows.len(),2);
-        prop_assert!(rows.iter().all(|row|row["status"]=="unverified"));
+        prop_assert_eq!(rows.len(), 2);
+        prop_assert!(rows.iter().all(|row| row["status"] == "unverified"));
     }
 
     #[test]
     fn literal_ert_evidence_cannot_confirm_a_target_or_override_a_native_label(
-        key in "safe:[a-z]{2,9}", native in any::<bool>(), repeated in 1..4usize
+        key in "safe:[a-z]{2,9}",
+        native in any::<bool>(),
+        repeated in 1..4usize,
     ) {
         let env = MutationSession::new();
-        let ert = inset("ERT",&format!(
-            "status collapsed\n\\begin_layout Plain Layout\n\\backslash\nlabel{{{key}}}\n\\backslash\nlabel{{#1}}\n\\end_layout\n\
+        let ert = inset(
+            "ERT",
+            &format!(
+                "status collapsed\n\\begin_layout Plain Layout\n\\backslash\nlabel{{{key}}}\n\\backslash\nlabel{{#1}}\n\\end_layout\n\
              \\begin_layout Plain Layout\n% \\backslash\nlabel{{commented}}\n\\end_layout\n"
-        ));
-        let mut body = layout("Standard",&ert.repeat(repeated));
-        if native {body.push_str(&layout("Section",&("Known\n".to_owned()+&label(&key))));}
-        body.push_str(&layout("Standard",&reference(&key)));
-        let file = env.write_lyx("evidence.lyx",&body,"\\textclass article\n");
-        let report = outline(&env,&file,&["label"]);
-        prop_assert_eq!(report["labels"].as_array().unwrap().len(),repeated+usize::from(native));
-        prop_assert_eq!(&report["missing"],&json!([]));
-        prop_assert_eq!(report["unverified"].as_array().unwrap().len(),usize::from(!native));
+            ),
+        );
+        let mut body = layout("Standard", &ert.repeat(repeated));
+        if native {
+            body.push_str(&layout("Section", &("Known\n".to_owned() + &label(&key))));
+        }
+        body.push_str(&layout("Standard", &reference(&key)));
+        let file = env.write_lyx("evidence.lyx", &body, "\\textclass article\n");
+        let report = outline(&env, &file, &["label"]);
+        prop_assert_eq!(
+            report["labels"].as_array().unwrap().len(),
+            repeated + usize::from(native)
+        );
+        prop_assert_eq!(&report["missing"], &json!([]));
+        prop_assert_eq!(
+            report["unverified"].as_array().unwrap().len(),
+            usize::from(!native)
+        );
         if !native {
-            prop_assert_eq!(report["unverified"][0]["ert_definitions"].as_array().unwrap().len(),repeated);
+            prop_assert_eq!(
+                report["unverified"][0]["ert_definitions"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                repeated
+            );
         }
     }
 
     #[test]
     fn each_caption_advances_its_own_counter_and_names_the_right_target(
-        counts in prop::collection::vec((any::<bool>(),1..4usize),1..7)
+        counts in prop::collection::vec((any::<bool>(), 1..4usize), 1..7),
     ) {
         let env = MutationSession::new();
-        let mut counters = [0,0];
+        let mut counters = [0, 0];
         let mut body = String::new();
         let mut labels = Vec::new();
-        let mut first_numbers = [Vec::new(),Vec::new()];
-        for (table,n) in counts {
+        let mut first_numbers = [Vec::new(), Vec::new()];
+        for (table, n) in counts {
             let index = usize::from(table);
-            let kind = if table {"table"} else {"figure"};
+            let kind = if table { "table" } else { "figure" };
             let mut content = String::new();
-            first_numbers[index].push((counters[index]+1).to_string());
+            first_numbers[index].push((counters[index] + 1).to_string());
             for _ in 0..n {
-                counters[index]+=1;
-                let key = format!("{kind}:{}",counters[index]);
-                let text = format!("Caption {}",labels.len());
-                content.push_str(&caption(&format!("{text}\n{}",label(&key))));
-                labels.push((key,counters[index].to_string(),text));
+                counters[index] += 1;
+                let key = format!("{kind}:{}", counters[index]);
+                let text = format!("Caption {}", labels.len());
+                content.push_str(&caption(&format!("{text}\n{}", label(&key))));
+                labels.push((key, counters[index].to_string(), text));
             }
-            body.push_str(&layout("Standard",&float(kind,&content)));
+            body.push_str(&layout("Standard", &float(kind, &content)));
         }
-        let file = env.write_lyx("floats.lyx",&body,"\\textclass article\n");
-        let audit = outline(&env,&file,&["label"]);
+        let file = env.write_lyx("floats.lyx", &body, "\\textclass article\n");
+        let audit = outline(&env, &file, &["label"]);
         let found = audit["labels"].as_array().unwrap();
-        prop_assert_eq!(found.len(),labels.len());
-        for (row,(key,number,text)) in found.iter().zip(labels) {
-            prop_assert_eq!(&row["key"],&key);
-            prop_assert_eq!(&row["number"],&number);
-            prop_assert_eq!(&row["caption"],&text);
+        prop_assert_eq!(found.len(), labels.len());
+        for (row, (key, number, text)) in found.iter().zip(labels) {
+            prop_assert_eq!(&row["key"], &key);
+            prop_assert_eq!(&row["number"], &number);
+            prop_assert_eq!(&row["caption"], &text);
         }
-        for (kind,expected) in ["figure","table"].into_iter().zip(first_numbers) {
-            if expected.is_empty() { continue; }
-            let report = outline(&env,&file,&[kind]);
-            let actual = report["items"].as_array().unwrap().iter()
-                .map(|row|row["number"].as_str().unwrap()).collect::<Vec<_>>();
-            prop_assert_eq!(actual,expected);
+        for (kind, expected) in ["figure", "table"].into_iter().zip(first_numbers) {
+            if expected.is_empty() {
+                continue;
+            }
+            let report = outline(&env, &file, &[kind]);
+            let actual = report["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["number"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            prop_assert_eq!(actual, expected);
         }
     }
 }

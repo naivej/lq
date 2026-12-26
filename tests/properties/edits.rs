@@ -48,16 +48,32 @@ fn views(saved: &str) -> Views {
 const AUTHORS: &str = "\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n";
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 14, ..ProptestConfig::default() })]
+    #![proptest_config(crate::common::property_cases(14))]
+
     #[test]
     fn find_tracks_only_the_changed_middle_with_a_reversible_saved_order(
-        prefix in "[a-z🙂é]{0,8}", suffix in "[a-z字è]{0,8}",
-        old in "[A-E漢]{1,5}", new in "[P-Zλ]{1,5}",
-        repeat in 1..5usize, direct in any::<bool>(), track in any::<bool>(), shape in 0..3usize,
+        prefix in "[a-z🙂é]{0,8}",
+        suffix in "[a-z字è]{0,8}",
+        old in "[A-E漢]{1,5}",
+        new in "[P-Zλ]{1,5}",
+        repeat in 1..5usize,
+        direct in any::<bool>(),
+        track in any::<bool>(),
+        shape in 0..3usize,
     ) {
-        let env = MutationSession::with_config(json!({"authorName":"Alice","trackChanges":track,"sourceLines":true}));
-        let old = if shape == 1 && !prefix.is_empty() { "" } else { &old };
-        let new = if shape == 2 && !suffix.is_empty() { "" } else { &new };
+        let env = MutationSession::with_config(
+            json!({"authorName":"Alice","trackChanges":track,"sourceLines":true}),
+        );
+        let old = if shape == 1 && !prefix.is_empty() {
+            ""
+        } else {
+            &old
+        };
+        let new = if shape == 2 && !suffix.is_empty() {
+            ""
+        } else {
+            &new
+        };
         let find = format!("{prefix}{old}{suffix}");
         let replacement = format!("{prefix}{new}{suffix}");
         let text = find.repeat(repeat);
@@ -66,7 +82,7 @@ proptest! {
         let original = fs::read(&file).unwrap();
         let path = path_arg(&file);
         let selector = if direct { "layout text" } else { "layout" };
-        let edit = env.run(&["set",path,selector,&replacement,"--find",&find]);
+        let edit = env.run(&["set", path, selector, &replacement, "--find", &find]);
         prop_assert_eq!(edit["modified_nodes"].as_u64(), Some(1), "{}", edit);
         let saved = fs::read_to_string(&file).unwrap();
         let actual = views(&saved);
@@ -78,14 +94,23 @@ proptest! {
             prop_assert_eq!(actual.inserted, new.repeat(repeat));
             prop_assert!(saved.contains("\\tracking_changes true"));
             let changes = env.run(&["outline", path, "change"]);
-            let markers: Vec<_> = saved.lines().enumerate().filter(|(_, line)|
-                line.starts_with("\\change_inserted ") || line.starts_with("\\change_deleted ")).collect();
+            let markers: Vec<_> = saved
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| {
+                    line.starts_with("\\change_inserted ") || line.starts_with("\\change_deleted ")
+                })
+                .collect();
             let items = changes["items"].as_array().unwrap();
             prop_assert_eq!(items.len(), markers.len());
-            for (item,(line,marker)) in items.iter().zip(markers) {
+            for (item, (line, marker)) in items.iter().zip(markers) {
                 prop_assert_eq!(item["line"].as_u64(), Some(line as u64 + 1));
                 prop_assert_eq!(item["author"].as_i64(), Some(1));
-                prop_assert!(marker.starts_with(&format!("\\change_{} 1 ",item["kind"].as_str().unwrap())), "{}", marker);
+                prop_assert!(
+                    marker.starts_with(&format!("\\change_{} 1 ", item["kind"].as_str().unwrap())),
+                    "{}",
+                    marker
+                );
                 prop_assert!(item.get("paragraph_break").is_none());
             }
             if !old.is_empty() && !new.is_empty() {
@@ -94,7 +119,7 @@ proptest! {
         } else {
             prop_assert!(!saved.contains("\\change_"));
         }
-        let undo = env.run(&["undo",path]);
+        let undo = env.run(&["undo", path]);
         prop_assert_eq!(undo["method"].as_str(), Some("snapshot"));
         prop_assert_eq!(fs::read(&file).unwrap(), original);
     }
@@ -103,111 +128,177 @@ proptest! {
     // inset may overlap a real match. The latter must still be considered.
     #[test]
     fn repeated_styled_matches_use_original_offsets_and_do_not_cross_insets(
-        units in prop::collection::vec((any::<bool>(),1..5usize,1..6usize),1..13),
-        letter in prop::sample::select(vec!["a","é","字","🙂"]), tracked in any::<bool>(),
-        property in prop::sample::select(vec!["emph on","series bold","shape italic"]),
-        add_only in any::<bool>()
+        units in prop::collection::vec((any::<bool>(), 1..5usize, 1..6usize), 1..13),
+        letter in prop::sample::select(vec!["a", "é", "字", "🙂"]),
+        tracked in any::<bool>(),
+        property in prop::sample::select(vec!["emph on", "series bold", "shape italic"]),
+        add_only in any::<bool>(),
     ) {
         let mut source = "\\begin_layout Standard\n".to_owned();
-        let env = MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
         let key = property.split_whitespace().next().unwrap();
         let mut expected = String::new();
         let mut original = String::new();
         let mut insets = 0;
         let mut hits = 0;
         let find = letter.repeat(2);
-        let replacement = if add_only { format!("{find}X") } else { format!("{letter}X") };
-        for (inset,leading,pairs) in units {
+        let replacement = if add_only {
+            format!("{find}X")
+        } else {
+            format!("{letter}X")
+        };
+        for (inset, leading, pairs) in units {
             let prefix = letter.repeat(leading);
             source.push_str(&format!("{prefix}\n\\{property}\n"));
             if inset {
-                source.push_str(&format!("{letter}\n\\begin_inset Formula $x$\n\\end_inset\n"));
-                insets+=1;
+                source.push_str(&format!(
+                    "{letter}\n\\begin_inset Formula $x$\n\\end_inset\n"
+                ));
+                insets += 1;
             }
             for _ in 0..pairs {
                 source.push_str(&format!("{letter}\n\\family roman\n{letter}\n"));
             }
             source.push_str(&format!("\\{key} default\n|\n"));
-            let start = format!("{prefix}{}",if inset {letter} else {""});
-            expected.push_str(&format!("{start}{}|",replacement.repeat(pairs)));
-            original.push_str(&format!("{start}{}|",find.repeat(pairs)));
+            let start = format!("{prefix}{}", if inset { letter } else { "" });
+            expected.push_str(&format!("{start}{}|", replacement.repeat(pairs)));
+            original.push_str(&format!("{start}{}|", find.repeat(pairs)));
             hits += pairs;
         }
         source.push_str("\\end_layout\n");
-        let file = env.write_lyx("styled.lyx",&source,AUTHORS);
+        let file = env.write_lyx("styled.lyx", &source, AUTHORS);
         let path = path_arg(&file);
         let before = fs::read(&file).unwrap();
         let selector = format!("layout:property({key})");
-        let result = env.run(&["set",path,&selector,&replacement,"--find",&find]);
-        prop_assert_eq!(result["modified_nodes"].as_u64(),Some(1),"{}",result);
-        prop_assert!(json_warnings(&result).join(" ").contains(&format!("{hits} occurrence")), "{}",result);
+        let result = env.run(&["set", path, &selector, &replacement, "--find", &find]);
+        prop_assert_eq!(result["modified_nodes"].as_u64(), Some(1), "{}", result);
+        prop_assert!(
+            json_warnings(&result)
+                .join(" ")
+                .contains(&format!("{hits} occurrence")),
+            "{}",
+            result
+        );
         let saved = fs::read_to_string(&file).unwrap();
         let view = views(&saved);
-        prop_assert_eq!(view.accepted,expected,"{}",saved);
-        if tracked { prop_assert_eq!(view.original, original); }
-        prop_assert_eq!(saved.matches("\\begin_inset Formula $x$").count(),insets);
-        env.run(&["undo",path]);
-        prop_assert_eq!(fs::read(&file).unwrap(),before);
+        prop_assert_eq!(view.accepted, expected, "{}", saved);
+        if tracked {
+            prop_assert_eq!(view.original, original);
+        }
+        prop_assert_eq!(saved.matches("\\begin_inset Formula $x$").count(), insets);
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 
     #[test]
     fn setting_multiple_selected_runs_only_replaces_those_original_runs(
-        runs in prop::collection::vec((any::<bool>(),0..4usize),1..18),
-        reverse in any::<bool>(), current_only in any::<bool>(), find in any::<bool>()
+        runs in prop::collection::vec((any::<bool>(), 0..4usize), 1..18),
+        reverse in any::<bool>(),
+        current_only in any::<bool>(),
+        find in any::<bool>(),
     ) {
         let env = MutationSession::tracked("Alice");
         let mut source = "\\begin_layout Standard\n".to_owned();
         let mut expected = String::new();
         let mut selected = 0;
-        for (i,(style,kind)) in std::iter::once((true,0)).chain(runs).enumerate() {
+        for (i, (style, kind)) in std::iter::once((true, 0)).chain(runs).enumerate() {
             let kind = if current_only { 0 } else { kind };
             let text = format!("old{i}");
-            source.push_str(if style {"\\emph on\n"} else {"\\emph default\n"});
-            source.push_str(["","\\change_inserted 1 120\n","\\change_inserted 2 122\n","\\change_deleted 2 121\n"][kind]);
+            source.push_str(if style {
+                "\\emph on\n"
+            } else {
+                "\\emph default\n"
+            });
+            source.push_str(
+                [
+                    "",
+                    "\\change_inserted 1 120\n",
+                    "\\change_inserted 2 122\n",
+                    "\\change_deleted 2 121\n",
+                ][kind],
+            );
             source.push_str(&format!("{text}\n\\change_unchanged\n\\emph default\n|\n"));
             if style && (kind != 3 || !find) {
                 selected += 1;
-                expected.push_str(&if find {format!("New{i}")} else {"New".to_string()});
+                expected.push_str(&if find {
+                    format!("New{i}")
+                } else {
+                    "New".to_string()
+                });
             } else if kind != 3 {
                 expected.push_str(&text);
             }
             expected.push('|');
         }
         source.push_str("\\change_deleted 2 143\n\\end_layout\n");
-        let file = env.write_lyx("runs.lyx",&source,AUTHORS);
+        let file = env.write_lyx("runs.lyx", &source, AUTHORS);
         let path = path_arg(&file);
         let before = fs::read(&file).unwrap();
-        let selector = if reverse { "layout text:property(emph):last, layout text:property(emph)" }
-            else { "layout text:property(emph)" };
-        let mut args = vec!["set",path,selector,"New"];
-        if find {args.extend(["--find","old"]);}
+        let selector = if reverse {
+            "layout text:property(emph):last, layout text:property(emph)"
+        } else {
+            "layout text:property(emph)"
+        };
+        let mut args = vec!["set", path, selector, "New"];
+        if find {
+            args.extend(["--find", "old"]);
+        }
         let result = env.run(&args);
-        prop_assert!(result["modified_nodes"].as_u64().is_some_and(|v|v>0),"{}",result);
-        if !find {prop_assert_eq!(result["modified_nodes"].as_u64(),Some(selected));}
+        prop_assert!(
+            result["modified_nodes"].as_u64().is_some_and(|v| v > 0),
+            "{}",
+            result
+        );
+        if !find {
+            prop_assert_eq!(result["modified_nodes"].as_u64(), Some(selected));
+        }
         let saved = fs::read_to_string(&file).unwrap();
-        prop_assert_eq!(views(&saved).accepted,expected,"{}",saved);
-        prop_assert!(saved.contains("\\change_deleted 2 143\n\\end_layout"),"{}",saved);
-        env.run(&["undo",path]);
-        prop_assert_eq!(fs::read(&file).unwrap(),before);
+        prop_assert_eq!(views(&saved).accepted, expected, "{}", saved);
+        prop_assert!(
+            saved.contains("\\change_deleted 2 143\n\\end_layout"),
+            "{}",
+            saved
+        );
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 
     // DL77, DL84–90, DL98, DL106. An accepted phrase can cross formatting
     // and already-rejected text. A following inset must stay outside the edit.
     #[test]
     fn replacing_a_styled_span_preserves_foreign_deletions_and_the_following_inset(
-        left in "[a-jé]{1,9}", right in "[k-z字]{1,9}", deleted in "[A-Z🙂]{1,8}",
-        ts in 1..i32::MAX, style in prop::sample::select(vec!["emph on","series bold","shape italic"]),
-        inset in prop::sample::select(vec!["CommandInset ref","CommandInset citation","CommandInset label","Quotes erd","Note Note"])
+        left in "[a-jé]{1,9}",
+        right in "[k-z字]{1,9}",
+        deleted in "[A-Z🙂]{1,8}",
+        ts in 1..i32::MAX,
+        style in prop::sample::select(vec!["emph on", "series bold", "shape italic"]),
+        inset in prop::sample::select(vec![
+            "CommandInset ref",
+            "CommandInset citation",
+            "CommandInset label",
+            "Quotes erd",
+            "Note Note",
+        ]),
     ) {
         let env = MutationSession::tracked("Alice");
         let marker = format!("\\change_deleted 2 {ts}\n{deleted}");
         let close = style.split_whitespace().next().unwrap();
         let trailing = format!("\\begin_inset {inset}\n\\end_inset");
-        let body = format!("\\begin_layout Standard\nhead:\n{left}\n\\{style}\n{marker}\n\\change_unchanged\n\\{close} default\n{right}\n{trailing}\n\\end_layout\n");
+        let body = format!(
+            "\\begin_layout Standard\nhead:\n{left}\n\\{style}\n{marker}\n\\change_unchanged\n\\{close} default\n{right}\n{trailing}\n\\end_layout\n"
+        );
         let file = env.write_lyx("span.lyx", &body, AUTHORS);
         let path = path_arg(&file);
         let original = fs::read(&file).unwrap();
-        let edit = env.run(&["set",path,"layout[Standard]","NEW","--find",&format!("{left}{right}")]);
+        let edit = env.run(&[
+            "set",
+            path,
+            "layout[Standard]",
+            "NEW",
+            "--find",
+            &format!("{left}{right}"),
+        ]);
         prop_assert_eq!(edit["modified_nodes"].as_u64(), Some(1), "{}", edit);
         let saved = fs::read_to_string(&file).unwrap();
         let actual = views(&saved);
@@ -215,76 +306,127 @@ proptest! {
         prop_assert_eq!(actual.original, format!("head:{left}{deleted}{right}"));
         prop_assert!(saved.contains(&marker), "{}", saved);
         prop_assert!(saved.contains(&trailing));
-        let last_change = saved.split_once(&trailing).unwrap().0.lines().rev().find(|s| s.starts_with("\\change_"));
+        let last_change = saved
+            .split_once(&trailing)
+            .unwrap()
+            .0
+            .lines()
+            .rev()
+            .find(|s| s.starts_with("\\change_"));
         prop_assert_eq!(last_change, Some("\\change_unchanged"));
-        env.run(&["undo",path]);
+        env.run(&["undo", path]);
         prop_assert_eq!(fs::read(&file).unwrap(), original);
     }
 
     #[test]
     fn selected_text_is_a_hard_boundary_even_inside_one_coauthors_run(
-        count in 2..9usize, position in any::<usize>(), ts in 1..i32::MAX, full in any::<bool>()
+        count in 2..9usize,
+        position in any::<usize>(),
+        ts in 1..i32::MAX,
+        full in any::<bool>(),
     ) {
         let at = position % count;
         let env = MutationSession::tracked("Alice");
-        let lines: Vec<_> = (0..count).map(|i|format!("word{i}")).collect();
+        let lines: Vec<_> = (0..count).map(|i| format!("word{i}")).collect();
         let opener = format!("\\change_inserted 2 {ts}");
-        let body = format!("\\begin_layout Standard\n{opener}\n{}\n\\change_unchanged\n\\end_layout\n",lines.join("\n"));
-        let file = env.write_lyx("scope.lyx",&body,AUTHORS);
+        let body = format!(
+            "\\begin_layout Standard\n{opener}\n{}\n\\change_unchanged\n\\end_layout\n",
+            lines.join("\n")
+        );
+        let file = env.write_lyx("scope.lyx", &body, AUTHORS);
         let path = path_arg(&file);
         let before = fs::read(&file).unwrap();
-        let selector = format!("layout text:change(inserted):nth-match({})",at+1);
-        let pair = format!("{}word",at.min(count-2));
-        let no_match = env.run(&["set",path,&selector,"joined","--find",&pair]);
+        let selector = format!("layout text:change(inserted):nth-match({})", at + 1);
+        let pair = format!("{}word", at.min(count - 2));
+        let no_match = env.run(&["set", path, &selector, "joined", "--find", &pair]);
         prop_assert_eq!(no_match["code"].as_str(), Some("NO_MATCH"));
         prop_assert_eq!(fs::read(&file).unwrap(), before.clone());
-        let mut args = vec!["set",path,&selector,"new"];
-        if !full { args.extend(["--find","word"]); }
+        let mut args = vec!["set", path, &selector, "new"];
+        if !full {
+            args.extend(["--find", "word"]);
+        }
         let edit = env.run(&args);
-        prop_assert_eq!(edit["modified_nodes"].as_u64(), Some(1), "{}",edit);
+        prop_assert_eq!(edit["modified_nodes"].as_u64(), Some(1), "{}", edit);
         let saved = fs::read_to_string(&file).unwrap();
         let mut expected = lines.clone();
-        expected[at] = if full { "new".into() } else {format!("new{at}")};
+        expected[at] = if full {
+            "new".into()
+        } else {
+            format!("new{at}")
+        };
         prop_assert_eq!(views(&saved).accepted, expected.concat(), "{}", saved);
-        let intact: Vec<_> = lines.iter().enumerate().filter(|(i,_)|*i!=at).map(|(_,s)|s.as_str()).collect();
+        let intact: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != at)
+            .map(|(_, s)| s.as_str())
+            .collect();
         let mut current = "";
         let mut foreign = String::new();
         for line in saved.lines() {
-            if line.starts_with("\\change_") { current = line; }
-            if current == opener && !line.starts_with('\\') { foreign.push_str(line); }
+            if line.starts_with("\\change_") {
+                current = line;
+            }
+            if current == opener && !line.starts_with('\\') {
+                foreign.push_str(line);
+            }
         }
-        for word in intact { prop_assert!(foreign.contains(word), "missing {} in {}", word, saved); }
-        if !full { prop_assert!(json_warnings(&edit).join(" ").contains("1 occurrence")); }
-        env.run(&["undo",path]);
-        prop_assert_eq!(fs::read(&file).unwrap(),before);
+        for word in intact {
+            prop_assert!(foreign.contains(word), "missing {} in {}", word, saved);
+        }
+        if !full {
+            prop_assert!(json_warnings(&edit).join(" ").contains("1 occurrence"));
+        }
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 
     #[test]
     fn replacing_layout_prose_leaves_the_saved_paragraph_break_and_other_authors_intact(
-        terminal in prop::sample::select(vec!["inserted","deleted"]), text in "[a-zé]{1,10}",
-        ts in 1..i32::MAX, with_text in any::<bool>(), find in any::<bool>()
+        terminal in prop::sample::select(vec!["inserted", "deleted"]),
+        text in "[a-zé]{1,10}",
+        ts in 1..i32::MAX,
+        with_text in any::<bool>(),
+        find in any::<bool>(),
     ) {
         let env = MutationSession::tracked("Alice");
         let end = format!("\\change_{terminal} 2 {ts}");
         let tail = if with_text { "tail\n" } else { "" };
-        let body = format!("\\begin_layout Standard\n{text}\n{end}\n{tail}\\end_layout\n\\begin_layout Standard\nnext\n\\end_layout\n");
+        let body = format!(
+            "\\begin_layout Standard\n{text}\n{end}\n{tail}\\end_layout\n\\begin_layout Standard\nnext\n\\end_layout\n"
+        );
         let file = env.write_lyx("break.lyx", &body, AUTHORS);
         let path = path_arg(&file);
         let before = fs::read(&file).unwrap();
         let mut args = vec!["set", path, "layout:first", "NEW"];
-        if find { args.extend(["--find", &text]); }
+        if find {
+            args.extend(["--find", &text]);
+        }
         let edit = env.run(&args);
         prop_assert_eq!(edit["modified_nodes"].as_u64(), Some(1), "{}", edit);
         let saved = fs::read_to_string(&file).unwrap();
-        let last = saved.split_once("\\end_layout").unwrap().0.lines().rev().find(|s|s.starts_with("\\change_"));
+        let last = saved
+            .split_once("\\end_layout")
+            .unwrap()
+            .0
+            .lines()
+            .rev()
+            .find(|s| s.starts_with("\\change_"));
         prop_assert_eq!(last, Some(end.as_str()), "{}", saved);
-        let changes = env.run(&["outline",path,"change"]);
-        let breaks: Vec<_> = changes["items"].as_array().unwrap().iter()
-            .filter(|row|row["paragraph_break"] == true).collect();
+        let changes = env.run(&["outline", path, "change"]);
+        let breaks: Vec<_> = changes["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["paragraph_break"] == true)
+            .collect();
         prop_assert_eq!(breaks.len(), 1, "{}", saved);
         prop_assert_eq!(breaks[0]["author"].as_i64(), Some(2));
-        prop_assert_eq!(breaks[0]["ts"].as_str().unwrap().parse::<i32>().unwrap(), ts);
-        env.run(&["undo",path]);
+        prop_assert_eq!(
+            breaks[0]["ts"].as_str().unwrap().parse::<i32>().unwrap(),
+            ts
+        );
+        env.run(&["undo", path]);
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 
@@ -292,8 +434,9 @@ proptest! {
     // pending text is reviewable, and prior deletions retain their ownership.
     #[test]
     fn deleting_mixed_authorship_is_idempotent_without_replacing_the_undo_snapshot(
-        runs in prop::collection::vec((0..4usize,any::<bool>()), 1..10),
-        repeats in 1..4usize, styled in any::<bool>()
+        runs in prop::collection::vec((0..4usize, any::<bool>()), 1..10),
+        repeats in 1..4usize,
+        styled in any::<bool>(),
     ) {
         let env = MutationSession::tracked("Alice");
         let mut body = String::from("\\begin_layout Standard\nkeep-for-review\n");
@@ -302,21 +445,36 @@ proptest! {
         for (i, (kind, closed)) in runs.into_iter().enumerate() {
             let marker = ["inserted 1", "inserted 2", "deleted 2", "deleted 1"][kind];
             let text = format!("run{i}.");
-            body.push_str(&format!("\\change_{marker} {}\n", i+10));
-            if styled { body.push_str("\\emph on\n"); }
+            body.push_str(&format!("\\change_{marker} {}\n", i + 10));
+            if styled {
+                body.push_str("\\emph on\n");
+            }
             body.push_str(&format!("{text}\n"));
-            if styled { body.push_str("\\emph default\n"); }
-            if closed { body.push_str("\\change_unchanged\n"); }
-            if kind != 0 { expected.push_str(&text); }
-            if kind == 2 { foreign.push_str(&text); }
+            if styled {
+                body.push_str("\\emph default\n");
+            }
+            if closed {
+                body.push_str("\\change_unchanged\n");
+            }
+            if kind != 0 {
+                expected.push_str(&text);
+            }
+            if kind == 2 {
+                foreign.push_str(&text);
+            }
         }
         body.push_str("\\change_unchanged\n\\end_layout\n");
-        let file = env.write_lyx("delete.lyx",&body,AUTHORS);
+        let file = env.write_lyx("delete.lyx", &body, AUTHORS);
         let path = path_arg(&file);
         let before = fs::read(&file).unwrap();
-        let args = ["delete",path,"layout"];
+        let args = ["delete", path, "layout"];
         let result = env.run(&args);
-        prop_assert_eq!(result["tracked_deleted_nodes"].as_u64(), Some(1), "{}", result);
+        prop_assert_eq!(
+            result["tracked_deleted_nodes"].as_u64(),
+            Some(1),
+            "{}",
+            result
+        );
         let saved = fs::read_to_string(&file).unwrap();
         let actual = views(&saved);
         prop_assert_eq!(actual.accepted, "", "{}", saved);
@@ -324,8 +482,12 @@ proptest! {
         let mut theirs = String::new();
         let mut owned = false;
         for line in saved.lines() {
-            if line.starts_with("\\change_") { owned = line.starts_with("\\change_deleted 2 "); }
-            if owned && !line.starts_with('\\') { theirs.push_str(line); }
+            if line.starts_with("\\change_") {
+                owned = line.starts_with("\\change_deleted 2 ");
+            }
+            if owned && !line.starts_with('\\') {
+                theirs.push_str(line);
+            }
         }
         prop_assert_eq!(theirs, foreign);
         for _ in 0..repeats {
@@ -333,15 +495,16 @@ proptest! {
             prop_assert_eq!(result["tracked_deleted_nodes"].as_u64(), Some(0));
             prop_assert_eq!(fs::read_to_string(&file).unwrap(), saved.clone());
         }
-        let undo = env.run(&["undo",path]);
+        let undo = env.run(&["undo", path]);
         prop_assert_eq!(undo["method"].as_str(), Some("snapshot"));
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 
     #[test]
     fn tracking_guards_leave_property_and_empty_deletions_untouched(
-        key in prop::sample::select(vec!["series","emph","family","shape"]),
-        value in "[a-z]{2,12}", count in 1..5usize
+        key in prop::sample::select(vec!["series", "emph", "family", "shape"]),
+        value in "[a-z]{2,12}",
+        count in 1..5usize,
     ) {
         let env = MutationSession::tracked("Alice");
         let empty = format!("\\begin_layout Standard\n\\{key} {value}\n\\end_layout\n");
@@ -349,17 +512,17 @@ proptest! {
         let path = path_arg(&file);
         let before = fs::read(&file).unwrap();
         let property = format!("layout property[{key}]");
-        for selector in [&property[..],"layout"] {
-            let result = env.run(&["delete",path,selector]);
-            prop_assert_eq!(result["code"].as_str(),Some("TRACKING_ERROR"));
-            prop_assert_eq!(fs::read(&file).unwrap(),before.clone());
+        for selector in [&property[..], "layout"] {
+            let result = env.run(&["delete", path, selector]);
+            prop_assert_eq!(result["code"].as_str(), Some("TRACKING_ERROR"));
+            prop_assert_eq!(fs::read(&file).unwrap(), before.clone());
         }
-        let changed = env.run(&["set",path,&property,"default"]);
-        prop_assert_eq!(changed["modified_nodes"].as_u64(),Some(count as u64));
+        let changed = env.run(&["set", path, &property, "default"]);
+        prop_assert_eq!(changed["modified_nodes"].as_u64(), Some(count as u64));
         let after = fs::read_to_string(&file).unwrap();
-        prop_assert_eq!(after.matches(&format!("\\{key} default")).count(),count);
+        prop_assert_eq!(after.matches(&format!("\\{key} default")).count(), count);
         prop_assert!(!after.contains("\\change_"));
-        env.run(&["undo",path]);
-        prop_assert_eq!(fs::read(&file).unwrap(),before);
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 }

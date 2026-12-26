@@ -26,17 +26,22 @@ fn line_endings(path: &Path, crlf: bool) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
+    #![proptest_config(crate::common::property_cases(12))]
 
     #[test]
     fn overlapping_union_edits_and_undo_point_at_distinct_saved_lines(
-        pads in prop::collection::vec(0usize..5, 1..8), extra in 1usize..6, crlf in any::<bool>(),
+        pads in prop::collection::vec(0usize..5, 1..8),
+        extra in 1usize..6,
+        crlf in any::<bool>(),
         reversed in any::<bool>(),
     ) {
         let env = MutationSession::with_config(json!({"sourceLines":true}));
         let mut body = String::new();
         for (i, count) in pads.iter().enumerate() {
-            body.push_str(&format!("{}\\begin_layout Standard\nbefore {i}\n\\end_layout\n", "\n".repeat(*count)));
+            body.push_str(&format!(
+                "{}\\begin_layout Standard\nbefore {i}\n\\end_layout\n",
+                "\n".repeat(*count)
+            ));
         }
         let file = env.write_lyx("overlap.lyx", &body, "\\textclass article\n");
         line_endings(&file, crlf);
@@ -44,7 +49,9 @@ proptest! {
         let original = fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
         let selector = if reversed {
             "layout:last, layout:nth-match(even), layout:first, layout:nth-match(odd)"
-        } else { "layout:nth-match(odd), layout:nth-match(even), layout:last" };
+        } else {
+            "layout:nth-match(odd), layout:nth-match(even), layout:last"
+        };
         let expected = lines(&file, "\\begin_layout Standard");
         let read = env.run(&["read", path, selector]);
         prop_assert_eq!(records(&read["data"]), expected.clone());
@@ -54,7 +61,9 @@ proptest! {
         let odds = (0..n).step_by(2);
         let evens = (1..n).step_by(2);
         let order: Vec<_> = if reversed {
-            std::iter::once(n-1).chain(evens.chain(odds).filter(|&i| i != n-1)).collect()
+            std::iter::once(n - 1)
+                .chain(evens.chain(odds).filter(|&i| i != n - 1))
+                .collect()
         } else {
             odds.chain(evens).collect()
         };
@@ -62,19 +71,29 @@ proptest! {
         let replacement = format!("Changed\n{}", "second line\n".repeat(extra).trim_end());
         let edit = env.run(&["set", path, selector, "--replace-all", &replacement]);
         prop_assert_eq!(&edit["modified_nodes"], pads.len());
-        prop_assert_eq!(records(&edit["changes"]), report(&lines(&file, "\\begin_layout Standard")));
+        prop_assert_eq!(
+            records(&edit["changes"]),
+            report(&lines(&file, "\\begin_layout Standard"))
+        );
         let restored = env.run(&["undo", path]);
         prop_assert_eq!(&restored["method"], "snapshot");
         prop_assert_eq!(records(&restored["changes"]), report(&expected));
-        prop_assert_eq!(fs::read_to_string(&file).unwrap().replace("\r\n", "\n"), original);
+        prop_assert_eq!(
+            fs::read_to_string(&file).unwrap().replace("\r\n", "\n"),
+            original
+        );
     }
 
     #[test]
     fn change_markers_and_replay_keep_their_surviving_owners(
-        selected in 1usize..6, after in 0usize..6, crlf in any::<bool>(),
+        selected in 1usize..6,
+        after in 0usize..6,
+        crlf in any::<bool>(),
         word in "[A-Z]{1,20}",
     ) {
-        let env = MutationSession::with_config(json!({"sourceLines":true, "trackChanges":true, "authorName":"Alice"}));
+        let env = MutationSession::with_config(
+            json!({"sourceLines":true, "trackChanges":true, "authorName":"Alice"}),
+        );
         let body = "\\begin_layout Standard\nold\n\\end_layout\n".repeat(selected + after);
         let path = env.write_lyx("changes.lyx", &body, "\\textclass article\n");
         line_endings(&path, crlf);
@@ -84,15 +103,19 @@ proptest! {
         prop_assert_eq!(&set["modified_nodes"], 1);
         prop_assert!(set["changes"][0].get("line").is_none());
         let changes = env.run(&["outline", file, "change"]);
-        let markers: Vec<_> = ["\\change_deleted ", "\\change_inserted "].iter()
-            .flat_map(|tag| lines(&path, tag)).collect();
+        let markers: Vec<_> = ["\\change_deleted ", "\\change_inserted "]
+            .iter()
+            .flat_map(|tag| lines(&path, tag))
+            .collect();
         prop_assert_eq!(markers.len(), 2);
         prop_assert_eq!(records(&changes["items"]), markers);
-        let undo = env.run(&["undo",file,&owner]);
+        let undo = env.run(&["undo", file, &owner]);
         prop_assert_eq!(&undo["method"], "replay");
-        let line = lines(&path, "\\begin_layout Standard")[selected-1];
+        let line = lines(&path, "\\begin_layout Standard")[selected - 1];
         prop_assert_eq!(records(&undo["changes"]), vec![line, line]);
-        let inserted = env.run(&["insert",file,&owner,"before","--layout","Standard","--text","inserted"]);
+        let inserted = env.run(&[
+            "insert", file, &owner, "before", "--layout", "Standard", "--text", "inserted",
+        ]);
         let shifted = lines(&path, "\\begin_layout Standard")[selected];
         prop_assert_eq!(&inserted["changes"][0]["line"], shifted);
     }
@@ -100,31 +123,36 @@ proptest! {
     #[test]
     fn aligned_row_starts_can_share_a_line_and_labels_keep_their_own_lines(
         splits in prop::collection::vec((any::<bool>(), any::<bool>()), 2..9),
-        crlf in any::<bool>(), pads in 0usize..8,
+        crlf in any::<bool>(),
+        pads in 0usize..8,
     ) {
         let env = MutationSession::with_config(json!({"sourceLines":true}));
         let head = "\\begin_inset Formula \\begin{align}";
         let mut body = format!("{}\\begin_layout Standard\n{head}\n", "\n".repeat(pads));
         for (i, &(label_break, row_break)) in splits.iter().enumerate() {
             body.push_str(&format!("x_{{{i}}}&={i}"));
-            if label_break { body.push('\n'); }
+            if label_break {
+                body.push('\n');
+            }
             body.push_str(&format!("\\label{{eq:r{i}}}"));
             if i + 1 < splits.len() {
                 body.push_str("\\\\");
-                if row_break { body.push('\n'); }
+                if row_break {
+                    body.push('\n');
+                }
             }
         }
         body.push_str("\n\\end{align}\n\\end_inset\n\\end_layout\n");
         let path = env.write_lyx("align.lyx", &body, "\\textclass article\n");
         line_endings(&path, crlf);
         let saved = fs::read_to_string(&path).unwrap();
-        let locate = |key: &str| saved.lines().position(|line| line.contains(key)).unwrap()+1;
+        let locate = |key: &str| saved.lines().position(|line| line.contains(key)).unwrap() + 1;
         let file = path_arg(&path);
-        let equations = env.run(&["outline",file,"equation"]);
+        let equations = env.run(&["outline", file, "equation"]);
         prop_assert_eq!(&equations["items"][0]["line"], locate(head));
         let rows = records(&equations["items"][0]["children"]);
         prop_assert_eq!(rows.len(), splits.len());
-        let audit = env.run(&["outline",file,"label"]);
+        let audit = env.run(&["outline", file, "label"]);
         let labels = audit["labels"].as_array().unwrap();
         for (i, line) in rows.into_iter().enumerate() {
             let key = format!("eq:r{i}");
@@ -136,42 +164,78 @@ proptest! {
 
     #[test]
     fn repeated_input_uses_occurrence_specific_numbers_ids_and_parent_lines(
-        count in 2usize..7, crlf in any::<bool>(), recurse in any::<bool>(), gap in 0usize..5,
+        count in 2usize..7,
+        crlf in any::<bool>(),
+        recurse in any::<bool>(),
+        gap in 0usize..5,
     ) {
         use std::collections::HashSet;
         let env = MutationSession::with_config(json!({"sourceLines":true}));
         let layout = env.write_file("layouts/article.layout",
             "Style Standard\n Align Block\nEnd\nStyle Section\n LabelType Counter\n LabelCounter section\n TocLevel 1\nEnd\n");
-        env.run(&["init","--global","--layouts-dir",path_arg(layout.parent().unwrap())]);
-        let input = |file: &str| format!("\\begin_layout Standard\n\\begin_inset CommandInset include\nLatexCommand input\nfilename \"{file}\"\n\\end_inset\n\\end_layout\n");
+        env.run(&[
+            "init",
+            "--global",
+            "--layouts-dir",
+            path_arg(layout.parent().unwrap()),
+        ]);
+        let input = |file: &str| {
+            format!(
+                "\\begin_layout Standard\n\\begin_inset CommandInset include\nLatexCommand input\nfilename \"{file}\"\n\\end_inset\n\\end_layout\n"
+            )
+        };
         let header = "\\textclass article\n";
-        let mut child_body = format!("{}\\begin_layout Section\nShared heading\n\\end_layout\n", "\n".repeat(gap));
+        let mut child_body = format!(
+            "{}\\begin_layout Section\nShared heading\n\\end_layout\n",
+            "\n".repeat(gap)
+        );
         child_body.push_str("\\begin_layout Standard\nBefore revision\n\\end_layout\n");
-        if recurse { child_body.push_str(&input("master.lyx")); }
+        if recurse {
+            child_body.push_str(&input("master.lyx"));
+        }
         let child = env.write_lyx("shared.lyx", &child_body, header);
         line_endings(&child, crlf);
-        let root_body: String = (0..count).map(|i| input(if i%2 == 0 {"shared.lyx"} else {"./shared.lyx"})).collect();
+        let root_body: String = (0..count)
+            .map(|i| {
+                input(if i % 2 == 0 {
+                    "shared.lyx"
+                } else {
+                    "./shared.lyx"
+                })
+            })
+            .collect();
         let root = env.write_lyx("master.lyx", &root_body, header);
         line_endings(&root, !crlf);
         let via = lines(&root, "\\begin_inset CommandInset include");
-        for revision in ["Before revision","After revision"] {
-            let saved = fs::read_to_string(&child).unwrap().replace("Before revision", revision);
+        for revision in ["Before revision", "After revision"] {
+            let saved = fs::read_to_string(&child)
+                .unwrap()
+                .replace("Before revision", revision);
             fs::write(&child, &saved).unwrap();
             let hash = lq::hash_text(&saved);
-            let result = env.run(&["preview",path_arg(&root)]);
+            let result = env.run(&["preview", path_arg(&root)]);
             validate_live_response(&result).unwrap();
             let html = result["html"].as_str().unwrap();
-            prop_assert_eq!(html.matches(revision).count(),count);
+            prop_assert_eq!(html.matches(revision).count(), count);
             let mut ids = HashSet::new();
             let mut pointers = Vec::new();
             for token in result["tokens"].as_array().unwrap() {
                 prop_assert!(ids.insert(token["id"].as_str().unwrap()));
                 let bundle = &token["bundle"];
-                if bundle.get("file").is_none() { continue; }
+                if bundle.get("file").is_none() {
+                    continue;
+                }
                 prop_assert_eq!(&bundle["diskHash"], hash.as_str());
-                if bundle["selector"].as_str().unwrap().starts_with("layout[Section]") {
-                    prop_assert_eq!(&bundle["line"], saved_line(&child, "\\begin_layout Section"));
-                    let pos = pointers.len()+1;
+                if bundle["selector"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("layout[Section]")
+                {
+                    prop_assert_eq!(
+                        &bundle["line"],
+                        saved_line(&child, "\\begin_layout Section")
+                    );
+                    let pos = pointers.len() + 1;
                     let owner = format!("inset[CommandInset include]:nth-match({pos})");
                     prop_assert_eq!(&bundle["via"]["selector"], owner.as_str());
                     pointers.push(bundle["via"]["line"].as_u64().unwrap() as usize);
@@ -179,7 +243,8 @@ proptest! {
             }
             prop_assert_eq!(&pointers, &via);
             for number in 1..=count {
-                let numbered = format!("<span class=\"heading-number\">{number} </span>Shared heading");
+                let numbered =
+                    format!("<span class=\"heading-number\">{number} </span>Shared heading");
                 prop_assert!(html.contains(&numbered), "{}", html);
             }
         }
@@ -187,28 +252,48 @@ proptest! {
 
     #[test]
     fn each_change_uses_the_author_table_of_the_file_that_contains_it(
-        id in 1i32..99999, shared_id in any::<bool>(), repeated in 1usize..4, ambiguous in any::<bool>(),
+        id in 1i32..99999,
+        shared_id in any::<bool>(),
+        repeated in 1usize..4,
+        ambiguous in any::<bool>(),
     ) {
         // LyX 2.5.0 exports each input with its own \lyxadded{author},
         // even where the same number is declared differently in the master.
         let env = MutationSession::with_config(json!({"sourceLines":true}));
-        let child_id = if shared_id { id } else { id+1 };
+        let child_id = if shared_id { id } else { id + 1 };
         let mut header = format!("\\textclass article\n\\author {child_id} \"Carol\"\n");
-        if ambiguous { header.push_str(&format!("\\author {child_id} \"Dan\"\n")); }
-        let change = |who, what: &str| format!("\\begin_layout Standard\n\\change_inserted {who} 1700000000\n{what}\n\\change_unchanged\n\\end_layout\n");
-        let leaf = env.write_lyx("leaf.lyx", &change(child_id,"child"), &header);
+        if ambiguous {
+            header.push_str(&format!("\\author {child_id} \"Dan\"\n"));
+        }
+        let change = |who, what: &str| {
+            format!(
+                "\\begin_layout Standard\n\\change_inserted {who} 1700000000\n{what}\n\\change_unchanged\n\\end_layout\n"
+            )
+        };
+        let leaf = env.write_lyx("leaf.lyx", &change(child_id, "child"), &header);
         let input = "\\begin_layout Standard\n\\begin_inset CommandInset include\nLatexCommand input\nfilename \"leaf.lyx\"\n\\end_inset\n\\end_layout\n";
-        let root = env.write_lyx("master.lyx", &(change(id,"before") + &input.repeat(repeated) + &change(id,"after")),
-            &format!("\\textclass article\n\\author {id} \"Alice\"\n"));
-        let result = env.run(&["preview",path_arg(&root)]);
+        let root = env.write_lyx(
+            "master.lyx",
+            &(change(id, "before") + &input.repeat(repeated) + &change(id, "after")),
+            &format!("\\textclass article\n\\author {id} \"Alice\"\n"),
+        );
+        let result = env.run(&["preview", path_arg(&root)]);
         let live = validate_live_response(&result).unwrap();
-        prop_assert_eq!(live.changes.len(), repeated+2);
-        let author = if ambiguous { format!("Author {child_id}") } else { "Carol".into() };
+        prop_assert_eq!(live.changes.len(), repeated + 2);
+        let author = if ambiguous {
+            format!("Author {child_id}")
+        } else {
+            "Carol".into()
+        };
         for (i, entry) in live.changes.iter().enumerate() {
             let child = (1..=repeated).contains(&i);
             let expected = if child { author.as_str() } else { "Alice" };
             prop_assert_eq!(&entry.author, expected);
-            let token = live.tokens.iter().find(|token| token.id == entry.anchor_id).unwrap();
+            let token = live
+                .tokens
+                .iter()
+                .find(|token| token.id == entry.anchor_id)
+                .unwrap();
             if child {
                 prop_assert_eq!(token.bundle.file.as_deref(), leaf.to_str());
             } else {

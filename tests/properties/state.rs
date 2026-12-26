@@ -9,9 +9,13 @@ fn config(path: &Path) -> serde_json::Value {
 }
 
 proptest! {
+    #![proptest_config(crate::common::property_cases(256))]
+
     #[test]
     fn native_and_git_bash_homes_choose_the_expected_profile(
-        drive in "[a-zA-Z]", tail in "[a-zA-Z0-9 ]{1,18}", style in 0usize..4,
+        drive in "[a-zA-Z]",
+        tail in "[a-zA-Z0-9 ]{1,18}",
+        style in 0usize..4,
     ) {
         let profile = r"Z:\Profile";
         let native = format!(r"{}:\Users\{tail}", drive.to_ascii_uppercase());
@@ -19,28 +23,38 @@ proptest! {
             0 => format!("/{drive}/Users/{tail}"),
             1 => native.clone(),
             2 => format!("/home/{tail}"),
-            _ => String::new()
+            _ => String::new(),
         };
-        let env = EnvMap::from([("USERPROFILE".into(), profile.into()), ("HOME".into(), home.clone())]);
+        let env = EnvMap::from([
+            ("USERPROFILE".into(), profile.into()),
+            ("HOME".into(), home.clone()),
+        ]);
         let expected = if cfg!(windows) {
             if style < 2 { &native } else { profile }
-        } else if home.is_empty() { profile } else { &home };
+        } else if home.is_empty() {
+            profile
+        } else {
+            &home
+        };
         prop_assert_eq!(get_user_home_dir(Some(&env)), Some(PathBuf::from(expected)));
     }
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 10, ..ProptestConfig::default() })]
+    #![proptest_config(crate::common::property_cases(10))]
 
     #[test]
     fn nearest_project_marker_owns_config_cache_and_undo(
         levels in prop::collection::vec(any::<bool>(), 1..7),
-        with_home in any::<bool>(), global in any::<bool>(),
+        with_home in any::<bool>(),
+        global in any::<bool>(),
     ) {
         let project = WorkDir::new();
         let home = IsolatedHome::new();
         let mut env = EnvMap::new();
-        if with_home { env.insert("HOME".into(), path_arg(home.path()).into()); }
+        if with_home {
+            env.insert("HOME".into(), path_arg(home.path()).into());
+        }
         let mut cwd = project.path().to_owned();
         let mut target = cwd.join(".lq");
         fs::create_dir(&target).unwrap();
@@ -58,14 +72,21 @@ proptest! {
         prop_assert_eq!(paths.cache, target.join("cache"));
         prop_assert_eq!(paths.undo, target.join("undo"));
         let init = resolve_init_state_paths(global, &cwd, Some(&env));
-        let expected = if global { with_home.then(|| home.path().join(".lq")) } else { Some(target) };
+        let expected = if global {
+            with_home.then(|| home.path().join(".lq"))
+        } else {
+            Some(target)
+        };
         prop_assert_eq!(init.map(|paths| paths.root), expected);
     }
 
     #[test]
     fn init_keeps_unrelated_settings_and_never_inherits_a_different_scope(
-        author in "[a-zA-Z]{1,12}", tracked in any::<bool>(), lines in any::<bool>(),
-        limit in 0u32..100_000, invalid in prop::sample::select(vec![".5", "e1", "-1", " ", "x", "+1", "９"]),
+        author in "[a-zA-Z]{1,12}",
+        tracked in any::<bool>(),
+        lines in any::<bool>(),
+        limit in 0u32..100_000,
+        invalid in prop::sample::select(vec![".5", "e1", "-1", " ", "x", "+1", "９"]),
     ) {
         let project = WorkDir::new();
         let home = IsolatedHome::new();
@@ -78,16 +99,34 @@ proptest! {
         let original = json!({"trackChanges":false, "maxCacheEntries":5, "authorName":"global", "refresh":"none"});
         fs::write(&global_file, original.to_string()).unwrap();
 
-        let create = run_cli_no_home(&["init", "--max-cache-entries", &limit.to_string()], &nested);
+        let create = run_cli_no_home(
+            &["init", "--max-cache-entries", &limit.to_string()],
+            &nested,
+        );
         prop_assert_eq!(create.code, 0);
         let created = json_stdout(&create);
         prop_assert_eq!(&created["scope"], "local");
         prop_assert_eq!(&created["data"]["authorName"], "lq user");
         prop_assert_eq!(&created["data"]["trackChanges"], true);
-        prop_assert!(!common::json_warnings(&created).iter().any(|msg| msg.contains("config.json")));
+        prop_assert!(
+            !common::json_warnings(&created)
+                .iter()
+                .any(|msg| msg.contains("config.json"))
+        );
         let on = |b| if b { "on" } else { "off" };
-        let update = run_cli_with(&["init", "--track-changes", on(tracked), "--source-lines", on(lines),
-            "--author-name", &author], &home, &nested);
+        let update = run_cli_with(
+            &[
+                "init",
+                "--track-changes",
+                on(tracked),
+                "--source-lines",
+                on(lines),
+                "--author-name",
+                &author,
+            ],
+            &home,
+            &nested,
+        );
         prop_assert_eq!(update.code, 0);
         let local = config(&local_file);
         prop_assert_eq!(&local["trackChanges"], tracked);
@@ -100,7 +139,11 @@ proptest! {
         let bad = format!("{limit}{invalid}");
         let result = run_cli_with(&["init", "--max-cache-entries", &bad], &home, &nested);
         prop_assert_eq!(&json_stdout(&result)["code"], "INVALID_FLAG");
-        let result = run_cli_with(&["init", "--global", "--source-lines", on(!lines)], &home, &nested);
+        let result = run_cli_with(
+            &["init", "--global", "--source-lines", on(!lines)],
+            &home,
+            &nested,
+        );
         prop_assert_eq!(result.code, 0);
         prop_assert_eq!(&config(&global_file)["sourceLines"], !lines);
         prop_assert_eq!(&config(&global_file)["maxCacheEntries"], 5);
@@ -110,7 +153,9 @@ proptest! {
 
     #[test]
     fn a_project_snapshot_cannot_be_replayed_from_another_working_directory(
-        before in "[A-Za-z]{1,18}", after in "[A-Za-z]{1,18}", lines in any::<bool>(),
+        before in "[A-Za-z]{1,18}",
+        after in "[A-Za-z]{1,18}",
+        lines in any::<bool>(),
     ) {
         let home = IsolatedHome::new();
         let project = WorkDir::new();
@@ -119,15 +164,24 @@ proptest! {
         for work in [&project, &other] {
             let root = work.path().join(".lq");
             fs::create_dir(&root).unwrap();
-            fs::write(root.join("config.json"), json!({
-                "refresh":"none", "trackChanges":false, "sourceLines":lines,
-            }).to_string()).unwrap();
+            fs::write(
+                root.join("config.json"),
+                json!({
+                    "refresh":"none", "trackChanges":false, "sourceLines":lines,
+                })
+                .to_string(),
+            )
+            .unwrap();
         }
         let body = format!("\\begin_layout Standard\nBefore {before}\n\\end_layout\n");
         let file = files.write_lyx("outside the project.lyx", &body, "");
         let original = fs::read(&file).unwrap();
         let path = path_arg(&file);
-        let result = run_cli_with(&["set", path, "layout", &format!("After {after}")], &home, project.path());
+        let result = run_cli_with(
+            &["set", path, "layout", &format!("After {after}")],
+            &home,
+            project.path(),
+        );
         prop_assert_eq!(result.code, 0);
         let saved = fs::read(&file).unwrap();
         prop_assert_ne!(&saved, &original);
