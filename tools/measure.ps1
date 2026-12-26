@@ -129,6 +129,20 @@ $grid = "\begin_layout Standard`n\begin_inset Tabular`n<lyxtabular version=`"3`"
     "</lyxtabular>`n\end_inset`n\end_layout`n"
 $marked = $sample.Replace($body, $grid).Replace('\end_header', "\author 1 `"lq user`"`n\end_header")
 Set-Content -LiteralPath $table -Encoding utf8NoBOM -Value $marked
+# Two complete neighboring rules form a double line. A cell should not
+# have to recheck the entire row to determine its own edges.
+$wideTable = Join-Path $dir 'wide-table.lyx'
+$tallTable = Join-Path $dir 'tall-table.lyx'
+function Write-RuledTable($path, $rows, $cols) {
+    $attrs = 'alignment="left" valignment="top" topline="true" bottomline="true" leftline="true" rightline="true" usebox="none"'
+    $ruled = $cell.Replace('alignment="left"', $attrs)
+    $xml = "\begin_layout Standard`n\begin_inset Tabular`n<lyxtabular version=`"3`" rows=`"$rows`" columns=`"$cols`">`n<features>`n" +
+        ("<column alignment=`"left`">`n" * $cols) + (("<row>`n" + ($ruled * $cols) + "</row>`n") * $rows) +
+        "</lyxtabular>`n\end_inset`n\end_layout`n"
+    Set-Content -LiteralPath $path -Encoding utf8NoBOM -Value $sample.Replace($body, $xml)
+}
+if ('4 x 2048 table' -match $Filter) { Write-RuledTable $wideTable 4 2048 }
+if ('1024 x 8 table' -match $Filter) { Write-RuledTable $tallTable 1024 8 }
 $referencesDoc = Join-Path $dir 'references.lyx'
 $reference = "See`n\begin_inset CommandInset ref`nLatexCommand ref`nreference `"sec:missing`"`n\end_inset`n"
 $series = "\begin_layout Standard`n" + ($reference * 2000) + "\end_layout`n"
@@ -203,6 +217,8 @@ $cases = [ordered]@{
     '300 sparse chain' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(300n+1)', '--count'
     '300 chained stride' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(odd):last', '--count'
     '300 sibling ordinal' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(5)', '--count'
+    '4 x 2048 table' = 'preview', $wideTable
+    '1024 x 8 table' = 'preview', $tallTable
     '3k list breaks' = 'preview', $lists
     '16 nested list breaks' = 'preview', $nested
     '4k preamble paragraphs' = 'preview', $preamble
