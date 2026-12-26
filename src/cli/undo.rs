@@ -292,10 +292,7 @@ pub fn run_undo(
 
 fn run_text(doc: &Document, run: &[NodeId]) -> String {
     run.iter()
-        .filter_map(|&n| match &doc.node(n).kind {
-            NodeKind::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
+        .filter_map(|&n| doc.node(n).kind.prose_text())
         .collect()
 }
 

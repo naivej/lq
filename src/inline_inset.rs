@@ -185,13 +185,22 @@ pub(crate) fn build_formula(doc: &mut Document, tex: &str) -> NodeId {
 /// LyX stores a literal backslash in prose as its own directive.
 pub(crate) fn prose_nodes(doc: &mut Document, text: &str) -> Vec<NodeId> {
     let mut nodes = Vec::new();
-    for (index, part) in text.split('\\').enumerate() {
-        if index != 0 {
-            nodes.push(alloc_prop(doc, "backslash", None));
-        }
-        if !part.is_empty() {
-            nodes.push(alloc_text(doc, part));
-        }
+    for part in literal_parts(text) {
+        nodes.push(if part == "\\" {
+            alloc_prop(doc, "backslash", None)
+        } else {
+            alloc_text(doc, part)
+        });
     }
     nodes
+}
+
+/// A backslash is one indivisible text run in a saved layout.
+pub(crate) fn literal_parts(text: &str) -> impl Iterator<Item = &str> {
+    text.split('\\').enumerate().flat_map(|(index, part)| {
+        (index > 0)
+            .then_some("\\")
+            .into_iter()
+            .chain((!part.is_empty()).then_some(part))
+    })
 }

@@ -629,7 +629,7 @@ pub fn wrap_with_tracking(
 
     for n in nodes {
         match &doc.node(n).kind {
-            NodeKind::Text { .. } => {
+            kind if kind.prose_text().is_some() => {
                 text_buffer.push(n);
             }
             NodeKind::Block { tag, .. } => {
@@ -691,7 +691,7 @@ pub fn wrap_with_tracking(
 
 pub fn is_content_node(doc: &Document, n: NodeId) -> bool {
     match &doc.node(n).kind {
-        NodeKind::Text { .. } => true,
+        kind if kind.prose_text().is_some() => true,
         NodeKind::Block { tag, .. } => tag == "inset",
         _ => false,
     }
@@ -863,7 +863,7 @@ pub fn apply_tracked_delete_to_children(
                 region_state = RegionState::Current;
                 continue;
             }
-            if fold_properties {
+            if fold_properties && doc.node(child).kind.prose_text().is_none() {
                 pending_props.push(child);
                 continue;
             }
@@ -1060,9 +1060,10 @@ pub(crate) fn rewrite_layout_text(
         ts: ts.to_string(),
     });
     let mut replacement = (!edit.new_mid.is_empty()).then_some(edit.new_mid);
+    let prose = is_layout(doc, layout);
     let mut insert_replacement = |atoms: &mut Vec<Atom>| {
         if let Some(text) = replacement.take() {
-            atoms.push(Atom::Text(text.to_string(), inserted.clone()));
+            append_replacement(atoms, text, &inserted, prose);
         }
     };
 
@@ -1072,8 +1073,9 @@ pub(crate) fn rewrite_layout_text(
     let mut moved_count = 0;
     let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
     for &child in &doc.node(layout).children {
-        match &doc.node(child).kind {
-            NodeKind::Property { key, value } => {
+        let kind = &doc.node(child).kind;
+        match kind {
+            NodeKind::Property { key, value } if kind.prose_text().is_none() => {
                 advance_traversal_state(&mut state, key, value.as_deref());
                 let obsolete_style = tracking.is_none()
                     && is_inline_style_key(key)
@@ -1116,10 +1118,11 @@ pub(crate) fn rewrite_layout_text(
                 }
                 atoms.push(Atom::Existing(child, region));
             }
-            NodeKind::Text { text } => {
+            NodeKind::Text { .. } | NodeKind::Property { .. } => {
+                let text = kind.prose_text().expect("text or a literal backslash");
                 let region = region_state(&state);
                 if matches!(region, RegionState::Deleted { .. }) || text.is_empty() {
-                    atoms.push(Atom::Text(text.clone(), region));
+                    atoms.push(Atom::Existing(child, region));
                     continue;
                 }
                 let end = offset + text.len();
@@ -1240,13 +1243,7 @@ pub(crate) fn rewrite_tracked_text_nodes(
         ts: ts.to_string(),
     };
     let atoms = replace_matched_text(
-        doc,
-        &doc.node(parent).children,
-        &segments,
-        &edits,
-        inherited,
-        &inserted,
-        &deleted,
+        doc, parent, &segments, &edits, inherited, &inserted, &deleted,
     );
     write_atoms(doc, parent, atoms)
 }
@@ -1335,10 +1332,9 @@ pub(crate) fn apply_cross_node_replace_in_selection(
         });
     }
 
-    let children = doc.node(parent).children.clone();
     let match_count = edits.len();
     let new_children = if edits.is_empty() {
-        children
+        doc.node(parent).children.clone()
     } else {
         let inserted = if tracked {
             RegionState::Inserted {
@@ -1354,7 +1350,7 @@ pub(crate) fn apply_cross_node_replace_in_selection(
         };
         let atoms = replace_matched_text(
             doc,
-            &children,
+            parent,
             &segments,
             &edits,
             inherited_state,
@@ -1370,15 +1366,32 @@ pub(crate) fn apply_cross_node_replace_in_selection(
     }
 }
 
+fn is_layout(doc: &Document, parent: NodeId) -> bool {
+    matches!(&doc.node(parent).kind,NodeKind::Block { tag, .. } if tag == "layout")
+}
+
+fn append_replacement(atoms: &mut Vec<Atom>, text: &str, region: &RegionState, prose: bool) {
+    if prose && text.contains('\\') {
+        atoms.extend(
+            crate::inline_inset::literal_parts(text)
+                .map(|part| Atom::Text(part.to_owned(), region.clone())),
+        );
+    } else {
+        atoms.push(Atom::Text(text.to_owned(), region.clone()));
+    }
+}
+
 fn replace_matched_text(
     doc: &Document,
-    children: &[NodeId],
+    parent: NodeId,
     segments: &[TextSegment],
     edits: &[EditSpan<'_>],
     inherited: Option<&TraversalState>,
     inserted: &RegionState,
     deleted: &RegionState,
 ) -> Vec<Atom> {
+    let children = &doc.node(parent).children;
+    let prose = is_layout(doc, parent);
     let tracked = matches!(inserted, RegionState::Inserted { .. });
     let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
     let mut atoms = Vec::new();
@@ -1386,11 +1399,12 @@ fn replace_matched_text(
     let mut seg_idx = 0;
     let mut edit_idx = 0;
     for (i, &child) in children.iter().enumerate() {
-        match &doc.node(child).kind {
+        let kind = &doc.node(child).kind;
+        match kind {
             NodeKind::Property { key, value } if is_change_opener(key) || is_change_closer(key) => {
                 advance_traversal_state(&mut state, key, value.as_deref());
             }
-            NodeKind::Property { .. } => {
+            NodeKind::Property { .. } if kind.prose_text().is_none() => {
                 let inside_edit = edits
                     .get(edit_idx)
                     .is_some_and(|e| e.start < offset && offset < e.end);
@@ -1400,7 +1414,7 @@ fn replace_matched_text(
                     let after = segments[seg_idx].child_index;
                     if !children[before + 1..after]
                         .iter()
-                        .any(|&id| matches!(doc.node(id).kind, NodeKind::Text { .. }))
+                        .any(|&id| doc.node(id).kind.prose_text().is_some())
                     {
                         continue;
                     }
@@ -1408,7 +1422,8 @@ fn replace_matched_text(
                 atoms.push(Atom::Property(child));
             }
             NodeKind::Block { .. } => atoms.push(Atom::Existing(child, region_state(&state))),
-            NodeKind::Text { text } => {
+            NodeKind::Text { .. } | NodeKind::Property { .. } => {
+                let text = kind.prose_text().expect("text or a literal backslash");
                 let original = region_state(&state);
                 if !segments
                     .get(seg_idx)
@@ -1436,7 +1451,7 @@ fn replace_matched_text(
                     }
                     if edit.start_child == i && !edit.insert.is_empty() {
                         let change = if tracked { inserted } else { &original };
-                        atoms.push(Atom::Text(edit.insert.to_string(), change.clone()));
+                        append_replacement(&mut atoms, edit.insert, change, prose);
                     }
                     cursor = edit.end.min(end);
                     if tracked
@@ -1466,7 +1481,13 @@ fn replace_matched_text(
                         original.clone(),
                     ));
                 }
-                if !tracked && atoms.len() > atom_start + 1 {
+                if !tracked
+                    && atoms.len() > atom_start + 1
+                    && !(prose
+                        && atoms[atom_start..]
+                            .iter()
+                            .any(|atom| matches!(atom, Atom::Text(s, _) if s == "\\")))
+                {
                     // A parameter line or single prose run stays on one physical line.
                     let joined = atoms
                         .drain(atom_start..)
@@ -1487,6 +1508,7 @@ fn replace_matched_text(
 
 fn write_atoms(doc: &mut Document, parent: NodeId, atoms: Vec<Atom>) -> Vec<NodeId> {
     let mut result = Vec::new();
+    let prose = is_layout(doc, parent);
     let mut current = RegionState::Current;
     let mut opener = None;
     for atom in atoms {
@@ -1498,6 +1520,9 @@ fn write_atoms(doc: &mut Document, parent: NodeId, atoms: Vec<Atom>) -> Vec<Node
             Atom::Text(text, _) if text.is_empty() => {
                 result.push(doc.alloc(NodeKind::Text { text }));
                 continue;
+            }
+            Atom::Text(text, state) if prose && text == "\\" => {
+                (crate::ast::alloc_prop(doc, "backslash", None), state)
             }
             Atom::Text(text, state) => (doc.alloc(NodeKind::Text { text }), state),
             Atom::Existing(node, _) if matches!(&doc.node(node).kind, NodeKind::Text { text } if text.is_empty()) =>

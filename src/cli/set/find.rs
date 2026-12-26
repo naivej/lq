@@ -179,7 +179,10 @@ pub(super) fn replace(
     }
     for owner in plan.order {
         let search = &plan.searches[&owner];
-        if search.blocks.is_empty() && !search.pending {
+        if search.blocks.is_empty()
+            && !search.pending
+            && (env.track_changes || !edit.new_value.contains('\\'))
+        {
             if env.track_changes {
                 replace_current_runs(
                     doc,

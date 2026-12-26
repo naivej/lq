@@ -589,4 +589,230 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read_to_string(&file).unwrap(), before);
     }
+
+    // In official LyX 2.5.0, a raw line starting with "\emph on\path"
+    // disappears on export. The two \backslash directives yield both
+    // literal backslashes and the words between them.
+    #[test]
+    fn prose_arguments_stay_literal_in_the_saved_document_and_replay(
+        tracked in any::<bool>(),
+        operation in 0..8usize,
+        special in prop::sample::select(vec![
+            "emph on",
+            "end_layout",
+            "begin_inset Note Note",
+            "change_deleted 2 12",
+            "backslash",
+            "path",
+            "",
+        ]),
+        tail in "[A-Za-z字é]{1,8}",
+        copies in 1..5usize,
+    ) {
+        let env = MutationSession::with_config(
+            json!({"authorName":"Alice","trackChanges":tracked,"sourceLines":true}),
+        );
+        let value = format!("\\{special}{}{tail}\\", "\\".repeat(copies));
+        let body = "\\begin_layout Standard\nREMOVE\n\\end_layout\n\\begin_layout Standard\nKEEP\n\\end_layout\n";
+        let file = env.write_lyx("literal.lyx", body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let target = "layout[Standard]:first";
+        let text = "layout[Standard]:first text";
+        let op = match operation {
+            0 => vec![
+                "insert", path, target, "after", "--layout", "Standard", "--text", &value,
+            ],
+            1 => vec!["insert", path, target, "append", "--footnote", &value],
+            2 => vec![
+                "insert",
+                path,
+                target,
+                "split-after",
+                "REMOVE",
+                "--text",
+                &value,
+            ],
+            3 => vec!["set", path, target, &value],
+            4 => vec!["set", path, target, &value, "--find", "REMOVE"],
+            5 => vec!["set", path, target, &value, "--replace-all"],
+            6 => vec!["set", path, text, &value],
+            _ => vec!["set", path, text, &value, "--find", "REMOVE"],
+        };
+        let edit = env.run(&op);
+        prop_assert!(edit.get("code").is_none(), "{}", edit);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert_eq!(
+            saved.lines().filter(|s| *s == "\\backslash").count(),
+            copies + 2,
+            "{}",
+            saved
+        );
+        let doc = parse(&saved, false).unwrap();
+        prop_assert_eq!(
+            query(&doc, "layout[Standard]").unwrap().len(),
+            if operation == 0 { 3 } else { 2 }
+        );
+        prop_assert_eq!(
+            read(&env, path, "layout[Standard]:last"),
+            "layout[Standard] KEEP\n"
+        );
+        let selected = [
+            "layout[Standard]:nth-match(2)",
+            "inset[Foot] layout[Plain Layout]",
+        ]
+        .get(operation)
+        .copied()
+        .unwrap_or(target);
+        let restored = read(&env, path, selected);
+        prop_assert!(
+            restored.contains(&value),
+            "{} in {}\n{}",
+            value,
+            restored,
+            saved
+        );
+        if tracked && operation != 1 {
+            let replay = env.run(&["undo", path, selected, &value]);
+            prop_assert_eq!(
+                replay["undone_changes"].as_u64(),
+                Some(1),
+                "{}\n{}",
+                replay,
+                saved
+            );
+            let after = fs::read_to_string(&file).unwrap();
+            prop_assert!(!after.contains("\n\\backslash\n"), "{}", after);
+            prop_assert!(after.contains("\nKEEP\n"));
+            env.run(&["undo", path]);
+            prop_assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+        } else {
+            env.run(&["undo", path]);
+            prop_assert_eq!(fs::read(&file).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn literal_backslashes_are_part_of_search_split_and_replacement_offsets(
+        left in "[A-F字é]{2,10}",
+        right in "[g-z🙂]{2,10}",
+        tracked in any::<bool>(),
+        split in any::<bool>(),
+        full in any::<bool>(),
+    ) {
+        let env =
+            MutationSession::with_config(json!({"authorName":"Alice","trackChanges":tracked}));
+        let original =
+            format!("\\begin_layout Standard\n{left}\n\\backslash\n{right}\n\\end_layout\n");
+        let file = env.write_lyx("slash.lyx", &original, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let joined = format!("{left}{right}");
+        let text = format!("{left}\\{right}");
+        let doc = parse(&fs::read_to_string(&file).unwrap(), false).unwrap();
+        prop_assert_eq!(
+            query(&doc, &format!("layout:contains('{text}')"))
+                .unwrap()
+                .len(),
+            1
+        );
+        prop_assert_eq!(
+            query(&doc, &format!("layout:contains('{joined}')"))
+                .unwrap()
+                .len(),
+            0
+        );
+        let rejected = env.run(&["set", path, "layout", "wrong", "--find", &joined]);
+        prop_assert_eq!(rejected["code"].as_str(), Some("NO_MATCH"), "{}", rejected);
+        prop_assert_eq!(fs::read(&file).unwrap(), before.clone());
+        let edit = if split {
+            env.run(&[
+                "insert",
+                path,
+                "layout",
+                "split-after",
+                &format!("{left}\\"),
+                "--text",
+                "MORE",
+            ])
+        } else if full {
+            env.run(&["set", path, "layout", "MORE"])
+        } else {
+            env.run(&["set", path, "layout", "MORE", "--find", &text])
+        };
+        prop_assert!(edit.get("code").is_none(), "{}", edit);
+        let saved = fs::read_to_string(&file).unwrap();
+        let actual = read(&env, path, "layout");
+        if split {
+            let middle = if tracked {
+                "\\change_inserted{MORE}"
+            } else {
+                "MORE"
+            };
+            prop_assert!(
+                actual.contains(&format!("{left}\\{middle}{right}")),
+                "{}\n{}",
+                actual,
+                saved
+            );
+        } else if tracked {
+            prop_assert!(
+                actual.contains(&format!("\\change_deleted{{{text}}}")),
+                "{}\n{}",
+                actual,
+                saved
+            );
+            prop_assert!(
+                actual.contains("\\change_inserted{MORE}"),
+                "{}\n{}",
+                actual,
+                saved
+            );
+        } else {
+            prop_assert_eq!(actual, "layout[Standard] MORE\n", "{}", saved);
+        }
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn a_backslash_only_paragraph_has_a_style_and_a_review_state(
+        count in 1..9usize,
+        pending in any::<bool>(),
+        style in prop::sample::select(vec!["series bold", "emph on", "shape italic"]),
+    ) {
+        let env = MutationSession::tracked("Alice");
+        let key = style.split_whitespace().next().unwrap();
+        let text = "\\".repeat(count);
+        let parts = "\\backslash\n".repeat(count);
+        let (start, end) = if pending {
+            ("\\change_inserted 1 123\n", "\\change_unchanged\n")
+        } else {
+            ("", "")
+        };
+        let body = format!(
+            "\\begin_layout Standard\n\\{style}\n{start}{parts}{end}\\{key} default\n\\end_layout\n"
+        );
+        let file = env.write_lyx("only.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let region = if pending { "inserted" } else { "current" };
+        let selector = format!("layout:property({key}):change({region})");
+        let doc = parse(&fs::read_to_string(&file).unwrap(), false).unwrap();
+        prop_assert_eq!(query(&doc, &selector).unwrap().len(), 1);
+        let edit = env.run(&["delete", path, &selector]);
+        prop_assert_eq!(edit["tracked_deleted_nodes"].as_u64(), Some(1), "{}", edit);
+        let saved = fs::read_to_string(&file).unwrap();
+        if pending {
+            prop_assert!(!saved.contains("\\backslash"), "{}", saved);
+        } else {
+            prop_assert!(
+                read(&env, path, "layout").contains(&format!("\\change_deleted{{{text}}}")),
+                "{}",
+                saved
+            );
+        }
+        env.run(&["undo", path]);
+        prop_assert_eq!(fs::read(file).unwrap(), before);
+    }
 }

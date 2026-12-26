@@ -6,6 +6,7 @@ use super::mutate::{
     report_edit, set_prop_value, set_text,
 };
 use crate::ast::{Document, NodeId, NodeKind};
+use crate::inline_inset::prose_nodes;
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::tracked_changes::{
     ChangeKind, apply_tracked_delete_to_children, ensure_tracking_changes_in_header,
@@ -109,7 +110,8 @@ fn replace_values(
     let (tc_aid, tc_ts) = (edit.author, edit.ts);
     // A structural edit can change the children that later targets see.
     // Only group uninterrupted selections of direct text.
-    let is_text = |id: &NodeId| env.track_changes && text_parents.get(*id).is_some();
+    let group_text = env.track_changes || new_value.contains('\\');
+    let is_text = |id: &NodeId| group_text && text_parents.get(*id).is_some();
     for group in nodes.chunk_by(|a, b| is_text(a) && is_text(b)) {
         let node = group[0];
         if is_text(&node) {
@@ -135,7 +137,11 @@ Use one of:\n  --find <substring>                 surgical replacement of a para
                     }
                 }
                 if replace_all {
-                    let new_text = alloc_text(doc, new_value);
+                    let new_text = if tag == "layout" && new_value.contains('\\') {
+                        prose_nodes(doc, new_value)
+                    } else {
+                        vec![alloc_text(doc, new_value)]
+                    };
                     let children = if env.track_changes {
                         let old = doc.node(node).children.clone();
                         let mut rewritten = apply_tracked_delete_to_children(
@@ -149,7 +155,7 @@ Use one of:\n  --find <substring>                 surgical replacement of a para
                         if !new_value.is_empty() {
                             rewritten.extend(wrap_in_change_markers(
                                 doc,
-                                &[new_text],
+                                &new_text,
                                 ChangeKind::Inserted,
                                 tc_aid,
                                 tc_ts,
@@ -160,7 +166,7 @@ Use one of:\n  --find <substring>                 surgical replacement of a para
                         }
                         rewritten
                     } else {
-                        vec![new_text]
+                        new_text
                     };
                     doc.set_children(node, children);
                 } else {
@@ -213,6 +219,26 @@ fn replace_text_group(
     ordered.sort_by_key(|id| parent(id).index());
     for group in ordered.chunk_by(|a, b| parent(a) == parent(b)) {
         let owner = parent(&group[0]);
+        if !env.track_changes {
+            if matches!(&doc.node(owner).kind,NodeKind::Block { tag, .. } if tag == "layout") {
+                let ids: HashSet<_> = group.iter().copied().collect();
+                let old = std::mem::take(&mut doc.node_mut(owner).children);
+                let mut children = Vec::with_capacity(old.len());
+                for id in old {
+                    if ids.contains(&id) {
+                        children.extend(prose_nodes(doc, edit.new_value));
+                    } else {
+                        children.push(id);
+                    }
+                }
+                doc.set_children(owner, children);
+            } else {
+                for &id in group {
+                    set_text(doc, id, edit.new_value);
+                }
+            }
+            continue;
+        }
         let last = group.iter().rposition(pending).map_or(0, |i| i + 1);
         let (reviewed, tail) = group.split_at(last);
         let mut selected = HashSet::new();
@@ -331,8 +357,12 @@ fn build_tracked_direct_text_replacement(
         }
         for (content, kind) in parts {
             if !content.is_empty() {
-                let node = alloc_text(doc, content);
-                nodes.extend(wrap_in_change_markers(doc, &[node], kind, author_id, ts));
+                let content = if matches!(kind, ChangeKind::Inserted) && content.contains('\\') {
+                    prose_nodes(doc, content)
+                } else {
+                    vec![alloc_text(doc, content)]
+                };
+                nodes.extend(wrap_in_change_markers(doc, &content, kind, author_id, ts));
             }
         }
         cursor = start + old.len();

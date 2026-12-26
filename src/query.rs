@@ -512,7 +512,11 @@ fn node_contains_text(
     let mut span = String::new();
     for &child in &doc.node(node).children {
         match &doc.node(child).kind {
-            NodeKind::Text { text } if traversal_region(&state) != excluded => span.push_str(text),
+            kind if let Some(text) = kind.prose_text()
+                && traversal_region(&state) != excluded =>
+            {
+                span.push_str(text)
+            }
             NodeKind::Property { key, value } => {
                 advance_traversal_state(&mut state, key, value.as_deref());
             }
@@ -874,7 +878,7 @@ fn block_contains_property(
     ) -> bool {
         for &c in list {
             match &doc.node(c).kind {
-                NodeKind::Text { .. } => {
+                kind if kind.prose_text().is_some() => {
                     if let Some(state) = state_index.get(&c)
                         && matches_property(prop_from_state(state, &prop.key), prop)
                     {
@@ -906,7 +910,7 @@ fn block_contains_region(
     ) -> bool {
         for &c in list {
             match &doc.node(c).kind {
-                NodeKind::Text { .. } => {
+                kind if kind.prose_text().is_some() => {
                     if let Some(state) = state_index.get(&c)
                         && traversal_region(state) == want
                     {

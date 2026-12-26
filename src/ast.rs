@@ -44,6 +44,15 @@ pub(crate) enum Syntax<'a> {
 }
 
 impl NodeKind {
+    /// A literal backslash occupies one character, stored on a directive line.
+    pub(crate) fn prose_text(&self) -> Option<&str> {
+        match self {
+            Self::Text { text } => Some(text),
+            Self::Property { key, value: None } if key == "backslash" => Some("\\"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn syntax(&self) -> Syntax<'_> {
         match self {
             Self::Document => Syntax::Document,

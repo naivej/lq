@@ -10,7 +10,7 @@ use super::mutate::{
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::inline_inset::{
     CITE_CMDS, DEFAULT_CITE_CMD, DEFAULT_REF_CMD, REF_CMDS, build_citation, build_formula,
-    build_label, build_ref, valid_inset_key, validate_formula,
+    build_label, build_ref, prose_nodes, valid_inset_key, validate_formula,
 };
 use crate::parser::parse;
 use crate::query::{ScopePredicate, mutation_scopes};
@@ -184,8 +184,8 @@ pub fn run_insert(
             ));
         }
         let block = alloc_block(doc, "layout", Some(layout));
-        let t = alloc_text(doc, text);
-        doc.set_children(block, vec![t]);
+        let children = prose_nodes(doc, text);
+        doc.set_children(block, children);
         templates.push(block);
     } else if let Some(cite) = flags.str("cite") {
         let cite_cmd = flags.str("cite-cmd").unwrap_or(DEFAULT_CITE_CMD);
@@ -573,6 +573,27 @@ impl InsertPlan<'_> {
 
         let before = matches!(self.position, "prepend" | "before");
         for &template in &self.payload {
+            // Bare --text used with split-after is one logical insertion,
+            // even if LyX stores its backslashes as several directives.
+            if let NodeKind::Text { text } = &doc.node(template).kind
+                && text.contains('\\')
+            {
+                let content = prose_nodes(doc, &text.clone());
+                if let Some((author, ts)) = &self.inline
+                    && active.is_none()
+                {
+                    out.extend(wrap_in_change_markers(
+                        doc,
+                        &content,
+                        ChangeKind::Inserted,
+                        *author,
+                        ts,
+                    ));
+                } else {
+                    out.extend(content);
+                }
+                continue;
+            }
             let copy = doc.clone_subtree(template);
             if active.is_none()
                 && let Some((author, ts)) = &self.inline
@@ -643,11 +664,11 @@ fn split_paragraph(
     let owner = point.owner;
     let split_text_idx = point.child_index;
     let text_id = doc.node(owner).children[split_text_idx];
-    let NodeKind::Text { text } = &mut doc.node_mut(text_id).kind else {
-        unreachable!("split points refer to a prose segment");
-    };
-    let after = text.split_off(point.offset);
-    if !after.is_empty() {
+    // A hit may end on the backslash directive itself.
+    if let NodeKind::Text { text } = &mut doc.node_mut(text_id).kind
+        && point.offset < text.len()
+    {
+        let after = text.split_off(point.offset);
         let right = doc.alloc(NodeKind::Text { text: after });
         doc.node_mut(owner)
             .children
@@ -841,8 +862,8 @@ fn copy_snippet(dest: &mut Document, src: &Document, id: NodeId) -> Result<NodeI
 fn build_footnote(doc: &mut Document, text: &str) -> NodeId {
     let inset = alloc_block(doc, "inset", Some("Foot"));
     let layout = alloc_block(doc, "layout", Some("Plain Layout"));
-    let t = alloc_text(doc, text);
-    doc.set_children(layout, vec![t]);
+    let content = prose_nodes(doc, text);
+    doc.set_children(layout, content);
     let kids = vec![
         alloc_text(doc, "status collapsed"),
         alloc_text(doc, ""),

@@ -105,7 +105,7 @@ impl Excerpt {
 
     fn node(&mut self, doc: &Document, node: NodeId, in_marker: bool) {
         match &doc.node(node).kind {
-            NodeKind::Text { text } => self.push(text),
+            kind if let Some(text) = kind.prose_text() => self.push(text),
             NodeKind::Property { key, .. } => {
                 if in_marker && (is_change_opener(key) || is_change_closer(key)) {
                     self.push("}");
@@ -120,7 +120,7 @@ impl Excerpt {
                 Some(args) => self.inset(doc, node, args, inset_prose),
                 None => self.children(doc, doc.node(node).children.iter().copied(), in_marker),
             },
-            NodeKind::Document => {}
+            NodeKind::Document | NodeKind::Text { .. } => {}
         }
     }
 

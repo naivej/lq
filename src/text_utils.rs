@@ -634,17 +634,14 @@ fn walk(
     let mut state = enter_traversal_state(inherited_state);
     for (i, &id) in ids.iter().enumerate() {
         match &doc.node(id).kind {
-            NodeKind::Property { key, value } => {
-                advance_traversal_state(&mut state, key, value.as_deref());
-            }
-            NodeKind::Text { text } => {
+            kind if let Some(text) = kind.prose_text() => {
                 if collect_text
                     && (opts.include_deleted || traversal_region(&state) != TextRegion::Deleted)
                 {
                     let segment_state = clone_traversal_state(&state);
                     segments.push(TextSegment {
                         child_index: i,
-                        text: text.clone(),
+                        text: text.to_owned(),
                         owner: if opts.recurse_layouts {
                             Some(list_owner)
                         } else {
@@ -653,6 +650,9 @@ fn walk(
                         state: segment_state,
                     });
                 }
+            }
+            NodeKind::Property { key, value } => {
+                advance_traversal_state(&mut state, key, value.as_deref());
             }
             NodeKind::Block { tag, args, .. } if opts.recurse_layouts => {
                 if tag == "layout" {
@@ -695,11 +695,13 @@ pub(crate) fn rejected_text_contains(
     let mut span = String::new();
     for &child in &doc.node(owner).children {
         match &doc.node(child).kind {
+            kind if let Some(text) = kind.prose_text()
+                && traversal_region(&state) == TextRegion::Deleted =>
+            {
+                span.push_str(text);
+            }
             NodeKind::Property { key, value } => {
                 advance_traversal_state(&mut state, key, value.as_deref());
-            }
-            NodeKind::Text { text } if traversal_region(&state) == TextRegion::Deleted => {
-                span.push_str(text);
             }
             _ => {
                 if span.contains(needle) {
