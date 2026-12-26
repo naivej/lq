@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 94c7fe8a0a9fc220b44cc958c3b315b7e4cbd62e1a4a32957fde6d19f6b570bf # shrinks to rows = [(0, 0, 0, false, false)], selected = false, filters = [("layout", ":not(inset[Foot])")]

@@ -1,16 +1,21 @@
 //! Read flat unions of structural, style and change tests without a tree.
 //! Track which tests hold at the current cursor. At block close combine
 //! the state on entry with the tests witnessed on actual descendant prose.
-use super::{
-    PropertyArg, ScopeState, SelectorPart, StatePred, group_scope, matches_property, parse_selector,
-};
+mod filters;
+#[cfg(test)]
+mod tests;
+
+use super::{PropertyArg, matches_property};
 use crate::ast::Syntax;
 use crate::parser::{ParseError, visit_document};
 use crate::text_utils::{TextRegion, advance_region, branches::HiddenInsets};
 use crate::traversal::collects_text;
+use filters::{Filter, Visibility};
 
+#[derive(Default)]
 pub(crate) struct FlatSelector {
-    arms: Vec<(SelectorPart, u64)>,
+    filters: Vec<Filter>,
+    results: u64,
     structural: bool,
     visible_text: bool,
     properties: Vec<(PropertyArg, u64)>,
@@ -32,6 +37,8 @@ struct Frame<'a> {
     cursor: State,
     prose: u64,
     collect_text: bool,
+    descendants: u64,
+    visibility: Visibility,
 }
 
 /// Structural tests can decide on entry. A block's style predicates may
@@ -45,61 +52,13 @@ pub(crate) enum Selection<'a> {
 impl Selection<'_> {
     pub(crate) fn next_matches(&mut self, kind: Syntax<'_>) -> bool {
         match self {
-            Self::Direct(plan) => plan.matches(kind, 0, false),
+            Self::Direct(plan) => plan.structural_match(kind),
             Self::Recorded(flags) => flags.next().unwrap_or(false),
         }
     }
 }
 
 impl FlatSelector {
-    pub(crate) fn parse(raw: &str, count_only: bool) -> Option<Self> {
-        let mut plan = Self {
-            arms: Vec::new(),
-            structural: false,
-            visible_text: false,
-            properties: Vec::new(),
-            current: 0,
-            inserted: 0,
-            deleted: 0,
-        };
-        let mut count = 0;
-        let groups = parse_selector(raw).ok()?;
-        // Unions targeting text runs respect arm order. Only a tally
-        // can merge those arms in source order.
-        let text_in_order = count_only || groups.len() == 1;
-        for group in groups {
-            let [part] = group.as_slice() else {
-                return None;
-            };
-            let predicates = group_scope(&group).ok()?;
-            if part.combinator.is_some() || part.pseudos.len() != predicates.len() {
-                return None;
-            }
-            if part.tag.as_deref()? == "text" {
-                if !text_in_order {
-                    return None;
-                }
-                plan.visible_text |= predicates.is_empty();
-            }
-            let mut required = 0;
-            for predicate in predicates {
-                // One flag per test. Larger expressions use the general matcher.
-                let bit = 1u64.checked_shl(count)?;
-                count += 1;
-                required |= bit;
-                match predicate {
-                    StatePred::Change(ScopeState::Current) => plan.current |= bit,
-                    StatePred::Change(ScopeState::Inserted) => plan.inserted |= bit,
-                    StatePred::Change(ScopeState::Deleted) => plan.deleted |= bit,
-                    StatePred::Property(prop) => plan.properties.push((prop, bit)),
-                }
-            }
-            plan.arms.push((group.into_iter().next()?, required));
-        }
-        plan.structural = count == 0 && !plan.visible_text;
-        (!plan.arms.is_empty()).then_some(plan)
-    }
-
     pub(crate) fn select(&self, text: &str) -> Result<Selection<'_>, ParseError> {
         if self.structural {
             return Ok(Selection::Direct(self));
@@ -123,14 +82,6 @@ impl FlatSelector {
             }
     }
 
-    fn matches(&self, kind: Syntax<'_>, active: u64, hidden_text: bool) -> bool {
-        self.arms.iter().any(|(part, needed)| {
-            (!hidden_text || *needed != 0)
-                && active & needed == *needed
-                && part.matches_syntax(kind)
-        })
-    }
-
     pub(crate) fn visit<'a>(
         &self,
         text: &'a str,
@@ -139,7 +90,7 @@ impl FlatSelector {
         let mut next = 0;
         if self.structural {
             return visit_document(text, |_, _, kind| {
-                if self.matches(kind, 0, false) {
+                if self.structural_match(kind) {
                     emit(next, kind);
                 }
                 next += 1;
@@ -149,7 +100,6 @@ impl FlatSelector {
             .visible_text
             .then(|| HiddenInsets::scan(text))
             .transpose()?;
-        let mut hidden_depth = None;
         let start = State {
             region: TextRegion::Current,
             styles: 0,
@@ -161,23 +111,19 @@ impl FlatSelector {
             cursor: start,
             prose: 0,
             collect_text: false,
+            descendants: 0,
+            visibility: Visibility::ROOT,
         }];
         visit_document(text, |depth, line, kind| {
             let position = next;
             next += 1;
             self.close(&mut frames, depth, &mut emit);
             let parent = &mut frames[depth];
-            if hidden_depth.is_some_and(|boundary| depth <= boundary) {
-                hidden_depth = None;
-            }
             if let Syntax::Block { tag, args, .. } = kind {
-                if hidden_depth.is_none()
-                    && hidden
-                        .as_ref()
-                        .is_some_and(|index| index.hidden(line, tag, args))
-                {
-                    hidden_depth = Some(depth);
-                }
+                let private = hidden
+                    .as_ref()
+                    .is_some_and(|index| index.hidden(line, tag, args));
+                let visibility = parent.visibility.enter(self, tag, args, private);
                 let entry = parent.cursor;
                 let collect_text = collects_text(tag, parent.collect_text);
                 frames.push(Frame {
@@ -187,6 +133,8 @@ impl FlatSelector {
                     cursor: entry,
                     prose: 0,
                     collect_text,
+                    descendants: 0,
+                    visibility,
                 });
                 return;
             }
@@ -201,10 +149,9 @@ impl FlatSelector {
             } else {
                 0
             };
-            // Only a bare text arm observes visibility. Explicit change
-            // and style arms in the same count can still select hidden text.
-            let hidden_text = hidden_depth.is_some() && matches!(kind, Syntax::Text(_));
-            if self.matches(kind, direct, hidden_text) {
+            let found = self.matches(kind, direct, 0, parent.visibility);
+            parent.descendants |= found;
+            if found & self.results != 0 {
                 emit(position, kind);
             }
             if let Syntax::Property { key, value } = kind {
@@ -233,12 +180,20 @@ impl FlatSelector {
     ) {
         while frames.len() > depth + 1 {
             let frame = frames.pop().unwrap();
-            if self.matches(frame.kind, self.active(frame.entry) | frame.prose, false) {
+            let found = self.matches(
+                frame.kind,
+                self.active(frame.entry) | frame.prose,
+                frame.descendants,
+                frame.visibility,
+            );
+            if found & self.results != 0 {
                 emit(frame.position, frame.kind);
             }
             // Only prose propagates. An empty styled inset matches its own
             // property filter but supplies no matching text to its parent.
-            frames.last_mut().unwrap().prose |= frame.prose;
+            let parent = frames.last_mut().unwrap();
+            parent.prose |= frame.prose;
+            parent.descendants |= frame.descendants | found;
         }
     }
 }
