@@ -281,16 +281,23 @@ struct Parser<'a> {
     i: usize,
     macros: Option<&'a MathMacroMap>,
     macro_depth: usize,
+    work: &'a mut MacroWork,
     font: MathFontState,
 }
 
 impl<'a> Parser<'a> {
-    fn new(s: &'a str, macros: Option<&'a MathMacroMap>, macro_depth: usize) -> Self {
+    fn new(
+        s: &'a str,
+        macros: Option<&'a MathMacroMap>,
+        macro_depth: usize,
+        work: &'a mut MacroWork,
+    ) -> Self {
         Self {
             s,
             i: 0,
             macros,
             macro_depth,
+            work,
             font: DEFAULT_MATH_FONT,
         }
     }
@@ -503,6 +510,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_command(&mut self) -> String {
+        let start = self.i;
         self.i += 1;
         if self.i >= self.s.len() {
             return String::new();
@@ -532,8 +540,7 @@ impl<'a> Parser<'a> {
         if let Some(macros) = self.macros
             && let Some(macro_) = macros.get(&name)
         {
-            let m = macro_.clone();
-            return self.expand_macro(&name, &m);
+            return self.expand_macro(start, &name, macro_);
         }
         if let Some(patch) = math_font_cmd(&name) {
             return self.with_font(patch, |p| p.parse_group_or_atom());
@@ -1275,50 +1282,53 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expand_macro(&mut self, name: &str, macro_: &MathMacro) -> String {
-        if self.macro_depth >= MAX_MACRO_EXPANSION_DEPTH || macro_.nargs > MAX_MACRO_ARGS {
+    fn expand_macro(&mut self, start: usize, name: &str, definition: &MathMacro) -> String {
+        if self.macro_depth >= MAX_MACRO_EXPANSION_DEPTH || definition.nargs > MAX_MACRO_ARGS {
             return format!("<mtext>\\{name}</mtext>");
         }
-        let mut args: Vec<String> = Vec::new();
-        let mut mandatory = macro_.nargs;
-        if macro_.optional_default.is_some() && mandatory > 0 {
-            if self.peek() == Some('[') {
-                self.i += 1;
-                let mut raw = String::new();
-                while self.i < self.s.len() && self.peek() != Some(']') {
-                    raw.push(self.bump().unwrap());
-                }
-                if self.peek() == Some(']') {
-                    self.i += 1;
-                }
-                args.push(raw);
+        let mut args = Vec::with_capacity(definition.nargs);
+        if definition.nargs > 0
+            && let Some(default) = &definition.optional_default
+        {
+            if let Some((value, tail)) = self.s[self.i..]
+                .strip_prefix('[')
+                .and_then(|s| s.split_once(']'))
+            {
+                args.push(Cow::Borrowed(value));
+                self.i = self.s.len() - tail.len();
             } else {
-                args.push(macro_.optional_default.clone().unwrap());
+                args.push(Cow::Borrowed(default.as_str()));
             }
-            mandatory -= 1;
         }
-        for _ in 0..mandatory {
+        while args.len() < definition.nargs {
             self.skip_space();
-            args.push(self.read_group_text());
+            let Some((value, tail)) = braced_argument(&self.s[self.i..]) else {
+                args.push(Cow::Borrowed(""));
+                continue;
+            };
+            self.i = self.s.len() - tail.len();
+            args.push(value);
         }
-        let mut body = macro_.body.clone();
-        for n in (1..=args.len()).rev() {
-            body = body.replace(&format!("#{n}"), &args[n - 1]);
+        let invocation = self.s[start..self.i].trim_end();
+        let fallback = || format!("<mtext>{}</mtext>", escape_live_html(invocation));
+        // The same macro may be nested with a different argument. Only a
+        // repeated invocation on this path denotes a cycle.
+        if self.work.charge(invocation.len()).is_none()
+            || self.work.active.iter().any(|call| call == invocation)
+        {
+            return fallback();
         }
-        let mut stripped = String::new();
-        let mut rest = body.as_str();
-        while let Some(idx) = rest.find('$') {
-            stripped.push_str(&rest[..idx]);
-            rest = &rest[idx + 1..];
-            if let Some(end) = rest.find('$') {
-                stripped.push_str(&rest[..end]);
-                rest = &rest[end + 1..];
-            } else {
-                break;
-            }
+        let Some(body) = self.work.substitute(&definition.body, &args) else {
+            return fallback();
+        };
+        self.work.active.push(invocation.to_owned());
+        let html = mathml_with_work(&body, self.macros, self.macro_depth + 1, self.work);
+        self.work.active.pop();
+        if self.work.remaining.is_some() {
+            html
+        } else {
+            fallback()
         }
-        stripped.push_str(rest);
-        latex_to_mathml(&stripped, self.macros, self.macro_depth + 1)
     }
 
     fn attach_brace_limits(&mut self, brace: String) -> String {
@@ -1347,7 +1357,8 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_side_scripts(&self, tex: &str) -> (String, String) {
-        let mut p = Parser::new(tex, None, 0);
+        let mut work = MacroWork::new(tex);
+        let mut p = Parser::new(tex, None, 0, &mut work);
         let mut sub = "<none/>".to_string();
         let mut sup = "<none/>".to_string();
         while p.i < p.s.len() {

@@ -203,7 +203,8 @@ proptest! {
         prop_assert!(html.contains("notation=\"bottom\""));
         let result = latex_to_mathml("\\cmd", Some(&macros), 0);
         if cycle || n > 64 {
-            let index = if cycle { 64 % n } else { 64 };
+            // Stop at the first repeated invocation, or at the depth limit.
+            let index = if cycle && n <= 64 { 0 } else { 64 };
             prop_assert_eq!(result, format!("<mtext>\\{}</mtext>", name(index)));
         } else {
             prop_assert_eq!(result, "<mi>Z</mi>");
@@ -237,5 +238,91 @@ proptest! {
         let macros = parse_newcommands(&source);
         prop_assert_eq!(macros.len(), 1);
         prop_assert_eq!(macros["good"].nargs, 1);
+    }
+
+    // DL132. A depth limit alone lets siblings multiply at every step.
+    // Start just below the old depth cap so this test is cheap on old builds.
+    #[test]
+    fn recursive_macros_stop_on_the_active_call_and_keep_following_symbols(
+        branches in 2..4usize,
+        left in "[a-f]{1,8}",
+        right in "[g-z]{1,8}",
+        indirect in any::<bool>(),
+    ) {
+        let body = if indirect { "\\other" } else { "\\again" };
+        let one = std::iter::repeat_n(body, branches)
+            .collect::<Vec<_>>()
+            .join("+");
+        let macros = parse_newcommands(&format!(
+            "\\newcommand{{\\again}}{{{one}}}\\newcommand{{\\other}}{{\\again}}"
+        ));
+        let out = latex_to_mathml(&format!("{left}+\\again+{right}"), Some(&macros), 56);
+        prop_assert!(out.contains("\\again"));
+        prop_assert!(
+            out.matches("\\again").count() <= branches,
+            "{} repetitions",
+            out.matches("\\again").count()
+        );
+        prop_assert!(
+            out.contains(&format!("<mi>{}</mi>", right.chars().last().unwrap())),
+            "{}",
+            out.len()
+        );
+    }
+
+    #[test]
+    fn substitution_keeps_escaped_delimiters_and_never_reexpands_an_arguments_slots(
+        prefix in "[a-z]{1,7}",
+        escaped in prop::sample::select(vec![r"\#1", r"\{", r"\}", r"\$", r"\#2", r"\{\#1\}"]),
+        nested in 1..7usize,
+    ) {
+        let macros =
+            parse_newcommands(r"\newcommand{\pair}[2]{#1+#2}\newcommand{\braced}[1]{[#1]}");
+        let mut argument = format!("{escaped}Z");
+        let mut expected = argument.clone();
+        for i in 0..nested {
+            argument = format!("\\braced{{{argument}}}");
+            expected = if i == 0 {
+                format!("[{expected}]")
+            } else {
+                format!("[{{{expected}}}]")
+            };
+        }
+        let tex = format!("\\pair{{{prefix}}}{{{argument}}}+X");
+        let actual = latex_to_mathml(&tex, Some(&macros), 0);
+        let plain = latex_to_mathml(&format!("{{{prefix}+{{{expected}}}}}+X"), None, 0);
+        prop_assert_eq!(actual, plain, "{}", tex);
+    }
+
+    // Acyclic branching can be large too. Preserve the TeX annotation and
+    // show the unexpanded invocation when its work budget is exhausted.
+    #[test]
+    fn wide_expansions_have_a_visible_fallback_with_a_complete_source_annotation(
+        levels in 12..15usize,
+        symbol in "[a-z]",
+    ) {
+        let name = |i| format!("cmd{}", "a".repeat(i));
+        let mut preamble = String::new();
+        for i in 0..=levels {
+            let child = name(i + 1);
+            let body = if i == levels {
+                symbol.clone()
+            } else {
+                format!("\\{child}+\\{child}")
+            };
+            preamble.push_str(&format!("\\newcommand{{\\{}}}{{{body}}}", name(i)));
+        }
+        let commands = parse_newcommands(&preamble);
+        let html = render_formula_html(r"$\cmd+Z$", &[], Some(&commands));
+        prop_assert!(
+            html.contains("<mtext>\\cmd</mtext>"),
+            "{} bytes",
+            html.len()
+        );
+        prop_assert!(html.contains("<mi>Z</mi>"));
+        prop_assert!(
+            html.contains(r#"<annotation encoding="application/x-tex">\cmd+Z</annotation>"#)
+        );
+        prop_assert!(html.len() < 1024);
     }
 }

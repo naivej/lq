@@ -983,8 +983,74 @@ impl FormulaLinePlan<'_> {
     }
 }
 
+// Charge the whole expansion tree. A depth limit alone does not bound
+// branching definitions or the size of a substituted argument. The floor
+// accommodates ordinary preambles even when the invocation is very short.
+struct MacroWork {
+    remaining: Option<usize>,
+    active: Vec<String>,
+}
+
+impl MacroWork {
+    fn new(source: &str) -> Self {
+        Self {
+            remaining: Some((64 * 1024).max(source.len().saturating_mul(16))),
+            active: Vec::new(),
+        }
+    }
+
+    fn charge(&mut self, bytes: usize) -> Option<()> {
+        self.remaining = self.remaining?.checked_sub(bytes);
+        self.remaining.map(|_| ())
+    }
+
+    // Read the definition once. Inserting an argument must not reinterpret
+    // its #1 as another parameter or strip an escaped TeX delimiter.
+    fn substitute<'a>(&mut self, body: &'a str, args: &[Cow<'_, str>]) -> Option<Cow<'a, str>> {
+        self.charge(body.len())?;
+        if !body.contains('$') && (args.is_empty() || !body.contains('#')) {
+            return Some(Cow::Borrowed(body));
+        }
+        let mut result = String::new();
+        let mut chars = body.char_indices().peekable();
+        let mut start = 0;
+        while let Some((at, ch)) = chars.next() {
+            match ch {
+                '\\' => {
+                    chars.next();
+                }
+                '$' => {
+                    result.push_str(&body[start..at]);
+                    start = at + 1;
+                }
+                '#' if let Some(&(_, digit @ '1'..='9')) = chars.peek()
+                    && let Some(value) = args.get(digit as usize - '1' as usize) =>
+                {
+                    self.charge(value.len())?;
+                    result.push_str(&body[start..at]);
+                    result.push_str(value);
+                    chars.next();
+                    start = at + 2;
+                }
+                _ => {}
+            }
+        }
+        result.push_str(&body[start..]);
+        Some(Cow::Owned(result))
+    }
+}
+
 pub fn latex_to_mathml(source: &str, macros: Option<&MathMacroMap>, macro_depth: usize) -> String {
-    let mut p = Parser::new(source, macros, macro_depth);
+    mathml_with_work(source, macros, macro_depth, &mut MacroWork::new(source))
+}
+
+fn mathml_with_work(
+    source: &str,
+    macros: Option<&MathMacroMap>,
+    macro_depth: usize,
+    work: &mut MacroWork,
+) -> String {
+    let mut p = Parser::new(source, macros, macro_depth, work);
     let body = p.parse_expr();
     if body.is_empty() {
         format!("<mtext>{}</mtext>", escape_live_html(source))
