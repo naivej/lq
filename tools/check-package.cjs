@@ -1,0 +1,137 @@
+// Load the actual VSIX entry with a simulated VS Code API, run the real lq
+// CLI on a private document, and exercise the bundled nonce-protected script.
+// Requires tar.exe on Windows, unzip elsewhere, and the extension dev dependencies.
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join, resolve } = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
+const { pathToFileURL } = require("node:url");
+const Module = require("node:module");
+const { JSDOM } = require("../lyx_preview/node_modules/jsdom");
+const [vsix, binary] = process.argv.slice(2);
+if (!vsix || !binary) throw Error("Usage: node tools/check-package.cjs <local build.vsix> <lq executable>");
+function readAsset(name) {
+  const windows = process.platform === "win32";
+  return execFileSync(windows ? "tar.exe" : "unzip",
+    [windows ? "-xOf" : "-p", resolve(vsix), "extension/" + name], { windowsHide: true });
+}
+function event() {
+  const handlers = new Set();
+  return {
+    listen(handler) { handlers.add(handler); return { dispose() { handlers.delete(handler); } }; },
+    fire(value) { for (const handler of handlers) handler(value); },
+  };
+}
+class Uri {
+  static file(fsPath) { return new Uri(fsPath); }
+  constructor(fsPath) { this.scheme = "file"; this.fsPath = fsPath; }
+  toString() { return pathToFileURL(this.fsPath).href; }
+}
+const stub = { dispose() {} };
+const commands = new Map();
+let editor, tree;
+const settings = { unmanagedLqPath: resolve(binary), lqPath: "" };
+const errors = [];
+const host = {
+  EventEmitter: class { event = event().listen; fire() {} },
+  TreeItem: class { constructor(label) { this.label = label; } }, ThemeIcon: class {},
+  TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+  Uri, RelativePattern: class {}, StatusBarAlignment: { Right: 2 },
+  commands: { async executeCommand() {}, registerCommand(name, callback) { commands.set(name, callback); return stub; } },
+  window: {
+    createTreeView(_, options) { tree = options.treeDataProvider; return stub; },
+    createStatusBarItem: () => ({ ...stub, show() {}, hide() {} }),
+    registerCustomEditorProvider(_, provider) { editor = provider; return stub; },
+    onDidChangeActiveTextEditor: event().listen,
+    showInformationMessage() {}, showErrorMessage(message) { errors.push(message); },
+  },
+  workspace: {
+    workspaceFolders: [], textDocuments: [],
+    onDidChangeConfiguration: event().listen, onDidSaveTextDocument: event().listen,
+    onDidChangeTextDocument: event().listen,
+    getConfiguration: () => ({ get: key => settings[key] }),
+    createFileSystemWatcher: () => ({ ...stub, onDidChange() {}, onDidCreate() {}, onDidDelete() {} }),
+  },
+};
+async function until(test, describe) {
+  const deadline = Date.now() + 12000;
+  while (!test()) {
+    if (errors.length || Date.now() > deadline) throw Error(describe() + "\n" + errors.join("\n"));
+    await delay(20);
+  }
+}
+async function run() {
+  const root = mkdtempSync(join(tmpdir(), "lyx-package-"));
+  const closed = event(), received = event();
+  let extension, dom;
+  try {
+    const manifest = JSON.parse(readAsset("package.json"));
+    const main = join(root, "extension.js");
+    writeFileSync(main, readAsset(manifest.main.replace(/^\.\//, "")));
+    const load = Module._load;
+    try {
+      Module._load = function(request, ...args) {
+        return request === "vscode" ? host : load.call(this, request, ...args);
+      };
+      extension = require(main);
+    } finally {
+      Module._load = load;
+    }
+    extension.activate({ subscriptions: [] });
+    for (const { command } of manifest.contributes.commands) assert.ok(commands.has(command), command);
+    const file = join(root, "Παράδειγμα % #.lyx");
+    mkdirSync(join(root, ".lq"));
+    writeFileSync(join(root, ".lq", "config.json"), JSON.stringify({ refresh: "none" }));
+    const source = [
+      "#LyX 2.5", "\\lyxformat 643", "\\begin_document", "\\begin_header",
+      "\\textclass article", "\\author 1 \"Alice\"", "\\end_header",
+      "\\begin_body", "\\begin_layout Section", "Heading", "\\end_layout",
+      "\\begin_layout Standard", "Sample words", "\\change_inserted 1 1700000000",
+      "Edited", "\\change_unchanged", "\\end_layout", "\\end_body", "\\end_document", "",
+    ].join("\n");
+    writeFileSync(file, source);
+    const document = { uri: Uri.file(file), fileName: file, isDirty: false, getText: () => source };
+    host.workspace.textDocuments.push(document);
+    const webview = {
+      html: "", cspSource: "vscode-webview:", onDidReceiveMessage: received.listen,
+      asWebviewUri: uri => uri, postMessage: async () => true,
+    };
+    const panel = { active: true, webview, onDidDispose: closed.listen, onDidChangeViewState: event().listen };
+    await editor.resolveCustomTextEditor(document, panel, { isCancellationRequested: false, onCancellationRequested: event().listen });
+    await until(() => webview.html.includes("Sample words") || webview.html.includes("banner error"),
+      () => "No render from packaged extension.");
+    dom = new JSDOM(webview.html, { runScripts: "outside-only" });
+    const { window } = dom;
+    const doc = window.document;
+    assert.equal(doc.querySelector(".banner.error")?.textContent, undefined);
+    assert.ok(tree.getChildren().length > 0);
+    const messages = [];
+    window.acquireVsCodeApi = () => ({ postMessage(message) { messages.push(message); received.fire(message); } });
+    const script = doc.querySelector("script");
+    assert.ok(script.nonce && doc.querySelector("[http-equiv]").content.includes("'nonce-" + script.nonce + "'"));
+    window.addEventListener("error", e => errors.push(e.message));
+    window.eval(script.textContent);
+    assert.equal(messages[0]?.type, "ready");
+    const owner = doc.querySelector("article .standard");
+    window.getSelection().selectAllChildren(owner);
+    doc.dispatchEvent(new window.Event("selectionchange"));
+    assert.match(messages.at(-1)?.selectedText, /Sample words/);
+    const path = join(root, "lqsel.json");
+    await until(() => existsSync(path), () => "Missing selection file.");
+    assert.match(JSON.parse(readFileSync(path, "utf8")).selectedText, /Edited/);
+    doc.querySelector('input[name="author"]').click();
+    assert.ok(doc.querySelector("ins.change-unchecked"));
+    assert.deepEqual(errors, []);
+    closed.fire();
+    await until(() => !existsSync(path), () => "Selection outlived closed panel.");
+    console.log("Verified packaged activation, commands, CLI render, outline, nonce, selection, author filter and close.");
+  } finally {
+    closed.fire();
+    await extension?.deactivate();
+    dom?.window.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+void run().catch(error => { console.error(error); process.exitCode = 1; });
