@@ -241,7 +241,8 @@ if ('120k wrapped lines' -match $Filter -or '120k wrapped count' -match $Filter 
 # In a pasted revision Preview should emit the text once and keep only
 # the short label that accompanies it in the Changes list.
 $revision = Join-Path $dir 'revision.lyx'
-if ('6MiB pasted revision' -match $Filter -or '6MiB regex sparse' -match $Filter -or '6MiB regex phrases' -match $Filter) {
+if ('6MiB pasted revision' -match $Filter -or '6MiB pasted revision pipe' -match $Filter -or
+    '6MiB regex sparse' -match $Filter -or '6MiB regex phrases' -match $Filter) {
     $paste = "An edited paragraph in a draft. " * 196608
     $inputBody = "\begin_layout Standard`n\change_inserted 2 123`n$paste`n\change_unchanged`n\end_layout`n"
     Set-Content -LiteralPath $revision -Encoding utf8NoBOM -Value $sample.Replace($body, $inputBody)
@@ -602,6 +603,7 @@ $cases = [ordered]@{
     '80 includes audit' = 'outline', $master, 'brokenrefs'
     '24k formatted runs' = 'preview', $styled
     '6MiB pasted revision' = 'preview', $revision
+    '6MiB pasted revision pipe' = 'preview', $revision
     '20k preview' = 'preview', $large
     '20k preview pipe' = 'preview', $large
     '40k change preview pipe' = 'preview', $dated

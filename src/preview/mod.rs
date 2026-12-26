@@ -653,7 +653,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     ast: &Document,
     options: LiveRenderOptions,
     source: PreviewSourceOptions,
-    mut asset_output: PreviewAssetOutput<'_>,
+    asset_output: PreviewAssetOutput<'_>,
 ) -> Result<LiveHtml<T, C>, PreviewError> {
     let (search_paths, system_layouts_dir) = if options.overlay_layouts_dir.is_none()
         && options.system_layouts_dir.is_none()
@@ -780,23 +780,19 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     };
     index::load_bibliography(&body, &mut ctx);
     index::index_document(&body, &mut ctx);
-    let mut html = format!("<article{}>", article_par_attrs(ast, ctx.par_indent));
-    let body_start = html.len();
-    let send = match &mut asset_output {
-        PreviewAssetOutput::Stream(_, send) => Some(&mut **send),
-        _ => None,
+    let mut page = flow::Page {
+        buffer: format!("<article{}>", article_par_attrs(ast, ctx.par_indent)),
+        send: match asset_output {
+            PreviewAssetOutput::Stream(_, send) => Some(send),
+            _ => None,
+        },
     };
-    flow::write_flow(
-        &flow::flatten_flow(&ctx, &body),
-        &mut ctx,
-        None,
-        &mut html,
-        send,
-    );
-    let mut html = ctx.rasters.finish(html, body_start);
+    let body_start = page.buffer.len();
+    flow::write_flow(&flow::flatten_flow(&ctx, &body), &mut ctx, None, &mut page);
+    let mut html = ctx.rasters.finish(page.buffer, body_start);
     ctx.icons.finish(&mut html);
     html.push_str("</article>");
-    if let PreviewAssetOutput::Stream(_, send) = asset_output {
+    if let Some(send) = page.send {
         send(&html);
         html = String::new();
     }

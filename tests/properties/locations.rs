@@ -25,6 +25,27 @@ fn line_endings(path: &Path, crlf: bool) {
     }
 }
 
+fn assert_stream_matches_columns(env: &MutationSession, args: &[&str]) {
+    let columns = ("LQ_PREVIEW_FORMAT", "lyx-preview/columns-1");
+    let assets = ("LQ_PREVIEW_ASSET_DIR", path_arg(env.work.path()));
+    let stream = ("LQ_PREVIEW_HTML", "raw-1");
+    let expected = env.run_env(args, &[assets, columns]);
+    let transfer = crate::common::run_cli_with_env(
+        args,
+        &env.home,
+        env.work.path(),
+        &[assets, columns, stream],
+    );
+    assert_eq!(transfer.code, 0);
+    let (html, trailer) = transfer.stdout.rsplit_once('\0').unwrap();
+    let mut decoded: serde_json::Value = serde_json::from_str(trailer).unwrap();
+    assert_eq!(decoded["html"].as_str(), Some(""));
+    let length = decoded.as_object_mut().unwrap().remove("htmlBytes");
+    assert_eq!(length, Some(json!(html.len())));
+    decoded["html"] = html.into();
+    assert_eq!(decoded, expected);
+}
+
 proptest! {
     #![proptest_config(crate::common::property_cases(12))]
 
@@ -458,25 +479,43 @@ proptest! {
         let columns = ("LQ_PREVIEW_FORMAT", "lyx-preview/columns-1");
         let assets = ("LQ_PREVIEW_ASSET_DIR", path_arg(env.work.path()));
         let stream = ("LQ_PREVIEW_HTML", "raw-1");
-        let expected = env.run_env(&args, &[assets, columns]);
-        let transfer = crate::common::run_cli_with_env(
-            &args,
-            &env.home,
-            env.work.path(),
-            &[assets, columns, stream],
-        );
-        prop_assert_eq!(transfer.code, 0);
-        let (html, trailer) = transfer.stdout.rsplit_once('\0').unwrap();
-        let mut decoded: serde_json::Value = serde_json::from_str(trailer).unwrap();
-        prop_assert_eq!(decoded["html"].as_str(), Some(""));
-        let length = decoded.as_object_mut().unwrap().remove("htmlBytes");
-        prop_assert_eq!(length, Some(json!(html.len())));
-        decoded["html"] = html.into();
-        prop_assert_eq!(decoded, expected);
+        assert_stream_matches_columns(&env, &args);
 
         // A stray request must never change the normal or older extension contracts.
         let old = env.run_env(&args, &[assets, stream]);
         prop_assert_eq!(old, env.run_env(&args, &[columns, stream]));
+    }
+
+    #[test]
+    fn streaming_handles_a_single_item_larger_than_the_page_buffer(
+        layout in prop::sample::select(vec![
+            "Standard",
+            "Itemize",
+            "Enumerate",
+            "Section",
+            "Description",
+            "Quotation",
+            "Abstract",
+        ]),
+        n in 16_300usize..24_000,
+        symbols in prop::sample::select(vec!["🦜", "字é", "\0<&>", "abcd"]),
+        tracked in any::<bool>(),
+    ) {
+        let env = MutationSession::new();
+        let text = symbols.repeat(n);
+        let (begin, end) = if tracked {
+            ("\\change_inserted 1 123\n", "\n\\change_unchanged")
+        } else {
+            ("", "")
+        };
+        let item = format!("\\begin_layout {layout}\n{begin}Long {text}{end}\n\\end_layout\n");
+        let document = env.write_lyx(
+            "large.lyx",
+            &format!("{PARAGRAPHS}{item}{PARAGRAPHS}"),
+            "\\textclass article\n\\author 1 \"Alice\"\n",
+        );
+        let args = ["preview", path_arg(&document)];
+        assert_stream_matches_columns(&env, &args);
     }
 }
 

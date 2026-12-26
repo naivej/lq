@@ -76,29 +76,64 @@ fn flatten_into(ctx: &RenderCtx<'_>, nodes: &[NodeId], depth: i32, out: &mut Vec
     }
 }
 
+/// Only the top-level article can be streamed. Nested layouts may still
+/// need to be inspected, wrapped or discarded by the enclosing inset.
+#[derive(Default)]
+pub(super) struct Page<'a> {
+    pub buffer: String,
+    pub send: Option<&'a mut dyn FnMut(&str)>,
+}
+
+impl Page<'_> {
+    fn push_str(&mut self, fragment: &str) {
+        const BATCH: usize = 64 * 1024;
+        if self.buffer.len() + fragment.len() >= BATCH
+            && let Some(send) = &mut self.send
+        {
+            if !self.buffer.is_empty() {
+                send(&self.buffer);
+                self.buffer.clear();
+            }
+            // A long paste, table or run of changes can fill a page on
+            // its own. Forward the borrowed text without copying it.
+            if fragment.len() >= BATCH {
+                send(fragment);
+                return;
+            }
+        }
+        self.buffer.push_str(fragment);
+    }
+}
+
+impl Write for Page<'_> {
+    fn write_str(&mut self, fragment: &str) -> std::fmt::Result {
+        self.push_str(fragment);
+        Ok(())
+    }
+}
+
 pub(crate) fn render_flow_items(
     items: &[FlowItem],
     ctx: &mut RenderCtx<'_>,
     outer_state: Option<&Inline<'_>>,
 ) -> String {
-    let mut html = String::new();
-    write_flow(items, ctx, outer_state, &mut html, None);
-    html
+    let mut page = Page::default();
+    write_flow(items, ctx, outer_state, &mut page);
+    page.buffer
 }
 
 pub(super) fn write_flow(
     items: &[FlowItem],
     ctx: &mut RenderCtx<'_>,
     outer_state: Option<&Inline<'_>>,
-    html: &mut String,
-    mut send: Option<&mut (dyn FnMut(&str) + '_)>,
+    html: &mut Page<'_>,
 ) {
     let mut i = 0;
     let mut lists = OpenLists::default();
     let mut open_levels: Vec<i32> = Vec::new();
     let mut appendix_open = false;
 
-    let close_sections = |html: &mut String, open_levels: &mut Vec<i32>, level: i32| {
+    let close_sections = |html: &mut Page<'_>, open_levels: &mut Vec<i32>, level: i32| {
         while open_levels.last().is_some_and(|&l| l >= level) {
             html.push_str("</section>");
             open_levels.pop();
@@ -106,14 +141,6 @@ pub(super) fn write_flow(
     };
 
     while i < items.len() {
-        // Only top-level output is final. An enclosing inset can still
-        // inspect, wrap or discard a nested layout's contents.
-        if html.len() >= 64 * 1024
-            && let Some(send) = &mut send
-        {
-            send(html);
-            html.clear();
-        }
         let item = &items[i];
         lists.close_from(item.depth + 1, html);
         if crate::counters::starts_appendix(ctx.doc(), item.node) && !appendix_open {
@@ -331,7 +358,7 @@ impl<'a> OpenLists<'a> {
         !self.0.is_empty()
     }
 
-    fn close_from(&mut self, depth: i32, html: &mut String) {
+    fn close_from(&mut self, depth: i32, html: &mut Page<'_>) {
         while self.0.last().is_some_and(|list| list.first.depth >= depth) {
             let list = self.0.pop().unwrap();
             write!(html, "</{}></{}>", list.item, list.tag).unwrap();
@@ -344,7 +371,7 @@ impl<'a> OpenLists<'a> {
         tag: &'a str,
         item_tag: &'a str,
         ctx: &mut RenderCtx<'_>,
-        html: &mut String,
+        html: &mut Page<'_>,
     ) {
         let description = item.style.name == "Description" || tag == "dl";
         if let Some(list) = self.0.last()
@@ -399,7 +426,7 @@ impl<'a> OpenLists<'a> {
 // Consecutive paragraphs in an environment share one container. Each
 // paragraph still gets its own mapping and any inline changes it carries.
 impl Group {
-    fn write(&self, items: &[FlowItem], ctx: &mut RenderCtx<'_>, html: &mut String) -> usize {
+    fn write(&self, items: &[FlowItem], ctx: &mut RenderCtx<'_>, html: &mut Page<'_>) -> usize {
         let first = &items[0];
         let (tag, item_tag, attrs) = match self {
             Self::Abstract => {
@@ -440,7 +467,7 @@ impl Group {
                 break;
             }
             if separate_lines && count > 0 {
-                html.push('\n');
+                html.push_str("\n");
             }
             mapping::with_layout(ctx, item, |ctx, owner| {
                 let id = mapping::take_owner_id(ctx, None);
