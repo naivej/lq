@@ -328,3 +328,6 @@ reference "fig:key"
         "{undo}"
     );
 }
+
+#[path = "properties/insets.rs"]
+mod generated;
