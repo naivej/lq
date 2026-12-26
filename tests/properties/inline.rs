@@ -343,4 +343,68 @@ proptest! {
             query(&doc, "layout[Description]").unwrap()
         );
     }
+
+    // With changes hidden LyX still displays the formula, link, quote,
+    // or footnote after deleting all of the adjacent ordinary text.
+    #[test]
+    fn active_insets_keep_a_partially_deleted_paragraph_in_clean_view(
+        order in any::<bool>(),
+        name in "[a-zA-Zé字]{1,16}",
+        deleted in any::<bool>(),
+        inserted in any::<bool>(),
+    ) {
+        let hidden = "\\change_deleted 1 1000\nRemoved\n\\change_unchanged\n";
+        let mut body = String::new();
+        let insets = [
+            inset("Formula $x+y$", ""),
+            inset("Quotes eld", ""),
+            inset(
+                "CommandInset href",
+                &format!("LatexCommand href\nname \"{name}\"\ntarget \"example.org\"\n"),
+            ),
+            plain_inset("Foot", hidden),
+            plain_inset("Note Note", &name),
+            inset(
+                "CommandInset ref",
+                "LatexCommand ref\nreference \"sec:any\"\n",
+            ),
+            inset("Graphics", "filename \"graphic.png\"\n"),
+            inset("CommandInset citation", "LatexCommand cite\nkey \"ref\"\n"),
+        ];
+        for item in &insets {
+            let item = if deleted {
+                format!("\\change_deleted 1 1001\n{item}\\change_unchanged\n")
+            } else if inserted {
+                format!("\\change_inserted 1 1001\n{item}\\change_unchanged\n")
+            } else {
+                item.clone()
+            };
+            let parts = if order {
+                format!("{item}{hidden}")
+            } else {
+                format!("{hidden}{item}")
+            };
+            body.push_str(&layout("Standard", &parts));
+        }
+        body.push_str(&layout(
+            "Standard",
+            &format!(
+                "{hidden}{}",
+                inset(
+                    "CommandInset label",
+                    "LatexCommand label\nname \"sec:any\"\n"
+                )
+            ),
+        ));
+        let (_, r) = render("\\author 1 \"Editor\"\n", &body);
+        let paragraphs = r
+            .html
+            .split("<div class=\"standard")
+            .skip(1)
+            .map(|piece| piece.starts_with(" change-deleted\""))
+            .collect::<Vec<_>>();
+        let mut expected = vec![deleted; insets.len()];
+        expected.push(true);
+        prop_assert_eq!(paragraphs, expected, "{}", r.html);
+    }
 }

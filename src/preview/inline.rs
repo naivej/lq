@@ -10,8 +10,8 @@ use super::{LiveChangeEntry, LiveChangeType, RenderCtx};
 use crate::ast::{NodeId, NodeKind};
 use crate::html_escape::push_escaped;
 use crate::text_utils::{
-    TraversalState, advance_traversal_state, create_traversal_state, is_change_marker_key,
-    special_char, special_char_spans,
+    TraversalState, advance_traversal_state, create_traversal_state, enter_traversal_state,
+    is_change_marker_key, special_char, special_char_spans,
 };
 
 /// Keep the first 80 characters after collapsing whitespace, even when
@@ -60,6 +60,24 @@ struct Inline {
     change: Option<Change>,
 }
 
+// Keep the visibility decision with the writer. A surviving inset can
+// contribute an entire formula or a button without a single text node.
+pub(super) struct Paragraph {
+    pub html: String,
+    pub deleted_only: bool,
+}
+
+pub(super) fn paragraph(
+    layout: NodeId,
+    ctx: &mut RenderCtx<'_>,
+    outer: Option<&TraversalState>,
+) -> Paragraph {
+    let mut state = outer
+        .map(enter_traversal_state)
+        .unwrap_or_else(create_traversal_state);
+    render(layout, &mut state, ctx, None)
+}
+
 enum Split<'a> {
     Description(&'a mut String),
     Tie { remaining: usize, mark: char },
@@ -90,6 +108,7 @@ pub(super) fn render_tied_text(
             mark,
         }),
     )
+    .html
 }
 
 pub(super) fn render_children(
@@ -97,7 +116,7 @@ pub(super) fn render_children(
     state: &mut TraversalState,
     ctx: &mut RenderCtx<'_>,
 ) -> String {
-    render(parent, state, ctx, None)
+    render(parent, state, ctx, None).html
 }
 
 pub(super) fn render_description(layout: NodeId, ctx: &mut RenderCtx<'_>) -> (String, String) {
@@ -108,7 +127,7 @@ pub(super) fn render_description(layout: NodeId, ctx: &mut RenderCtx<'_>) -> (St
         ctx,
         Some(Split::Description(&mut term)),
     );
-    (term, body)
+    (term, body.html)
 }
 
 fn render(
@@ -116,11 +135,13 @@ fn render(
     state: &mut TraversalState,
     ctx: &mut RenderCtx<'_>,
     mut split: Option<Split<'_>>,
-) -> String {
+) -> Paragraph {
     // Hold the source independently of ctx: an inset may temporarily
     // switch its active document while recursively rendering an Include.
     let child_source = ctx.foreign.as_ref().map(|f| f.source.clone());
     let doc = child_source.as_ref().map_or(ctx.ast, |s| &s.doc);
+    let mut has_deletion = false;
+    let mut has_content = false;
     let mut out = Inline {
         html: String::new(),
         fonts: Fonts::inherited(state),
@@ -129,6 +150,7 @@ fn render(
     for &child in &doc.node(parent).children {
         match &doc.node(child).kind {
             kind if let Some(text) = kind.prose_text() => {
+                has_content |= state.deleted_depth == 0 && !text.trim().is_empty();
                 out.fonts.open(&mut out.html);
                 if let Some(Split::Tie { remaining, mark }) = &mut split {
                     let length = text.chars().count();
@@ -167,14 +189,17 @@ fn render(
                 }
                 let value = value.as_deref();
                 if key == "SpecialChar" {
+                    has_content |= state.deleted_depth == 0;
                     out.fonts.open(&mut out.html);
                     out.special(value.unwrap_or(""));
                 } else if key == "backslash" {
+                    has_content |= state.deleted_depth == 0;
                     out.fonts.open(&mut out.html);
                     out.text("\\");
                 } else {
                     advance_traversal_state(state, key, value);
                     if is_change_marker_key(key) {
+                        has_deletion |= state.deleted_depth > 0;
                         out.change_marker(state, ctx);
                     } else {
                         out.fonts.update(key, state, &mut out.html);
@@ -194,7 +219,12 @@ fn render(
                     out.split_term(term, ctx);
                 }
                 out.fonts.open(&mut out.html);
-                out.html.push_str(&render_inset(child, state, ctx));
+                let html = render_inset(child, state, ctx);
+                // A label occupies a destination, but draws no content.
+                has_content |= state.deleted_depth == 0
+                    && !html.is_empty()
+                    && args.as_deref().map(str::trim) != Some("CommandInset label");
+                out.html.push_str(&html);
                 if tag == "inset"
                     && let Some(run) = &mut out.change
                 {
@@ -211,10 +241,12 @@ fn render(
     .then_some(parent);
     out.end_change(ctx, paragraph_break);
     if let Some(Split::Description(term)) = split {
-        *term = out.html;
-        return String::new();
+        *term = std::mem::take(&mut out.html);
     }
-    out.html
+    Paragraph {
+        html: out.html,
+        deleted_only: has_deletion && !has_content,
+    }
 }
 
 // Paragraph::setBeginOfBody uses the first accepted separator. Spaces

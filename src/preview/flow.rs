@@ -3,10 +3,7 @@
 use super::{FlowItem, RenderCtx, insets, mapping};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::schema::{LayoutAlignment, LayoutHtml};
-use crate::text_utils::{
-    TextRegion, TraversalState, advance_traversal_state, create_traversal_state,
-    enter_traversal_state, is_non_output_inset, traversal_region,
-};
+use crate::text_utils::TraversalState;
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -398,7 +395,10 @@ pub(super) fn write_flow(
             LayoutRole::Flow => {}
         }
         mapping::with_layout(ctx, item, |ctx, owner| {
-            let inner = insets::render_layout_inline(item.node, ctx, outer_state);
+            let super::inline::Paragraph {
+                html: inner,
+                deleted_only,
+            } = super::inline::paragraph(item.node, ctx, outer_state);
             let trimmed = inner.trim();
             if trimmed.is_empty() || (lists.is_open() && is_break_chrome_only(trimmed)) {
                 // A separator ends this level but leaves outer items open.
@@ -413,9 +413,6 @@ pub(super) fn write_flow(
             let first_of_run =
                 i == 0 || items[i - 1].layout != item.layout || items[i - 1].depth != item.depth;
             let label = static_layout_label(item.node, &item.layout, first_of_run, ctx);
-            let deleted_only = rendered_tags(&inner)
-                .any(|tag| tag_has_class(tag, "change-deleted"))
-                && !layout_content_kinds(ctx.doc(), item.node, ctx.branches()).non_deleted;
             let deleted_class = if deleted_only { " change-deleted" } else { "" };
             let id = mapping::take_owner_id(ctx, None);
             mapping::emit_token(ctx, &id, owner);
@@ -468,94 +465,10 @@ fn is_break_chrome_only(html: &str) -> bool {
     false
 }
 
-fn rendered_tags(html: &str) -> impl Iterator<Item = &str> {
-    html.split('<')
-        .skip(1)
-        .filter_map(|part| part.split_once('>').map(|(tag, _)| tag))
-}
-
 fn tag_has_class(tag: &str, class: &str) -> bool {
     tag.split_once(" class=\"")
         .and_then(|(_, value)| value.split_once('"'))
         .is_some_and(|(value, _)| value.split_ascii_whitespace().any(|token| token == class))
-}
-
-struct ContentKinds {
-    non_deleted: bool,
-    deleted: bool,
-}
-
-fn layout_content_kinds(
-    ast: &Document,
-    block: NodeId,
-    branches: &HashMap<String, bool>,
-) -> ContentKinds {
-    let mut kinds = ContentKinds {
-        non_deleted: false,
-        deleted: false,
-    };
-    walk_content_kinds(
-        ast,
-        block,
-        &mut create_traversal_state(),
-        &mut kinds,
-        branches,
-    );
-    kinds
-}
-
-fn walk_content_kinds(
-    ast: &Document,
-    id: NodeId,
-    state: &mut TraversalState,
-    kinds: &mut ContentKinds,
-    branches: &HashMap<String, bool>,
-) {
-    if kinds.non_deleted && kinds.deleted {
-        return;
-    }
-    for &c in &ast.node(id).children {
-        if kinds.non_deleted && kinds.deleted {
-            return;
-        }
-        match &ast.node(c).kind {
-            NodeKind::Property { key, value } => {
-                if key == "SpecialChar" || key == "backslash" {
-                    if traversal_region(state) == TextRegion::Deleted {
-                        kinds.deleted = true;
-                    } else {
-                        kinds.non_deleted = true;
-                    }
-                    continue;
-                }
-                advance_traversal_state(state, key, value.as_deref());
-            }
-            NodeKind::Text { text } => {
-                if !mapping::is_paragraph(ast, id) || text.trim().is_empty() {
-                    continue;
-                }
-                if traversal_region(state) == TextRegion::Deleted {
-                    kinds.deleted = true;
-                } else {
-                    kinds.non_deleted = true;
-                }
-            }
-            NodeKind::Block { tag, args, .. } => {
-                if tag == "inset" {
-                    let kind = args.as_deref().unwrap_or("").trim();
-                    if kind == "ERT"
-                        || is_non_output_inset(ast, c, branches)
-                        || mapping::is_omitted_inset_kind(kind)
-                    {
-                        continue;
-                    }
-                }
-                let mut child = enter_traversal_state(state);
-                walk_content_kinds(ast, c, &mut child, kinds, branches);
-            }
-            _ => {}
-        }
-    }
 }
 
 fn list_open_tag(tag: &str, layout: &str, enum_depth: usize) -> String {

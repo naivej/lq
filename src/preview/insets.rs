@@ -34,10 +34,7 @@ pub(crate) fn render_layout_inline(
     ctx: &mut RenderCtx<'_>,
     outer_state: Option<&TraversalState>,
 ) -> String {
-    let mut state = outer_state
-        .map(enter_traversal_state)
-        .unwrap_or_else(create_traversal_state);
-    render_children(layout, &mut state, ctx)
+    super::inline::paragraph(layout, ctx, outer_state).html
 }
 
 pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>, attrs: &str) -> String {
