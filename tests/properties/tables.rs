@@ -742,4 +742,138 @@ proptest! {
             prop_assert_eq!(&fs::read(&file).unwrap(), &before);
         }
     }
+
+    #[test]
+    fn reordering_rich_cells_preserves_each_image_setting_and_only_needs_addresses_for_ties(
+        items in prop::collection::vec((any::<bool>(), 0..4u8, 1..5u8, any::<u8>()), 1..32),
+        prefix in "[a-zλ字]{1,8}",
+        tracked in any::<bool>(),
+    ) {
+        let env = if tracked {
+            MutationSession::tracked("Alice")
+        } else {
+            MutationSession::new()
+        };
+        let raw = items.iter().map(|&(graphics, key, scale, _)| {
+            if graphics {
+                format!("\\begin_inset Graphics\n\tfilename fig{key}.png\n\tscale {scale}\n\\end_inset")
+            } else {
+                format!("\\begin_inset Formula $x_{key}$\n\\end_inset")
+            }
+        }).collect::<Vec<_>>().join("\n");
+        let file = env.write_lyx("mixed.lyx", &single_cell(&raw), HEADER);
+        let path = path_arg(&file);
+        let bytes = fs::read(&file).unwrap();
+        let read = env.run(&["table", path]);
+        let runs = read["data"][0][0].as_array().unwrap();
+        prop_assert_eq!(runs.len(), items.len());
+        for (run, &(graphics, key, scale, _)) in runs.iter().zip(&items) {
+            let differs = graphics
+                && items
+                    .iter()
+                    .any(|&(g, k, s, _)| g && k == key && s != scale);
+            prop_assert_eq!(run["at"].is_string(), differs, "{}", read);
+        }
+        let mut order: Vec<_> = (0..items.len()).collect();
+        order.sort_by_key(|&i| items[i].3);
+        let mut desired = vec![json!(prefix)];
+        desired.extend(order.iter().map(|&i| runs[i].clone()));
+        let patch = json!({"1,1":desired});
+        let result = env.run_stdin(
+            &["table", path, "set", "--data-file", "-"],
+            &patch.to_string(),
+        );
+        prop_assert_eq!(&result["op"], "set", "{}", result);
+        let after = env.run(&["table", path]);
+        let mut actual = after["data"][0][0].as_array().unwrap().clone();
+        for run in actual.iter_mut().chain(desired.iter_mut()) {
+            if let Some(fields) = run.as_object_mut() {
+                fields.remove("at");
+            }
+        }
+        prop_assert_eq!(actual, desired);
+        if !tracked {
+            let expected: Vec<_> = order
+                .iter()
+                .filter(|&&i| items[i].0)
+                .map(|&i| items[i].2)
+                .collect();
+            let saved: Vec<_> = read_file(&file)
+                .lines()
+                .filter_map(|line| {
+                    line.trim()
+                        .strip_prefix("scale ")
+                        .map(|s| s.parse::<u8>().unwrap())
+                })
+                .collect();
+            prop_assert_eq!(saved, expected);
+        }
+        let undo = env.run(&["undo", path]);
+        prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
+        prop_assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn equal_insets_with_different_reviewers_need_an_explicit_choice_even_across_paragraphs(
+        authors in prop::collection::vec(0..4u8, 2..16),
+        breaks in any::<u16>(),
+        selection in any::<usize>(),
+    ) {
+        let env = MutationSession::new();
+        let mut raw = String::new();
+        for (index, &author) in authors.iter().enumerate() {
+            if index > 0 && breaks & (1 << index) != 0 {
+                raw.push_str("\\end_layout\n\\begin_layout Plain Layout\n");
+            }
+            if author > 0 {
+                raw.push_str(&format!("\\change_inserted {author} 123\n"));
+            }
+            raw.push_str("\\begin_inset Formula $x$\n\\end_inset\n");
+            if author > 0 {
+                raw.push_str("\\change_unchanged\n");
+            }
+        }
+        let header =
+            "\\textclass article\n\\author 1 \"Alice\"\n\\author 2 \"Bob\"\n\\author 3 \"Carol\"\n";
+        let file = env.write_lyx("review.lyx", &single_cell(raw.trim_end()), header);
+        let path = path_arg(&file);
+        let bytes = fs::read(&file).unwrap();
+        let read = env.run(&["table", path]);
+        let runs: Vec<_> = read["data"][0][0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|run| run.is_object())
+            .collect();
+        prop_assert_eq!(runs.len(), authors.len());
+        let ambiguous = authors.iter().any(|a| *a != authors[0]);
+        prop_assert!(
+            runs.iter().all(|run| run["at"].is_string() == ambiguous),
+            "{}",
+            read
+        );
+        if ambiguous {
+            let plain = json!({"1,1":{"formula":"$x$"}});
+            let result = env.run(&["table", path, "set", "--data", &plain.to_string()]);
+            prop_assert_eq!(code(&result), "INVALID_CONTEXT", "{}", result);
+            prop_assert_eq!(fs::read(&file).unwrap(), bytes);
+        }
+        let chosen = selection % authors.len();
+        let patch = json!({"1,1":runs[chosen]});
+        let result = env.run(&["table", path, "set", "--data", &patch.to_string()]);
+        prop_assert_eq!(&result["op"], "set", "{}", result);
+        let saved = read_file(&file);
+        prop_assert_eq!(saved.matches("\\begin_inset Formula").count(), 1);
+        prop_assert_eq!(
+            saved.matches("\\change_inserted").count(),
+            usize::from(authors[chosen] != 0)
+        );
+        if authors[chosen] != 0 {
+            prop_assert!(
+                saved.contains(&format!("\\change_inserted {} 123", authors[chosen])),
+                "{}",
+                saved
+            );
+        }
+    }
 }
