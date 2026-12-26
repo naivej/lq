@@ -5,7 +5,7 @@ use super::common::{CliError, Sequence};
 use crate::annotated::{ChildCounts, OutputNode};
 use crate::ast::Syntax;
 use crate::parser::visit_document;
-use crate::query::StructuralSelector;
+use crate::query::Selection;
 use crate::text_utils::{TextRegion, advance_region};
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use std::collections::HashMap;
@@ -53,7 +53,7 @@ pub(super) struct Projection<'a> {
 impl<'a> Projection<'a> {
     pub fn scan(
         text: &'a str,
-        selector: Option<&StructuralSelector>,
+        mut selector: Option<Selection<'_>>,
         limit: usize,
     ) -> Result<Self, CliError> {
         let mut data = Self {
@@ -78,7 +78,9 @@ impl<'a> Projection<'a> {
                 return;
             }
 
-            let selected = selector.is_some_and(|query| query.matches(kind));
+            let selected = selector
+                .as_mut()
+                .is_some_and(|query| query.next_matches(kind));
             let row = (selected || parent.is_some()).then(|| {
                 let index = data.rows.len();
                 data.rows.push(Row {

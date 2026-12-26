@@ -2,11 +2,13 @@
 
 mod text;
 
-use super::common::{CliError, Sequence, assert_no_selector_mistakes, print_json};
+use super::common::{
+    CliError, Sequence, assert_no_selector_mistakes, load_lyx_full, print_json, read_lyx_source,
+};
 use crate::annotated::Annotated;
 use crate::ast::{Document, Syntax};
-use crate::parser::visit_document;
-use crate::query::{StateCount, StructuralSelector, query_in_document_order};
+use crate::parser::ParseError;
+use crate::query::{FlatSelector, query_in_document_order};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::traversal::TraversalIndex;
 use serde_json::{Map, Value, json};
@@ -27,44 +29,40 @@ struct Counts {
     count: Map<String, Value>,
 }
 
-pub(super) fn read_structural(
-    text: &str,
-    selector: &StructuralSelector,
+pub(super) fn run_read(
+    file_path: &str,
+    selector: Option<&str>,
     count: bool,
     text_only: bool,
     source_lines: bool,
 ) -> Result<(), CliError> {
-    if text_only {
-        return text::read_structural(text, selector, count, source_lines);
-    }
-    if !count {
-        let rows = super::projection::Projection::scan(text, Some(selector), usize::MAX)?;
-        print_json(Read {
-            count: rows.count(),
-            data: rows.selected(source_lines),
-        });
+    let count_only = count && !text_only;
+    let Some(plan) = selector.and_then(|raw| FlatSelector::parse(raw, count_only)) else {
+        let ast = load_lyx_full(file_path, false)?.ast;
+        return read_tree(&ast, selector, count, text_only, source_lines);
+    };
+    let source = read_lyx_source(file_path)?;
+    let parse_error = |e: ParseError| CliError::new("PARSE_ERROR", e.message);
+    if count_only {
+        let mut tally = Counts::default();
+        plan.visit(&source, |_, kind| increment(&mut tally.count, kind))
+            .map_err(parse_error)?;
+        print_json(tally);
         return Ok(());
     }
-    let mut tally = Counts::default();
-    visit_document(text, |_, _, node| {
-        if selector.matches(node) {
-            increment(&mut tally.count, node);
-        }
-    })
-    .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
-    print_json(tally);
+    let selected = plan.select(&source).map_err(parse_error)?;
+    if text_only {
+        return text::read_selected(&source, selected, count, source_lines);
+    }
+    let rows = super::projection::Projection::scan(&source, Some(selected), usize::MAX)?;
+    print_json(Read {
+        count: rows.count(),
+        data: rows.selected(source_lines),
+    });
     Ok(())
 }
 
-pub(super) fn count_states(text: &str, plan: &StateCount) -> Result<(), CliError> {
-    let mut tally = Counts::default();
-    plan.visit(text, |kind| increment(&mut tally.count, kind))
-        .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
-    print_json(tally);
-    Ok(())
-}
-
-pub fn run_read(
+fn read_tree(
     ast: &Document,
     selector: Option<&str>,
     count_only: bool,

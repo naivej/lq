@@ -6,7 +6,7 @@ use crate::cli::common::{CliError, print_json, push_warning};
 use crate::cli::projection::visit_regions;
 use crate::excerpt::extract_all_text;
 use crate::parser::TreeBuilder;
-use crate::query::StructuralSelector;
+use crate::query::Selection;
 use crate::text_utils::{
     TextRegion, advance_region, is_change_marker_key, is_paragraph_block, separate_paragraph,
 };
@@ -71,9 +71,9 @@ impl TextOutput {
 
 /// Retain only the current outermost matched subtree. Nested matches
 /// share it and are emitted in preorder, before the next sibling.
-pub(super) fn read_structural(
+pub(super) fn read_selected(
     source: &str,
-    selector: &StructuralSelector,
+    mut selector: Selection<'_>,
     count: bool,
     source_lines: bool,
 ) -> Result<(), CliError> {
@@ -89,7 +89,7 @@ pub(super) fn read_structural(
             tree.clear();
             root = None;
         }
-        let selected = selector.matches(kind);
+        let selected = selector.next_matches(kind);
         if selected || root.is_some() {
             let start = *root.get_or_insert(depth);
             let id = tree.push(depth - start, line, kind);

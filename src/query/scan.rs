@@ -1,4 +1,4 @@
-//! Flat unions of style and change tests can be counted without a tree.
+//! Read flat unions of structural, style and change tests without a tree.
 //! Track which tests hold at the current cursor. At block close combine
 //! the state on entry with the tests witnessed on actual descendant prose.
 use super::{
@@ -9,8 +9,9 @@ use crate::parser::{ParseError, visit_document};
 use crate::text_utils::{TextRegion, advance_region};
 use crate::traversal::collects_text;
 
-pub(crate) struct StateCount {
+pub(crate) struct FlatSelector {
     arms: Vec<(SelectorPart, u64)>,
+    structural: bool,
     properties: Vec<(PropertyArg, u64)>,
     current: u64,
     inserted: u64,
@@ -25,23 +26,46 @@ struct State {
 
 struct Frame<'a> {
     kind: Syntax<'a>,
+    position: usize,
     entry: State,
     cursor: State,
     prose: u64,
     collect_text: bool,
 }
 
-impl StateCount {
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
+/// Structural tests can decide on entry. A block's style predicates may
+/// first be satisfied by its last descendant. In that case replay the
+/// same scanner events using the matches recorded on the first pass.
+pub(crate) enum Selection<'a> {
+    Direct(&'a FlatSelector),
+    Recorded(std::vec::IntoIter<bool>),
+}
+
+impl Selection<'_> {
+    pub(crate) fn next_matches(&mut self, kind: Syntax<'_>) -> bool {
+        match self {
+            Self::Direct(plan) => plan.matches(kind, 0),
+            Self::Recorded(flags) => flags.next().unwrap_or(false),
+        }
+    }
+}
+
+impl FlatSelector {
+    pub(crate) fn parse(raw: &str, count_only: bool) -> Option<Self> {
         let mut plan = Self {
             arms: Vec::new(),
+            structural: false,
             properties: Vec::new(),
             current: 0,
             inserted: 0,
             deleted: 0,
         };
         let mut count = 0;
-        for group in parse_selector(raw).ok()? {
+        let groups = parse_selector(raw).ok()?;
+        // Unions targeting text runs respect arm order. Only a tally
+        // can merge those arms in source order.
+        let text_in_order = count_only || groups.len() == 1;
+        for group in groups {
             let [part] = group.as_slice() else {
                 return None;
             };
@@ -49,7 +73,7 @@ impl StateCount {
             // A bare text selector also needs document branch visibility.
             if part.combinator.is_some()
                 || part.pseudos.len() != predicates.len()
-                || (part.tag.as_deref()? == "text" && predicates.is_empty())
+                || (part.tag.as_deref()? == "text" && (!text_in_order || predicates.is_empty()))
             {
                 return None;
             }
@@ -68,7 +92,22 @@ impl StateCount {
             }
             plan.arms.push((group.into_iter().next()?, required));
         }
-        (count > 0).then_some(plan)
+        plan.structural = count == 0;
+        (!plan.arms.is_empty()).then_some(plan)
+    }
+
+    pub(crate) fn select(&self, text: &str) -> Result<Selection<'_>, ParseError> {
+        if self.structural {
+            return Ok(Selection::Direct(self));
+        }
+        let mut flags = Vec::new();
+        self.visit(text, |index, _| {
+            if index >= flags.len() {
+                flags.resize(index + 1, false);
+            }
+            flags[index] = true;
+        })?;
+        Ok(Selection::Recorded(flags.into_iter()))
     }
 
     fn active(&self, state: State) -> u64 {
@@ -89,20 +128,32 @@ impl StateCount {
     pub(crate) fn visit<'a>(
         &self,
         text: &'a str,
-        mut emit: impl FnMut(Syntax<'a>),
+        mut emit: impl FnMut(usize, Syntax<'a>),
     ) -> Result<(), ParseError> {
+        let mut next = 0;
+        if self.structural {
+            return visit_document(text, |_, _, kind| {
+                if self.matches(kind, 0) {
+                    emit(next, kind);
+                }
+                next += 1;
+            });
+        }
         let start = State {
             region: TextRegion::Current,
             styles: 0,
         };
         let mut frames = vec![Frame {
             kind: Syntax::Document,
+            position: 0,
             entry: start,
             cursor: start,
             prose: 0,
             collect_text: false,
         }];
         visit_document(text, |depth, _, kind| {
+            let position = next;
+            next += 1;
             self.close(&mut frames, depth, &mut emit);
             let parent = &mut frames[depth];
             if let Syntax::Block { tag, .. } = kind {
@@ -110,6 +161,7 @@ impl StateCount {
                 let collect_text = collects_text(tag, parent.collect_text);
                 frames.push(Frame {
                     kind,
+                    position,
                     entry,
                     cursor: entry,
                     prose: 0,
@@ -129,7 +181,7 @@ impl StateCount {
                 0
             };
             if self.matches(kind, direct) {
-                emit(kind);
+                emit(position, kind);
             }
             if let Syntax::Property { key, value } = kind {
                 let cursor = &mut parent.cursor;
@@ -153,12 +205,12 @@ impl StateCount {
         &self,
         frames: &mut Vec<Frame<'a>>,
         depth: usize,
-        emit: &mut impl FnMut(Syntax<'a>),
+        emit: &mut impl FnMut(usize, Syntax<'a>),
     ) {
         while frames.len() > depth + 1 {
             let frame = frames.pop().unwrap();
             if self.matches(frame.kind, self.active(frame.entry) | frame.prose) {
-                emit(frame.kind);
+                emit(frame.position, frame.kind);
             }
             // Only prose propagates. An empty styled inset matches its own
             // property filter but supplies no matching text to its parent.

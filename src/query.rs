@@ -1,16 +1,16 @@
 //! Selector parse + match (Deno `query.ts`).
 
 mod contains;
-mod count;
 mod paths;
 mod plan;
 mod positions;
 mod relations;
+mod scan;
 
-pub(crate) use self::count::StateCount;
 use self::plan::{Part, Plan, Test};
 use self::positions::Positions;
 use self::relations::{is_ordinal, is_relation};
+pub(crate) use self::scan::{FlatSelector, Selection};
 use crate::ast::{Document, NodeId, NodeKind, Syntax};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
 use crate::text_utils::direct::TextRun;
@@ -116,32 +116,6 @@ impl SelectorPart {
 }
 
 pub type Selector = Vec<Vec<SelectorPart>>;
-
-/// An unordered union of individual tags has no context, visibility or
-/// positional dependencies. Visiting once per node preserves read order and
-/// deduplicates overlapping arms without building a match set.
-pub(crate) struct StructuralSelector(Vec<SelectorPart>);
-
-impl StructuralSelector {
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
-        let groups = parse_selector(raw).ok()?;
-        if groups.is_empty()
-            || !groups.iter().all(|arm| {
-                let [part] = arm.as_slice() else { return false };
-                part.tag.as_deref().is_some_and(|tag| tag != "text")
-                    && part.combinator.is_none()
-                    && part.pseudos.is_empty()
-            })
-        {
-            return None;
-        }
-        Some(Self(groups.into_iter().flatten().collect()))
-    }
-
-    pub(crate) fn matches(&self, node: Syntax<'_>) -> bool {
-        self.0.iter().any(|arm| arm.matches_syntax(node))
-    }
-}
 
 fn parse_pseudo_classes(suffix: &str) -> Result<Vec<PseudoClass>, QueryError> {
     let mut pseudos = Vec::new();

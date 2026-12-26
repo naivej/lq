@@ -307,23 +307,14 @@ or create a local .lq directory and run the command from that project.",
     if command == "dump" {
         return dump::run_dump(file_path, selector, &parsed, source_lines);
     }
-    if command == "read"
-        && let Some(selector) = selector.and_then(crate::query::StructuralSelector::parse)
-    {
-        return read::read_structural(
-            &common::read_lyx_source(file_path)?,
-            &selector,
+    if command == "read" {
+        return read::run_read(
+            file_path,
+            selector,
             parsed.bool("count"),
             parsed.bool("text-only"),
             source_lines,
         );
-    }
-    if command == "read"
-        && parsed.bool("count")
-        && !parsed.bool("text-only")
-        && let Some(plan) = selector.and_then(crate::query::StateCount::parse)
-    {
-        return read::count_states(&common::read_lyx_source(file_path)?, &plan);
     }
 
     let loaded = load_lyx_full(file_path, command == "preview")?;
@@ -344,16 +335,6 @@ or create a local .lq directory and run the command from that project.",
         }
         "schema" => {
             schema::run_schema(&ast, &user_config)?;
-            return Ok(());
-        }
-        "read" => {
-            read::run_read(
-                &ast,
-                selector,
-                parsed.bool("count"),
-                parsed.bool("text-only"),
-                source_lines,
-            )?;
             return Ok(());
         }
         "find" => {
