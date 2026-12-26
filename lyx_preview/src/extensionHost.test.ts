@@ -324,6 +324,83 @@ describe("native Preview provider and commands", () => {
     await waitUntilRemoved(dirs[1]);
   });
 
+  it("keeps the current page and matching outline when a refresh fails, and marks the saved selection stale", async () => {
+    const tick = () => new Promise<void>(done => setImmediate(done));
+    await fc.assert(fc.asyncProperty(fc.integer({min:1, max:5}), fc.integer({min:1, max:4}), async (splits, failures) => {
+      let scans = 0, revision = 1;
+      const doc = document(A);
+      doc.getText = () => { scans++; return "Other heading"; };
+      const current = async (path: string) => ({
+        ...render(path), html: "<article>Revision " + revision + "</article>",
+        outline:[{number:"1", level:1, text:"Selected", id:"chosen", line:17}],
+        tokens:[{id:"tok-1", bundle:{selector:"layout", line:18}}],
+      });
+      pending = current;
+      const views = Array.from({length:splits}, (_, i) => panel(!i));
+      try {
+        for (const view of views) {
+          await resolve(doc, view);
+          view.message.fire({type:"ready"});
+        }
+        views[0].message.fire({type:"select", id:"tok-1", selectedText:"chosen"});
+        assert.equal(selectionWrites.at(-1)?.record?.stale, false);
+        const html = views.map(p => p.webview.html);
+        const previous = getCachedOutline(A);
+        const message = "File <chapter> is missing.";
+        pending = async () => { throw new Error(message); };
+        for (let i = 0; i < failures; i++) {
+          await doc.save();
+          await tick();
+          assert.equal(scans, 0);
+          assert.equal(getCachedOutline(A), previous);
+          assert.equal(selectionWrites.at(-1)?.record?.stale, true);
+          for (const [index, view] of views.entries()) {
+            assert.equal(view.webview.html, html[index]);
+            assert.deepEqual(view.webview.messages.slice(-2), [{type:"pending"}, {type:"error", message}]);
+          }
+        }
+        views[0].message.fire({type:"select", id:"tok-1", selectedText:"old page"});
+        assert.equal(selectionWrites.at(-1)?.record?.stale, true);
+        revision++;
+        pending = current;
+        await doc.save();
+        await tick();
+        assert.equal(selectionWrites.at(-1)?.record?.stale, false);
+        for (const view of views) assert.match(view.webview.html, /Revision 2/);
+      } finally {
+        for (const view of views) view.dispose();
+      }
+    }), {numRuns: 10});
+  });
+
+  it("marks a selection stale only for its saved edit target until the next good render", async () => {
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.integer({min:1,max:4}), async (saveChild, times) => {
+      const p = panel(true), master = document(A), leaf = document(B);
+      const via = {file:A, selector:"inset[CommandInset include]"};
+      const bundle = {selector:"layout", file:B, diskHash:"leaf", via};
+      const select = () => p.message.fire({type:"select", id:"tok-1", selectedText:"word"});
+      const current = async (file: string) => ({...render(file), tokens:[{id:"tok-1", bundle}]});
+      const tick = () => new Promise<void>(done => setImmediate(done));
+      try {
+        pending = current;
+        await resolve(master, p);
+        select();
+        pending = async () => { throw new Error("Incomplete revision"); };
+        for (let i = 0; i < times; i++) {
+          await (saveChild ? leaf : master).save();
+          await tick();
+          assert.equal(selectionWrites.at(-1)?.record?.stale, saveChild);
+          select();
+          assert.equal(selectionWrites.at(-1)?.record?.stale, saveChild);
+        }
+        pending = current;
+        await master.save();
+        await tick();
+        assert.equal(selectionWrites.at(-1)?.record?.stale, false);
+      } finally { p.dispose(); }
+    }), {numRuns:12});
+  });
+
   it("removes a superseded or closed render's assets after its process finishes writing", async () => {
     const renders: { dir: string; finish: () => void }[] = [];
     pending = (file, dir) => new Promise<LiveRender>((resolveRender, reject) => {

@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import * as vscode from "vscode";
-import { normalizeFsPath, sameFsPath } from "./fsPath";
+import { fsPathKey, normalizeFsPath, sameFsPath } from "./fsPath";
 import type { LiveSelectionStore } from "./liveSelection";
 import { discoverLqBinary, ensureCompanionLq } from "./lqClient";
 import { runLivePreview } from "./lqRunner";
@@ -24,6 +24,9 @@ export class PreviewDocument {
   private readonly listeners = new Set<Listener>();
   private readonly disposables: vscode.Disposable[] = [];
   private abort?: AbortController;
+  // A save can change a selected child independently of its master. Keep
+  // these identities until a successful render replaces the old page.
+  private readonly saved = new Set<string>();
   private diskTimer?: ReturnType<typeof setTimeout>;
   assetDir?: string;
   error?: string;
@@ -39,7 +42,7 @@ export class PreviewDocument {
         const owner = selection.get();
         if (!owner || !selection.belongsToPreview(this.filePath) || !sameFsPath(file, owner.file)) return;
       }
-      void this.refresh();
+      void this.refresh(file);
     }));
     this.disposables.push(vscode.workspace.onDidChangeTextDocument(change => {
       if (!sameFsPath(change.document.uri.fsPath, this.filePath)) return;
@@ -67,6 +70,10 @@ export class PreviewDocument {
     watcher.onDidDelete(schedule, this, this.disposables);
   }
 
+  savedSinceRender(file: string): boolean {
+    return this.saved.has(fsPathKey(file));
+  }
+
   get pending(): boolean { return this.abort !== undefined; }
 
   attach(listener: Listener): vscode.Disposable {
@@ -91,7 +98,8 @@ export class PreviewDocument {
     }
   }
 
-  private async refresh(): Promise<void> {
+  private async refresh(file = this.filePath): Promise<void> {
+    if (this.session.lastValid) this.saved.add(fsPathKey(file));
     clearTimeout(this.diskTimer);
     const generation = this.session.nextGeneration();
     this.abort?.abort();
@@ -114,6 +122,7 @@ export class PreviewDocument {
       // Retire the old directory only after every split has installed its replacement.
       const previous = this.assetDir;
       this.assetDir = directory;
+      this.saved.clear();
       directory = previous;
       this.session.stale = this.document.isDirty;
       this.abort = undefined;

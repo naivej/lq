@@ -132,6 +132,10 @@ export function renderWebviewHtml(options: {
       changeMenu.setMode(msg.mode);
       return;
     }
+    if (msg.type === "error" && typeof msg.message === "string") {
+      setBanner("error", msg.message);
+      return;
+    }
     if (msg.type === "stale") {
       setBanner("stale", "Unsaved edits — save to refresh the preview.");
       return;

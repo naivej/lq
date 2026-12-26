@@ -78,6 +78,29 @@ describe("Changes menu", () => {
     return { window, doc, $, tick, receive, messages, scrolled, ready };
   }
 
+  it("keeps the article and open disclosures through pending and error banners", () => {
+    fc.assert(fc.property(fc.array(fc.constantFrom("pending","error","stale"), {minLength:2, maxLength:9}),
+      fc.string({maxLength:40}), (steps, suffix) => {
+        const ui = controls(cart + '<details id="kept" open><summary>Heading</summary>Note</details>');
+        try {
+          const details = ui.$<HTMLDetailsElement>("#kept");
+          const message = "Missing <em>image</em> " + suffix;
+          for (const type of steps) {
+            ui.receive({type, message});
+            assert.equal(ui.$("#kept"), details);
+            assert.ok(details.open);
+            assert.equal(ui.doc.querySelectorAll("#lyx-banner").length, 1);
+            const banner = ui.$("#lyx-banner");
+            assert.ok(banner.classList.contains(type));
+            if (type === "error") {
+              assert.equal(banner.textContent, message);
+              assert.equal(banner.childElementCount, 0);
+            }
+          }
+        } finally { ui.window.close(); }
+      }), {numRuns: 12});
+  });
+
   it("tags interactions with the page that owns the outline, selection and hidden changes", () => {
     fc.assert(fc.property(fc.integer({min:1, max:0xffff_ffff}), fc.integer({min:1, max:6}), (page, depth) => {
       let nested = '<div id="target">Words</div>';

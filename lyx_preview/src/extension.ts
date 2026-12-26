@@ -168,7 +168,20 @@ class LivePreviewPanel {
       if (this.disposed) return;
       const render = this.session.lastValid;
       if (event === "pending" && render) {
+        if (first && host.selection.belongsToPreview(this.filePath)) {
+          const record = host.selection.get();
+          if (record && !record.stale && this.preview.savedSinceRender(record.file)) this.publishSelection(record);
+        }
         if (this.webviewReady) void this.panel.webview.postMessage({ type: "pending" });
+        return;
+      }
+      if (event === "failed" && render) {
+        // Keep the page, its Outline and all disclosure and scroll state.
+        if (this.webviewReady) {
+          void this.panel.webview.postMessage({ type: "error", message: this.preview.error });
+        } else {
+          this.paint();
+        }
         return;
       }
       if (event === "stale" && this.webviewReady) {
@@ -331,7 +344,7 @@ class LivePreviewPanel {
   }
 
   private publishSelection(record: LiveSelectionRecord | undefined): void {
-    if (record && this.isOpenDocDirty(record.file)) {
+    if (record && (this.preview.savedSinceRender(record.file) || this.isOpenDocDirty(record.file))) {
       record = this.host.selection.markStale(record.file);
     }
     this.host.onSelectionChange(record);
