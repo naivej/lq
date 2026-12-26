@@ -143,6 +143,35 @@ function Write-RuledTable($path, $rows, $cols) {
 }
 if ('4 x 2048 table' -match $Filter) { Write-RuledTable $wideTable 4 2048 }
 if ('1024 x 8 table' -match $Filter) { Write-RuledTable $tallTable 1024 8 }
+$anchors = Join-Path $dir 'anchors.lyx'
+if ('8k shared heading labels' -match $Filter) {
+    # Exercise shared nameref metadata. Each label needs the same heading
+    # title even if the file contains only a few actual name references.
+    $labels = [Text.StringBuilder]::new()
+    $null = $labels.AppendLine('\begin_layout Section')
+    $null = $labels.AppendLine('Long heading with formatting and symbols. ' * 200)
+    $null = $labels.AppendLine('\end_layout')
+    for ($i = 0; $i -lt 8000; $i++) {
+        $null = $labels.AppendLine(@"
+\begin_layout Standard
+Item $i
+\begin_inset CommandInset label
+LatexCommand label
+name "sample:$i"
+\end_inset
+\end_layout
+"@)
+    }
+    $null = $labels.AppendLine(@'
+\begin_layout Standard
+\begin_inset CommandInset ref
+LatexCommand nameref
+reference "sample:10"
+\end_inset
+\end_layout
+'@)
+    Set-Content -LiteralPath $anchors -Encoding utf8NoBOM -Value $sample.Replace($body, $labels.ToString())
+}
 $index = Join-Path $dir 'index.lyx'
 if ('12k index entries' -match $Filter) {
     # Mostly distinct entries, with repeated terms needing several links.
@@ -228,6 +257,7 @@ $cases = [ordered]@{
     'guide find count' = 'find', $guide, 'the', '--count'
     'guide find' = 'find', $guide, 'the'
     'guide outline' = 'outline', $guide
+    '8k shared heading labels' = 'preview', $anchors
     '12k index entries' = 'preview', $index
     '2k reference excerpts' = 'outline', $referencesDoc, 'brokenrefs'
     'guide audit' = 'outline', $guide, 'brokenrefs'
