@@ -365,6 +365,58 @@ describe("Preview column transport", () => {
     }));
   });
 
+  it("preserves named and numbered owners and rematches repeated and ranked selector columns", () => {
+    const mixed = fc.array(fc.record({
+      kind: fc.constantFrom("tok","change","named"),
+      spelling: fc.constantFrom("number","string"),
+      prefix: fc.constantFrom("layout[標題]", "inset[Text] layout[Plain Layout]","layout"),
+      rank: fc.integer({min:1,max:15}),
+      repeat: fc.boolean(),
+      source: fc.option(child, {nil:undefined}),
+    }), {minLength:1,maxLength:42});
+    fc.assert(fc.property(mixed, rows => {
+      const ids: (string|number)[] = [], selectors: (string|number)[] = [], tokens: LiveToken[] = [], includes: unknown[] = [];
+      let last = "", stem = "", t = 0, c = 0;
+      for (const [i,{kind, spelling, prefix, rank, repeat, source}] of rows.entries()) {
+        const n = kind === "tok" ? ++t : kind === "change" ? ++c : 0;
+        const id = n ? kind + "-" + n : "sec-" + i;
+        ids.push(!n || spelling === "string" ? id : kind === "tok" ? n : -n);
+        const selector = repeat && last ? last : `${prefix}:nth-match(${rank})`;
+        if (selector === last) selectors.push(0);
+        else if (prefix === stem) selectors.push(rank);
+        else { selectors.push(selector); last = selector; stem = prefix; }
+        tokens.push({id, bundle:{selector, ...source}});
+        if (source) includes.push({...source, start:i, end:i+1});
+      }
+      const compact = parseLiveStdout(validRender({contract, tokens:{ids, selectors, includes}})).tokens;
+      const classic = parseLiveStdout(validRender({tokens})).tokens;
+      assert.equal(compact.length, tokens.length);
+      for (const [i,token] of tokens.entries()) {
+        assert.deepEqual(compact.at(i), classic.at(i));
+        const picked = resolveSelection(classic, token.id, "é", false, ctx)!;
+        assert.deepEqual(resolveSelection(compact, token.id, "é", false, ctx), picked);
+        assert.deepEqual(rematchSelection(picked, compact, ctx.file, "new", false),
+          rematchSelection(picked, classic, ctx.file, "new", false));
+      }
+      for (const invalid of ["tok-01","change-0","tok-1e0","tok-1\n","tok-100000000000"]) {
+        assert.equal(resolveSelection(compact, invalid,"",false,ctx),undefined);
+      }
+    }), {numRuns:300});
+  });
+
+  it("refuses invalid ordinal encodings and collisions between numeric and named owners", () => {
+    fc.assert(fc.property(fc.integer({min:3, max:0xffff_ffff}), fc.boolean(), (large, flip) => {
+      const bad = (ids: unknown[], selectors: unknown[] = ["layout",0]) => assert.throws(
+        () => parseLiveStdout(validRender({contract,tokens:{ids,selectors,includes:[]}})), {code:"CONTRACT"});
+      for (const id of [0,1.5,null,large,-large]) bad(["sec-1",id]);
+      for (const ids of [[1,"tok-1"],[-1,"change-1"],[2,2]]) bad(flip ? ids.reverse() : ids);
+      for (const pair of [[0,"x"], [1,2], ["no rank",1], ["a:nth-match(2)",0x1_0000_0000],
+        ["a:nth-match(2)",-1], ["a:nth-match(2)",0.4], ["a:nth-match(0)",2], ["",0]]) {
+        bad([1,-1], pair);
+      }
+    }));
+  });
+
   it("rejects unpaired columns, malformed lines, ambiguous owners and overlapping Includes", () => {
     fc.assert(fc.property(child, fc.integer({min:2,max:24}), (source, n) => {
       const ids = Array.from({length:n}, (_, i) => "t-" + i);

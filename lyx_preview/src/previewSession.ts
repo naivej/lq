@@ -186,12 +186,11 @@ function validateOrigin(b: Record<string, unknown>, required: boolean): void {
 }
 
 function validateOwner(
-  id: unknown, selector: unknown, line: unknown, seen: Set<string> | Map<string, number>,
+  id: unknown, selector: unknown, line: unknown, seen: Set<string>,
 ): void {
   if (typeof id !== "string" || !id) contract("token.id must be a non-empty string.");
   if (seen.has(id)) contract("token.id '" + id + "' is not unique.");
-  if (seen instanceof Map) seen.set(id, seen.size);
-  else seen.add(id);
+  seen.add(id);
   if (typeof selector !== "string" || !selector) contract("token.bundle.selector must be a non-empty string.");
   if (line !== undefined && !isSavedSourceLine(line)) {
     contract("token.bundle.line must be an integer from 1 to 4,294,967,295.");
@@ -220,9 +219,8 @@ function indexColumns(tokens: unknown): TokenIndex {
       (lines !== undefined && (!Array.isArray(lines) || lines.length !== ids.length))) {
     contract("Preview token columns have inconsistent lengths.");
   }
-  const byId = new Map<string, number>();
-  for (let i = 0; i < ids.length; i++) {
-    validateOwner(ids[i], selectors[i], lines?.[i] ?? undefined, byId);
+  if (lines && !lines.every(line => line === null || isSavedSourceLine(line))) {
+    contract("Invalid saved token line.");
   }
   let previous = 0;
   for (const range of includes) {
@@ -234,7 +232,7 @@ function indexColumns(tokens: unknown): TokenIndex {
     validateOrigin(range, true);
     previous = range.end;
   }
-  return new TokenIndex(tokens as unknown as TokenColumns, byId);
+  return new TokenIndex(tokens as unknown as TokenColumns, contract);
 }
 
 export function parseLiveStdout(stdout: string): LiveRender {
