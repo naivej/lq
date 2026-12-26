@@ -74,6 +74,14 @@ Set-Content -LiteralPath $chain -Encoding utf8NoBOM -Value $sample.Replace($body
 $styled = Join-Path $dir 'styled.lyx'
 $runs = "\begin_layout Standard`n" + ("\emph on`nold`n\emph default`n.`n" * 12000) + "\end_layout`n"
 Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($body, $runs)
+# In a pasted revision Preview should emit the text once and keep only
+# the short label that accompanies it in the Changes list.
+$revision = Join-Path $dir 'revision.lyx'
+if ('6MiB pasted revision' -match $Filter) {
+    $paste = "An edited paragraph in a draft. " * 196608
+    $inputBody = "\begin_layout Standard`n\change_inserted 2 123`n$paste`n\change_unchanged`n\end_layout`n"
+    Set-Content -LiteralPath $revision -Encoding utf8NoBOM -Value $sample.Replace($body, $inputBody)
+}
 $review = Join-Path $dir 'review.lyx'
 $pending = "\begin_layout Standard`n" + ("\change_inserted 2 123`nold`n\change_unchanged`n.`n" * 800) + "\end_layout`n"
 Set-Content -LiteralPath $review -Encoding utf8NoBOM -Value $sample.Replace($body, $pending)
@@ -175,6 +183,8 @@ $cases = [ordered]@{
     '20k undo' = 'undo', $edit
     '80 includes preview' = 'preview', $master
     '80 includes audit' = 'outline', $master, 'brokenrefs'
+    '24k formatted runs' = 'preview', $styled
+    '6MiB pasted revision' = 'preview', $revision
     '20k preview' = 'preview', $large
     'guide odd last' = 'read', $guide, 'layout ~ layout:nth-match(odd):last', '--count'
     'guide section ranges' = 'read', $guide, 'layout[Section] ~ layout:until(layout[Section]):nth-match(3n+1):last', '--count'
