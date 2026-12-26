@@ -264,10 +264,28 @@ fn quick_find_special_char(name: &str) -> &str {
     }
 }
 
-pub(crate) fn project_ert(doc: &Document, node: NodeId) -> ProseProjection {
+fn project_ert(doc: &Document, node: NodeId) -> ProseProjection {
     let mut projection = ProseProjection::default();
     visit_ert(doc, node, |id, text| projection.append_text(id, text));
     projection
+}
+
+/// Command offsets are bytes. Preserve each contributing LyX line once,
+/// independent of its length or the number of Unicode scalars in it.
+pub(crate) fn ert_source_parts(
+    doc: &Document,
+    node: NodeId,
+) -> (String, Vec<(Range<usize>, NodeId)>) {
+    let mut tex = String::new();
+    let mut spans = Vec::new();
+    visit_ert(doc, node, |id, text| {
+        if !text.is_empty() {
+            let start = tex.len();
+            tex.push_str(text);
+            spans.push((start..tex.len(), id));
+        }
+    });
+    (tex, spans)
 }
 
 /// Read and Preview need the TeX without search runs or per-line offsets.

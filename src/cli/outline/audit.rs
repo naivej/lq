@@ -6,12 +6,12 @@ use crate::counters::{
     IncludedDocument, NumberedInclude, declared_master, float_kind, include_is_listings,
     is_longtable, starts_appendix,
 };
-use crate::latex_math::{literal_commands, plan_formula_lines};
+use crate::latex_math::{LiteralCommand, literal_commands, plan_formula_lines};
 use crate::paths::{read_text_file, resolve_document_asset};
-use crate::prose::{MarkerExcerpts, Prose, project_ert};
+use crate::prose::{MarkerExcerpts, Prose, ert_source_parts};
 use crate::text_utils::{
-    document_branches, external_references, formula_source_node_at, formula_source_parts,
-    inset_args, inset_param, is_non_output_inset, listing_param, split_keys,
+    document_branches, external_references, formula_source_parts, inset_args, inset_param,
+    is_non_output_inset, listing_param, split_keys, tex_source_node_at,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -39,7 +39,6 @@ impl Origin {
 struct Site {
     inset: NodeId,
     source_node: NodeId,
-    offset: usize,
 }
 
 impl Site {
@@ -47,7 +46,6 @@ impl Site {
         Self {
             inset: node,
             source_node: node,
-            offset: 0,
         }
     }
 
@@ -507,38 +505,23 @@ impl<'a, 'doc> Audit<'a, 'doc> {
 
     fn collect_tex(&mut self, file: &ScannedFile<'_, '_>, node: NodeId, ert: bool, active: bool) {
         let doc = file.source.doc;
-        let mut hits = Vec::new();
+        // Both literal_commands and the formula line plan visit source
+        // offsets in order. Assign ordinals as we go, including multi-key refs.
         if ert {
-            let projection = project_ert(doc, node);
-            let sources: Vec<_> = projection
-                .runs
-                .iter()
-                .flat_map(|run| run.sources.iter())
-                .collect();
-            let offsets: Vec<_> = projection
-                .text
-                .char_indices()
-                .map(|(index, _)| index)
-                .collect();
-            for command in literal_commands(&projection.text) {
-                let character = offsets.partition_point(|offset| *offset < command.offset);
-                let source_node = sources
-                    .iter()
-                    .find(|slice| slice.chars.contains(&character))
-                    .map_or(node, |slice| slice.node);
-                for key in command.keys() {
-                    hits.push(TexHit {
-                        site: Site {
-                            inset: node,
-                            source_node,
-                            offset: command.offset,
-                        },
-                        key: key.to_owned(),
-                        name: command.name.to_owned(),
-                        row: None,
-                        target: None,
-                    });
-                }
+            let (text, spans) = ert_source_parts(doc, node);
+            for command in literal_commands(&text) {
+                let source_node = tex_source_node_at(&spans, command.offset).unwrap_or(node);
+                self.tex_command(
+                    file,
+                    active,
+                    Site {
+                        inset: node,
+                        source_node,
+                    },
+                    &command,
+                    None,
+                    None,
+                );
             }
         } else {
             let (text, spans) = formula_source_parts(doc, node, true);
@@ -567,46 +550,58 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                     .filter(|command| matches!(command.name, "label" | "ref" | "eqref"))
                 {
                     let offset = line.offset + command.offset;
-                    let source_node = formula_source_node_at(&spans, offset).unwrap_or(node);
-                    for key in command.keys() {
-                        hits.push(TexHit {
-                            site: Site {
-                                inset: node,
-                                source_node,
-                                offset,
-                            },
-                            key: key.to_owned(),
-                            name: command.name.to_owned(),
-                            row: Some(index + 1),
-                            target: target.clone(),
-                        });
-                    }
+                    let source_node = tex_source_node_at(&spans, offset).unwrap_or(node);
+                    self.tex_command(
+                        file,
+                        active,
+                        Site {
+                            inset: node,
+                            source_node,
+                        },
+                        &command,
+                        Some(index + 1),
+                        target.as_ref(),
+                    );
                 }
             }
         }
-        hits.sort_by_key(|hit| hit.site.offset);
-        let origin = if ert { Origin::Ert } else { Origin::Formula };
-        for hit in hits {
-            if hit.name == "label" {
+    }
+
+    fn tex_command(
+        &mut self,
+        file: &ScannedFile<'_, '_>,
+        active: bool,
+        site: Site,
+        command: &LiteralCommand<'_>,
+        row: Option<usize>,
+        target: Option<&Arc<Value>>,
+    ) {
+        let origin = if row.is_some() {
+            Origin::Formula
+        } else {
+            Origin::Ert
+        };
+        for key in command.keys() {
+            if command.name == "label" {
                 self.define(
                     file,
                     Definition {
-                        site: hit.site,
+                        site,
                         nth: None,
-                        key: hit.key,
+                        key: key.to_owned(),
                         location: None,
                         origin,
                         active,
-                        row: hit.row,
-                        target: hit.target,
+                        row,
+                        target: target.cloned(),
                     },
                 );
             } else if file.report {
                 self.reference(Reference {
-                    site: hit.site,
+                    site,
                     nth: 0,
-                    key: hit.key,
-                    command: hit.name,
+                    key: key.to_owned(),
+                    command: command.name.to_owned(),
                     origin,
                     active,
                     citation: false,
@@ -921,14 +916,6 @@ impl<'a, 'doc> Audit<'a, 'doc> {
             }
         }
     }
-}
-
-struct TexHit {
-    site: Site,
-    key: String,
-    name: String,
-    row: Option<usize>,
-    target: Option<Arc<Value>>,
 }
 
 fn empty_target() -> Value {

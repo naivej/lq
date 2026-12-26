@@ -410,7 +410,7 @@ pub(crate) fn formula_source_parts(
     (text, spans)
 }
 
-pub(crate) fn formula_source_node_at(
+pub(crate) fn tex_source_node_at(
     spans: &[(Range<usize>, NodeId)],
     offset: usize,
 ) -> Option<NodeId> {

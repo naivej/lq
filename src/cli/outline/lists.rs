@@ -4,8 +4,8 @@ use crate::counters::{float_kind, include_is_listings, is_longtable};
 use crate::excerpt::extract_children_text;
 use crate::latex_math::plan_formula_lines;
 use crate::text_utils::{
-    document_branches, formula_source, formula_source_node_at, formula_source_parts, inset_args,
-    inset_param, is_non_output_inset, listing_param, lyx_bool, split_keys,
+    document_branches, formula_source, formula_source_parts, inset_args, inset_param,
+    is_non_output_inset, listing_param, lyx_bool, split_keys, tex_source_node_at,
 };
 use crate::tracked_changes::{
     document_authors, get_header, is_change_opener, paragraph_break_marker, parse_change_marker,
@@ -547,7 +547,7 @@ impl<'a> Source<'a> {
             let line_node = if row.tex.is_empty() {
                 None
             } else {
-                formula_source_node_at(&spans, row.offset)
+                tex_source_node_at(&spans, row.offset)
             };
             catalog.push(
                 position,
