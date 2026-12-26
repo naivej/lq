@@ -1,7 +1,7 @@
 //! A saved document owns the input once. Each scanner event adds offsets
 //! into that input and a range in one ordered list of child IDs. A node
 //! needs owned fields only for an edit or for the public NodeData API.
-use super::{Document, Fields, NodeData, NodeId, NodeRef, Syntax};
+use super::{Arena, Document, Fields, NodeData, NodeId, NodeRef, Syntax};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -39,11 +39,21 @@ struct Row {
     children: Range<u32>,
 }
 
+/// Inserted fields follow one another in the edit buffer, in declaration
+/// order. A rollback can release a whole batch at its first byte offset.
+#[derive(Clone, Debug)]
+struct Added {
+    start: usize,
+    lengths: Fields<usize>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Source {
     text: Arc<String>,
     rows: Vec<Row>,
     children: Vec<NodeId>,
+    added: Vec<Added>,
+    buffer: String,
     // Shared callers of Document::node need stable references. Keep even
     // the slots out of memory until a caller asks for an owned node.
     owned: OnceLock<Vec<OnceLock<Box<NodeData>>>>,
@@ -55,11 +65,47 @@ impl Source {
     }
 
     pub(super) fn original(&self, id: NodeId) -> NodeRef<'_> {
+        if id.index() >= self.rows.len() {
+            let row = &self.added[id.index() - self.rows.len()];
+            let mut start = row.start;
+            let kind = row.lengths.map(|len| {
+                let range = start..start + len;
+                start += len;
+                &self.buffer[range]
+            });
+            return NodeRef {
+                kind,
+                children: &[],
+            };
+        }
         let row = &self.rows[id.index()];
         let range = &row.children;
         NodeRef {
             kind: row.kind.map(|span| span.read(&self.text)),
             children: &self.children[range.start as usize..range.end as usize],
+        }
+    }
+
+    pub(super) fn append(&mut self, node: Syntax<'_>) {
+        let start = self.buffer.len();
+        let lengths = node.map(|value| {
+            self.buffer.push_str(value);
+            value.len()
+        });
+        self.added.push(Added { start, lengths });
+        if let Some(nodes) = self.owned.get_mut() {
+            nodes.push(OnceLock::new());
+        }
+    }
+
+    pub(super) fn truncate(&mut self, checkpoint: usize) {
+        let keep = checkpoint - self.rows.len();
+        if let Some(first) = self.added.get(keep) {
+            self.buffer.truncate(first.start);
+            self.added.truncate(keep);
+            if let Some(nodes) = self.owned.get_mut() {
+                nodes.truncate(checkpoint);
+            }
         }
     }
 
@@ -75,7 +121,7 @@ impl Source {
     pub(super) fn node(&self, id: NodeId) -> &NodeData {
         let nodes = self.owned.get_or_init(|| {
             std::iter::repeat_with(OnceLock::new)
-                .take(self.rows.len())
+                .take(self.rows.len() + self.added.len())
                 .collect()
         });
         nodes[id.index()].get_or_init(|| {
@@ -116,6 +162,8 @@ impl SourceBuilder {
                 children: 0..0,
             }],
             children: Vec::new(),
+            buffer: String::new(),
+            added: Vec::new(),
             owned: OnceLock::new(),
         };
         Self {
@@ -153,7 +201,7 @@ impl SourceBuilder {
 
     pub(crate) fn finish(mut self) -> Document {
         self.close_to(0);
-        self.doc.source = Some(Box::new(self.source));
+        self.doc.arena = Arena::Saved(Box::new(self.source));
         self.doc
     }
 }

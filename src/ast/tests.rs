@@ -149,7 +149,7 @@ proptest! {
         let mut saved = parse_saved(Arc::new(text), false).unwrap().document;
         compare(&owned, &saved);
         prop_assert!(
-            saved.nodes.is_empty() && saved.source.as_ref().is_some_and(|source| source.clean()),
+            matches!(&saved.arena, Arena::Saved(source) if source.clean()),
             "reading and serializing copied the original document"
         );
         if initial_read {
@@ -170,6 +170,63 @@ proptest! {
             }
             saved.finish_edit();
             compare(&owned, &saved.clone());
+        }
+    }
+
+    #[test]
+    fn discarded_batches_release_new_content_before_ids_are_reused(
+        payloads in prop::collection::vec(
+            ("[a-zA-Z]{1,9}", prop::option::of("[a-z 字é🙂]{0,40}")),
+            1..90,
+        ),
+        keep in any::<u8>(),
+        read_back in any::<bool>(),
+    ) {
+        let text = "#LyX\n\\lyxformat 643\n";
+        let mut expected = parse(text, false).unwrap();
+        let mut actual = parse_saved(Arc::new(text.to_owned()), false)
+            .unwrap()
+            .document;
+        let initial = actual.node_count();
+        let keep = usize::from(keep) % (payloads.len() + 1);
+        for (i, (key, arg)) in payloads.iter().enumerate() {
+            let kind = match i % 4 {
+                0 => NodeKind::Property {
+                    key: key.clone(),
+                    value: arg.clone(),
+                },
+                1 => NodeKind::Text {
+                    text: arg.clone().unwrap_or_default(),
+                },
+                2 => NodeKind::Block {
+                    tag: key.clone(),
+                    args: arg.clone(),
+                    is_begin_variant: i % 8 == 2,
+                },
+                _ => NodeKind::Document,
+            };
+            let id = actual.alloc(kind.clone());
+            prop_assert_eq!(expected.alloc(kind), id);
+            if i < keep {
+                expected.push_child(expected.root(), id);
+                actual.push_child(actual.root(), id);
+            } else if read_back {
+                actual.node_mut(id).children.push(NodeId::from_index(1));
+            }
+        }
+        actual.discard_appended_nodes(initial + keep);
+        expected.discard_appended_nodes(initial + keep);
+        for i in keep..payloads.len() {
+            let value = format!("replacement {i}");
+            prop_assert_eq!(
+                alloc_text(&mut actual, &value),
+                alloc_text(&mut expected, &value)
+            );
+        }
+        compare(&actual, &expected);
+        for index in 0..actual.node_count() {
+            let id = NodeId::from_index(index);
+            prop_assert_eq!(actual.node(id), expected.node(id));
         }
     }
 }

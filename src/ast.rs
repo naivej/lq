@@ -53,7 +53,7 @@ pub(crate) enum Fields<T> {
 }
 
 impl<T> Fields<T> {
-    fn map<U>(self, convert: impl Fn(T) -> U) -> Fields<U> {
+    fn map<U>(self, mut convert: impl FnMut(T) -> U) -> Fields<U> {
         match self {
             Self::Document => Fields::Document,
             Self::Block {
@@ -162,11 +162,14 @@ impl NodeData {
 }
 
 #[derive(Clone, Debug)]
+enum Arena {
+    Editable(Vec<NodeData>),
+    Saved(Box<source::Source>),
+}
+
+#[derive(Clone, Debug)]
 pub struct Document {
-    // Parsed rows are a stable prefix. New nodes follow in the editable
-    // arena, with a common line table covering both.
-    source: Option<Box<source::Source>>,
-    nodes: Vec<NodeData>,
+    arena: Arena,
     lines: Vec<u32>,
     root: NodeId,
     originals: OriginalNodes,
@@ -179,7 +182,7 @@ pub struct Document {
 /// when multiple snapshot paths overlap or an edit detaches its subtree.
 #[derive(Clone, Debug, Default)]
 struct OriginalNodes {
-    source_len: usize,
+    saved_input: bool,
     slots: Vec<u32>,
     saved: Vec<NodeData>,
 }
@@ -207,8 +210,7 @@ impl Document {
 
     fn empty() -> Self {
         Self {
-            source: None,
-            nodes: Vec::new(),
+            arena: Arena::Editable(Vec::new()),
             lines: Vec::new(),
             root: NodeId(0),
             originals: OriginalNodes::default(),
@@ -230,29 +232,21 @@ impl Document {
         true
     }
 
-    fn source_len(&self) -> usize {
-        self.lines.len() - self.nodes.len()
-    }
-
     pub fn root(&self) -> NodeId {
         self.root
     }
 
     pub fn node(&self, id: NodeId) -> &NodeData {
-        let prefix = self.source_len();
-        if id.index() < prefix {
-            self.source.as_ref().unwrap().node(id)
-        } else {
-            &self.nodes[id.index() - prefix]
+        match &self.arena {
+            Arena::Editable(nodes) => &nodes[id.index()],
+            Arena::Saved(source) => source.node(id),
         }
     }
 
     pub(crate) fn view(&self, id: NodeId) -> NodeRef<'_> {
-        let prefix = self.source_len();
-        if id.index() < prefix {
-            self.source.as_ref().unwrap().view(id)
-        } else {
-            self.nodes[id.index() - prefix].view()
+        match &self.arena {
+            Arena::Editable(nodes) => nodes[id.index()].view(),
+            Arena::Saved(source) => source.view(id),
         }
     }
 
@@ -278,15 +272,12 @@ impl Document {
     }
 
     pub fn node_mut(&mut self, id: NodeId) -> &mut NodeData {
-        let prefix = self.source_len();
-        let node = if id.index() < prefix {
-            self.source.as_mut().unwrap().node_mut(id)
-        } else {
-            &mut self.nodes[id.index() - prefix]
+        let node = match &mut self.arena {
+            Arena::Editable(nodes) => &mut nodes[id.index()],
+            Arena::Saved(source) => source.node_mut(id),
         };
         let originals = &mut self.originals;
-        if let Some(i) = id.index().checked_sub(originals.source_len)
-            && let Some(slot) = originals.slots.get_mut(i)
+        if let Some(slot) = originals.slots.get_mut(id.index())
             && *slot == u32::MAX
         {
             *slot = originals.saved.len() as u32;
@@ -299,22 +290,22 @@ impl Document {
         debug_assert!(self.originals.slots.is_empty());
         // A pristine source is already the undo snapshot for every parsed
         // node. Only nodes owned before this edit need a first-write copy.
-        let prefix = if self.source.as_ref().is_some_and(|source| source.clean()) {
-            self.source_len()
+        if matches!(&self.arena, Arena::Saved(source) if source.clean()) {
+            self.originals.saved_input = true;
         } else {
-            0
-        };
-        self.originals.source_len = prefix;
-        self.originals.slots = vec![u32::MAX; self.node_count() - prefix];
+            self.originals.slots = vec![u32::MAX; self.node_count()];
+        }
     }
 
     pub(crate) fn before_edit(&self, id: NodeId) -> NodeRef<'_> {
-        let Some(index) = id.index().checked_sub(self.originals.source_len) else {
-            return self.source.as_ref().unwrap().original(id);
-        };
+        if self.originals.saved_input
+            && let Arena::Saved(source) = &self.arena
+        {
+            return source.original(id);
+        }
         self.originals
             .slots
-            .get(index)
+            .get(id.index())
             .and_then(|&slot| self.originals.saved.get(slot as usize))
             .map_or_else(|| self.view(id), NodeData::view)
     }
@@ -329,10 +320,13 @@ impl Document {
 
     pub(crate) fn alloc_at(&mut self, kind: NodeKind, line: u32) -> NodeId {
         let id = NodeId::from_index(self.node_count());
-        self.nodes.push(NodeData {
-            kind,
-            children: Vec::new(),
-        });
+        match &mut self.arena {
+            Arena::Editable(nodes) => nodes.push(NodeData {
+                kind,
+                children: Vec::new(),
+            }),
+            Arena::Saved(source) => source.append(kind.syntax()),
+        }
         self.lines.push(line);
         id
     }
@@ -352,13 +346,16 @@ impl Document {
         debug_assert!(self.originals.slots.is_empty());
         self.source_depth = 0;
         self.includes_children = false;
-        self.nodes[0].children.clear();
+        self.node_mut(self.root).children.clear();
         self.discard_appended_nodes(1);
     }
 
     /// Roll back detached nodes appended since the given arena length.
     pub(crate) fn discard_appended_nodes(&mut self, checkpoint: usize) {
-        self.nodes.truncate(checkpoint - self.source_len());
+        match &mut self.arena {
+            Arena::Editable(nodes) => nodes.truncate(checkpoint),
+            Arena::Saved(source) => source.truncate(checkpoint),
+        }
         self.lines.truncate(checkpoint);
     }
 
