@@ -3,5 +3,7 @@
 mod common;
 #[path = "properties/dump.rs"]
 mod dump;
+#[path = "properties/preview.rs"]
+mod preview;
 #[path = "properties/selectors.rs"]
 mod selectors;

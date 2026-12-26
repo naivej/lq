@@ -28,6 +28,11 @@ Set-Content -LiteralPath $large -Encoding utf8NoBOM -Value @"
 $($body)\end_body
 \end_document
 "@
+# Preview tests whether the paragraph after a list continues that list.
+$lists = Join-Path $dir 'lists.lyx'
+$alternating = "\begin_layout Itemize`nList item`n\end_layout`n\begin_layout Standard`nBody`n\end_layout`n" * 3000
+$sample = Get-Content -LiteralPath $large -Raw
+Set-Content -LiteralPath $lists -Encoding utf8NoBOM -Value $sample.Replace($body, $alternating)
 $cases = [ordered]@{
     'guide dump shallow' = 'dump', $guide, '--depth', '2'
     'guide dump full' = 'dump', $guide
@@ -42,6 +47,7 @@ $cases = [ordered]@{
     'guide preview' = 'preview', $guide
     '20k read' = 'read', $large, 'layout'
     '20k find' = 'find', $large, 'repeated'
+    '3k list breaks' = 'preview', $lists
     '20k preview' = 'preview', $large
     'guide positional' = 'read', $guide, 'layout ~ layout:nth-match(5)', '--count'
 }
@@ -58,7 +64,10 @@ function Measure-LqProcess($exe, $arguments) {
         $null = $process.Start()
         $drain = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
         $peak = 0L
-        while (!$process.WaitForExit(1)) {
+        while (!$process.HasExited) {
+            # A 1ms WaitForExit can sleep an entire timer tick on Windows
+            # and miss the peak of a short run.
+            $null = [Threading.Thread]::Yield()
             $process.Refresh()
             try { $peak = [Math]::Max($peak, $process.PeakWorkingSet64) }
             catch [InvalidOperationException] { break }

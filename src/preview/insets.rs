@@ -1184,7 +1184,7 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
         if !deleted {
             for alias in line.labels.iter().skip(1) {
                 let id = xml_id(alias);
-                if ctx.used_token_ids.insert(id.clone()) {
+                if ctx.used_token_ids.reserve(&id) {
                     anchors.push_str(&format!(r#"<span id="{}"></span>"#, escape_live_html(&id)));
                 }
             }

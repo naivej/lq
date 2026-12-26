@@ -7,6 +7,38 @@ use super::{
 use crate::address::{QueryIndex, node_selector};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::text_utils::special_char_spans;
+use std::collections::HashSet;
+
+/// Lookahead must see IDs already in the document (including equation
+/// aliases without tokens), but any IDs it reserves are temporary.
+#[derive(Default)]
+pub(super) struct TokenIds {
+    used: HashSet<String>,
+    probes: Vec<Vec<String>>,
+}
+
+impl TokenIds {
+    pub(super) fn reserve(&mut self, id: &str) -> bool {
+        if self.used.contains(id) {
+            return false;
+        }
+        self.used.insert(id.to_owned());
+        if let Some(probe) = self.probes.last_mut() {
+            probe.push(id.to_owned());
+        }
+        true
+    }
+
+    pub(super) fn begin_probe(&mut self) {
+        self.probes.push(Vec::new());
+    }
+
+    pub(super) fn end_probe(&mut self) {
+        for id in self.probes.pop().expect("paired preview probe") {
+            self.used.remove(&id);
+        }
+    }
+}
 
 pub(crate) fn inset_kind(ast: &Document, block: NodeId) -> String {
     crate::text_utils::inset_args(ast, block)
@@ -66,7 +98,7 @@ pub(crate) fn token_owner(ctx: &RenderCtx<'_>, node: NodeId) -> TokenOwner {
 }
 
 pub(crate) fn emit_token(ctx: &mut RenderCtx<'_>, id: &str, owner: &TokenOwner) {
-    ctx.used_token_ids.insert(id.to_string());
+    ctx.used_token_ids.reserve(id);
     let mut bundle = LiveTokenBundle {
         selector: owner.selector.clone(),
         line: owner.node.and_then(|node| ctx.source_line(node)),
@@ -87,19 +119,17 @@ pub(crate) fn emit_token(ctx: &mut RenderCtx<'_>, id: &str, owner: &TokenOwner) 
 
 pub(crate) fn take_owner_id(ctx: &mut RenderCtx<'_>, existing: Option<&str>) -> String {
     if let Some(existing) = existing
-        && !ctx.used_token_ids.contains(existing)
+        && ctx.used_token_ids.reserve(existing)
     {
-        ctx.used_token_ids.insert(existing.to_string());
-        return existing.to_string();
+        return existing.to_owned();
     }
-    ctx.tok_seq += 1;
-    let mut id = format!("tok-{}", ctx.tok_seq);
-    while ctx.used_token_ids.contains(&id) {
+    loop {
         ctx.tok_seq += 1;
-        id = format!("tok-{}", ctx.tok_seq);
+        let id = format!("tok-{}", ctx.tok_seq);
+        if ctx.used_token_ids.reserve(&id) {
+            return id;
+        }
     }
-    ctx.used_token_ids.insert(id.clone());
-    id
 }
 
 pub(crate) fn mapping_attrs(id: &str) -> String {

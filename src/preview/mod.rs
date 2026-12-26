@@ -728,7 +728,7 @@ fn render_html(
         current_layout: None,
         current_inset: None,
         foreign: None,
-        used_token_ids: HashSet::new(),
+        used_token_ids: mapping::TokenIds::default(),
         bibitem: 0,
         include_stack: options
             .file_path
@@ -931,7 +931,7 @@ pub(crate) struct RenderCtx<'a> {
     pub current_layout: Option<mapping::TokenOwner>,
     pub current_inset: Option<mapping::TokenOwner>,
     pub foreign: Option<ForeignInclude>,
-    pub used_token_ids: HashSet<String>,
+    used_token_ids: mapping::TokenIds,
     pub bibitem: u32,
     pub include_stack: Vec<String>,
     pub master_branches: HashMap<String, bool>,

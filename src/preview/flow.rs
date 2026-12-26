@@ -485,14 +485,14 @@ struct CounterSnap {
     in_float: bool,
     longtable_number: Option<String>,
     float_number_stack: Vec<String>,
-    tokens: Vec<super::LiveToken>,
+    tokens_len: usize,
     tok_seq: u32,
     current_layout: Option<mapping::TokenOwner>,
     current_inset: Option<mapping::TokenOwner>,
-    used_token_ids: std::collections::HashSet<String>,
 }
 
-fn snapshot_counters(ctx: &RenderCtx<'_>) -> CounterSnap {
+fn snapshot_counters(ctx: &mut RenderCtx<'_>) -> CounterSnap {
+    ctx.used_token_ids.begin_probe();
     CounterSnap {
         changes_len: ctx.changes.len(),
         change_seq: ctx.change_seq,
@@ -505,11 +505,10 @@ fn snapshot_counters(ctx: &RenderCtx<'_>) -> CounterSnap {
         in_float: ctx.in_float,
         longtable_number: ctx.longtable_number.clone(),
         float_number_stack: ctx.float_number_stack.clone(),
-        tokens: ctx.tokens.clone(),
+        tokens_len: ctx.tokens.len(),
         tok_seq: ctx.tok_seq,
         current_layout: ctx.current_layout.clone(),
         current_inset: ctx.current_inset.clone(),
-        used_token_ids: ctx.used_token_ids.clone(),
     }
 }
 
@@ -525,11 +524,11 @@ fn restore_counters(ctx: &mut RenderCtx<'_>, snap: CounterSnap) {
     ctx.in_float = snap.in_float;
     ctx.longtable_number = snap.longtable_number;
     ctx.float_number_stack = snap.float_number_stack;
-    ctx.tokens = snap.tokens;
+    ctx.tokens.truncate(snap.tokens_len);
     ctx.tok_seq = snap.tok_seq;
     ctx.current_layout = snap.current_layout;
     ctx.current_inset = snap.current_inset;
-    ctx.used_token_ids = snap.used_token_ids;
+    ctx.used_token_ids.end_probe();
 }
 
 fn is_break_chrome_only(html: &str) -> bool {

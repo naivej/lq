@@ -1,0 +1,61 @@
+use crate::common::WorkDir;
+use lq::{LivePreviewResponse, build_live_response, parse, query, validate_live_response};
+use proptest::prelude::*;
+use std::collections::HashSet;
+use std::fs;
+
+fn preview(header: &str, body: &str) -> (lq::Document, LivePreviewResponse) {
+    let work = WorkDir::new();
+    fs::write(
+        work.path().join("article.layout"),
+        "Style Standard\n  Align Block\nEnd\n",
+    )
+    .unwrap();
+    let input = format!(
+        "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n{header}\\end_header\n\\begin_body\n{body}\\end_body\n\\end_document\n"
+    );
+    let doc = parse(&input, false).unwrap();
+    let result = build_live_response(
+        &work.path().join("paper.lyx"),
+        &doc,
+        &input,
+        None,
+        Some(work.path()),
+        Some(&lq::hash_text(&input)),
+    )
+    .unwrap();
+    (doc, result.response)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
+
+    #[test]
+    fn list_lookahead_never_consumes_tokens_or_changes(
+        runs in prop::collection::vec((0..3usize, any::<bool>(), any::<bool>()), 1..14)
+    ) {
+        let mut body = String::new();
+        for (i, &(layout, delete, gap)) in runs.iter().enumerate() {
+            let style = ["Itemize", "Enumerate", "Description"][layout];
+            let kind = if delete { "deleted" } else { "inserted" };
+            body.push_str(&format!("\\begin_layout {style}\nTerm{i} definition\n\\end_layout\n"));
+            if gap { body.push_str("\\begin_layout Standard\n\\end_layout\n"); }
+            body.push_str(&format!("\\begin_layout Standard\n\\change_{kind} 17 {i}\nword{i}\n\\change_unchanged\n\\begin_inset Formula $x_{i}$\n\\end_inset\n\\end_layout\n"));
+        }
+        let (doc, render) = preview("\\author 17 \"Test Reader\"\n", &body);
+        prop_assert_eq!(render.changes.len(), runs.len());
+        let mut ids = HashSet::new();
+        for token in &render.tokens {
+            prop_assert!(ids.insert(&token.id));
+            prop_assert!(render.html.contains(&format!("data-ref=\"{}\"", token.id)), "missing {}", token.id);
+            let selected = query(&doc, &token.bundle.selector).unwrap();
+            prop_assert_eq!(selected.len(), 1, "{}", token.bundle.selector);
+        }
+        for (index, change) in render.changes.iter().enumerate() {
+            prop_assert_eq!(change.ordinal as usize, index + 1);
+            prop_assert_eq!(&change.snippet, &format!("word{index}"));
+            prop_assert!(ids.contains(&change.anchor_id));
+        }
+        validate_live_response(&serde_json::to_value(&render).unwrap()).unwrap();
+    }
+}
