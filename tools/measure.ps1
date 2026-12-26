@@ -61,6 +61,14 @@ for ($i = 0; $i -lt 16; $i++) {
     $boxes = $item + "\begin_layout Standard`n\begin_inset Box Boxed`nstatus collapsed`n`n$boxes`n\end_inset`n\end_layout"
 }
 Set-Content -LiteralPath $nested -Encoding utf8NoBOM -Value $sample.Replace($body, "$item$boxes`n")
+# A search through nested boxes should inspect the innermost prose once,
+# even when each enclosing layout excludes paragraphs containing a word.
+$nestedText = Join-Path $dir 'nested-prose.lyx'
+if ('16 nested exclusions' -match $Filter) {
+    $prose = "\emph on`nRevised`n\emph default`n draft.`n" * 3000
+    $content = $boxes.Replace("Body text", $prose)
+    Set-Content -LiteralPath $nestedText -Encoding utf8NoBOM -Value $sample.Replace($body, "$content`n")
+}
 # The document language follows the preamble. Each paragraph needs its
 # direction, even when its own first character overrides that language.
 $preamble = Join-Path $dir 'preamble.lyx'
@@ -164,7 +172,7 @@ if ('6MiB pasted revision' -match $Filter -or '6MiB regex sparse' -match $Filter
 # Every change has a different timestamp. Read filters only need the
 # regions, whereas a write must retain original authors and timestamps.
 $dated = Join-Path $dir 'dated.lyx'
-if ('40k dated changes' -match $Filter) {
+if ('40k dated changes' -match $Filter -or '40k dated edit' -match $Filter) {
     $datedRuns = foreach ($i in 1..40000) {
         "\change_inserted 2 $(1712710231 + $i)`nold`n\change_unchanged`n.`n"
     }
@@ -328,6 +336,8 @@ $cases = [ordered]@{
     '12k styled notes' = 'read', $rich, 'text:property(emph):property(family=sans):change(current)', '--count'
     '12k nested filters' = 'read', $rich, 'layout[Standard]:not(inset[Note]):not(text:property(lang=french)):not(:contains("Unknown"))', '--count'
     '40k dated changes' = 'read', $dated, 'text:change(inserted)', '--count'
+    '40k dated edit' = 'set', $edit, 'text:change(inserted):last', 'new'
+    '16 nested exclusions' = 'read', $nestedText, 'layout:not(:contains("missing"))', '--count'
     '20k exclusions' = 'read', $large, 'layout:not(inset[Foot]):not(layout[Section]):not(:contains("missing"))', '--count'
     '20k count' = 'read', $large, 'layout[Standard]', '--count'
     '20k read' = 'read', $large, 'layout'
@@ -443,6 +453,8 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $styled -Destination $edit
     } elseif ($name -eq '400 table rows replay') {
         Copy-Item -LiteralPath $table -Destination $edit
+    } elseif ($name -eq '40k dated edit') {
+        Copy-Item -LiteralPath $dated -Destination $edit
     } elseif ($name -like '800 *') {
         Copy-Item -LiteralPath $review -Destination $edit
     } elseif ($name -in '20k tracked replace', '20k undo', '20k delete one', '20k untracked delete', '20k insert one') {

@@ -568,6 +568,81 @@ proptest! {
         }
     }
 
+    // A change on an inset hides its whole subtree from one revision.
+    // Switching twice can make a phrase visible to an inner layout but
+    // absent from both revisions of an outer layout. :not(:contains)
+    // checks each descendant independently, including its own revision.
+    #[test]
+    fn nested_prose_stays_in_one_revision_at_every_enclosing_boundary(
+        layers in prop::collection::vec((0..3usize, any::<bool>()), 1..12),
+        leaf in 0..3usize,
+        word in "[éβ文𝄞a-z]{1,12}",
+        absent in any::<bool>(),
+    ) {
+        let marker = [
+            "\\change_unchanged",
+            "\\change_inserted 1 42",
+            "\\change_deleted 2 41",
+        ];
+        let mut src = String::from("\\begin_layout Root\n");
+        let mut region = 0;
+        let mut regions = vec![0];
+        let mut visible = true;
+        for (kind, hidden) in layers {
+            let tag = if hidden { "Note Comment" } else { "Foot" };
+            visible &= !hidden;
+            if kind != 0 {
+                region = kind;
+            }
+            src.push_str(&format!(
+                "{}\n\\begin_inset {tag}\nstatus open\n\\begin_layout Plain Layout\n",
+                marker[kind]
+            ));
+            regions.push(region);
+        }
+        src.push_str(&format!(
+            "{}\nbegin\n\\backslash\n\\emph on\n{word}\n\\emph default\nend\n",
+            marker[leaf]
+        ));
+        let finish = if leaf == 0 { region } else { leaf };
+        src.push_str(&"\\end_layout\n\\end_inset\n".repeat(regions.len() - 1));
+        src.push_str("\\end_layout\n");
+        let doc = parse(&src, true).unwrap();
+        let phrase = format!("begin\\{word}{}", if absent { "x" } else { "end" });
+        let rows = query(&doc, "layout").unwrap();
+        let in_revision = |i: usize| {
+            [1usize, 2]
+                .iter()
+                .any(|&excluded| excluded != finish && !regions[i..].contains(&excluded))
+        };
+        let targets = |invert: bool| {
+            rows.iter()
+                .enumerate()
+                .filter_map(|(i, &id)| {
+                    let hit = |at| !absent && visible && in_revision(at);
+                    let wanted = if invert {
+                        !(i..rows.len()).any(hit)
+                    } else {
+                        hit(i)
+                    };
+                    wanted.then_some(id)
+                })
+                .collect::<Vec<_>>()
+        };
+        prop_assert_eq!(
+            query(&doc, &format!("layout:contains('{phrase}')")).unwrap(),
+            targets(false)
+        );
+        prop_assert_eq!(
+            query(&doc, &format!("layout:not(:contains('{phrase}'))")).unwrap(),
+            targets(true)
+        );
+        let hidden = query(&doc, &format!("inset[Note] layout:contains('{phrase}')")).unwrap();
+        if !absent && !visible && in_revision(rows.len() - 1) {
+            prop_assert!(hidden.contains(rows.last().unwrap()));
+        }
+    }
+
     #[test]
     fn contains_and_its_negation_partition_styled_original_and_current_prose(
         a in "[a-zéπ]{1,6}",
