@@ -1,4 +1,4 @@
-//! Outline discovery only needs structure, not the text of every paragraph.
+//! Sparse trees for Outline discovery and single change lookups.
 //! Keep inset parameters, TeX evidence and the marker in force at each
 //! nested block. Count the remaining change openers against their layout.
 //! A scoped request can select arbitrary text, so it uses the complete tree.
@@ -6,7 +6,7 @@
 use crate::ast::{Document, NodeId, Syntax};
 use crate::parser::{ParseError, TreeBuilder, visit_document};
 use crate::text_utils::is_change_marker_key;
-use crate::tracked_changes::is_change_opener;
+use crate::tracked_changes::{is_change_closer, is_change_opener};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -79,4 +79,66 @@ pub(super) fn parse(text: &str) -> Result<(Document, HashMap<NodeId, usize>), Pa
         }
     })?;
     Ok((tree.doc, skipped))
+}
+
+pub(super) struct ChangePick {
+    pub doc: Document,
+    pub marker: Option<NodeId>,
+}
+
+/// Keep every structural node for stable selectors, including the parents
+/// of hidden changes. Count ordinary paragraph markers in saved order.
+/// Once we reach the requested one, keep its contents through the closing
+/// marker, including nested insets and adjacent edits by the same author.
+///
+/// Other ways to enter the Changes list (e.g. table axes or AddToToc)
+/// remain present. The caller checks that our candidate is the first
+/// surviving entry before using this projection.
+pub(super) fn pick_change(text: &str, nth: usize) -> Result<Option<ChangePick>, ParseError> {
+    let mut tree = TreeBuilder::new();
+    let mut parents = Vec::new();
+    let mut documents = 0;
+    let mut bodies = 0;
+    let mut remaining = nth;
+    let mut marker = None;
+    let mut capture = None;
+    visit_document(text, |depth, line, kind| {
+        parents.truncate(depth);
+        if capture.is_some_and(|start| depth < start) {
+            capture = None;
+        }
+        if let Syntax::Block { tag, .. } = kind {
+            if depth == 0 && tag == "document" {
+                documents += 1;
+            }
+            if parents == ["document"] && tag == "body" {
+                bodies += 1;
+            }
+            parents.push(tag);
+        } else if capture == Some(depth)
+            && matches!(kind, Syntax::Property { key, .. } if is_change_closer(key))
+        {
+            capture = None;
+        } else if capture.is_none()
+            && parents.starts_with(&["document", "body"])
+            && parents.last() == Some(&"layout")
+        {
+            if let Syntax::Property { key, .. } = kind
+                && is_change_opener(key)
+                && remaining != 0
+            {
+                remaining -= 1;
+                if remaining == 0 {
+                    marker = Some(tree.push(depth, line, kind));
+                    capture = Some(depth);
+                }
+            }
+            return;
+        }
+        tree.push(depth, line, kind);
+    })?;
+    Ok((documents == 1 && bodies == 1).then_some(ChangePick {
+        doc: tree.doc,
+        marker,
+    }))
 }

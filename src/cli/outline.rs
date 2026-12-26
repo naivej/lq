@@ -78,6 +78,33 @@ pub(super) fn run_outline(
     let text = super::common::read_lyx_source(file_path)?;
     let discover = flags.bool("lists");
     let selector = flags.str("scope");
+    let list = requested.unwrap_or(TOC);
+    let selection = Selection::parse(flags, list);
+    if !discover
+        && selector.is_none()
+        && list == "change"
+        && let Ok(pick) = &selection
+        && let Some(nth) = pick.nth
+        && let Some(candidate) = discovery::pick_change(&text, nth)
+            .map_err(|e| CliError::new("PARSE_ERROR", e.message))?
+    {
+        let doc = &candidate.doc;
+        let body = find_body(doc);
+        let source = Source::new(doc, file, config, &body, false);
+        let mut entries = source.entries(&body, list, Some(1));
+        // Any earlier structural changes shift the ordinal. Let the
+        // complete catalog resolve those positions and their snippets.
+        if entries.first().map(|entry| entry.node) == candidate.marker {
+            entries.truncate(1);
+            if let Some(entry) = entries.first_mut() {
+                entry.nth = nth;
+            }
+            source.print_list(list, pick, entries, |node| {
+                source.visibility().is_visible(node)
+            });
+            return Ok(());
+        }
+    }
     let (document, skipped) = if discover && selector.is_none() {
         discovery::parse(&text)
     } else {
@@ -97,8 +124,7 @@ pub(super) fn run_outline(
             "--lists accepts only --scope. Run 'lq outline --help'.",
         ));
     }
-    let list = requested.unwrap_or(TOC);
-    let pick = Selection::parse(flags, list)?;
+    let pick = selection?;
     let body = find_body(doc);
     let audit = matches!(list, LABEL | BROKEN_REFS);
     let source = Source::new(doc, file, config, &body, discover || audit);
@@ -154,27 +180,14 @@ pub(super) fn run_outline(
     } else {
         // A text filter on the contents list retains ancestor headings.
         let single = pick.nth.filter(|_| list != TOC || pick.filter.is_none());
-        let mut entries = source.entries(&body, list, single);
+        let entries = source.entries(&body, list, single);
         if entries.is_empty() && !source.known_list(list) {
             return Err(CliError::new(
                 "INVALID_LIST",
                 format!("Unknown Outline list '{list}'. Run 'lq outline FILE --lists'."),
             ));
         }
-        let visible: Vec<_> = entries
-            .iter()
-            .map(|entry| eligible(list, entry.node) && pick.accepts_level(entry))
-            .collect();
-        if list == TOC {
-            set_heading_parents(&mut entries, &source.addresses.visibility);
-        }
-        let items = pick.project(&mut entries, &visible, list != TOC);
-        print_json(OutlineList {
-            list,
-            name: source.list_name(list),
-            items,
-            coverage: None,
-        });
+        source.print_list(list, &pick, entries, |node| eligible(list, node));
     }
     Ok(())
 }
@@ -345,6 +358,29 @@ fn set_heading_parents(entries: &mut [Entry], visibility: &crate::text_utils::No
 }
 
 impl<'a> Source<'a> {
+    fn print_list(
+        &self,
+        list: &str,
+        pick: &Selection<'_>,
+        mut entries: Vec<Entry>,
+        eligible: impl Fn(NodeId) -> bool,
+    ) {
+        let visible: Vec<_> = entries
+            .iter()
+            .map(|entry| eligible(entry.node) && pick.accepts_level(entry))
+            .collect();
+        if list == TOC {
+            set_heading_parents(&mut entries, &self.addresses.visibility);
+        }
+        let items = pick.project(&mut entries, &visible, list != TOC);
+        print_json(OutlineList {
+            list,
+            name: self.list_name(list),
+            items,
+            coverage: None,
+        });
+    }
+
     fn new(
         doc: &'a Document,
         file: &Path,

@@ -171,4 +171,77 @@ proptest! {
         let expected = pick_group(&report["items"], n);
         prop_assert_eq!(&single["items"], &json!(expected), "{}", report);
     }
+
+    // The unscoped picker may discard unrelated runs. A custom list
+    // member or a table edit can take an ordinal before a text marker.
+    #[test]
+    fn single_change_matches_the_saved_run_across_owners_and_adjacent_markers(
+        actions in prop::collection::vec((0..8usize, any::<bool>(), 0..4usize), 1..28),
+        custom in any::<bool>(),
+        source_lines in any::<bool>(),
+        crlf in any::<bool>(),
+        filter in any::<bool>(),
+        choice in any::<usize>(),
+    ) {
+        let session = MutationSession::with_config(json!({"sourceLines": source_lines}));
+        let mut content = String::new();
+        let mut body = String::new();
+        for (i, (action, split, end)) in actions.iter().copied().enumerate() {
+            let word = format!("Text{i} λ\n");
+            let a = format!("\\change_inserted 1 {}\n", 100 + i);
+            let b = format!("\\change_deleted 2 {}\n", 300 + i);
+            match action {
+                0 | 1 => content.push_str(&format!("{a}{word}")),
+                2 => content.push_str(&format!("{b}{word}")),
+                3 => content.push_str(&format!("{a}\\emph on\n{word}\\emph default\n{a}Tail\n")),
+                4 => {
+                    let child = layout("Plain Layout", &format!("{b}{word}"));
+                    content.push_str(&a);
+                    content.push_str(&inset("Foot", &child));
+                    content.push_str("Outside\n");
+                }
+                5 => {
+                    let child = layout("Plain Layout", &format!("{a}{word}"));
+                    content.push_str(&inset(
+                        "Branch draft",
+                        &format!("inverted {}\n{child}", end % 2),
+                    ));
+                }
+                6 => content.push_str(&super::outline_lists::table_change(600 + i)),
+                _ => content.push_str(&inset("Formula $q$", "")),
+            }
+            if end == 0 {
+                content.push_str("\\change_unchanged\n");
+            }
+            if split {
+                body.push_str(&layout(
+                    if end == 2 { "Case" } else { "Standard" },
+                    &content,
+                ));
+                content.clear();
+            }
+        }
+        body.push_str(&layout("Standard", &content));
+        let header = if custom {
+            super::outline_lists::HEADER.replace("AddToToc cases", "AddToToc change")
+        } else {
+            super::outline_lists::HEADER.to_owned()
+        };
+        let file = session.write_lyx("ordinal.lyx", &body, &header);
+        if crlf {
+            let raw = fs::read_to_string(&file).unwrap();
+            fs::write(&file, raw.replace('\n', "\r\n")).unwrap();
+        }
+        let n = 1 + choice % (actions.len() + 2);
+        let mut args = vec!["change"];
+        if filter {
+            args.extend(["--filter", "teXt"]);
+        }
+        let report = outline(&session, &file, &args);
+        let pick = n.to_string();
+        args.extend(["--nth", &pick]);
+        let selected = outline(&session, &file, &args);
+        let wanted = pick_group(&report["items"], n);
+        prop_assert_eq!(&selected["items"], &json!(wanted), "{} in {}", report, body);
+    }
 }

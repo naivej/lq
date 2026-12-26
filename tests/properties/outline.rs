@@ -19,7 +19,7 @@ fn summary(report: &Value) -> BTreeMap<&str, usize> {
     counts
 }
 
-fn table_change(n: usize) -> String {
+pub(super) fn table_change(n: usize) -> String {
     inset(
         "Tabular",
         &format!(
