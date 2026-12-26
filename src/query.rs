@@ -1,5 +1,8 @@
 //! Selector parse + match (Deno `query.ts`).
 
+mod positions;
+
+use self::positions::Positions;
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
 use crate::text_utils::{
@@ -1281,30 +1284,16 @@ impl SiblingMatches {
     fn emit(
         &mut self,
         start: usize,
-        preceding: i64,
-        formula: (i32, i32),
+        preceding: u64,
+        positions: Positions,
         repeats: bool,
         out: &mut Vec<NodeId>,
     ) {
-        let (a, b) = (i64::from(formula.0), i64::from(formula.1));
-        let lo = preceding + 1;
-        let hi = preceding + (self.hits.len() - start) as i64;
-        if a == 0 {
-            if (lo..=hi).contains(&b) {
-                out.push(self.hits[start + (b - lo) as usize]);
-            }
+        let Some((from, to, step)) = positions.segment(preceding, self.hits.len() - start) else {
             return;
-        }
-        let stride = a.abs();
-        let begin = if a > 0 { lo.max(b) } else { lo };
-        let end = if a < 0 { hi.min(b) } else { hi };
-        let first = begin + (b - begin).rem_euclid(stride);
-        if first > end {
-            return;
-        }
-        let from = start + (first - lo) as usize;
-        let mut to = start + (end - preceding) as usize;
-        let step = stride as usize;
+        };
+        let from = start + from;
+        let mut to = start + to;
         if !repeats {
             let seen = self.emitted.entry(from % step).or_insert(self.hits.len());
             to = to.min(*seen);
@@ -1326,29 +1315,11 @@ fn sibling_matches(
     scope: &NonOutputScope<'_>,
 ) -> Result<(Vec<NodeId>, usize), QueryError> {
     let part = &steps[0];
-    let first_filter = part.pseudos.iter().position(|p| {
-        matches!(
-            p.name,
-            PseudoName::First
-                | PseudoName::Last
-                | PseudoName::NthMatch
-                | PseudoName::Adjacent
-                | PseudoName::Until
-        )
-    });
-    let filter = first_filter.map(|i| &part.pseudos[i]);
-    let last_only = filter.is_some_and(|p| p.name == PseudoName::Last);
-    let nth = filter
-        .filter(|p| p.name == PseudoName::NthMatch)
-        .and_then(|p| p.arg_raw.as_deref())
-        .and_then(parse_nth_match_formula);
-    // match_node already applied the non-positional predicates. Only consume
-    // an ordinal here when no earlier :until or :adjacent can alter its rank.
-    let consumed = if nth.is_some() || last_only {
-        first_filter.unwrap() + 1
-    } else {
-        0
-    };
+    let consumed = part
+        .pseudos
+        .iter()
+        .position(|p| matches!(p.name, PseudoName::Until | PseudoName::Adjacent))
+        .unwrap_or(part.pseudos.len());
     let repeats = steps
         .iter()
         .flat_map(|step| &step.pseudos)
@@ -1366,9 +1337,8 @@ fn sibling_matches(
                 ..Default::default()
             });
     }
-    let mut out = Vec::new();
-    let mut preceding = 0;
-    for ctx in contexts {
+    let mut total = 0;
+    for ctx in contexts.clone() {
         let matches = ranges.get_mut(&ctx.parent).expect("indexed parent");
         if matches.offsets.is_empty() {
             matches.scan(
@@ -1381,16 +1351,16 @@ fn sibling_matches(
             )?;
         }
         let start = matches.offsets[ctx.index + 1 - matches.first];
-        if start == matches.hits.len() {
-            continue;
-        }
-        if last_only {
-            out.clear();
-            out.push(matches.hits[matches.hits.len() - 1]);
-        } else {
-            matches.emit(start, preceding, nth.unwrap_or((1, 1)), repeats, &mut out);
-            preceding += (matches.hits.len() - start) as i64;
-        }
+        total += (matches.hits.len() - start) as u64;
+    }
+    let positions = Positions::select(total, &part.pseudos[..consumed]);
+    let mut out = Vec::new();
+    let mut preceding = 0;
+    for ctx in contexts {
+        let matches = ranges.get_mut(&ctx.parent).expect("indexed parent");
+        let start = matches.offsets[ctx.index + 1 - matches.first];
+        matches.emit(start, preceding, positions, repeats, &mut out);
+        preceding += (matches.hits.len() - start) as u64;
     }
     Ok((out, consumed))
 }
@@ -1616,36 +1586,37 @@ pub(crate) fn query_groups(
                 }
             }
 
-            for p in &part.pseudos[consumed..] {
-                if p.name == PseudoName::First && !next_nodes.is_empty() {
-                    next_nodes = vec![next_nodes[0]];
-                } else if p.name == PseudoName::Last && !next_nodes.is_empty() {
-                    let last = next_nodes[next_nodes.len() - 1];
-                    next_nodes = vec![last];
-                } else if p.name == PseudoName::NthMatch
-                    && let Some(ref arg) = p.arg_raw
-                {
-                    if let Some((a, b)) = parse_nth_match_formula(arg) {
-                        let a = i64::from(a);
-                        let b = i64::from(b);
-                        next_nodes = next_nodes
-                            .into_iter()
-                            .enumerate()
-                            .filter(|(idx, _)| {
-                                let n = (*idx as i64) + 1;
-                                if a == 0 {
-                                    n == b
-                                } else {
-                                    let difference = n - b;
-                                    difference % a == 0 && difference / a >= 0
-                                }
+            while consumed < part.pseudos.len() {
+                let p = &part.pseudos[consumed];
+                if !matches!(p.name, PseudoName::Adjacent | PseudoName::Until) {
+                    let filters = &part.pseudos[consumed..];
+                    let n = filters
+                        .iter()
+                        .position(|p| matches!(p.name, PseudoName::Adjacent | PseudoName::Until))
+                        .unwrap_or(filters.len());
+                    if filters[..n].iter().any(|p| {
+                        matches!(
+                            p.name,
+                            PseudoName::First | PseudoName::Last | PseudoName::NthMatch
+                        )
+                    }) {
+                        let positions = Positions::select(next_nodes.len() as u64, &filters[..n]);
+                        next_nodes = positions
+                            .segment(0, next_nodes.len())
+                            .map(|(start, end, step)| {
+                                next_nodes[start..end]
+                                    .iter()
+                                    .step_by(step)
+                                    .copied()
+                                    .collect()
                             })
-                            .map(|(_, id)| id)
-                            .collect();
-                    } else {
-                        next_nodes.clear();
+                            .unwrap_or_default();
                     }
-                } else if p.name == PseudoName::Adjacent
+                    consumed += n;
+                    continue;
+                }
+                consumed += 1;
+                if p.name == PseudoName::Adjacent
                     && let Some(ref arg) = p.arg_raw
                 {
                     let inner = parse_selector_part(arg, true)?;

@@ -88,6 +88,37 @@ proptest! {
     }
 
     #[test]
+    fn composed_filters_keep_the_original_order_even_when_the_stride_exceeds_the_document(
+        size in 1..26usize, sibling in any::<bool>(),
+        filters in prop::collection::vec((0..6u8, -6..7i32, -5..50i32), 1..8)
+    ) {
+        let doc = parse(&"\\begin_layout Standard\nx\n\\end_layout\n".repeat(size), true).unwrap();
+        let nodes = query(&doc, "layout").unwrap();
+        let mut expected = if sibling {
+            (1..size).flat_map(|start| nodes[start..].iter().copied()).collect()
+        } else { nodes };
+        let mut selector = if sibling { "layout ~ layout" } else { "layout" }.to_owned();
+        for (kind, a, b) in filters {
+            match kind {
+                0 => { selector.push_str(":first"); expected.truncate(1); }
+                1 => { selector.push_str(":last"); expected = expected.last().copied().into_iter().collect(); }
+                _ => {
+                    let (a, b) = if kind == 2 { (0, b) } else if kind == 3 { (i32::MAX, 1) } else { (a,b) };
+                    selector.push_str(&format!(":nth-match({a}n{b:+})"));
+                    expected = expected.into_iter().enumerate().filter_map(|(index, node)| {
+                        let diff = index as i64 + 1 - i64::from(b);
+                        let keep = if a == 0 { diff == 0 } else {
+                            diff % i64::from(a) == 0 && diff / i64::from(a) >= 0
+                        };
+                        keep.then_some(node)
+                    }).collect();
+                }
+            }
+        }
+        prop_assert_eq!(query(&doc, &selector).unwrap(), unique(expected), "{}", selector);
+    }
+
+    #[test]
     fn paragraph_state_stays_local_and_inner_closers_restore_the_outer_region(
         runs in prop::collection::vec((0..3usize, any::<bool>(), 0..3usize), 1..18)
     ) {
