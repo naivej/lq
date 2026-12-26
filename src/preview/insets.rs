@@ -738,8 +738,7 @@ fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool
         };
         if let Some(no) = number {
             let snippet: String = line
-                .tex
-                .replace("\\label{", "")
+                .body()
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")

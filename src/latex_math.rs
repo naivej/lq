@@ -432,6 +432,7 @@ pub struct UnwrappedLatex {
 #[derive(Clone, Debug)]
 pub(crate) struct FormulaLine<'a> {
     pub tex: &'a str,
+    body: Cow<'a, str>,
     pub offset: usize,
     pub consumes_number: bool,
     pub labels: Vec<String>,
@@ -526,20 +527,39 @@ fn match_display_env(s: &str) -> Option<(&str, &str)> {
     Some((env, body))
 }
 
-fn strip_labels(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(idx) = rest.find("\\label{") {
-        out.push_str(&rest[..idx]);
-        rest = &rest[idx + "\\label{".len()..];
-        if let Some(end) = rest.find('}') {
-            rest = &rest[end + 1..];
-        } else {
-            break;
+/// Omit the control sequences consumed by a caller. Typical formulas
+/// need only one slice, even when they end with a label or a tag.
+fn without_controls<'a>(
+    text: &'a str,
+    mut consume: impl FnMut(&str, &'a str) -> Option<&'a str>,
+) -> Cow<'a, str> {
+    let mut kept = Cow::Borrowed("");
+    let mut append = |piece: &'a str| {
+        if kept.is_empty() {
+            kept = Cow::Borrowed(piece);
+        } else if !piece.is_empty() {
+            kept.to_mut().push_str(piece);
+        }
+    };
+    let mut start = 0;
+    for (index, name, after) in tex_controls(text) {
+        if index >= start
+            && let Some(rest) = consume(name, after)
+        {
+            append(&text[start..index]);
+            start = text.len() - rest.len();
         }
     }
-    out.push_str(rest);
-    out
+    append(&text[start..]);
+    kept
+}
+
+fn command_argument(after: &str) -> Option<(Cow<'_, str>, &str)> {
+    let mut after = after.trim_start();
+    while let Some(comment) = after.strip_prefix('%') {
+        after = comment.split_once('\n')?.1.trim_start();
+    }
+    braced_argument(after)
 }
 
 pub fn unwrap_latex_source(source: &str) -> UnwrappedLatex {
@@ -548,26 +568,15 @@ pub fn unwrap_latex_source(source: &str) -> UnwrappedLatex {
         display: peeled.display,
         numbered: peeled.numbered,
         env: peeled.env,
-        body: strip_labels(peeled.raw_body).trim().to_string(),
+        body: without_controls(peeled.raw_body, |name, after| {
+            if name != "label" {
+                return None;
+            }
+            Some(command_argument(after)?.1)
+        })
+        .trim()
+        .to_string(),
     }
-}
-
-fn extract_tag(body: &str) -> Option<FormulaTag> {
-    let (_, _, after) = tex_controls(body).find(|(_, name, _)| *name == "tag")?;
-    let (star, after) = if let Some(rest) = after.strip_prefix('*') {
-        (true, rest)
-    } else {
-        (false, after)
-    };
-    let after = after.trim_start().strip_prefix('{')?;
-    let end = after.find('}')?;
-    if after[..end].contains('{') {
-        return None;
-    }
-    Some(FormulaTag {
-        star,
-        text: after[..end].to_string(),
-    })
 }
 
 fn split_top_level<'a>(s: &'a str, sep: &str) -> Vec<&'a str> {
@@ -657,6 +666,10 @@ pub(crate) struct LiteralCommand<'a> {
     argument: Cow<'a, str>,
 }
 
+fn literal_key(key: &str) -> bool {
+    !key.is_empty() && !key.contains(['{', '}', '#', '\\', '%'])
+}
+
 impl LiteralCommand<'_> {
     pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
         let keys = if matches!(self.name, "cref" | "Cref") {
@@ -666,7 +679,7 @@ impl LiteralCommand<'_> {
         };
         keys.into_iter()
             .map(str::trim)
-            .filter(|key| !key.is_empty() && !key.contains(['{', '}', '#', '\\', '%']))
+            .filter(|key| literal_key(key))
     }
 }
 
@@ -687,14 +700,10 @@ pub(crate) fn literal_commands(source: &str) -> impl Iterator<Item = LiteralComm
         ) {
             return None;
         }
-        let mut after = after.trim_start();
-        while let Some(comment) = after.strip_prefix('%') {
-            after = comment.split_once('\n')?.1.trim_start();
-        }
         Some(LiteralCommand {
             offset,
             name,
-            argument: braced_argument(after)?.0,
+            argument: command_argument(after)?.0,
         })
     })
 }
@@ -767,12 +776,53 @@ fn braced_argument(after: &str) -> Option<(Cow<'_, str>, &str)> {
     None
 }
 
-fn has_nonumber(tex: &str) -> bool {
-    contains_cmd(tex, "nonumber") || contains_cmd(tex, "notag")
-}
+impl<'a> FormulaLine<'a> {
+    fn parse(tex: &'a str, offset: usize, mut consumes_number: bool) -> Self {
+        let mut labels = Vec::new();
+        let mut tag = None;
+        let body = without_controls(tex, |name, after| match name {
+            "label" => {
+                let (argument, rest) = command_argument(after)?;
+                let key = argument.trim();
+                if literal_key(key) {
+                    labels.push(key.to_owned());
+                }
+                Some(rest)
+            }
+            "tag" => {
+                let star = after.starts_with('*');
+                let (text, rest) = command_argument(after.strip_prefix('*').unwrap_or(after))?;
+                // Complex tags stay in the TeX body for the math parser.
+                if text.contains(['{', '}']) {
+                    return None;
+                }
+                if tag.is_none() {
+                    tag = Some(FormulaTag {
+                        star,
+                        text: text.into_owned(),
+                    });
+                }
+                Some(rest)
+            }
+            "nonumber" | "notag" => {
+                consumes_number = false;
+                Some(after)
+            }
+            _ => None,
+        });
+        Self {
+            tex,
+            body,
+            offset,
+            consumes_number,
+            labels,
+            tag,
+        }
+    }
 
-fn contains_cmd(tex: &str, name: &str) -> bool {
-    tex_controls(tex).any(|(_, command, _)| command == name)
+    pub(crate) fn body(&self) -> &str {
+        self.body.trim()
+    }
 }
 
 pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan<'_> {
@@ -792,28 +842,8 @@ pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan<'_> {
         .into_iter()
         .enumerate()
         .map(|(i, tex)| {
-            let mut labels = Vec::new();
-            for command in literal_commands(tex).filter(|command| command.name == "label") {
-                labels.extend(command.keys().map(str::to_owned));
-            }
-            let tag = extract_tag(tex);
-            let skip = has_nonumber(tex);
-            let consumes_number = if peeled.numbered && !skip {
-                if peeled.env == "multline" {
-                    i == n - 1
-                } else {
-                    true
-                }
-            } else {
-                false
-            };
-            FormulaLine {
-                offset: tex.as_ptr().addr() - source.as_ptr().addr(),
-                tex,
-                consumes_number,
-                labels,
-                tag,
-            }
+            let numbered = peeled.numbered && (peeled.env != "multline" || i == n - 1);
+            FormulaLine::parse(tex, tex.as_ptr().addr() - source.as_ptr().addr(), numbered)
         })
         .collect();
     FormulaLinePlan {
@@ -822,67 +852,13 @@ pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan<'_> {
     }
 }
 
-fn strip_line_commands(tex: &str) -> String {
-    let mut s = strip_labels(tex);
-    s = strip_tag(&s);
-    s = strip_cmd_word(&s, "nonumber");
-    s = strip_cmd_word(&s, "notag");
-    s.trim().to_string()
-}
-
-fn strip_tag(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(idx) = rest.find("\\tag") {
-        out.push_str(&rest[..idx]);
-        rest = &rest[idx + 4..];
-        if let Some(r) = rest.strip_prefix('*') {
-            rest = r;
-        }
-        if let Some(r) = rest.strip_prefix('{')
-            && let Some(end) = r.find('}')
-            && !r[..end].contains('{')
-        {
-            rest = &r[end + 1..];
-            continue;
-        }
-        out.push_str("\\tag");
-        break;
-    }
-    out.push_str(rest);
-    out
-}
-
-fn strip_cmd_word(s: &str, name: &str) -> String {
-    let needle = format!("\\{name}");
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(idx) = rest.find(&needle) {
-        let after = &rest[idx + needle.len()..];
-        let ok = after
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_ascii_alphabetic());
-        if ok {
-            out.push_str(&rest[..idx]);
-            rest = after;
-        } else {
-            out.push_str(&rest[..=idx]);
-            rest = &rest[idx + 1..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 fn write_math_html(
     out: &mut String,
-    tex: &str,
+    body: &str,
     display: bool,
     multiline: bool,
     macros: Option<&MathMacroMap>,
 ) {
-    let body = strip_line_commands(tex);
     out.push_str("<math xmlns=\"http://www.w3.org/1998/Math/MathML\"");
     if display {
         out.push_str(" display=\"block\"");
@@ -890,7 +866,7 @@ fn write_math_html(
     out.push_str("><semantics>");
     if multiline && body.contains('&') {
         out.push_str("<mtable><mtr>");
-        for cell in split_top_level(&body, "&") {
+        for cell in split_top_level(body, "&") {
             let inner = latex_to_mathml(cell, macros, 0);
             out.push_str("<mtd>");
             out.push_str(if inner.is_empty() { "<mrow/>" } else { &inner });
@@ -898,10 +874,10 @@ fn write_math_html(
         }
         out.push_str("</mtr></mtable>");
     } else {
-        out.push_str(&latex_to_mathml(&body, macros, 0));
+        out.push_str(&latex_to_mathml(body, macros, 0));
     }
     out.push_str("<annotation encoding=\"application/x-tex\">");
-    crate::html_escape::push_escaped(out, &body);
+    crate::html_escape::push_escaped(out, body);
     out.push_str("</annotation></semantics></math>");
 }
 
@@ -1002,9 +978,9 @@ impl FormulaLinePlan<'_> {
                 out.push('>');
             }
             if !multiline && let Some(cache) = cache.as_deref_mut() {
-                cache.append(&mut out, line.tex, self.display, macros);
+                cache.append(&mut out, line.body(), self.display, macros);
             } else {
-                write_math_html(&mut out, line.tex, self.display, multiline, macros);
+                write_math_html(&mut out, line.body(), self.display, multiline, macros);
             }
             out.push_str(&line_eqno_html(line, equation_no.get(i).copied().flatten()));
             out.push_str("</span>");

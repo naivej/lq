@@ -362,4 +362,65 @@ proptest! {
         };
         prop_assert_eq!(text, expected, "{}", r.html);
     }
+
+    // InsetMathHull::addToToc takes the equation cells, with the
+    // label stored separately. LyX also accepts whitespace before {key}.
+    #[test]
+    fn equation_titles_and_annotations_exclude_only_real_row_metadata(
+        keys in prop::collection::vec("[a-z]{2,6}", 1..10),
+        gap in "[ \t]{0,6}",
+        mode in 0..4usize,
+        leading in any::<bool>(),
+        inline in any::<bool>(),
+    ) {
+        let mut rows = String::new();
+        let mut snippets = Vec::new();
+        let mut labels = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            let key = format!("eq:{key}{i}");
+            let label = format!("\\label{gap}{{{key}}}");
+            let tag = match mode {
+                0 => String::new(),
+                1 => format!("\\tag{{T{i}}}"),
+                2 => format!("\\tag*{{T{i}}}"),
+                _ => format!("\\tag{gap}{{T{i}}}"),
+            };
+            let expr = format!("x_{{{i}}}+\\text{{label}}+λ+\\%");
+            let raw = if leading {
+                format!("{label}{expr}{tag}")
+            } else {
+                format!("{expr}{label}{tag}")
+            };
+            let tex = format!("\\begin{{equation}}{raw}\\end{{equation}}");
+            if inline {
+                rows.push_str(&inset(&format!("Formula {tex}"), ""));
+            } else {
+                rows.push_str(&inset("Formula", &format!("{tex}\n")));
+            }
+            labels.push(key);
+            snippets.push(expr);
+        }
+        let (_, r) = render("", &layout("Standard", &rows));
+        let actual: Vec<_> = r
+            .navigate
+            .equations
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect();
+        prop_assert_eq!(&actual, &snippets, "{}", rows);
+        let targets: Vec<_> = r
+            .navigate
+            .equations
+            .iter()
+            .map(|entry| entry.name.as_deref().unwrap())
+            .collect();
+        prop_assert_eq!(targets, labels);
+        let annotations: Vec<_> = r
+            .html
+            .split("application/x-tex\">")
+            .skip(1)
+            .map(|s| s.split_once("</annotation>").unwrap().0)
+            .collect();
+        prop_assert_eq!(annotations, snippets);
+    }
 }
