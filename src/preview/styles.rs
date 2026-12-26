@@ -1,8 +1,10 @@
 //! Resolve each paragraph layout once for the master and its input files.
 //! Counters, paragraph overrides and language still belong to the occurrence.
-use super::{RenderCtx, mapping};
+use super::{RenderCtx, mapping, quotes::Language};
+use crate::ast::{NodeId, NodeKind};
 use crate::schema::{LayoutAlignment, LayoutHtml};
-use std::cell::RefCell;
+use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -37,7 +39,8 @@ pub(crate) struct Style {
     pub role: LayoutRole,
     pub in_title: bool,
     pub(super) label: Label,
-    pub alignment: Option<LayoutAlignment>,
+    alignment: Option<LayoutAlignment>,
+    defaults: [OnceCell<String>; 2],
 }
 
 pub(super) enum Label {
@@ -80,6 +83,7 @@ impl RenderCtx<'_> {
                 .get(name)
                 .copied()
                 .or_else(|| (name == "Standard").then_some(LayoutAlignment::Block)),
+            defaults: Default::default(),
             in_title: crate::counters::layout_in_title(&self.numbering, name),
             label,
         });
@@ -264,4 +268,129 @@ fn layout_html_spec<'a>(
     html.get(name)
         .or_else(|| html.get(&name.replace(' ', "_")))
         .or_else(|| html.get(&name.replace('_', " ")))
+}
+
+#[derive(Default)]
+struct Overrides<'a> {
+    alignment: Option<&'a str>,
+    noindent: bool,
+    leftindent: Option<&'a str>,
+    spacing: Option<&'a str>,
+}
+
+impl Style {
+    /// The same style can appear in two directions, even in one document.
+    /// Resolve the first character's language while reading the local overrides.
+    pub(super) fn attributes(&self, ctx: &RenderCtx<'_>, node: NodeId) -> Cow<'_, str> {
+        let doc = ctx.doc();
+        let mut local = Overrides::default();
+        let mut language = None;
+        let mut started = false;
+        for &id in &doc.node(node).children {
+            match &doc.node(id).kind {
+                NodeKind::Text { text } if !text.is_empty() => started = true,
+                NodeKind::Block { tag, .. } if tag == "inset" => started = true,
+                NodeKind::Property { key, value } => match key.as_str() {
+                    "lang" if !started && value.is_some() => language = value.as_deref(),
+                    "align" if value.is_some() => local.alignment = value.as_deref(),
+                    "noindent" => local.noindent = true,
+                    "indent" => local.noindent = false,
+                    "leftindent" => local.leftindent = value.as_deref(),
+                    "paragraph_spacing" => local.spacing = value.as_deref(),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        let rtl = ctx.settings().language(language) == Language::Rtl;
+        let explicit = local
+            .alignment
+            .and_then(LayoutAlignment::parse)
+            .filter(|a| *a != LayoutAlignment::Layout);
+        let css = || local.attributes(ctx, self.alignment, explicit, rtl);
+        if explicit.is_none()
+            && !local.noindent
+            && local.leftindent.is_none()
+            && local.spacing.is_none()
+        {
+            Cow::Borrowed(self.defaults[usize::from(rtl)].get_or_init(css))
+        } else {
+            Cow::Owned(css())
+        }
+    }
+}
+
+impl Overrides<'_> {
+    fn attributes(
+        &self,
+        ctx: &RenderCtx<'_>,
+        default: Option<LayoutAlignment>,
+        explicit: Option<LayoutAlignment>,
+        rtl: bool,
+    ) -> String {
+        let mut styles = Vec::new();
+        let effective = explicit.or(default).map(|a| {
+            if explicit.is_none() && rtl {
+                match a {
+                    LayoutAlignment::Left => LayoutAlignment::Right,
+                    LayoutAlignment::Right => LayoutAlignment::Left,
+                    other => other,
+                }
+            } else {
+                a
+            }
+        });
+        let css_alignment = match effective {
+            Some(LayoutAlignment::Block) if ctx.justify => Some("justify"),
+            Some(LayoutAlignment::Block) if rtl => Some("right"),
+            Some(LayoutAlignment::Block | LayoutAlignment::Left) => Some("left"),
+            Some(LayoutAlignment::Right) => Some("right"),
+            Some(LayoutAlignment::Center) => Some("center"),
+            _ => None,
+        };
+        if let Some(value) = css_alignment {
+            styles.push(format!("text-align: {value}"));
+        }
+        if rtl {
+            styles.push("direction: rtl".into());
+        }
+        let center_or_right = matches!(
+            effective,
+            Some(LayoutAlignment::Center | LayoutAlignment::Right)
+        );
+        if self.noindent || (ctx.par_indent && center_or_right) {
+            styles.push("text-indent: 0".into());
+        }
+        if let Some(len) = self.leftindent.map(str::trim).filter(|s| !s.is_empty()) {
+            styles.push(format!("padding-left: {len}"));
+        }
+        if let Some(line_height) = spacing_line_height(self.spacing) {
+            styles.push(format!("line-height: {line_height}"));
+        }
+        if styles.is_empty() {
+            String::new()
+        } else {
+            format!(r#" style="{}""#, styles.join("; "))
+        }
+    }
+}
+
+fn spacing_line_height(value: Option<&str>) -> Option<String> {
+    let raw = value?.trim();
+    let mut parts = raw.split_whitespace();
+    let kind = parts.next()?.to_ascii_lowercase();
+    match kind.as_str() {
+        "single" => Some("1".into()),
+        "onehalf" => Some("1.5".into()),
+        "double" => Some("2".into()),
+        "other" => {
+            let n = parts.next()?.trim();
+            if n.is_empty() {
+                None
+            } else {
+                Some(n.to_string())
+            }
+        }
+        _ => None,
+    }
 }

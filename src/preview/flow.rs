@@ -3,7 +3,6 @@
 use super::styles::{Group, Label, LayoutRole};
 use super::{FlowItem, RenderCtx, insets, mapping};
 use crate::ast::{NodeId, NodeKind};
-use crate::schema::LayoutAlignment;
 use crate::text_utils::TraversalState;
 use std::fmt::Write;
 
@@ -197,7 +196,7 @@ pub(super) fn write_flow(
                         html,
                         "<section><{tag}{}{}>{num_html}{}</{tag}>",
                         mapping::mapping_attrs(&id),
-                        paragraph_style_attr(ctx, item),
+                        item.style.attributes(ctx, item.node),
                         insets::render_layout_inline(item.node, ctx, outer_state)
                     )
                     .unwrap();
@@ -245,7 +244,7 @@ pub(super) fn write_flow(
                 item.style.class,
                 deleted_class,
                 mapping::mapping_attrs(&id),
-                paragraph_style_attr(ctx, item)
+                item.style.attributes(ctx, item.node)
             )
             .unwrap();
         });
@@ -368,7 +367,7 @@ impl<'a> OpenLists<'a> {
                     "<dt{}>{label}</dt><dd{}{}>{rest}",
                     mapping::mapping_attrs(&dt),
                     mapping::mapping_attrs(&dd),
-                    paragraph_style_attr(ctx, item)
+                    item.style.attributes(ctx, item.node)
                 )
                 .unwrap();
             } else {
@@ -379,7 +378,7 @@ impl<'a> OpenLists<'a> {
                     "<{}{}{}>{}",
                     self.0.last().unwrap().item,
                     mapping::mapping_attrs(&id),
-                    paragraph_style_attr(ctx, item),
+                    item.style.attributes(ctx, item.node),
                     insets::render_layout_inline(item.node, ctx, None)
                 )
                 .unwrap();
@@ -438,9 +437,9 @@ impl Group {
                 let id = mapping::take_owner_id(ctx, None);
                 mapping::emit_token(ctx, &id, owner);
                 let style = if styled {
-                    paragraph_style_attr(ctx, item)
+                    item.style.attributes(ctx, item.node)
                 } else {
-                    String::new()
+                    "".into()
                 };
                 write!(
                     html,
@@ -454,105 +453,6 @@ impl Group {
         }
         write!(html, "</{tag}>").unwrap();
         count
-    }
-}
-
-fn paragraph_style_attr(ctx: &RenderCtx<'_>, item: &FlowItem) -> String {
-    let node = item.node;
-    let ast = ctx.doc();
-    let mut align = None;
-    let mut noindent = false;
-    let mut leftindent = None;
-    let mut spacing = None;
-    for &c in &ast.node(node).children {
-        let NodeKind::Property { key, value: v } = &ast.node(c).kind else {
-            continue;
-        };
-        match key.as_str() {
-            "align" => {
-                if let Some(v) = v {
-                    align = Some(v.to_ascii_lowercase());
-                }
-            }
-            "noindent" => noindent = true,
-            "indent" => noindent = false,
-            "leftindent" => leftindent = v.clone(),
-            "paragraph_spacing" => spacing = v.clone(),
-            _ => {}
-        }
-    }
-    let mut styles = Vec::new();
-    let rtl = mapping::paragraph_is_rtl(ctx, node);
-    let explicit = align
-        .as_deref()
-        .and_then(LayoutAlignment::parse)
-        .filter(|a| *a != LayoutAlignment::Layout);
-    let effective = explicit.or(item.style.alignment).map(|a| {
-        if explicit.is_none() && rtl {
-            match a {
-                LayoutAlignment::Left => LayoutAlignment::Right,
-                LayoutAlignment::Right => LayoutAlignment::Left,
-                other => other,
-            }
-        } else {
-            a
-        }
-    });
-    let css_alignment = match effective {
-        Some(LayoutAlignment::Block) if ctx.justify => Some("justify"),
-        Some(LayoutAlignment::Block) if rtl => Some("right"),
-        Some(LayoutAlignment::Block | LayoutAlignment::Left) => Some("left"),
-        Some(LayoutAlignment::Right) => Some("right"),
-        Some(LayoutAlignment::Center) => Some("center"),
-        _ => None,
-    };
-    if let Some(value) = css_alignment {
-        styles.push(format!("text-align: {value}"));
-    }
-    if rtl {
-        styles.push("direction: rtl".into());
-    }
-    let center_or_right = matches!(
-        effective,
-        Some(LayoutAlignment::Center | LayoutAlignment::Right)
-    );
-    if noindent || (ctx.par_indent && center_or_right) {
-        styles.push("text-indent: 0".into());
-    }
-    if let Some(len) = leftindent
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        styles.push(format!("padding-left: {len}"));
-    }
-    if let Some(line_height) = spacing_line_height(spacing.as_deref()) {
-        styles.push(format!("line-height: {line_height}"));
-    }
-    if styles.is_empty() {
-        String::new()
-    } else {
-        format!(r#" style="{}""#, styles.join("; "))
-    }
-}
-
-fn spacing_line_height(value: Option<&str>) -> Option<String> {
-    let raw = value?.trim();
-    let mut parts = raw.split_whitespace();
-    let kind = parts.next()?.to_ascii_lowercase();
-    match kind.as_str() {
-        "single" => Some("1".into()),
-        "onehalf" => Some("1.5".into()),
-        "double" => Some("2".into()),
-        "other" => {
-            let n = parts.next()?.trim();
-            if n.is_empty() {
-                None
-            } else {
-                Some(n.to_string())
-            }
-        }
-        _ => None,
     }
 }
 

@@ -314,31 +314,6 @@ impl FileSettings {
     }
 }
 
-/// Paragraph::getParLanguage uses the first character's font language.
-pub(crate) fn paragraph_is_rtl(ctx: &RenderCtx<'_>, node: NodeId) -> bool {
-    let ast = ctx.doc();
-    let default = ctx.settings().language == Language::Rtl;
-    let mut rtl = default;
-    for &child in &ast.node(node).children {
-        match &ast.node(child).kind {
-            NodeKind::Property {
-                key,
-                value: Some(value),
-            } if key == "lang" => {
-                rtl = if value == "default" {
-                    default
-                } else {
-                    is_rtl(value)
-                };
-            }
-            NodeKind::Text { text } if !text.is_empty() => break,
-            NodeKind::Block { tag, .. } if tag == "inset" => break,
-            _ => {}
-        }
-    }
-    rtl
-}
-
 pub(super) fn is_rtl(language: &str) -> bool {
     // RTL languages in official LyX 2.5.1's lib/languages; arabic is a legacy alias.
     matches!(
