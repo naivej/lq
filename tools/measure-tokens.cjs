@@ -1,0 +1,81 @@
+// node --expose-gc tools/measure-tokens.cjs path/to/out=path/to/lq [...]
+//
+// Actual extension runner with an isolated working directory and local files.
+// Capture byte counts on the same stdout stream the adapter consumes.
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const median = times => Number(times.sort((a, b) => a - b)[times.length >> 1].toFixed(3));
+const builds = process.argv.slice(2);
+assert.ok(global.gc && builds.length, "Pass --expose-gc and at least one compiled directory and binary pair");
+
+async function measure(build, file) {
+  const [dir, binary] = build.split("=");
+  const { runLivePreview } = require(path.resolve(dir, "lqRunner.js"));
+  const { resolveSelection } = require(path.resolve(dir, "liveSelection.js"));
+  const cwd = path.dirname(file);
+  const ctx = {file, mode: "tracked", stale: false, diskHash: "sample", capturedAt: "now"};
+  let bytes = 0;
+  const spawnFn = (cmd, args, options) => {
+    const child = spawn(cmd, args, {
+      ...options, env: { ...options.env, HOME: cwd, USERPROFILE: cwd },
+    });
+    child.stdout.on("data", chunk => { bytes += Buffer.byteLength(chunk); });
+    return child;
+  };
+  const refresh = () => runLivePreview(path.resolve(binary), file, 30000,
+    undefined, undefined, undefined, spawnFn, cwd);
+  await refresh();
+  const times = [], lookups = [], heap = [];
+  let count;
+  for (let n = 0; n < 7; n++) {
+    // Let the previous child streams and completed promise leave the turn.
+    await new Promise(setImmediate);
+    global.gc();
+    const base = process.memoryUsage().heapUsed;
+    bytes = 0;
+    const start = performance.now();
+    let render = await refresh();
+    times.push(performance.now() - start);
+    await new Promise(setImmediate);
+    global.gc();
+    heap.push((process.memoryUsage().heapUsed - base) / 1048576);
+    count = render.tokens.length;
+    const { id } = render.tokens.at(-1);
+    const t = performance.now();
+    let record;
+    for (let i = 0; i < 100; i++) record = resolveSelection(render.tokens, id, "end", false, ctx);
+    lookups.push(performance.now() - t);
+    assert.ok(record?.selector);
+    render = undefined;
+  }
+  return {build, file: path.basename(file), count, bytes, refreshMs: median(times),
+    retainedMiB: median(heap), last100Ms: median(lookups)};
+}
+
+async function main() {
+  const root = fs.mkdtempSync(path.resolve(__dirname, "../target/token-"));
+  try {
+    fs.mkdirSync(path.join(root, ".lq"));
+    fs.writeFileSync(path.join(root, ".lq/config.json"), '{"sourceLines":true}');
+    const create = (name, body) => {
+      const file = path.join(root, name);
+      fs.writeFileSync(file, "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n" +
+        "\\textclass article\n\\end_header\n\\begin_body\n" + body + "\\end_body\n\\end_document\n");
+      return file;
+    };
+    const paragraph = "\\begin_layout Standard\nAn ordinary paragraph.\n\\end_layout\n";
+    const include = "\\begin_layout Standard\n\\begin_inset CommandInset include\n" +
+      "LatexCommand input\nfilename \"shared.lyx\"\n\\end_inset\n\\end_layout\n";
+    create("shared.lyx", paragraph.repeat(150));
+    const rows = [];
+    for (const file of [create("paragraphs.lyx", paragraph.repeat(20000)), create("master.lyx", include.repeat(80))]) {
+      for (const build of builds) rows.push(await measure(build, file));
+    }
+    console.table(rows);
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true, maxRetries: 3});
+  }
+}
+main().catch(e => { console.error(e); process.exitCode = 1; });
