@@ -225,6 +225,7 @@ if ('6MiB pasted revision' -match $Filter -or '6MiB regex sparse' -match $Filter
 # regions, whereas a write must retain original authors and timestamps.
 $dated = Join-Path $dir 'dated.lyx'
 if ('40k dated changes' -match $Filter -or '40k dated edit' -match $Filter -or
+    '40k dated deletion' -match $Filter -or '40k replace paragraph' -match $Filter -or
     '40k change lists' -match $Filter -or '40k change pick' -match $Filter) {
     $datedRuns = foreach ($i in 1..40000) {
         "\change_inserted 2 $(1712710231 + $i)`nold`n\change_unchanged`n.`n"
@@ -420,6 +421,8 @@ $cases = [ordered]@{
     'guide lists' = 'outline', $guide, '--lists'
     '40k dated changes' = 'read', $dated, 'text:change(inserted)', '--count'
     '40k dated edit' = 'set', $edit, 'text:change(inserted):last', 'new'
+    '40k dated deletion' = 'delete', $edit, 'text:change(inserted):last'
+    '40k replace paragraph' = 'set', $edit, 'layout[Standard]', 'new', '--replace-all'
     '16 nested exclusions' = 'read', $nestedText, 'layout:not(:contains("missing"))', '--count'
     '20k exclusions' = 'read', $large, 'layout:not(inset[Foot]):not(layout[Section]):not(:contains("missing"))', '--count'
     '20k count' = 'read', $large, 'layout[Standard]', '--count'
@@ -558,7 +561,7 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $styled -Destination $edit
     } elseif ($name -eq '400 table rows replay') {
         Copy-Item -LiteralPath $table -Destination $edit
-    } elseif ($name -eq '40k dated edit') {
+    } elseif ($name -in '40k dated edit', '40k dated deletion', '40k replace paragraph') {
         Copy-Item -LiteralPath $dated -Destination $edit
     } elseif ($name -like '800 *') {
         Copy-Item -LiteralPath $review -Destination $edit
