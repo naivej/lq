@@ -1,7 +1,8 @@
 //! Line CST parser (Deno `parser.ts`).
 
-use crate::ast::{Document, NodeId, Syntax};
+use crate::ast::{Document, NodeId, SourceBuilder, Syntax};
 use std::fmt;
+use std::sync::Arc;
 
 // Rendering, editing and undo walk nested blocks recursively. Reject a
 // deeper tree in the shared scanner, before a command can report partial
@@ -85,6 +86,31 @@ pub fn parse(text: &str, is_snippet: bool) -> Result<Document, ParseError> {
     .map(|parsed| parsed.document)
 }
 
+/// CLI inputs can share the complete saved text with the resulting CST.
+/// Try the strict parser first so Preview retains all valid trailing lines.
+pub(crate) fn parse_saved(text: Arc<String>, recover: bool) -> Result<RecoveredParse, ParseError> {
+    let build = |mode| {
+        if u32::try_from(text.len()).is_err() {
+            return parse_tree(&text, mode);
+        }
+        let mut tree = SourceBuilder::new(Arc::clone(&text));
+        let notes = scan(&text, mode, &mut |depth, line, kind| {
+            tree.push(depth, line, kind)
+        })?;
+        Ok(RecoveredParse {
+            document: tree.finish(),
+            notes,
+        })
+    };
+    build(Mode::Document).or_else(|error| {
+        if recover {
+            build(Mode::Recover)
+        } else {
+            Err(error)
+        }
+    })
+}
+
 /// Notes recorded while recovering a tree LyX would still open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveredParse {
@@ -141,13 +167,7 @@ impl TreeBuilder {
     pub fn push(&mut self, depth: usize, line: u32, node: Syntax<'_>) -> NodeId {
         let id = self.doc.alloc_at(node.into_owned(), line);
         self.doc.push_child(self.parents[depth], id);
-        if let Syntax::Block { tag, args, .. } = node {
-            self.doc.source_depth = self.doc.source_depth.max(depth + 1);
-            self.doc.includes_children |= tag == "inset"
-                && matches!(
-                    args.map(str::trim),
-                    Some("CommandInset include" | "CommandInset input")
-                );
+        if self.doc.record_block(depth, node) {
             self.parents.truncate(depth + 1);
             self.parents.push(id);
         }

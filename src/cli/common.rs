@@ -1,7 +1,7 @@
 //! Typed flags, JSON envelope, selector guards.
 
 use crate::ast::{Document, NodeId};
-use crate::parser::{parse, parse_recovering};
+use crate::parser::parse_saved;
 use crate::paths::{StatePaths, TextReadError, read_text_file};
 use crate::query::{Combinator, PseudoName, group_non_output_scope, parse_selector, query_groups};
 use crate::schema::{LayoutSearchOptions, LayoutSearchResolved, resolve_layout_search_paths};
@@ -14,7 +14,7 @@ use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -700,7 +700,7 @@ pub fn resolve_document_layout_roots(config: &UserConfig) -> LayoutSearchResolve
 
 pub struct LoadedLyx {
     pub ast: Document,
-    pub text: String,
+    pub text: Arc<String>,
     pub structure_recovered: bool,
 }
 
@@ -754,20 +754,12 @@ pub(super) fn read_lyx_source(file_path: &str) -> Result<String, CliError> {
 }
 
 pub fn load_lyx_full(file_path: &str, recover_structure: bool) -> Result<LoadedLyx, CliError> {
-    let text = read_lyx_source(file_path)?;
-    let (ast, structure_recovered) = match parse(&text, false) {
-        Ok(ast) => (ast, false),
-        Err(_) if recover_structure => {
-            let recovered = parse_recovering(&text)
-                .map_err(|error| CliError::new("PARSE_ERROR", error.message))?;
-            let structure_recovered = recovered.structure_recovered();
-            (recovered.document, structure_recovered)
-        }
-        Err(error) => return Err(CliError::new("PARSE_ERROR", error.message)),
-    };
+    let text = Arc::new(read_lyx_source(file_path)?);
+    let parsed = parse_saved(Arc::clone(&text), recover_structure)
+        .map_err(|error| CliError::new("PARSE_ERROR", error.message))?;
     Ok(LoadedLyx {
-        ast,
+        structure_recovered: parsed.structure_recovered(),
+        ast: parsed.document,
         text,
-        structure_recovered,
     })
 }

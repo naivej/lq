@@ -34,7 +34,7 @@ pub fn run_preview(
         let mut result = build_live_response_with_options::<PreviewTokens, PreviewChanges>(
             Path::new(file_path),
             &ast,
-            text.into(),
+            &text,
             Some(&text_hash),
             LiveRenderOptions {
                 overlay_layouts_dir: config.layouts_dir.as_ref().map(PathBuf::from),

@@ -1,6 +1,9 @@
 //! CST types (Deno `ast.ts`). Arena of nodes; identity is [`NodeId`].
 
-/// Index into [`Document::nodes`].
+mod source;
+pub(crate) use source::SourceBuilder;
+
+/// Stable index within a document, including any nodes appended by edits.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct NodeId(u32);
 
@@ -31,20 +34,44 @@ pub enum NodeKind {
     },
 }
 
-/// A node borrowed from the input text or from an editable document.
+/// The scanner and readers share a single description of a borrowed node.
+pub(crate) type Syntax<'a> = Fields<&'a str>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Syntax<'a> {
+pub(crate) enum Fields<T> {
     Document,
     Block {
-        tag: &'a str,
-        args: Option<&'a str>,
+        tag: T,
+        args: Option<T>,
         is_begin_variant: bool,
     },
     Property {
-        key: &'a str,
-        value: Option<&'a str>,
+        key: T,
+        value: Option<T>,
     },
-    Text(&'a str),
+    Text(T),
+}
+
+impl<T> Fields<T> {
+    fn map<U>(self, convert: impl Fn(T) -> U) -> Fields<U> {
+        match self {
+            Self::Document => Fields::Document,
+            Self::Block {
+                tag,
+                args,
+                is_begin_variant,
+            } => Fields::Block {
+                tag: convert(tag),
+                args: args.map(convert),
+                is_begin_variant,
+            },
+            Self::Property { key, value } => Fields::Property {
+                key: convert(key),
+                value: value.map(convert),
+            },
+            Self::Text(text) => Fields::Text(convert(text)),
+        }
+    }
 }
 
 impl NodeKind {
@@ -136,6 +163,9 @@ impl NodeData {
 
 #[derive(Clone, Debug)]
 pub struct Document {
+    // Parsed rows are a stable prefix. New nodes follow in the editable
+    // arena, with a common line table covering both.
+    source: Option<Box<source::Source>>,
     nodes: Vec<NodeData>,
     lines: Vec<u32>,
     root: NodeId,
@@ -149,6 +179,7 @@ pub struct Document {
 /// when multiple snapshot paths overlap or an edit detaches its subtree.
 #[derive(Clone, Debug, Default)]
 struct OriginalNodes {
+    source_len: usize,
     slots: Vec<u32>,
     saved: Vec<NodeData>,
 }
@@ -156,7 +187,12 @@ struct OriginalNodes {
 impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
         // Compare the CST structure independently of the source locations.
-        self.root == other.root && self.nodes == other.nodes
+        self.root == other.root
+            && self.node_count() == other.node_count()
+            && (0..self.node_count()).all(|index| {
+                let id = NodeId::from_index(index);
+                self.view(id) == other.view(id)
+            })
     }
 }
 
@@ -164,16 +200,38 @@ impl Eq for Document {}
 
 impl Document {
     pub fn new() -> Self {
-        let mut doc = Self {
+        let mut doc = Self::empty();
+        doc.root = doc.alloc(NodeKind::Document);
+        doc
+    }
+
+    fn empty() -> Self {
+        Self {
+            source: None,
             nodes: Vec::new(),
             lines: Vec::new(),
             root: NodeId(0),
             originals: OriginalNodes::default(),
             source_depth: 0,
             includes_children: false,
+        }
+    }
+
+    pub(crate) fn record_block(&mut self, depth: usize, kind: Syntax<'_>) -> bool {
+        let Syntax::Block { tag, args, .. } = kind else {
+            return false;
         };
-        doc.root = doc.alloc(NodeKind::Document);
-        doc
+        self.source_depth = self.source_depth.max(depth + 1);
+        self.includes_children |= tag == "inset"
+            && matches!(
+                args.map(str::trim),
+                Some("CommandInset include" | "CommandInset input")
+            );
+        true
+    }
+
+    fn source_len(&self) -> usize {
+        self.lines.len() - self.nodes.len()
     }
 
     pub fn root(&self) -> NodeId {
@@ -181,11 +239,21 @@ impl Document {
     }
 
     pub fn node(&self, id: NodeId) -> &NodeData {
-        &self.nodes[id.index()]
+        let prefix = self.source_len();
+        if id.index() < prefix {
+            self.source.as_ref().unwrap().node(id)
+        } else {
+            &self.nodes[id.index() - prefix]
+        }
     }
 
     pub(crate) fn view(&self, id: NodeId) -> NodeRef<'_> {
-        self.node(id).view()
+        let prefix = self.source_len();
+        if id.index() < prefix {
+            self.source.as_ref().unwrap().view(id)
+        } else {
+            self.nodes[id.index() - prefix].view()
+        }
     }
 
     pub(crate) fn kind(&self, id: NodeId) -> Syntax<'_> {
@@ -210,9 +278,15 @@ impl Document {
     }
 
     pub fn node_mut(&mut self, id: NodeId) -> &mut NodeData {
-        let node = &mut self.nodes[id.index()];
+        let prefix = self.source_len();
+        let node = if id.index() < prefix {
+            self.source.as_mut().unwrap().node_mut(id)
+        } else {
+            &mut self.nodes[id.index() - prefix]
+        };
         let originals = &mut self.originals;
-        if let Some(slot) = originals.slots.get_mut(id.index())
+        if let Some(i) = id.index().checked_sub(originals.source_len)
+            && let Some(slot) = originals.slots.get_mut(i)
             && *slot == u32::MAX
         {
             *slot = originals.saved.len() as u32;
@@ -223,13 +297,24 @@ impl Document {
 
     pub(crate) fn begin_edit(&mut self) {
         debug_assert!(self.originals.slots.is_empty());
-        self.originals.slots = vec![u32::MAX; self.nodes.len()];
+        // A pristine source is already the undo snapshot for every parsed
+        // node. Only nodes owned before this edit need a first-write copy.
+        let prefix = if self.source.as_ref().is_some_and(|source| source.clean()) {
+            self.source_len()
+        } else {
+            0
+        };
+        self.originals.source_len = prefix;
+        self.originals.slots = vec![u32::MAX; self.node_count() - prefix];
     }
 
     pub(crate) fn before_edit(&self, id: NodeId) -> NodeRef<'_> {
+        let Some(index) = id.index().checked_sub(self.originals.source_len) else {
+            return self.source.as_ref().unwrap().original(id);
+        };
         self.originals
             .slots
-            .get(id.index())
+            .get(index)
             .and_then(|&slot| self.originals.saved.get(slot as usize))
             .map_or_else(|| self.view(id), NodeData::view)
     }
@@ -243,7 +328,7 @@ impl Document {
     }
 
     pub(crate) fn alloc_at(&mut self, kind: NodeKind, line: u32) -> NodeId {
-        let id = NodeId::from_index(self.nodes.len());
+        let id = NodeId::from_index(self.node_count());
         self.nodes.push(NodeData {
             kind,
             children: Vec::new(),
@@ -258,7 +343,7 @@ impl Document {
     }
 
     pub(crate) fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.lines.len()
     }
 
     /// A streaming reader can reuse the parser's arena after it has
@@ -273,7 +358,7 @@ impl Document {
 
     /// Roll back detached nodes appended since the given arena length.
     pub(crate) fn discard_appended_nodes(&mut self, checkpoint: usize) {
-        self.nodes.truncate(checkpoint);
+        self.nodes.truncate(checkpoint - self.source_len());
         self.lines.truncate(checkpoint);
     }
 
@@ -331,19 +416,4 @@ impl Default for Document {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{parser::parse, serializer::serialize};
-
-    #[test]
-    fn parsed_source_lines_preserve_structural_equality() {
-        let mut original = Document::new();
-        let node = alloc_text(&mut original, "Example");
-        original.push_child(original.root(), node);
-
-        let parsed = parse(&serialize(&original), true).unwrap();
-        assert_eq!(original, parsed);
-        assert_eq!(original.line(node), None);
-        assert_eq!(parsed.line(node), Some(1));
-    }
-}
+mod tests;

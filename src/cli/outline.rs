@@ -108,12 +108,14 @@ pub(super) fn run_outline(
         }
     }
     let (document, skipped) = if discover && selector.is_none() {
-        discovery::parse(&text)
+        let parsed = discovery::parse(&text);
+        drop(text);
+        parsed
     } else {
-        crate::parser::parse(&text, false).map(|doc| (doc, HashMap::new()))
+        crate::parser::parse_saved(text.into(), false)
+            .map(|parsed| (parsed.document, HashMap::new()))
     }
     .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
-    drop(text);
     let doc = &document;
     if discover
         && (requested.is_some()

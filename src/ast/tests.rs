@@ -1,0 +1,175 @@
+use super::*;
+use crate::parser::{RecoveredParse, parse, parse_recovering, parse_saved};
+use crate::serializer::serialize;
+use proptest::prelude::*;
+use std::sync::Arc;
+
+#[test]
+fn parsed_source_lines_preserve_structural_equality() {
+    let mut original = Document::new();
+    let node = alloc_text(&mut original, "Example");
+    original.push_child(original.root(), node);
+
+    let parsed = parse(&serialize(&original), true).unwrap();
+    assert_eq!(original, parsed);
+    assert_eq!(original.line(node), None);
+    assert_eq!(parsed.line(node), Some(1));
+}
+
+fn compare(a: &Document, b: &Document) {
+    assert_eq!(a, b);
+    assert_eq!(a.source_depth, b.source_depth);
+    assert_eq!(a.includes_children, b.includes_children);
+    assert_eq!(serialize(a), serialize(b));
+    for index in 0..a.node_count() {
+        let id = NodeId::from_index(index);
+        assert_eq!(a.view(id), b.view(id));
+        assert_eq!(a.line(id), b.line(id));
+    }
+}
+
+fn modify(doc: &mut Document, id: NodeId, op: u8, sequence: usize) {
+    match op {
+        0 => {
+            // Calling the public read API first must not change a subsequent edit.
+            assert_eq!(doc.node(id).view(), doc.view(id));
+            doc.node_mut(id).children.reverse();
+        }
+        1 => doc.set_children(id, Vec::new()),
+        2 => doc.set_kind(
+            id,
+            NodeKind::Text {
+                text: format!("edit {sequence}"),
+            },
+        ),
+        3 => {
+            let mark = alloc_prop(doc, "emph", Some("on"));
+            doc.push_child(id, mark);
+        }
+        _ => {
+            let len = doc.node_count();
+            let copy = doc.clone_subtree(id);
+            assert!(doc.same_subtree(id, copy));
+            doc.discard_appended_nodes(len);
+        }
+    }
+}
+
+proptest! {
+    #[test]
+    fn saved_input_and_editable_parsing_agree_on_syntax_lines_and_recovery(
+        fragments in prop::collection::vec(
+            prop::sample::select(vec![
+                "",
+                "    ",
+                "字🙂",
+                " α \r",
+                "\\!",
+                "\\empty ",
+                "\\empty",
+                "\\key\t  value",
+                "\\unknown\u{3000}選択",
+                "\\begin_layout Standard\n\\end_layout",
+                "\\begin_inset CommandInset include\nfilename \"x.lyx\"\n\\end_inset",
+                "\\begin_preamble\n\\begin_layout Plain Layout\n\\end_preamble",
+                "\\begin_inset ERT\n\\end_layout\n\\end_inset",
+                "\\begin_inset Formula\nx\n\\end_inset",
+                "\\modules\nabc\n\\end_modules",
+                "\\branch X\n\\selected 1\n\\end_branch",
+                "\\index  \n\\end_index",
+            ]),
+            0..45,
+        ),
+        depth in 0..12usize,
+        closes in 0..14usize,
+        terminator in prop::sample::select(vec![
+            "",
+            "\\end_document",
+            "\\end_body\n\\end_document",
+            "\\end_inset\n\\end_document",
+        ]),
+        extra in 0..4usize,
+        header in any::<bool>(),
+        recover in any::<bool>(),
+        crlf in any::<bool>(),
+    ) {
+        let source = format!(
+            "{}\\lyxformat 643\n\\begin_document\n\\begin_body\n{}{}\n{}{}{}",
+            if header { "#LyX\n" } else { "" },
+            "\\begin_deeper\n".repeat(depth),
+            fragments.join("\n"),
+            "\\end_deeper\n".repeat(closes),
+            terminator,
+            "\n".repeat(extra)
+        );
+        let source = Arc::new(if crlf {
+            source.replace('\n', "\r\n")
+        } else {
+            source
+        });
+        let expected = parse(&source, false)
+            .map(|document| RecoveredParse {
+                document,
+                notes: vec![],
+            })
+            .or_else(|err| {
+                if recover {
+                    parse_recovering(&source)
+                } else {
+                    Err(err)
+                }
+            });
+        let result = parse_saved(Arc::clone(&source), recover);
+        match (expected, result) {
+            (Ok(a), Ok(b)) => {
+                compare(&a.document, &b.document);
+                prop_assert_eq!(a.notes, b.notes);
+                for i in 0..a.document.node_count() {
+                    let id = NodeId::from_index(i);
+                    prop_assert_eq!(a.document.node(id), b.document.node(id));
+                }
+            }
+            (Err(a), Err(b)) => prop_assert_eq!(a, b),
+            (a, b) => prop_assert!(false, "parser mismatch {a:?} / {b:?}"),
+        }
+    }
+
+    #[test]
+    fn checkpoints_survive_mixed_writes_clones_and_discarded_nodes(
+        paragraphs in 1..20usize,
+        edits in prop::collection::vec((any::<u8>(), 0..5u8), 1..55),
+        initial_read in any::<bool>(),
+    ) {
+        let body = "\\begin_layout Standard\nhello\n\\emph on\n世界\n\\end_layout\n";
+        let text = format!(
+            "#LyX\n\\begin_document\n\\begin_body\n{}\\end_body\n\\end_document\n",
+            body.repeat(paragraphs)
+        );
+        let mut owned = parse(&text, false).unwrap();
+        let mut saved = parse_saved(Arc::new(text), false).unwrap().document;
+        compare(&owned, &saved);
+        prop_assert!(
+            saved.nodes.is_empty() && saved.source.as_ref().is_some_and(|source| source.clean()),
+            "reading and serializing copied the original document"
+        );
+        if initial_read {
+            prop_assert_eq!(owned.node(owned.root()), saved.node(saved.root()));
+        }
+        for batch in edits.chunks(edits.len().div_ceil(2)) {
+            let before = owned.clone();
+            saved.begin_edit();
+            for (n, &(index, op)) in batch.iter().enumerate() {
+                let id = NodeId::from_index(usize::from(index) % owned.node_count());
+                modify(&mut owned, id, op, n);
+                modify(&mut saved, id, op, n);
+                compare(&owned, &saved);
+            }
+            for index in 0..before.node_count() {
+                let id = NodeId::from_index(index);
+                prop_assert_eq!(saved.before_edit(id), before.view(id));
+            }
+            saved.finish_edit();
+            compare(&owned, &saved.clone());
+        }
+    }
+}

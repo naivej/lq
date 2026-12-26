@@ -1943,7 +1943,7 @@ pub(super) fn with_child_document<R>(
         }
         let text = read_include_child(&resolved, filename, ctx)?;
         let Some(source) = ChildSource::parse(
-            &text,
+            text,
             canonical,
             &ctx.master_branches,
             IncludeMode::Preview {

@@ -3,7 +3,7 @@
 use crate::address::{QueryIndex, build_query_index};
 use crate::ast::{Document, NodeId};
 use crate::cache::hash_text;
-use crate::parser::parse;
+use crate::parser::parse_saved;
 use crate::paths::read_text_file;
 use crate::text_utils::{document_branches, find_body};
 use std::collections::HashMap;
@@ -49,12 +49,13 @@ pub(crate) struct ChildSource {
 
 impl ChildSource {
     pub(crate) fn parse(
-        text: &str,
+        text: String,
         canonical: PathBuf,
         master: &HashMap<String, bool>,
         mode: IncludeMode,
     ) -> Option<Self> {
-        let doc = parse(text, false).ok()?;
+        let text = Arc::new(text);
+        let doc = parse_saved(Arc::clone(&text), false).ok()?.document;
         let body = find_body(&doc);
         let mut branches = document_branches(&doc);
         branches.extend(master.clone());
@@ -64,7 +65,7 @@ impl ChildSource {
             body,
             branches,
             disk_hash: if mode.is_preview() {
-                hash_text(text)
+                hash_text(&text)
             } else {
                 String::new()
             },
@@ -120,8 +121,8 @@ impl Sources {
             return Ok((Arc::clone(source), true));
         }
         let text = read_text_file(path).map_err(|_| "unreadable")?;
-        let source =
-            ChildSource::parse(&text, canonical, master, self.mode).ok_or("parse_error")?;
+        let size = text.len();
+        let source = ChildSource::parse(text, canonical, master, self.mode).ok_or("parse_error")?;
         if !super::has_document_body(&source.doc) {
             return Err("parse_error");
         }
@@ -131,12 +132,12 @@ impl Sources {
             IncludeMode::Audit | IncludeMode::References => true,
             IncludeMode::Preview { .. } => {
                 self.nodes + source.doc.node_count() <= 32_768
-                    && self.bytes + text.len() <= 2 * 1024 * 1024
+                    && self.bytes + size <= 2 * 1024 * 1024
             }
         };
         if retain {
             self.nodes += source.doc.node_count();
-            self.bytes += text.len();
+            self.bytes += size;
             self.files
                 .insert(source.canonical.clone(), Arc::clone(&source));
         }

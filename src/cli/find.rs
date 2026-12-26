@@ -369,8 +369,9 @@ pub(super) fn run_find(
     }
     // Arbitrary scopes and fragments require the general query engine.
     // Keep parse errors ahead of invalid patterns for broken documents.
-    let doc = crate::parser::parse(&source, false).map_err(error)?;
-    drop(source);
+    let doc = crate::parser::parse_saved(source.into(), false)
+        .map_err(error)?
+        .document;
     let pattern = pattern?;
     let index = (!count).then(|| build_query_index(&doc, doc.root()));
     let visibility = match &index {

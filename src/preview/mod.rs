@@ -809,7 +809,7 @@ pub fn build_live_response(
         build_live_response_with_options(
             file_path,
             ast,
-            text.into(),
+            text,
             disk_hash,
             LiveRenderOptions {
                 overlay_layouts_dir: overlay_layouts_dir.map(Path::to_path_buf),
@@ -825,7 +825,7 @@ pub fn build_live_response(
 pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     file_path: &Path,
     ast: &Document,
-    text: std::borrow::Cow<'_, str>,
+    text: &str,
     disk_hash: Option<&str>,
     mut options: LiveRenderOptions,
     source: PreviewSourceOptions,
@@ -835,12 +835,9 @@ pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>, C: From<P
     options.file_path = Some(resolved.clone());
     let hash = match disk_hash {
         Some(h) => h.to_string(),
-        None => hash_file(&resolved).unwrap_or_else(|_| crate::cache::hash_text(&text)),
+        None => hash_file(&resolved).unwrap_or_else(|_| crate::cache::hash_text(text)),
     };
-    let (line_ending, line_count) = source_lines(&text);
-    // The CLI transfers the saved source here. Release it before building
-    // the navigation index, raster assets and finished HTML.
-    drop(text);
+    let (line_ending, line_count) = source_lines(text);
     let rendered = render_html(ast, options, source, asset_output)?;
     let response = LivePreviewResponse {
         contract: LIVE_CONTRACT.into(),
