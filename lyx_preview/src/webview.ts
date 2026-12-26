@@ -1,5 +1,6 @@
 import type { LiveRender } from "./previewSession";
-import { changesByAuthor, type AuthorFilter, type ChangeViewMode } from "./changeView";
+import type { AuthorFilter, ChangeViewMode } from "./changeView";
+import { changesByAuthor } from "./previewChanges";
 import { script, style } from "./webviewAssets";
 
 export function liveWebviewCsp(imgSrc = "'none'", scriptSrc = "'none'"): string {
@@ -57,11 +58,15 @@ export function renderWebviewHtml(options: {
     ?? (options.pending ? "" : "<p class=\"empty\">No preview yet.</p>");
   const mode = options.mode ?? "tracked";
   const selected = options.authors == null ? null : new Set(options.authors);
-  const groups = changesByAuthor(options.render?.changes ?? []);
+  const changes = options.render?.changes ?? [];
+  const groups = changesByAuthor(changes);
   const authorRows = Array.from(groups, ([name, entries]) => {
     // Most anchors are change-N. Preserve custom IDs from other live-1 producers.
-    const anchors = escapeHostText(JSON.stringify(entries.map(({ anchorId, ordinal }) =>
-      anchorId === "change-" + ordinal ? ordinal : anchorId)));
+    const anchors = escapeHostText(JSON.stringify(entries.map(index => {
+      if (!Array.isArray(changes)) return index + 1;
+      const { anchorId, ordinal } = changes[index];
+      return anchorId === "change-" + ordinal ? ordinal : anchorId;
+    })));
     const checked = selected === null || selected.has(name);
     return `<label><input type="checkbox" name="author" value="${escapeHostText(name)}" data-anchors="${anchors}"${checked ? " checked" : ""}> ${escapeHostText(name)} (${entries.length})</label>`;
   }).join("");

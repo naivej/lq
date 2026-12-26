@@ -6,10 +6,10 @@
  */
 
 import * as vscode from "vscode";
+import type { LiveChanges } from "./previewChanges";
 import { fsPathKey } from "./fsPath";
 import {
   formatChangeTime,
-  type LiveChangeEntry,
   type LiveNavEntry,
   type LiveNavigate,
   type LiveOutlineEntry,
@@ -136,7 +136,7 @@ export class LyxOutlineTreeProvider implements vscode.TreeDataProvider<NavigateT
   private readonly _onDidChange = new vscode.EventEmitter<NavigateTreeItem | undefined | null>();
   readonly onDidChangeTreeData = this._onDidChange.event;
   private source?: {
-    key?: string; outline: OutlineEntryLike[]; navigate?: LiveNavigate; changes?: LiveChangeEntry[];
+    key?: string; outline: OutlineEntryLike[]; navigate?: LiveNavigate; changes?: LiveChanges;
   };
   private roots?: NavigateTreeItem[];
   private readonly pending = new Map<string, { item: NavigateTreeItem; node: NavNode }>();
@@ -147,7 +147,7 @@ export class LyxOutlineTreeProvider implements vscode.TreeDataProvider<NavigateT
     filePath: string | undefined,
     outline: OutlineEntryLike[],
     navigate?: LiveNavigate,
-    changes?: LiveChangeEntry[],
+    changes?: LiveChanges,
   ): void {
     // Render arrays are immutable. Splits and focus changes can republish the same snapshot.
     const key = filePath && fsPathKey(filePath);

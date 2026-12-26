@@ -260,7 +260,7 @@ describe("outline cache bounds", () => {
     ], undefined, [
       { ordinal: 1, type: "inserted", author: "Alice", ts: "1724000000", anchorId: "change-1", snippet: "added" },
     ]);
-    assert.equal(getCachedChanges("C:/tmp/changes.lyx")?.[0]?.anchorId, "change-1");
+    assert.equal(getCachedChanges("C:/tmp/changes.lyx")?.at(0)?.anchorId, "change-1");
   });
 });
 

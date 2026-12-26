@@ -6,7 +6,7 @@ import {
   type LiveNavEntry,
   type LiveNavigate,
 } from "./previewSession";
-import { changesByAuthor } from "./changeView";
+import { changesByAuthor, type LiveChanges } from "./previewChanges";
 
 export interface OutlineEntryLike {
   level: number;
@@ -352,12 +352,6 @@ function normalizeNavigate(navigate: LiveNavigate | undefined): LiveNavigate {
   };
 }
 
-function normalizeChanges(changes: LiveChangeEntry[] | undefined): LiveChangeEntry[] {
-  return Array.isArray(changes)
-    ? changes.filter((e) => e && typeof e.anchorId === "string" && e.anchorId.length > 0)
-    : [];
-}
-
 /**
  * Explorer root groups: Table of Contents, Changes (DL133), then Figures/Tables/
  * Equations/Listings/Algorithms/Labels and References. Rows carry their reveal
@@ -366,7 +360,7 @@ function normalizeChanges(changes: LiveChangeEntry[] | undefined): LiveChangeEnt
 export function buildNavigateRoots(
   outline: OutlineEntryLike[] | undefined,
   navigate: LiveNavigate | undefined,
-  changes?: LiveChangeEntry[],
+  changes: LiveChanges = [],
 ): NavNode[] {
   const headings = Array.isArray(outline) ? outline.filter(Boolean) : [];
   const headingRoots = nestOutlineEntries(headings).map((n): NavNode => ({
@@ -381,11 +375,13 @@ export function buildNavigateRoots(
   const changeGroup = group(
     "changes",
     "Changes",
-    Array.from(changesByAuthor(normalizeChanges(changes)), ([author, entries]): NavNode => ({
+    Array.from(changesByAuthor(changes), ([author, entries]): NavNode => ({
       type: "group",
       key: `changes/author/${author}`,
       label: `${author} (${entries.length})`,
-      children: entries.map(entry => ({ type: "change", entry })),
+      get children() {
+        return entries.map((index): NavNode => ({ type: "change", entry: changes.at(index)! }));
+      },
     })),
   );
   if (changeGroup) roots.push(changeGroup);

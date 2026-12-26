@@ -1,3 +1,4 @@
+import { sameChangeOwners } from "./previewChanges";
 import type { LiveRender } from "./previewSession";
 
 const entities: Record<string, string> = {
@@ -29,9 +30,7 @@ export function textEdits(previous: LiveRender, next: LiveRender): TextEdit[] | 
       previous.diagnostics.length !== next.diagnostics.length ||
       previous.diagnostics.some(({code, message}, i) =>
         code !== next.diagnostics[i].code || message !== next.diagnostics[i].message) ||
-      previous.changes.length !== next.changes.length ||
-      previous.changes.some(({author, anchorId, ordinal}, i) =>
-        author !== next.changes[i].author || anchorId !== next.changes[i].anchorId || ordinal !== next.changes[i].ordinal)) {
+      !sameChangeOwners(previous.changes, next.changes)) {
     return;
   }
 

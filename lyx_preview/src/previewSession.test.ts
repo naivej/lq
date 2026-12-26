@@ -1,5 +1,7 @@
 import { textEdits } from "./previewUpdate";
-import { escapeHostText } from "./webview";
+import { buildNavigateRoots } from "./outlineNest";
+import { changeById } from "./previewChanges";
+import { escapeHostText, renderWebviewHtml } from "./webview";
 import { resolveSelection, rematchSelection } from "./liveSelection";
 import fc from "fast-check";
 import assert from "node:assert/strict";
@@ -8,6 +10,7 @@ import {
   AdapterError,
   LIVE_CONTRACT,
   LIVE_MISMATCH_HINT,
+  type LiveRender,
   type LiveToken,
   PreviewSession,
   emptyNavigate,
@@ -171,9 +174,9 @@ describe("parseLiveStdout", () => {
       ],
     }));
     assert.equal(render.changes.length, 2);
-    assert.equal(render.changes[0]!.author, "Alice");
+    assert.equal(render.changes.at(0)!.author, "Alice");
     assert.throws(
-      () => parseLiveStdout(validRender({ changes: [{ ...render.changes[0], paragraph_break: "false" }] })),
+      () => parseLiveStdout(validRender({ changes: [{ ...render.changes.at(0), paragraph_break: "false" }] })),
       (e: unknown) => e instanceof AdapterError && e.code === "CONTRACT",
     );
     assert.throws(
@@ -402,6 +405,54 @@ describe("Preview column transport", () => {
         assert.equal(resolveSelection(compact, invalid,"",false,ctx),undefined);
       }
     }), {numRuns:300});
+  });
+
+  it("reconstructs change marks, focus, author controls and Explorer rows from the same saved edits", () => {
+    const mark = fc.record({
+      name: fc.constantFrom("Bob", "Bob", "Α & 文", "<me>", "🙂", "__proto__"),
+      deleted: fc.boolean(), break: fc.boolean(), snippet: fc.string({maxLength: 18}),
+      ts: fc.constantFrom("0", "017", "-255", "1724000000", "9223372036854775807"),
+    });
+    fc.assert(fc.property(fc.array(mark, {maxLength: 35}), input => {
+      const changes = input.map((entry, i) => ({
+        ordinal: i+1, anchorId: "change-" + (i+1), author: entry.name, ts: entry.ts,
+        type: entry.deleted ? "deleted" : "inserted", snippet: entry.snippet,
+        ...(entry.break ? {paragraph_break:true} : {}),
+      }));
+      const columns = {
+        authors: input.map(e => e.name),
+        by: input.map((e, i) => (e.deleted ? -1 : 1) * (i+1)),
+        ts: input.map(e => e.ts),
+        snippets: input.map(e => e.snippet),
+        breaks: input.flatMap((e, i) => e.break ? [i+1] : []),
+      };
+      const parse = (payload: unknown) => parseLiveStdout(validRender({
+        contract, tokens:{ids:[], selectors:[], includes:[]}, changes:payload,
+      }));
+      const compact = parse(columns);
+      const classic = parseLiveStdout(validRender({changes}));
+      assert.equal(compact.changes.length, input.length);
+      for (const [i,change] of changes.entries()) {
+        assert.deepEqual(compact.changes.at(i),change);
+        assert.deepEqual(changeById(compact.changes,change.anchorId),change);
+      }
+      for (const bad of ["change-0", "1", "change-01", "change-1.0", "change-1\n", "change-100000000"]) {
+        assert.equal(changeById(compact.changes,bad), undefined);
+      }
+      const view = (render: LiveRender) => renderWebviewHtml({title:"Preview", stale:false, pending:false, render});
+      assert.equal(view(compact),view(classic));
+      assert.deepEqual(buildNavigateRoots([],undefined,compact.changes),buildNavigateRoots([],undefined,classic.changes));
+      assert.deepEqual(textEdits(compact,parse(columns)),[]);
+      if (changes.length) {
+        assert.equal(textEdits(compact,parse({...columns, authors: input.map(e => e.name + "2")})),undefined);
+        for (const overrides of [
+          {authors: []}, {authors: [false]}, {by: []}, {snippets: []}, {ts: []},
+          ...[0, null, "1", 0.5, -1-input.length].map(n => ({by:[n,...columns.by.slice(1)]})),
+          {breaks:[0]}, {breaks:[1,1]}, {breaks:[2,1]}, {breaks:[1.5]}, {breaks:[input.length+1]},
+          {ts: input.map(() => 1)}, {snippets: input.map(() => null)},
+        ]) assert.throws(() => parse({...columns,...overrides}), {code:"CONTRACT"});
+      }
+    }));
   });
 
   it("refuses invalid ordinal encodings and collisions between numeric and named owners", () => {

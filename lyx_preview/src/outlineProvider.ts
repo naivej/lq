@@ -1,13 +1,14 @@
 /** Outline + navigate cache shared by Preview and Explorer LyX Outline tree. */
 
+import type { LiveChanges } from "./previewChanges";
 import { fsPathKey } from "./fsPath";
-import type { LiveChangeEntry, LiveNavigate, LiveOutlineEntry } from "./previewSession";
+import type { LiveNavigate, LiveOutlineEntry } from "./previewSession";
 import { emptyNavigate } from "./previewSession";
 
 interface CachedNav {
   outline: LiveOutlineEntry[];
   navigate: LiveNavigate;
-  changes: LiveChangeEntry[];
+  changes: LiveChanges;
 }
 
 const cacheByPath = new Map<string, CachedNav>();
@@ -29,7 +30,7 @@ export function rememberOutline(
   filePath: string,
   outline: LiveOutlineEntry[],
   navigate?: LiveNavigate,
-  changes?: LiveChangeEntry[],
+  changes?: LiveChanges,
 ): void {
   const key = fsPathKey(filePath);
   const prev = cacheByPath.get(key);
@@ -54,7 +55,7 @@ export function getCachedNavigate(filePath: string): LiveNavigate | undefined {
   return getCachedNavigation(filePath)?.navigate;
 }
 
-export function getCachedChanges(filePath: string): LiveChangeEntry[] | undefined {
+export function getCachedChanges(filePath: string): LiveChanges | undefined {
   return getCachedNavigation(filePath)?.changes;
 }
 

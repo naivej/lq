@@ -1,5 +1,6 @@
 /** Process-generation and last-valid-render state for the Preview adapter. */
 
+import { ChangeIndex, type LiveChanges } from "./previewChanges";
 import { COLUMN_FORMAT, TokenIndex, type TokenColumns, type LiveTokens } from "./previewTokens";
 export type { LiveToken, LiveTokenBundle, LiveTokenVia } from "./previewTokens";
 
@@ -79,7 +80,7 @@ export interface LiveRender {
   diagnostics: LiveDiagnostic[];
   outline: LiveOutlineEntry[];
   navigate: LiveNavigate;
-  changes: LiveChangeEntry[];
+  changes: LiveChanges;
   /** Read-first mapping tokens (DL134). HTML `id`/`data-ref` equals `token.id`. */
   tokens: LiveTokens;
   warnings?: string[];
@@ -312,26 +313,30 @@ export function parseLiveStdout(stdout: string): LiveRender {
     }
     validateNavigation(nav[key], key);
   }
-  if (!Array.isArray(obj.changes)) {
-    contract("lq preview omitted changes.");
-  }
-  for (const entry of obj.changes) {
-    if (entry === null || typeof entry !== "object") {
-      contract("change entries must be objects.");
+  if (compact && !Array.isArray(obj.changes)) {
+    obj.changes = new ChangeIndex(obj.changes, contract);
+  } else {
+    if (!Array.isArray(obj.changes)) {
+      contract("lq preview omitted changes.");
     }
-    const e = entry as Record<string, unknown>;
-    if (
-      !isSavedSourceLine(e.ordinal) ||
-      (e.type !== "inserted" && e.type !== "deleted") ||
-      typeof e.author !== "string" ||
-      typeof e.ts !== "string" ||
-      typeof e.anchorId !== "string" || !e.anchorId ||
-      typeof e.snippet !== "string"
-    ) {
-      contract("change entry needs ordinal/type/author/ts/anchorId/snippet.");
-    }
-    if (e.paragraph_break !== undefined && typeof e.paragraph_break !== "boolean") {
-      contract("change paragraph_break must be a boolean.");
+    for (const entry of obj.changes) {
+      if (entry === null || typeof entry !== "object") {
+        contract("change entries must be objects.");
+      }
+      const e = entry as Record<string, unknown>;
+      if (
+        !isSavedSourceLine(e.ordinal) ||
+        (e.type !== "inserted" && e.type !== "deleted") ||
+        typeof e.author !== "string" ||
+        typeof e.ts !== "string" ||
+        typeof e.anchorId !== "string" || !e.anchorId ||
+        typeof e.snippet !== "string"
+      ) {
+        contract("change entry needs ordinal/type/author/ts/anchorId/snippet.");
+      }
+      if (e.paragraph_break !== undefined && typeof e.paragraph_break !== "boolean") {
+        contract("change paragraph_break must be a boolean.");
+      }
     }
   }
   if (compact) {

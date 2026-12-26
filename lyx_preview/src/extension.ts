@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
+import { changeById } from "./previewChanges";
 import { normalizeFsPath, sameFsPath } from "./fsPath";
 import {
   formatChangeTime,
@@ -146,9 +147,8 @@ class LivePreviewPanel {
       if (msg.type === "changeFocus") {
         const id = (msg as { id?: unknown }).id;
         const anchorId = typeof id === "string" && id ? id : undefined;
-        const entry = anchorId
-          ? this.session.lastValid?.changes.find((c) => c.anchorId === anchorId)
-          : undefined;
+        const changes = this.session.lastValid?.changes;
+        const entry = changes && anchorId ? changeById(changes, anchorId) : undefined;
         this.onChangeFocus?.(entry);
       }
       const select = parseSelectMessage(msg);
