@@ -3,7 +3,7 @@
 use super::flow::{self, LayoutRole};
 use super::insets;
 use super::labels::{LabelKind, Labels};
-use super::mapping::{self, find_property, inset_kind};
+use super::mapping::find_property;
 use super::{FloatListEntry, LiveNavEntry, LiveNavigate, LiveOutlineEntry, RenderCtx};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::bib::{bibliography_filenames, for_each_citation};
@@ -375,23 +375,6 @@ fn walk_index(
             }
             continue;
         }
-        if kind.starts_with("CommandInset citation")
-            && let Some(key) = inset_param(doc, id, "key")
-        {
-            ctx.cited_keys
-                .extend(crate::text_utils::split_keys(key).map(str::to_owned));
-        }
-        if kind.starts_with("CommandInset bibtex") {
-            if let Some(v) = inset_param(doc, id, "bibfiles") {
-                ctx.bibfiles = v.to_owned();
-            }
-            if let Some(v) = find_property(doc, id, "btprint") {
-                ctx.btprint = v;
-            }
-            if let Some(v) = find_property(doc, id, "options") {
-                ctx.biboptions = v;
-            }
-        }
         walk_index(
             children,
             ctx,
@@ -406,51 +389,85 @@ fn walk_index(
     environment.end(current);
 }
 
-// The reading pane also shows citations inside private notes that don't go
-// into the printed list. Included documents can add further keys during
-// rendering, so keep their master's full database available.
-fn chip_keys(doc: &Document) -> Option<HashSet<String>> {
-    let mut keys = HashSet::new();
-    let commands = mapping::collect_blocks(
-        doc,
-        doc.root(),
-        |doc, id| {
-            matches!(&doc.node(id).kind, NodeKind::Block { tag, args: Some(name), .. }
-            if tag == "inset" && name.starts_with("CommandInset "))
-        },
-        None,
-    );
-    for id in commands {
-        match inset_kind(doc, id).as_str() {
-            "CommandInset include" | "CommandInset input" => return None,
-            "CommandInset citation" => {
-                if let Some(list) = find_property(doc, id, "key")
-                    .filter(|k| !k.is_empty())
-                    .or_else(|| find_property(doc, id, "name"))
-                {
-                    keys.extend(crate::text_utils::split_keys(&list).map(str::to_owned));
-                }
-            }
-            _ => {}
-        }
-    }
-    Some(keys)
+// Both the outliner and the reading pane need the same bibliography.
+// Keep current citations separate from chips shown only during review.
+// All keys here are slices of the master, even after an Include renders.
+#[derive(Default)]
+struct Bibliography<'a> {
+    files: &'a str,
+    cited_only: bool,
+    cited: HashSet<&'a str>,
+    extra: HashSet<&'a str>,
 }
 
-pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
-    let Some(file_path) = ctx.file_path.clone() else {
-        return;
-    };
-    if ctx.bibfiles.is_empty() {
+impl<'a> Bibliography<'a> {
+    fn scan(&mut self, ctx: &RenderCtx<'a>, nodes: &[NodeId], active: bool) {
+        let doc = ctx.ast;
+        let mut changes = ChangeContext::CURRENT;
+        for &id in nodes {
+            let node = doc.node(id);
+            match &node.kind {
+                NodeKind::Property { key, .. } => changes.advance(key),
+                NodeKind::Block { tag, args, .. } => {
+                    let kind = args.as_deref().unwrap_or("").trim();
+                    let active = active && !changes.deleted();
+                    if tag == "inset" {
+                        match kind {
+                            "CommandInset citation" => {
+                                let list = super::cite::keys(doc, id);
+                                if active {
+                                    self.cited.extend(list);
+                                } else {
+                                    self.extra.extend(list);
+                                }
+                                continue;
+                            }
+                            "CommandInset bibtex" => {
+                                if active {
+                                    if let Some(names) = inset_param(doc, id, "bibfiles") {
+                                        self.files = names;
+                                    }
+                                    if let Some(mode) = inset_param(doc, id, "btprint") {
+                                        self.cited_only = mode == "btPrintCited";
+                                    }
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let shown = active
+                        && match tag.as_str() {
+                            "layout" => !matches!(flow::role(kind, ctx), LayoutRole::Omit),
+                            "inset" => !is_non_output_inset(doc, id, ctx.branches()),
+                            _ => true,
+                        };
+                    self.scan(ctx, &node.children, shown);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub(super) fn load_bibliography(nodes: &[NodeId], ctx: &mut RenderCtx<'_>) {
+    if !ctx.query_index.has_inset("CommandInset bibtex") {
         return;
     }
-    let needed = if ctx.btprint == "btPrintCited" {
-        chip_keys(ctx.doc())
-    } else {
-        None
+    let Some(file_path) = ctx.file_path.as_deref() else {
+        return;
     };
+    let mut plan = Bibliography::default();
+    plan.scan(ctx, nodes, true);
+    if plan.files.is_empty() {
+        return;
+    }
+    // Included documents can add further keys during rendering.
+    let filter = plan.cited_only
+        && !ctx.query_index.has_inset("CommandInset include")
+        && !ctx.query_index.has_inset("CommandInset input");
     let dir = file_path.parent().unwrap_or_else(|| Path::new("."));
-    let names: Vec<String> = bibliography_filenames(&ctx.bibfiles, |name| {
+    let names: Vec<String> = bibliography_filenames(plan.files, |name| {
         dir.join(name).is_file()
             || ctx
                 .system_doc_dir
@@ -470,11 +487,7 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
                 Ok(text) => {
                     for_each_citation(
                         &text,
-                        |key| {
-                            needed.as_ref().is_none_or(|keys| {
-                                keys.contains(key) || ctx.cited_keys.contains(key)
-                            })
-                        },
+                        |key| !filter || plan.cited.contains(key) || plan.extra.contains(key),
                         |c| {
                             ctx.bib.insert(c.key.clone(), c);
                         },
@@ -497,6 +510,7 @@ pub(crate) fn load_bibliography(ctx: &mut RenderCtx<'_>) {
                 .add(format!("Could not read bibliography file '{name}'."));
         }
     }
+    ctx.cited_keys = plan.cited_only.then_some(plan.cited);
 }
 
 // Printed lists can precede their entries. Visit included files in document order

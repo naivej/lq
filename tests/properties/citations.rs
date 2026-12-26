@@ -3,6 +3,16 @@ use super::*;
 // Keep the engine fixture self-contained so CI exercises CiteFormat even
 // on a machine with no LyX installation. One input inset owns one chip.
 fn chips(engine: &str, ty: &str, paragraphs: &str, bib: &str) -> String {
+    rendered(engine, ty, paragraphs, bib, "Standard").0
+}
+
+fn rendered(
+    engine: &str,
+    ty: &str,
+    paragraphs: &str,
+    bib: &str,
+    name: &str,
+) -> (String, Vec<String>) {
     let work = WorkDir::new();
     let layouts = work.path().join("layouts");
     let engines = work.path().join("citeengines");
@@ -23,7 +33,7 @@ fn chips(engine: &str, ty: &str, paragraphs: &str, bib: &str) -> String {
         &format!(
             "\\textclass article\n\\cite_engine test\n\\cite_engine_type {ty}\n\\biblatex_citestyle authoryear\n"
         ),
-        &layout("Standard", &format!("{paragraphs}{refs}")),
+        &(layout(name, paragraphs) + &layout("Standard", &refs)),
     );
     let render = render_live_html(
         &parse(&source, false).unwrap(),
@@ -46,7 +56,10 @@ fn chips(engine: &str, ty: &str, paragraphs: &str, bib: &str) -> String {
         expected
     );
     assert_eq!(render.html.matches("class=\"citation\"").count(), expected);
-    render.html
+    (
+        render.html,
+        render.outline.into_iter().map(|row| row.text).collect(),
+    )
 }
 
 fn citation(command: &str, keys: &str, options: &str) -> String {
@@ -357,5 +370,87 @@ proptest! {
             "{}",
             html
         );
+    }
+
+    // LyX 2.5 InsetCitation::forOutliner uses the work-area label,
+    // clipping long labels in the middle, including non-ASCII characters.
+    #[test]
+    fn citation_titles_share_bibliography_data_and_shorten_the_middle(
+        keys in prop::collection::vec(0..6usize, 1..13),
+        year in 1970..2090usize,
+        surname in "[A-Za-zé字]{1,13}",
+    ) {
+        let engine = "CiteFormat default\n!part %abbrvciteauthor% %year%{%next%[[, %!part%]]}\ncite [%!part%]\nend\n";
+        let bib = (0..6)
+            .map(|i| {
+                format!(
+                    "@book{{k{i}, author={{{surname}{i}, A}},year={}}}\n",
+                    year + i
+                )
+            })
+            .collect::<String>();
+        let raw = keys
+            .iter()
+            .map(|i| format!("k{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cite = citation("cite", &raw, "");
+        let (html, outline) = rendered(engine, "authoryear", &cite, &bib, "Section");
+        let expected = format!(
+            "[{}]",
+            keys.iter()
+                .map(|i| format!("{surname}{i} {}", year + i))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        prop_assert_eq!(labels(&html), vec![&expected]);
+        let chars = expected.chars().collect::<Vec<_>>();
+        let title = if chars.len() > 45 {
+            chars[..21].iter().collect::<String>()
+                + "…"
+                + &chars[chars.len() - 22..].iter().collect::<String>()
+        } else {
+            expected
+        };
+        prop_assert_eq!(outline, vec![title]);
+    }
+
+    // -E xhtml with deleted and private citations lists only the
+    // active keys, even though both hidden chips still need their names.
+    #[test]
+    fn removed_or_private_citations_do_not_extend_the_cited_list(
+        states in prop::collection::vec(0..3u8, 1..11),
+        year in 1970..2090usize,
+    ) {
+        let engine = "CiteFormat default\ncite %year%\nend\n";
+        let mut text = String::new();
+        let mut bib = String::new();
+        let mut visible = Vec::new();
+        let mut all = Vec::new();
+        for (i, state) in states.into_iter().chain([0, 1, 2]).enumerate() {
+            let key = format!("article{i}");
+            let n = year + i;
+            bib.push_str(&format!("@book{{{key},author={{Author, A}},year={n}}}\n"));
+            let cite = citation("cite", &key, "");
+            all.push(n.to_string());
+            match state {
+                0 => {
+                    text.push_str(&cite);
+                    visible.push(key);
+                }
+                1 => text.push_str(&format!(
+                    "\\change_deleted 1 9000\n{cite}\\change_unchanged\n"
+                )),
+                _ => text.push_str(&plain_inset("Note Note", &cite)),
+            }
+        }
+        let html = chips(engine, "default", &text, &bib);
+        prop_assert_eq!(labels(&html), all);
+        let listed = html
+            .split("class=\"bibtexentry\" id=\"LyXCite-")
+            .skip(1)
+            .map(|entry| entry.split_once('"').unwrap().0)
+            .collect::<Vec<_>>();
+        prop_assert_eq!(listed, visible);
     }
 }

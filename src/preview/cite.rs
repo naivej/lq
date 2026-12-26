@@ -1,8 +1,8 @@
 //! Work-area citation chips from LyX `.citeengine` CiteFormat (053).
 
-use crate::ast::Document;
+use crate::ast::{Document, NodeId};
 use crate::bib::{Citation, author_surnames};
-use crate::text_utils::header_value;
+use crate::text_utils::{header_value, inset_param, split_keys};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -297,39 +297,87 @@ fn split_key_rest(line: &str) -> (&str, &str) {
     }
 }
 
-pub(crate) struct CiteChip {
-    pub command: String,
-    pub keys: Vec<String>,
-    pub before: String,
-    pub after: String,
-    pub pretextlist: String,
-    pub posttextlist: String,
+pub(super) fn keys(doc: &Document, block: NodeId) -> impl Iterator<Item = &str> {
+    split_keys(
+        inset_param(doc, block, "key")
+            .filter(|s| !s.is_empty())
+            .or_else(|| inset_param(doc, block, "name"))
+            .unwrap_or(""),
+    )
 }
 
-pub(crate) fn format_citation_chip(
-    chip: &CiteChip,
+struct CiteChip<'a> {
+    command: &'a str,
+    keys: Vec<&'a str>,
+    before: &'a str,
+    after: &'a str,
+    pretextlist: &'a str,
+    posttextlist: &'a str,
+}
+
+pub(super) fn label<'a>(
+    ctx: &'a super::RenderCtx<'_>,
+    node: NodeId,
+    outline: bool,
+) -> (&'a str, String) {
+    let doc = ctx.doc();
+    let get = |key| inset_param(doc, node, key).unwrap_or("");
+    let chip = CiteChip {
+        command: inset_param(doc, node, "LatexCommand").unwrap_or("citation"),
+        keys: keys(doc, node).collect(),
+        before: get("before"),
+        after: get("after"),
+        pretextlist: get("pretextlist"),
+        posttextlist: get("posttextlist"),
+    };
+    let first = chip.keys.first().copied().unwrap_or("");
+    let mut text = if outline && ctx.bib.is_empty() {
+        // InsetCitation::basicLabel, before a database is available.
+        let mut basic = format!("[{}", chip.keys.join(", "));
+        if !chip.after.is_empty() {
+            basic.push_str(", ");
+            basic.push_str(chip.after);
+        }
+        basic.push(']');
+        basic
+    } else {
+        let (settings, engine) = ctx.resources.citations();
+        format_citation_chip(&chip, settings, engine, &ctx.bib)
+    };
+    // LyX shortens the middle of screenLabel at 45 characters. The
+    // expanded reading pane retains the complete label for selection.
+    if outline && text.chars().nth(45).is_some() {
+        let start = text.char_indices().nth(21).unwrap().0;
+        let end = text.char_indices().rev().nth(21).unwrap().0;
+        text.replace_range(start..end, "…");
+    }
+    (first, text)
+}
+
+fn format_citation_chip(
+    chip: &CiteChip<'_>,
     settings: &CiteSettings,
     engine: Option<&CiteEngine>,
     bib: &HashMap<String, Citation>,
 ) -> String {
     let Some(engine) = engine else {
-        return fallback_author_year(&chip.command, &chip.keys, bib);
+        return fallback_author_year(chip.command, &chip.keys, bib);
     };
     let maps = engine.maps(settings.engine_type);
-    let (style, force_upper, starred) = resolve_style(&chip.command, engine, &maps);
+    let (style, force_upper, starred) = resolve_style(chip.command, engine, &maps);
     let Some(format) = maps.styles.get(&style).or_else(|| maps.styles.get("cite")) else {
-        return fallback_author_year(&chip.command, &chip.keys, bib);
+        return fallback_author_year(chip.command, &chip.keys, bib);
     };
     if chip.keys.is_empty() {
         return "No citations selected!".into();
     }
     let qualified = engine.qualified.contains(&style)
         && (chip.keys.len() > 1 || !chip.pretextlist.is_empty() || !chip.posttextlist.is_empty());
-    let mut pretexts = Notes::parse(&chip.pretextlist);
-    let mut posttexts = Notes::parse(&chip.posttextlist);
+    let mut pretexts = Notes::parse(chip.pretextlist);
+    let mut posttexts = Notes::parse(chip.posttextlist);
     let item = CiteItem {
-        text_before: &chip.before,
-        text_after: &chip.after,
+        text_before: chip.before,
+        text_after: chip.after,
         force_upper,
         starred,
         is_qualified: qualified,
@@ -342,7 +390,7 @@ pub(crate) fn format_citation_chip(
     // later passes, including the often much longer rich-text markup.
     let mut pending = std::borrow::Cow::Borrowed(format.as_str());
     let mut output = String::new();
-    for (i, key) in chip.keys.iter().enumerate() {
+    for (i, &key) in chip.keys.iter().enumerate() {
         let ctx = KeyCtx {
             key,
             pretext: pretexts.take(key),
@@ -761,16 +809,16 @@ fn cite_authors(
     ret
 }
 
-fn fallback_author_year(command: &str, keys: &[String], bib: &HashMap<String, Citation>) -> String {
+fn fallback_author_year(command: &str, keys: &[&str], bib: &HashMap<String, Citation>) -> String {
     enum Part {
         Raw(String),
         Named { who: String, year: String },
     }
     let parts: Vec<Part> = keys
         .iter()
-        .map(|key| {
+        .map(|&key| {
             let Some(c) = bib.get(key) else {
-                return Part::Raw(key.clone());
+                return Part::Raw(key.to_owned());
             };
             let surnames = author_surnames(c.author.as_deref());
             let who = match surnames.as_slice() {
@@ -860,12 +908,12 @@ mod tests {
     ) -> String {
         format_citation_chip(
             &CiteChip {
-                command: command.into(),
-                keys: keys.iter().map(|s| (*s).to_string()).collect(),
-                before: before.into(),
-                after: after.into(),
-                pretextlist: String::new(),
-                posttextlist: String::new(),
+                command,
+                keys: keys.to_vec(),
+                before,
+                after,
+                pretextlist: "",
+                posttextlist: "",
             },
             settings,
             Some(engine),
@@ -1003,7 +1051,7 @@ mod tests {
     #[test]
     fn missing_engine_falls_back_to_author_year() {
         let bib = bib_map(&[cit("alpha", "Alpha Author", "2020")]);
-        let text = fallback_author_year("cite", &["alpha".into()], &bib);
+        let text = fallback_author_year("cite", &["alpha"], &bib);
         assert_eq!(text, "(Author 2020)");
     }
 }

@@ -4,7 +4,7 @@ mod tabular;
 use tabular::render_tabular;
 pub(crate) use tabular::tabular_is_longtable;
 
-use super::cite::{self, CiteChip};
+use super::cite;
 use super::flow::{self, flatten_flow};
 use super::graphics;
 use super::inline::render_children;
@@ -24,7 +24,7 @@ use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
 use crate::text_utils::{
     ChangeContext, TraversalState, create_traversal_state, enter_traversal_state,
-    is_non_output_inset, split_keys,
+    is_non_output_inset,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2179,15 +2179,10 @@ fn outline_button(group: &str, title: &str, populated: bool) -> String {
 }
 
 fn render_bibliography(ctx: &RenderCtx<'_>) -> String {
-    let cited_only = ctx.btprint == "btPrintCited";
     // Hash iteration used to renumber the same bibliography on every save.
     // Use LyX's cited-entry order, and key order for the complete database.
-    let items = if cited_only {
-        let mut entries: Vec<_> = ctx
-            .cited_keys
-            .iter()
-            .filter_map(|key| ctx.bib.get(key))
-            .collect();
+    let items = if let Some(keys) = &ctx.cited_keys {
+        let mut entries: Vec<_> = keys.iter().filter_map(|&key| ctx.bib.get(key)).collect();
         entries.sort_by_cached_key(|&c| {
             (
                 author_surnames(c.author.as_deref()),
@@ -2230,10 +2225,6 @@ fn render_bibliography(ctx: &RenderCtx<'_>) -> String {
 
 fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> String {
     let subtype = kind["CommandInset ".len()..].trim();
-    let name = find_property(ctx.doc(), block, "name").unwrap_or_default();
-    let key = find_property(ctx.doc(), block, "key").unwrap_or_default();
-    let command =
-        find_property(ctx.doc(), block, "LatexCommand").unwrap_or_else(|| subtype.to_string());
     let map_cmd = |ctx: &mut RenderCtx<'_>| -> String {
         let Some(owner) = ctx.current_inset.clone() else {
             return String::new();
@@ -2243,31 +2234,19 @@ fn render_command_inset(block: NodeId, kind: &str, ctx: &mut RenderCtx<'_>) -> S
         mapping_attrs(&id)
     };
     if subtype == "citation" {
-        let keys: Vec<String> = split_keys(if key.is_empty() { &name } else { &key })
-            .map(str::to_owned)
-            .collect();
-        let before = find_property(ctx.doc(), block, "before").unwrap_or_default();
-        let after = find_property(ctx.doc(), block, "after").unwrap_or_default();
-        let pretextlist = find_property(ctx.doc(), block, "pretextlist").unwrap_or_default();
-        let posttextlist = find_property(ctx.doc(), block, "posttextlist").unwrap_or_default();
-        let chip = CiteChip {
-            command,
-            keys,
-            before,
-            after,
-            pretextlist,
-            posttextlist,
-        };
-        let (settings, engine) = ctx.resources.citations();
-        let text = cite::format_citation_chip(&chip, settings, engine, &ctx.bib);
-        let href_key = chip.keys.first().map(String::as_str).unwrap_or("");
+        let (href_key, text) = cite::label(ctx, block, false);
+        let anchor = escape_live_html(&xml_id(href_key));
         return format!(
             r##"<a class="citation"{} href="#LyXCite-{}">{}</a>"##,
             map_cmd(ctx),
-            escape_live_html(&xml_id(href_key)),
+            anchor,
             escape_live_html(&text)
         );
     }
+    let name = find_property(ctx.doc(), block, "name").unwrap_or_default();
+    let key = find_property(ctx.doc(), block, "key").unwrap_or_default();
+    let command =
+        find_property(ctx.doc(), block, "LatexCommand").unwrap_or_else(|| subtype.to_string());
     if matches!(
         subtype,
         "ref"

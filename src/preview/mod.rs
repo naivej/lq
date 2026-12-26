@@ -709,10 +709,7 @@ fn render_html<T: From<PreviewTokens>>(
             source.structure_recovered || crate::counters::requires_master(ast),
         ),
         bib: HashMap::new(),
-        cited_keys: HashSet::new(),
-        bibfiles: String::new(),
-        btprint: String::new(),
-        biboptions: String::new(),
+        cited_keys: None,
         outline: Vec::new(),
         heading_rows: HashMap::new(),
         layout_html: Some(loaded_layouts.map),
@@ -755,8 +752,8 @@ fn render_html<T: From<PreviewTokens>>(
         par_indent: mapping::document_par_indent(ast),
         ast,
     };
+    index::load_bibliography(&body, &mut ctx);
     index::index_document(&body, &mut ctx);
-    index::load_bibliography(&mut ctx);
     let mut html = format!("<article{}>", article_par_attrs(ast, ctx.par_indent));
     let body_start = html.len();
     flow::write_flow(
@@ -904,10 +901,7 @@ pub(crate) struct RenderCtx<'a> {
     pub rasters: graphics::RasterImages,
     labels: labels::Labels,
     pub bib: HashMap<String, Citation>,
-    pub cited_keys: HashSet<String>,
-    pub bibfiles: String,
-    pub btprint: String,
-    pub biboptions: String,
+    pub cited_keys: Option<HashSet<&'a str>>,
     pub outline: Vec<LiveOutlineEntry>,
     heading_rows: HashMap<NodeId, usize>,
     pub layout_html: Option<HashMap<String, LayoutHtml>>,

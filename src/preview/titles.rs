@@ -4,7 +4,7 @@
 use super::{RenderCtx, mapping, quotes};
 use crate::ast::{NodeId, NodeKind};
 use crate::text_utils::{
-    ChangeContext, formula_source, inset_args, inset_param, is_non_output_inset, split_keys,
+    ChangeContext, formula_source, inset_args, inset_param, is_non_output_inset,
 };
 use std::fmt::Write;
 
@@ -138,14 +138,7 @@ fn command(ctx: &RenderCtx<'_>, node: NodeId, kind: &str, out: &mut String) {
             let name = get("name");
             out.push_str(if name.is_empty() { get("target") } else { name });
         }
-        "CommandInset citation" => {
-            let mut label = split_keys(get("key")).collect::<Vec<_>>().join(", ");
-            let after = get("after");
-            if !after.is_empty() {
-                write!(label, ", {after}").unwrap();
-            }
-            write!(out, "[{label}]").unwrap();
-        }
+        "CommandInset citation" => out.push_str(&super::cite::label(ctx, node, true).1),
         _ => {}
     }
 }
