@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
@@ -224,5 +225,88 @@ describe("PreviewSession generations", () => {
     const oldGen = session.nextGeneration();
     session.nextGeneration();
     assert.equal(session.applyFailure(oldGen), false);
+  });
+});
+
+describe("Preview protocol properties", () => {
+  const line = fc.integer({min: 1, max: 0xffff_ffff});
+  const text = fc.string({minLength: 1, maxLength: 20});
+  function rejects(value: Record<string, unknown>): void {
+    assert.throws(() => parseLiveStdout(validRender(value)),
+      (err) => err instanceof AdapterError && err.code === "CONTRACT" && err.message.endsWith(LIVE_MISMATCH_HINT));
+  }
+
+  it("distinguishes navigation lines, saved owner lines, and legacy missing coordinates", () => {
+    fc.assert(fc.property(text, text, line, line, fc.boolean(), (id, selector, parent, child, include) => {
+      const via = { file: "/master.lyx", selector, line: parent };
+      const bundle = { selector, line: child, ...(include ? { file: "/child.lyx", via, diskHash: "hash" } : {}) };
+      const row = {kind: "figure", id, number: "1", text: "word", line: parent - 1};
+      const navigate = { ...emptyNavigate(), figures: [{ ...row, children: [{ ...row, id: id+"a", line: 0 }] }] };
+      const token = { id, bundle: { ...bundle, coords: [0,1] } };
+      const render = parseLiveStdout(validRender({ navigate, tokens: [token] }));
+      assert.deepEqual(render.tokens, [{ id, bundle }]);
+      assert.deepEqual(render.navigate, navigate);
+      rejects({ tokens: [token, {id, bundle:{selector:"duplicate"}}] });
+      rejects({ tokens: [{id, bundle:{...bundle, line:0}}] });
+      rejects({ tokens: [{id, bundle:{...bundle, via: {...via, line: child + 0.5}}}] });
+    }));
+  });
+
+  it("rejects incompatible capabilities and deferred keys before publishing", () => {
+    fc.assert(fc.property(fc.constantFrom("mapping","review","editing","outline","sourceReveal"),
+      fc.constantFrom("mode","reviewRegions","editTargets"),fc.jsonValue(), (capability, field, extra) => {
+        const base = JSON.parse(validRender());
+        rejects({capabilities:{...base.capabilities, [capability]: !base.capabilities[capability]}});
+        rejects({[field]: extra});
+      }));
+  });
+
+  it("rejects malformed saved source identities and invalid diagnostics before painting", () => {
+    fc.assert(fc.property(fc.constantFrom("path","diskHash","hashAlgorithm","hashInput","lineEnding","lineCount","fresh"),
+      fc.constantFrom(null, 0, false, "", [], {}), (key, invalid) => {
+        const original = JSON.parse(validRender()).source;
+        rejects({source: {...original, [key]: invalid}});
+        rejects({diagnostics:[{code:"RECOVERY",message:invalid || null}]});
+        rejects({diagnostics:[null]});
+      }));
+  });
+
+  it("validates nested navigation, integer ordinals, and source lines before a tree refresh", () => {
+    fc.assert(fc.property(fc.integer({min: 0,max: 8}),fc.constantFrom("figures","labels","tables","equations","listings","algorithms"),
+      fc.constantFrom(-1,0.5,2 ** 32,null,"1"), (depth, key, invalid) => {
+        const row = { kind: "table", id: "a", number: "2", text: "Caption" };
+        let nested: unknown = { ...row, line: invalid };
+        for (let i = 0; i < depth; i++) nested = { ...row, id: "p" + i, children:[nested] };
+        rejects({navigate: {...emptyNavigate(), [key]: [nested]}});
+        rejects({navigate: {...emptyNavigate(), [key]: [{...row,children:[null]}]}});
+        rejects({outline: [{ ...row, level:1, line:invalid }]});
+        rejects({changes: [{ordinal:0, type:"inserted", author:"A",ts:"1",snippet:"word", anchorId:"c"}]});
+      }));
+  });
+
+  it("only applies the most recent generation and preserves the last valid render on failure", () => {
+    const event = fc.record({
+      kind: fc.constantFrom("request","dirty","success","failure"),
+      age: fc.integer({min:0,max:5}),
+    });
+    fc.assert(fc.property(fc.array(event,{minLength: 1, maxLength:80}), events => {
+      const session = new PreviewSession();
+      let generation = session.nextGeneration(), dirty = false;
+      let last: ReturnType<typeof parseLiveStdout> | undefined;
+      for (const [index, {kind, age}] of events.entries()) {
+        const active = age === 0;
+        if (kind === "request") assert.equal(session.nextGeneration(), ++generation);
+        if (kind === "dirty") { session.markStale(); dirty = true; }
+        if (kind === "success") {
+          const render = parseLiveStdout(validRender({html: String(index)}));
+          assert.equal(session.applySuccess(generation-age, render), active);
+          if (active) { last = render; dirty = false; }
+        }
+        if (kind === "failure") assert.equal(session.applyFailure(generation-age), active);
+        assert.equal(session.generation,generation);
+        assert.equal(session.lastValid,last);
+        assert.equal(session.stale,dirty);
+      }
+    }));
   });
 });

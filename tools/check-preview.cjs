@@ -1,0 +1,55 @@
+// Integration check after cargo build --release and npm run compile in lyx_preview.
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
+const { parseLiveStdout } = require("../lyx_preview/out/previewSession.js");
+const { locateOutline, buildNavigateRoots } = require("../lyx_preview/out/outlineNest.js");
+
+const root = path.resolve(__dirname, "../tests/fixtures");
+const inputs = fs.readdirSync(root, { recursive: true }).filter(file => file.endsWith(".lyx"));
+assert.ok(inputs.length, "no fixtures");
+for (const binary of process.argv.slice(2)) {
+  const cwd = fs.mkdtempSync(path.join(__dirname, "../target/live-"));
+  const assets = path.join(cwd, "assets");
+  try {
+    fs.mkdirSync(assets);
+    fs.mkdirSync(path.join(cwd, ".lq"));
+    fs.writeFileSync(path.join(cwd, ".lq/config.json"), JSON.stringify({ sourceLines: true }));
+    const env = { ...process.env, HOME: cwd, USERPROFILE: cwd, LQ_PREVIEW_ASSET_DIR: assets };
+    let rendered = 0, errors = 0, scanned = 0;
+    for (const fixture of inputs) {
+      const file = path.join(root, fixture);
+      const result = spawnSync(path.resolve(binary), ["preview", file], {
+        cwd, env, encoding: "utf8", maxBuffer: 64 << 20, windowsHide: true, timeout: 60000,
+      });
+      if (result.error) throw result.error;
+      if (result.status !== 0) {
+        const payload = JSON.parse(result.stdout);
+        assert.equal(typeof payload.code, "string", file);
+        assert.throws(() => parseLiveStdout(result.stdout), {code: payload.code === "PARSE_ERROR" ? "PARSE_ERROR" : "PROCESS_ERROR"});
+        errors++;
+        continue;
+      }
+      const data = fs.readFileSync(file);
+      try {
+        const render = parseLiveStdout(result.stdout);
+        assert.equal(render.source.diskHash, createHash("sha256").update(data).digest("hex"));
+        const {outline, navigate} = locateOutline(render.outline, render.navigate, () => {
+          scanned++;
+          return data.toString("utf8").split(/\r?\n/);
+        });
+        buildNavigateRoots(outline, navigate, render.changes);
+        rendered++;
+      } catch (error) {
+        throw new Error("Preview rejected " + file, {cause: error});
+      }
+    }
+    console.log({binary, rendered, errors, scanned});
+    assert.ok(rendered > 0);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+if (process.argv.length < 3) throw Error("Pass one or more lq executables.");

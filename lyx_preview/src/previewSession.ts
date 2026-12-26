@@ -159,6 +159,32 @@ function contract(message: string): never {
 /** Top-level response keys not yet on the wire. Must be omitted. */
 const DEFERRED = ["editTargets", "reviewRegions", "mode"];
 
+function object(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function optionalEditorLine(value: unknown): boolean {
+  return value === undefined || (typeof value === "number" && Number.isInteger(value)
+    && value >= 0 && value < 0xffff_ffff);
+}
+
+function validateNavigation(rows: unknown[], key: string): void {
+  const pending = [rows];
+  while (pending.length) {
+    for (const row of pending.pop()!) {
+      if (!object(row) || typeof row.id !== "string" || typeof row.kind !== "string" ||
+          typeof row.text !== "string" || typeof row.number !== "string" ||
+          (row.name !== undefined && typeof row.name !== "string") || !optionalEditorLine(row.line)) {
+        contract("Invalid entry in navigate." + key + ".");
+      }
+      if (row.children !== undefined) {
+        if (!Array.isArray(row.children)) contract("Navigation children must be an array.");
+        pending.push(row.children);
+      }
+    }
+  }
+}
+
 export function parseLiveStdout(stdout: string): LiveRender {
   let parsed: unknown;
   try {
@@ -182,6 +208,22 @@ export function parseLiveStdout(stdout: string): LiveRender {
       contract(`lq preview emitted deferred field '${field}'.`);
     }
   }
+  const source = obj.source;
+  if (!object(source) || typeof source.path !== "string" || !source.path ||
+      source.hashAlgorithm !== "sha256" || source.hashInput !== "raw-file-bytes" ||
+      typeof source.diskHash !== "string" || !/^[a-f0-9]{64}$/.test(source.diskHash) ||
+      (source.lineEnding !== "lf" && source.lineEnding !== "crlf" && source.lineEnding !== "mixed") ||
+      !isSavedSourceLine(source.lineCount) || source.fresh !== true) {
+    contract("lq preview returned an invalid saved file identity.");
+  }
+  if (!Array.isArray(obj.diagnostics) || !obj.diagnostics.every(d =>
+      object(d) && typeof d.code === "string" && typeof d.message === "string")) {
+    contract("Preview diagnostics must have a code and message.");
+  }
+  if (obj.warnings !== undefined && (!Array.isArray(obj.warnings) ||
+      !obj.warnings.every(w => typeof w === "string"))) {
+    contract("Preview warnings must be an array of strings.");
+  }
   const caps = obj.capabilities;
   if (caps === null || typeof caps !== "object") {
     contract("lq preview omitted capabilities.");
@@ -201,7 +243,7 @@ export function parseLiveStdout(stdout: string): LiveRender {
     }
     const e = entry as Record<string, unknown>;
     if (
-      typeof e.level !== "number" ||
+      !Number.isSafeInteger(e.level) || !optionalEditorLine(e.line) ||
       typeof e.number !== "string" ||
       typeof e.text !== "string" ||
       typeof e.id !== "string"
@@ -217,6 +259,7 @@ export function parseLiveStdout(stdout: string): LiveRender {
     if (!Array.isArray(nav[key])) {
       contract(`navigate.${key} must be an array.`);
     }
+    validateNavigation(nav[key], key);
   }
   if (!Array.isArray(obj.changes)) {
     contract("lq preview omitted changes.");
@@ -227,11 +270,11 @@ export function parseLiveStdout(stdout: string): LiveRender {
     }
     const e = entry as Record<string, unknown>;
     if (
-      typeof e.ordinal !== "number" ||
+      !isSavedSourceLine(e.ordinal) ||
       (e.type !== "inserted" && e.type !== "deleted") ||
       typeof e.author !== "string" ||
       typeof e.ts !== "string" ||
-      typeof e.anchorId !== "string" ||
+      typeof e.anchorId !== "string" || !e.anchorId ||
       typeof e.snippet !== "string"
     ) {
       contract("change entry needs ordinal/type/author/ts/anchorId/snippet.");
