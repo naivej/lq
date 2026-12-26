@@ -33,6 +33,9 @@ $lists = Join-Path $dir 'lists.lyx'
 $alternating = "\begin_layout Itemize`nList item`n\end_layout`n\begin_layout Standard`nBody`n\end_layout`n" * 3000
 $sample = Get-Content -LiteralPath $large -Raw
 Set-Content -LiteralPath $lists -Encoding utf8NoBOM -Value $sample.Replace($body, $alternating)
+$chain = Join-Path $dir 'chain.lyx'
+$paragraphs = "\begin_layout Standard`ntext`n\end_layout`n" * 300
+Set-Content -LiteralPath $chain -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraphs)
 $styled = Join-Path $dir 'styled.lyx'
 $runs = "\begin_layout Standard`n" + ("\emph on`nold`n\emph default`n.`n" * 12000) + "\end_layout`n"
 Set-Content -LiteralPath $styled -Encoding utf8NoBOM -Value $sample.Replace($body, $runs)
@@ -109,6 +112,8 @@ $cases = [ordered]@{
     '20k count' = 'read', $large, 'layout[Standard]', '--count'
     '20k read' = 'read', $large, 'layout'
     '20k find' = 'find', $large, 'repeated'
+    '3k sibling chain' = 'read', $lists, 'layout[Itemize] ~ layout[Standard] ~ layout:last', '--count'
+    '300 sibling ordinal' = 'read', $chain, 'layout ~ layout ~ layout:nth-match(5)', '--count'
     '3k list breaks' = 'preview', $lists
     '3k insert after' = 'insert', $edit, 'layout[Standard]', 'after', '--layout', 'Standard', '--text', 'Inserted'
     '12k styled replace' = 'set', $edit, 'layout:property(emph)', 'new', '--find', 'old'

@@ -88,6 +88,68 @@ proptest! {
     }
 
     #[test]
+    fn later_positions_see_each_anchor_in_original_expansion_order(
+        rows in prop::collection::vec((any::<bool>(),0..4usize),3..17),
+        stride in 1..6usize, stop in 0..100usize, nth in 1..30usize,
+        tail in any::<bool>(), another_range in any::<bool>(),
+    ) {
+        let mut src = String::new();
+        let mut origin = Vec::new();
+        let mut anchors = Vec::new();
+        for (i,&(heading,nested)) in rows.iter().enumerate() {
+            let kind = if heading {"Section"} else {"Standard"};
+            src.push_str(&format!("\\begin_layout {kind}\nouter{i}\n"));
+            if heading {anchors.push(i);}
+            origin.push((i,None));
+            if nested!=0 {
+                src.push_str("\\begin_inset Foot\n");
+                for j in 0..nested {
+                    src.push_str(&format!("\\begin_layout Plain Layout\ninner{i}.{j}\n\\end_layout\n"));
+                    origin.push((i,Some(j)));
+                }
+                src.push_str("\\end_inset\n");
+            }
+            src.push_str("\\end_layout\n");
+        }
+        let doc = parse(&src,true).unwrap();
+        let nodes = query(&doc,"layout").unwrap();
+        let mut candidates = Vec::new();
+        for i in anchors {
+            candidates.extend(origin.iter().enumerate().filter_map(|(index,&(row,_))|(row>i).then_some(index)));
+        }
+        let mut selector = "layout[Section] ~ layout".to_string();
+        let formula = if tail {format!("-{stride}n+{stop}")} else {format!("{stride}n+1")};
+        selector.push_str(&format!(":nth-match({formula})"));
+        let mut next = Vec::new();
+        for (i,index) in candidates.into_iter().enumerate() {
+            if tail && (i+1>stop || !(stop-i-1).is_multiple_of(stride)) || !tail && i%stride!=0 {continue;}
+            let (row,inner) = origin[index];
+            for (j,&(other,nested)) in origin.iter().enumerate() {
+                let keep = if another_range {
+                    match inner {
+                        None => other>row,
+                        Some(start) => other==row && nested.is_some_and(|p|p>start),
+                    }
+                } else { inner.is_none() && other==row && nested.is_some() };
+                if keep {next.push(nodes[j]);}
+            }
+        }
+        selector.push_str(if another_range {" ~ layout"} else {" layout"});
+        for (suffix,want) in [
+            (":last".to_owned(), next.last().copied().into_iter().collect()),
+            (":first".to_owned(), next.first().copied().into_iter().collect()),
+            (format!(":nth-match({nth})"),next.get(nth-1).copied().into_iter().collect()),
+            (format!(":nth-match(-{stride}n+{nth})"), unique(next.iter().take(nth).enumerate()
+                .filter_map(|(i,&n)|(nth-i-1).is_multiple_of(stride).then_some(n)))),
+            (":nth-match(even):last".to_owned(),next.iter().skip(1).step_by(2).next_back().copied().into_iter().collect()),
+            (":first:nth-match(1):last".to_owned(),next.first().copied().into_iter().collect()),
+        ] {
+            let full = format!("{selector}{suffix}");
+            prop_assert_eq!(query(&doc,&full).unwrap(),want,"{}",full);
+        }
+    }
+
+    #[test]
     fn composed_filters_keep_the_original_order_even_when_the_stride_exceeds_the_document(
         size in 1..26usize, sibling in any::<bool>(),
         filters in prop::collection::vec((0..6u8, -6..7i32, -5..50i32), 1..8)
@@ -240,7 +302,7 @@ proptest! {
             format!("{stem}{gap}~"),format!("~{gap}{stem}"),
             format!("{stem},{gap},inset[Foot]"),format!("{stem}:not(:contains({gap}))"),
             format!("{stem}, text:contains(x)"),format!("{stem}:until(layout[Section])"),
-            format!("{stem}, text[args]"),format!("[Standard]{gap}"),format!("text[]"),format!("{stem}:nth-match({gap})")
+            format!("{stem}, text[args]"),format!("[Standard]{gap}"),"text[]".to_owned(),format!("{stem}:nth-match({gap})")
         ] {
             let mut args = vec![op,path_arg(&file),&selector];
             if op=="set" {args.push("new");}
