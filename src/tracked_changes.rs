@@ -1,5 +1,7 @@
 //! Tracked-change machinery for LyX's flat change model (Deno `tracked_changes.ts`).
 
+mod writer;
+
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::ScopePredicate;
 use crate::registry::is_inline_style_key;
@@ -15,6 +17,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
+use writer::Writer;
 
 pub fn is_change_opener(key: &str) -> bool {
     key == "change_deleted" || key == "change_inserted"
@@ -727,15 +730,19 @@ impl RegionState {
     }
 
     pub(crate) fn marker(&self, doc: &mut Document) -> NodeId {
+        doc.alloc(self.marker_kind())
+    }
+
+    fn marker_kind(&self) -> NodeKind {
         let (key, value) = match self {
             Self::Current => ("change_unchanged", None),
             Self::Inserted { author, ts } => ("change_inserted", Some(format!("{author} {ts}"))),
             Self::Deleted { author, ts } => ("change_deleted", Some(format!("{author} {ts}"))),
         };
-        doc.alloc(NodeKind::Property {
+        NodeKind::Property {
             key: key.into(),
             value,
-        })
+        }
     }
 
     pub(crate) fn is_deleted(&self) -> bool {
@@ -1059,15 +1066,14 @@ pub(crate) fn rewrite_layout_text(
         ts: ts.to_string(),
     });
     let mut replacement = (!edit.new_mid.is_empty()).then_some(edit.new_mid);
-    let prose = is_layout(doc, layout);
-    let mut insert_replacement = |atoms: &mut Vec<Atom>| {
+    let mut insert_replacement = |writer: &mut Writer| {
         if let Some(text) = replacement.take() {
-            append_replacement(atoms, text, &inserted, prose);
+            writer.replacement(text, &inserted);
         }
     };
 
     let mut offset = 0;
-    let mut atoms = Vec::new();
+    let mut writer = Writer::new(doc, layout);
     let mut moved = Vec::new();
     let mut moved_count = 0;
     let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
@@ -1081,85 +1087,75 @@ pub(crate) fn rewrite_layout_text(
                     && edit.prefix_bytes == 0
                     && edit.suffix_bytes == 0
                     && traversal_region(&state) != TextRegion::Deleted;
-                if !is_change_opener(key) && !is_change_closer(key) && !obsolete_style {
-                    if tracking.is_none()
+                if is_change_opener(key) || is_change_closer(key) {
+                    writer.observe(child);
+                } else if !obsolete_style {
+                    let cancelled = tracking.is_none()
                         && is_inline_style_key(key)
                         && value.as_deref() == Some("default")
-                        && matches!(
-                            atoms.last(),
-                            Some(Atom::Property(prev))
-                                if matches!(&doc.node(*prev).kind, NodeKind::Property { key: prev_key, .. } if prev_key == key)
-                        )
-                    {
-                        atoms.pop();
-                    } else {
-                        atoms.push(Atom::Property(child));
+                        && writer.cancel_style(key);
+                    if !cancelled {
+                        writer.property(child);
                     }
                 }
             }
             NodeKind::Block { .. } => {
                 let region = region_state(&state);
                 if matches!(region, RegionState::Deleted { .. }) {
-                    atoms.push(Atom::Existing(child, region));
+                    writer.keep(child, &region);
                     continue;
                 }
                 let placement = place_inset_in_rewrite(&edit, offset);
                 if placement.ambiguous {
-                    moved.push(Atom::Existing(child, region));
+                    moved.push((child, region));
                     moved_count += 1;
                     continue;
                 }
                 if placement.offset > middle_start {
-                    insert_replacement(&mut atoms);
+                    insert_replacement(&mut writer);
                 }
                 if offset != 0 && offset == old_text.len() {
-                    atoms.append(&mut moved);
+                    for (node, state) in moved.drain(..) {
+                        writer.keep(node, &state);
+                    }
                 }
-                atoms.push(Atom::Existing(child, region));
+                writer.keep(child, &region);
             }
             NodeKind::Text { .. } | NodeKind::Property { .. } => {
                 let text = kind.prose_text().expect("text or a literal backslash");
                 let region = region_state(&state);
                 if matches!(region, RegionState::Deleted { .. }) || text.is_empty() {
-                    atoms.push(Atom::Existing(child, region));
+                    writer.keep(child, &region);
                     continue;
                 }
                 let end = offset + text.len();
                 let prefix_end = middle_start.clamp(offset, end);
                 let suffix_start = middle_end.clamp(offset, end);
-                if prefix_end > offset {
-                    atoms.push(Atom::Text(
-                        text[..prefix_end - offset].to_string(),
-                        region.clone(),
-                    ));
-                }
+                writer.slice(child, 0..prefix_end - offset, &region);
                 if let Some((author, ts)) = tracking
                     && prefix_end < suffix_start
                     && !matches!(region, RegionState::Inserted { author: owner, .. } if owner == author)
                 {
-                    atoms.push(Atom::Text(
-                        text[prefix_end - offset..suffix_start - offset].to_string(),
-                        RegionState::Deleted {
-                            author,
-                            ts: ts.to_string(),
-                        },
-                    ));
+                    let deleted = RegionState::Deleted {
+                        author,
+                        ts: ts.to_string(),
+                    };
+                    writer.slice(child, prefix_end - offset..suffix_start - offset, &deleted);
                 }
                 if suffix_start < end {
-                    insert_replacement(&mut atoms);
-                    atoms.push(Atom::Text(
-                        text[suffix_start - offset..].to_string(),
-                        region,
-                    ));
+                    insert_replacement(&mut writer);
+                    writer.slice(child, suffix_start - offset..text.len(), &region);
                 }
                 offset = end;
             }
             NodeKind::Document => {}
         }
     }
-    insert_replacement(&mut atoms);
-    atoms.append(&mut moved);
-    (write_atoms(doc, layout, atoms), moved_count)
+    insert_replacement(&mut writer);
+    for (node, state) in moved {
+        writer.keep(node, &state);
+    }
+    (writer.finish(layout).apply(doc), moved_count)
 }
 
 struct EditSpan<'a> {
@@ -1174,12 +1170,6 @@ pub struct CrossNodeReplace {
     pub new_children: Vec<NodeId>,
     pub match_count: usize,
     pub crossed_inset_count: usize,
-}
-
-enum Atom {
-    Text(String, RegionState),
-    Existing(NodeId, RegionState),
-    Property(NodeId),
 }
 
 fn region_state(state: &TraversalState) -> RegionState {
@@ -1236,8 +1226,8 @@ pub(crate) fn rewrite_tracked_text_nodes(
         author: author_id,
         ts: ts.to_string(),
     };
-    let atoms = replace_matched_text(doc, parent, None, edits, inherited, &inserted, &deleted);
-    write_atoms(doc, parent, atoms)
+    let plan = replace_matched_text(doc, parent, None, edits, inherited, &inserted, &deleted);
+    plan.apply(doc)
 }
 
 #[allow(clippy::too_many_arguments)] // Public editing interface.
@@ -1340,7 +1330,7 @@ pub(crate) fn apply_cross_node_replace_in_selection(
             author: author_id,
             ts: ts.to_string(),
         };
-        let atoms = replace_matched_text(
+        let plan = replace_matched_text(
             doc,
             parent,
             (!include_deleted).then_some(segments.as_slice()),
@@ -1349,7 +1339,7 @@ pub(crate) fn apply_cross_node_replace_in_selection(
             &inserted,
             &deleted,
         );
-        write_atoms(doc, parent, atoms)
+        plan.apply(doc)
     };
     CrossNodeReplace {
         new_children,
@@ -1362,17 +1352,6 @@ fn is_layout(doc: &Document, parent: NodeId) -> bool {
     matches!(&doc.node(parent).kind,NodeKind::Block { tag, .. } if tag == "layout")
 }
 
-fn append_replacement(atoms: &mut Vec<Atom>, text: &str, region: &RegionState, prose: bool) {
-    if prose && text.contains('\\') {
-        atoms.extend(
-            crate::inline_inset::literal_parts(text)
-                .map(|part| Atom::Text(part.to_owned(), region.clone())),
-        );
-    } else {
-        atoms.push(Atom::Text(text.to_owned(), region.clone()));
-    }
-}
-
 // The search and rewrite cursors advance together through the original
 // paragraph. Keep only the next edit, including when it spans several runs.
 fn replace_matched_text<'a>(
@@ -1383,12 +1362,12 @@ fn replace_matched_text<'a>(
     inherited: Option<&TraversalState>,
     inserted: &RegionState,
     deleted: &RegionState,
-) -> Vec<Atom> {
+) -> writer::Plan {
     let children = &doc.node(parent).children;
     let prose = is_layout(doc, parent);
     let tracked = matches!(inserted, RegionState::Inserted { .. });
     let mut state = inherited.map_or_else(create_traversal_state, enter_traversal_state);
-    let mut atoms = Vec::new();
+    let mut writer = Writer::new(doc, parent);
     let mut offset = 0;
     let mut seg_idx = 0;
     for (i, &child) in children.iter().enumerate() {
@@ -1396,6 +1375,7 @@ fn replace_matched_text<'a>(
         match kind {
             NodeKind::Property { key, value } if is_change_opener(key) || is_change_closer(key) => {
                 advance_traversal_state(&mut state, key, value.as_deref());
+                writer.observe(child);
             }
             NodeKind::Property { .. } if kind.prose_text().is_none() => {
                 let inside_edit = edits
@@ -1403,23 +1383,23 @@ fn replace_matched_text<'a>(
                     .is_some_and(|e| e.start < offset && offset < e.end);
                 // A property bordering skipped text can still affect its formatting.
                 if !inside_edit || searched.is_some_and(|runs| runs[seg_idx].skipped_before) {
-                    atoms.push(Atom::Property(child));
+                    writer.property(child);
                 }
             }
-            NodeKind::Block { .. } => atoms.push(Atom::Existing(child, region_state(&state))),
+            NodeKind::Block { .. } => writer.keep(child, &region_state(&state)),
             NodeKind::Text { .. } | NodeKind::Property { .. } => {
                 let text = kind.prose_text().expect("text or a literal backslash");
                 let original = region_state(&state);
                 if searched
                     .is_some_and(|runs| runs.get(seg_idx).is_none_or(|seg| seg.child_index != i))
                 {
-                    atoms.push(Atom::Existing(child, original));
+                    writer.keep(child, &original);
                     continue;
                 }
                 seg_idx += 1;
                 let end = offset + text.len();
                 let Some(first) = edits.peek().filter(|edit| edit.start_child <= i) else {
-                    atoms.push(Atom::Existing(child, original));
+                    writer.keep(child, &original);
                     offset = end;
                     continue;
                 };
@@ -1431,9 +1411,9 @@ fn replace_matched_text<'a>(
                     if let Some(line) = &mut joined {
                         line.push_str(part);
                     } else if replacement {
-                        append_replacement(&mut atoms, part, region, prose);
+                        writer.replacement(part, region);
                     } else {
-                        atoms.push(Atom::Text(part.to_owned(), region.clone()));
+                        writer.text(part.to_owned(), region);
                     }
                 };
                 let mut cursor = offset;
@@ -1471,78 +1451,64 @@ fn replace_matched_text<'a>(
                 if let Some(line) = joined
                     && (!line.is_empty() || text.is_empty())
                 {
-                    atoms.push(Atom::Text(line, original));
+                    writer.text(line, &original);
                 }
                 offset = end;
             }
             NodeKind::Document => {}
         }
     }
-    atoms
+    writer.finish(parent)
 }
 
-fn write_atoms(doc: &mut Document, parent: NodeId, atoms: Vec<Atom>) -> Vec<NodeId> {
-    let mut result = Vec::new();
-    let prose = is_layout(doc, parent);
-    let mut current = RegionState::Current;
-    let mut opener = None;
-    for atom in atoms {
-        let (node, region) = match atom {
-            Atom::Property(node) => {
-                result.push(node);
-                continue;
-            }
-            Atom::Text(text, _) if text.is_empty() => {
-                result.push(doc.alloc(NodeKind::Text { text }));
-                continue;
-            }
-            Atom::Text(text, state) if prose && text == "\\" => {
-                (crate::ast::alloc_prop(doc, "backslash", None), state)
-            }
-            Atom::Text(text, state) => (doc.alloc(NodeKind::Text { text }), state),
-            Atom::Existing(node, _) if matches!(&doc.node(node).kind, NodeKind::Text { text } if text.is_empty()) =>
-            {
-                result.push(node);
-                continue;
-            }
-            Atom::Existing(node, state) => (node, state),
-        };
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse;
+    use proptest::prelude::*;
 
-        if let (
-            RegionState::Inserted {
-                author: previous,
-                ts: old_ts,
-            },
-            RegionState::Inserted { author, ts },
-        ) = (&current, &region)
-            && previous == author
-        {
-            if js_int_gt(ts, old_ts)
-                && let Some(marker) = opener
-            {
-                doc.node_mut(marker).kind = NodeKind::Property {
-                    key: "change_inserted".into(),
-                    value: Some(format!("{author} {ts}")),
-                };
-                current = region;
+    proptest! {
+        #[test]
+        fn one_edit_keeps_unaffected_dated_runs_and_their_source_lines(
+            count in 10..100usize,
+            position in 0..100usize,
+            method in 0..4u8,
+            author in 1..=2i32,
+        ) {
+            let selected = 1 + position % (count - 2);
+            let mut source = String::from("\\begin_layout Standard\n");
+            for n in 0..count {
+                let word = if n == selected { "needle" } else { "word" };
+                source.push_str(&format!(
+                    "\\change_inserted {} {}\n{word}\n\\change_unchanged\n.\n",
+                    1 + n % 2, 2000 + n,
+                ));
             }
-        } else if current != region {
-            let marker = region.marker(doc);
-            result.push(marker);
-            opener = Some(marker);
-            current = region;
+            source.push_str("\\end_layout\n");
+            let mut doc = parse(&source, true).unwrap();
+            let layout = crate::query::query(&doc, "layout").unwrap()[0];
+            let original = doc.node(layout).children.clone();
+            let size = doc.node_count();
+            let changed = match method {
+                0 => rewrite_tracked_text_nodes(
+                    &mut doc, layout, |id| id == original[4 * selected + 1],
+                    "replacement", author, "3000", None,
+                ),
+                1 => {
+                    let text = "word.".repeat(selected) + "replacement." + &"word.".repeat(count - selected - 1);
+                    rewrite_layout_text(&mut doc, layout, &text, Some((author, "3000")), None).0
+                }
+                _ => apply_cross_node_replace(
+                    &mut doc, layout, "needle", "replacement", method == 2, author, "3000", None, None,
+                ).new_children,
+            };
+            let untouched = (count - selected - 1) * 4;
+            prop_assert_eq!(&changed[..4 * selected], &original[..4 * selected]);
+            prop_assert_eq!(&changed[changed.len() - untouched..], &original[original.len() - untouched..]);
+            prop_assert!(doc.node_count() <= size + 6);
+            doc.set_children(layout, changed);
+            prop_assert_eq!(accepted_text(&doc, layout, None),
+                "word.".repeat(selected) + "replacement." + &"word.".repeat(count - selected - 1));
         }
-        result.push(node);
     }
-    if let Some(change) = paragraph_break_change(doc, parent) {
-        if !same_region(&current, &change) {
-            result.push(change.marker(doc));
-        }
-    } else if current != RegionState::Current {
-        result.push(doc.alloc(NodeKind::Property {
-            key: "change_unchanged".into(),
-            value: None,
-        }));
-    }
-    result
 }
