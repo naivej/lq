@@ -1,6 +1,7 @@
 //! A saved reference owns one selection token. Ordinary references can
 //! navigate to several different anchors. Page references use LyX's
 //! single work-area chip and its first available destination.
+use super::labels::Style;
 use super::mapping::find_property;
 use super::{RenderCtx, escape_live_html};
 use crate::ast::NodeId;
@@ -9,6 +10,7 @@ use crate::text_utils::{external_references, inset_param, split_keys};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Package {
+    Refstyle,
     Prettyref,
     Zref,
     Other,
@@ -17,6 +19,7 @@ pub(super) enum Package {
 impl Package {
     pub fn read(ast: &crate::Document) -> Self {
         match crate::text_utils::header_value(ast, "crossref_package") {
+            None | Some("refstyle") => Self::Refstyle,
             Some("zref") => Self::Zref,
             Some(pkg) if pkg.starts_with("prettyref") => Self::Prettyref,
             _ => Self::Other,
@@ -51,19 +54,36 @@ pub(super) fn render(
         );
     }
     let named = command == "nameref" || subtype == "nameref";
+    let mut style = if named { Style::Name } else { Style::Number };
+    if command == "formatted" || subtype == "formatted" {
+        let flag =
+            |name| inset_param(ctx.doc(), block, name).is_some_and(crate::text_utils::lyx_bool);
+        let plural = match ctx.crossrefs {
+            Package::Refstyle => flag("plural"),
+            Package::Prettyref => false,
+            _ => target.contains(','),
+        };
+        style = Style::Formatted {
+            caps: ctx.crossrefs != Package::Prettyref && flag("caps"),
+            plural,
+        };
+    }
     let equation = command == "eqref" || subtype == "eqref";
     let mut html = String::new();
-    let link = |html: &mut String, key: &str, attrs: &str| {
+    let mut link = |html: &mut String, key: &str, attrs: &str| {
         html.push_str(r#"<a class="ref""#);
         html.push_str(attrs);
         html.push_str(" href=\"#");
         push_escaped(html, &ctx.labels.href(key));
         html.push_str("\">");
-        let text = ctx.labels.text(key, named);
+        let text = ctx.labels.text(key, style, &ctx.numbers);
+        if !named {
+            style = Style::Number;
+        }
         if equation {
             html.push('(');
         }
-        push_escaped(html, if text.is_empty() { key } else { text });
+        push_escaped(html, if text.is_empty() { key } else { &text });
         if equation {
             html.push(')');
         }

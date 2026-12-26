@@ -107,6 +107,14 @@ fn selector_arg(tag: Tag, args: &str) -> &str {
 }
 
 impl QueryIndex {
+    /// Includes hidden and deleted occurrences. The reading pane can
+    /// expand these too, so callers may need resources for them.
+    pub(crate) fn has_inset(&self, name: &str) -> bool {
+        self.candidates
+            .get(&Tag::Inset)
+            .is_some_and(|keys| keys.contains_key(name))
+    }
+
     pub(crate) fn ancestors(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(Some(node), |&id| {
             let link = self.links.get(id.index())?;

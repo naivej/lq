@@ -35,17 +35,6 @@ struct Target {
 impl Target {
     fn title(&mut self, ctx: &RenderCtx<'_>) -> Option<Rc<str>> {
         let Some(node) = self.paragraph else {
-            if let Some(n) = self
-                .counter
-                .and_then(|id| ctx.number_at(id))
-                .and_then(|v| v.footnote())
-            {
-                return Some(
-                    self.title
-                        .get_or_insert_with(|| format!("Footnote {n}").into())
-                        .clone(),
-                );
-            }
             return self.title.clone();
         };
         let title = self.title.get_or_insert_with(|| {
@@ -58,6 +47,28 @@ impl Target {
             flow::heading_plain_text(ctx, node, name).into()
         });
         (!title.is_empty()).then(|| title.clone())
+    }
+
+    fn counter_name<'a>(&self, ctx: &'a RenderCtx<'_>) -> Option<&'a str> {
+        let NodeKind::Block {
+            tag,
+            args: Some(name),
+            ..
+        } = &ctx.ast.node(self.counter?).kind
+        else {
+            return None;
+        };
+        if tag != "layout" {
+            return None;
+        }
+        let name = name.trim();
+        Some(
+            ctx.numbering
+                .styles
+                .get(name)
+                .and_then(|s| s.counter.as_deref())
+                .unwrap_or(name),
+        )
     }
 
     fn number<'a>(&self, ctx: &'a RenderCtx<'_>) -> &'a str {
@@ -134,7 +145,9 @@ fn walk_index(
                 let continuation = environment.begin(&ctx.numbering, kind, current);
                 if child.heading || ctx.number_at(id).is_some() {
                     current.counter = Some(id);
-                    current.paragraph = Some(id);
+                    // The active list counter is enumi/enumii, not the
+                    // layout's stem. InsetLabel uses its PrettyFormat.
+                    current.paragraph = (!ctx.numbering.is_enumeration(kind)).then_some(id);
                     current.title = None;
                 } else if continuation
                     && ctx
@@ -301,7 +314,9 @@ fn walk_index(
                     .number
                     .unwrap_or_else(|| current.number(ctx))
                     .to_owned();
-                ctx.labels.define(id, name, number, kind_hint, title);
+                let counter = current.counter.filter(|_| scope.number.is_none());
+                ctx.labels
+                    .define(id, name, number, kind_hint, title, counter);
             }
             continue;
         }
@@ -338,6 +353,32 @@ fn walk_index(
                 let src = insets::formula_source(doc, id);
                 if src.starts_with("\\begin{") || src.contains("\\label") {
                     insets::index_formula(id, &crate::latex_math::plan_formula_lines(&src), ctx);
+                }
+            }
+            continue;
+        }
+        if kind.starts_with("Branch ") {
+            let outer = current.clone();
+            walk_index(
+                children,
+                ctx,
+                current,
+                Scope {
+                    body: false,
+                    ..scope
+                },
+                state,
+            );
+            if current.counter != outer.counter && current.paragraph.is_some() {
+                // InsetLabel searches outward for a matching paragraph.
+                // The inner heading affects numbering in the parent but
+                // its text is local to this branch.
+                if current.counter_name(ctx) == outer.counter_name(ctx) {
+                    current.paragraph = outer.paragraph;
+                    current.title = outer.title;
+                } else {
+                    current.paragraph = None;
+                    current.title = None;
                 }
             }
             continue;
@@ -548,7 +589,7 @@ fn index_generated_inset(
                     && let Some(number) = &number
                 {
                     ctx.labels
-                        .define(id, label, number.clone(), LabelKind::Float, None);
+                        .define(id, label, number.clone(), LabelKind::Float, None, None);
                 } else {
                     ctx.labels.page(id, label, ctx.foreign.as_ref());
                 }

@@ -239,6 +239,13 @@ pub(crate) struct CounterLayout {
     pub step_other: Option<String>,
     pub label: Option<String>,
     pub appendix_label: Option<String>,
+    pub formats: CounterFormats,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CounterFormats {
+    pub pretty: String,
+    pub by_prefix: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -384,6 +391,15 @@ fn parse_layout_text(
                 match key.to_ascii_lowercase().as_str() {
                     "within" => entry.within = Some(value),
                     "stepothercounter" => entry.step_other = Some(value),
+                    "prettyformat" => entry.formats.pretty = value,
+                    "refformat" => {
+                        if let Some((name, text)) = value.split_once(char::is_whitespace) {
+                            entry
+                                .formats
+                                .by_prefix
+                                .insert(strip_wrapping_quotes(name), strip_wrapping_quotes(text));
+                        }
+                    }
                     "labelstring" => {
                         entry.label = Some(value.clone());
                         entry.appendix_label = Some(value);

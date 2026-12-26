@@ -1,8 +1,9 @@
 //! Resolve a document's counter names and label templates once. Every
 //! occurrence of an included file advances the same series as its parent.
-use super::{CounterLayout, alphabetic, foot_symbol, roman};
+use super::{CounterFormats, CounterLayout, alphabetic, foot_symbol, roman};
 use std::collections::HashMap;
 use std::fmt::Write;
+use std::sync::Arc;
 
 type Id = usize;
 
@@ -21,10 +22,15 @@ struct Counter {
     linked: Option<Id>,
     label: Template,
     appendix: Option<Template>,
+    formats: Option<Arc<CounterFormats>>,
 }
 
 impl Series {
-    pub fn new(definitions: HashMap<String, CounterLayout>, appendix: &str) -> Self {
+    pub fn new(
+        definitions: HashMap<String, CounterLayout>,
+        appendix: &str,
+        reference_names: bool,
+    ) -> Self {
         let definitions: Vec<_> = definitions.into_iter().collect();
         let ids: HashMap<_, _> = definitions
             .iter()
@@ -51,6 +57,11 @@ impl Series {
                 linked: counter_name(&rule.step_other).and_then(|n| ids.get(n).copied()),
                 label,
                 appendix,
+                formats: if reference_names {
+                    reference_templates(name, rule)
+                } else {
+                    None
+                },
             });
         }
         for id in 0..counters.len() {
@@ -77,8 +88,19 @@ impl Series {
         }
     }
 
-    pub fn value(&self, name: &str) -> u32 {
-        self.ids.get(name).map_or(0, |&id| self.counters[id].value)
+    // Evaluate counter expressions while their local values are current.
+    // Static templates such as "Section|Sections ##" stay shared.
+    pub fn reference_formats(&mut self, name: &str) -> Option<Arc<CounterFormats>> {
+        let mut formats = self.counters[*self.ids.get(name)?].formats.clone()?;
+        if formats.pretty.contains('\\') || formats.by_prefix.values().any(|s| s.contains('\\')) {
+            let local = Arc::make_mut(&mut formats);
+            for s in std::iter::once(&mut local.pretty).chain(local.by_prefix.values_mut()) {
+                if s.contains('\\') {
+                    *s = self.paragraph_label(s).unwrap_or_default();
+                }
+            }
+        }
+        Some(formats)
     }
 
     pub fn reset(&mut self, name: &str) {
@@ -163,6 +185,28 @@ impl Series {
             }
         }
     }
+}
+
+// Standard class defaults also apply without installed layout files.
+fn reference_templates(name: &str, rule: &CounterLayout) -> Option<Arc<CounterFormats>> {
+    let mut formats = rule.formats.clone();
+    if formats.pretty.is_empty() {
+        formats.pretty = match name {
+            "part" => "Part|Parts ##",
+            "chapter" => "Chapter|Chapters ##",
+            "section" | "subsection" | "subsubsection" => "Section|Sections ##",
+            "paragraph" | "subparagraph" => "Paragraph|Paragraphs ##",
+            "enumi" => r"Item|Items \arabic{enumi}",
+            "enumii" => r"Item|Items \arabic{enumi}\alph{enumii}",
+            "enumiii" => r"Item|Items \arabic{enumi}(\alph{enumii})\roman{enumiii}",
+            "enumiv" => r"Item|Items \arabic{enumi}(\alph{enumii})\roman{enumiii}\Alph{enumiv}",
+            "footnote" | "thanks" => r"Footnote|Footnotes \arabic{footnote}",
+            _ if formats.by_prefix.is_empty() => return None,
+            _ => "##",
+        }
+        .into();
+    }
+    Some(Arc::new(formats))
 }
 
 fn counter_name(value: &Option<String>) -> Option<&str> {
@@ -275,7 +319,7 @@ impl Template {
                 }
                 Part::Symbol(id) => out.push_str(foot_symbol(value(id))),
             }
-            if out.len() > 64 * 1024 {
+            if out.len() > super::MAX_LABEL_BYTES {
                 return None;
             }
         }

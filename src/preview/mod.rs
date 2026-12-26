@@ -651,6 +651,18 @@ fn render_html<T: From<PreviewTokens>>(
     let body = find_body(ast);
     let master_branches = crate::text_utils::document_branches(ast);
     let system_docs = system_ref.map(|path| path.join("..").join("doc"));
+    let query_index = crate::address::build_query_index(ast, ast.root());
+    // A reference may be in an included file or a collapsed note.
+    // Use the complete address index before expanding any item names.
+    let reference_names = [
+        "CommandInset ref",
+        "CommandInset nameref",
+        "CommandInset formatted",
+        "CommandInset include",
+        "CommandInset input",
+    ]
+    .iter()
+    .any(|kind| query_index.has_inset(kind));
     let numbers = crate::counters::number_document(
         ast,
         &body,
@@ -658,7 +670,7 @@ fn render_html<T: From<PreviewTokens>>(
         &master_branches,
         options.file_path.as_deref(),
         system_docs.as_deref(),
-        crate::counters::IncludeMode::Preview,
+        crate::counters::IncludeMode::Preview { reference_names },
     );
     let raster_dir = options.raster_dir.clone().or_else(|| {
         let cwd = options
@@ -723,7 +735,7 @@ fn render_html<T: From<PreviewTokens>>(
         author_slots: HashMap::new(),
         tokens: PreviewTokens::default(),
         source_lines: source.source_lines,
-        query_index: crate::address::build_query_index(ast, ast.root()),
+        query_index,
         tok_seq: 0,
         current_layout: None,
         current_inset: None,

@@ -16,10 +16,16 @@ pub(crate) enum IncludeMode {
     Audit,
     /// Track label coverage and child revisions without numbering them.
     References,
-    Preview,
+    Preview {
+        reference_names: bool,
+    },
 }
 
 impl IncludeMode {
+    pub(super) fn is_preview(self) -> bool {
+        matches!(self, Self::Preview { .. })
+    }
+
     pub(super) fn tracks_coverage(self) -> bool {
         matches!(self, Self::Audit | Self::References)
     }
@@ -57,7 +63,7 @@ impl ChildSource {
             doc,
             body,
             branches,
-            disk_hash: if mode == IncludeMode::Preview {
+            disk_hash: if mode.is_preview() {
                 hash_text(text)
             } else {
                 String::new()
@@ -117,7 +123,7 @@ impl Sources {
         let retain = match self.mode {
             IncludeMode::Numbers => false,
             IncludeMode::Audit | IncludeMode::References => true,
-            IncludeMode::Preview => {
+            IncludeMode::Preview { .. } => {
                 self.nodes + source.doc.node_count() <= 32_768
                     && self.bytes + text.len() <= 2 * 1024 * 1024
             }

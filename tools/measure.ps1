@@ -36,6 +36,12 @@ $lists = Join-Path $dir 'lists.lyx'
 $alternating = "\begin_layout Itemize`nList item`n\end_layout`n\begin_layout Standard`nBody`n\end_layout`n" * 3000
 $sample = Get-Content -LiteralPath $large -Raw
 Set-Content -LiteralPath $lists -Encoding utf8NoBOM -Value $sample.Replace($body, $alternating)
+# Normal lists need bare numbers even if no reference in the document
+# needs a formatted item name.
+$enumeration = Join-Path $dir 'numbered-items.lyx'
+if ('20k list items' -match $Filter) {
+    Set-Content -LiteralPath $enumeration -Encoding utf8NoBOM -Value $sample.Replace('\begin_layout Standard', '\begin_layout Enumerate')
+}
 # Each list ends at a box containing the next list. Rendering even one
 # paragraph twice at a boundary previously doubled work at every level.
 $nested = Join-Path $dir 'nested.lyx'
@@ -412,6 +418,7 @@ $cases = [ordered]@{
     '4 x 2048 table' = 'preview', $wideTable
     '1024 x 8 table' = 'preview', $tallTable
     '3k list breaks' = 'preview', $lists
+    '20k list items' = 'preview', $enumeration
     '16 nested list breaks' = 'preview', $nested
     '4k preamble paragraphs' = 'preview', $preamble
     '3k insert after' = 'insert', $edit, 'layout[Standard]', 'after', '--layout', 'Standard', '--text', 'Inserted'

@@ -3,6 +3,7 @@
 
 use super::{ForeignInclude, LiveNavEntry, mapping::xml_id};
 use crate::ast::NodeId;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::rc::Rc;
 
@@ -24,9 +25,17 @@ struct Target {
 }
 
 struct Value {
+    counter: Option<NodeId>,
     number: String,
     title: Option<Rc<str>>,
     kind: LabelKind,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Style {
+    Number,
+    Name,
+    Formatted { caps: bool, plural: bool },
 }
 
 pub(super) enum LabelKind {
@@ -51,12 +60,14 @@ impl Labels {
         number: String,
         kind: LabelKind,
         title: Option<Rc<str>>,
+        counter: Option<NodeId>,
     ) {
         self.register(
             node,
             name,
             None,
             Some(Value {
+                counter,
                 number,
                 kind,
                 title,
@@ -128,14 +139,64 @@ impl Labels {
         }
     }
 
-    pub fn text<'a>(&'a self, key: &'a str, name: bool) -> &'a str {
+    pub fn text<'a>(
+        &'a self,
+        key: &'a str,
+        style: Style,
+        numbers: &crate::counters::DocumentNumbers,
+    ) -> Cow<'a, str> {
         let Some(value) = self.targets.get(key).and_then(|t| t.value.as_ref()) else {
-            return key;
+            return key.into();
         };
-        if name && let Some(title) = &value.title {
-            return title;
+        let (caps, plural) = match style {
+            Style::Number => return value.number.as_str().into(),
+            Style::Name => {
+                if let Some(title) = &value.title {
+                    return title.as_ref().into();
+                }
+                (true, false)
+            }
+            Style::Formatted { caps, plural } => (caps, plural),
+        };
+        let Some(formats) = value
+            .counter
+            .and_then(|id| numbers.get(&id))
+            .and_then(|n| n.reference_formats())
+        else {
+            return value.number.as_str().into();
+        };
+        let mut pattern = formats.pretty.as_str();
+        if matches!(style, Style::Formatted { .. })
+            && let Some((prefix, _)) = key.split_once(':')
+            && let Some(specific) = formats.by_prefix.get(prefix)
+        {
+            pattern = specific;
         }
-        &value.number
+        if pattern.is_empty() {
+            return value.number.as_str().into();
+        }
+        let rendered = if let Some((names, suffix)) = pattern.rsplit_once(' ')
+            && let Some((one, many)) = names.split_once('|')
+        {
+            let word = if plural { many } else { one };
+            if caps {
+                format!("{word} {suffix}")
+            } else {
+                format!("{} {suffix}", word.to_lowercase())
+            }
+        } else {
+            pattern.to_owned()
+        };
+        // Local templates can repeat the entire counter. Keep the same
+        // expansion bound as the document's counter formatter.
+        let slots = rendered.matches("##").count();
+        let bytes = rendered.len() - 2 * slots;
+        if bytes.saturating_add(slots.saturating_mul(value.number.len()))
+            > crate::counters::MAX_LABEL_BYTES
+        {
+            return value.number.as_str().into();
+        }
+        rendered.replace("##", &value.number).into()
     }
 
     pub fn into_rows(self) -> Vec<LiveNavEntry> {

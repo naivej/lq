@@ -8,7 +8,7 @@ use series::Series;
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::latex_math::plan_formula_lines;
 use crate::paths::resolve_document_asset;
-use crate::schema::{CounterLayout, OutlineLayout, default_heading_hierarchy};
+use crate::schema::{CounterFormats, CounterLayout, OutlineLayout, default_heading_hierarchy};
 use crate::text_utils::{
     ChangeContext, TraversalState, formula_source, header_value, inset_args, inset_param,
     is_non_output_inset,
@@ -17,6 +17,8 @@ use crate::tracked_changes::get_header;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+pub(crate) const MAX_LABEL_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NodeNumber {
@@ -28,13 +30,13 @@ pub(crate) struct NodeNumber {
 }
 
 // Most numbers display the counter verbatim. Only a subfloat needs a
-// second string. A footnote name uses its local (unqualified) ordinal.
+// second number. A reference can supply a separate name and prefix.
 #[derive(Clone, Debug, Default)]
 enum Display {
     #[default]
     Hidden,
     Counter,
-    Footnote(u32),
+    Named(Arc<CounterFormats>),
     Qualified(String),
 }
 
@@ -49,13 +51,13 @@ impl NodeNumber {
         match &self.display {
             Display::Hidden => "",
             Display::Qualified(text) => text,
-            Display::Counter | Display::Footnote(_) => self.counter.as_deref().unwrap_or_default(),
+            Display::Counter | Display::Named(_) => self.counter.as_deref().unwrap_or_default(),
         }
     }
 
-    pub(crate) fn footnote(&self) -> Option<u32> {
-        match self.display {
-            Display::Footnote(local) => Some(local),
+    pub(crate) fn reference_formats(&self) -> Option<&CounterFormats> {
+        match &self.display {
+            Display::Named(formats) => Some(formats),
             _ => None,
         }
     }
@@ -443,6 +445,7 @@ fn counter_definitions(
                 },
                 appendix_label: None,
                 step_other: None,
+                formats: CounterFormats::default(),
             },
         );
     }
@@ -456,6 +459,7 @@ fn counter_definitions(
         if rule.step_other.is_some() {
             entry.step_other.clone_from(&rule.step_other);
         }
+        entry.formats.clone_from(&rule.formats);
         if rule.label.is_some() {
             entry.label.clone_from(&rule.label);
         }
@@ -551,7 +555,16 @@ pub(crate) fn number_document(
             .and_then(|path| path.canonicalize().ok())
             .into_iter()
             .collect(),
-        series: Series::new(rules, appendix_counter),
+        series: Series::new(
+            rules,
+            appendix_counter,
+            matches!(
+                mode,
+                IncludeMode::Preview {
+                    reference_names: true
+                }
+            ),
+        ),
         subequations: None,
     };
     let mut pass = Pass {
@@ -931,7 +944,7 @@ impl Pass<'_> {
                 }
             }
             let value = self.step(&counter);
-            self.record(node, value, Display::Counter);
+            self.record_target(node, value, &counter, true);
             return;
         }
         if self
@@ -954,14 +967,14 @@ impl Pass<'_> {
             let value = self.step(counter);
             // Paragraph labels can combine several counters and formats.
             // References always use the counter's own representation.
-            if self.sources.mode == IncludeMode::Preview
+            if self.sources.mode.is_preview()
                 && !self.levels.contains_key(name)
                 && let Some(template) = style.and_then(|s| s.label_template.as_deref())
                 && let Some(label) = self.state.series.paragraph_label(template)
             {
                 self.numbers.paragraph_labels.insert(node, label);
             }
-            self.record(node, value, Display::Counter);
+            self.record_target(node, value, counter, true);
         }
     }
 
@@ -994,13 +1007,19 @@ impl Pass<'_> {
             if active && style.and_then(|style| style.step_parent_counter) == Some(true) {
                 self.state.series.step_parent(counter);
             }
-            let display = if foot && active {
-                Display::Footnote(self.state.series.value("footnote"))
-            } else {
-                Display::when(active)
-            };
-            self.record(node, value, display);
+            self.record_target(node, value, counter, active);
         }
+    }
+
+    fn record_target(&mut self, node: NodeId, value: Option<String>, counter: &str, active: bool) {
+        let display = if !active {
+            Display::Hidden
+        } else if let Some(formats) = self.state.series.reference_formats(counter) {
+            Display::Named(formats)
+        } else {
+            Display::Counter
+        };
+        self.record(node, value, display);
     }
 
     fn record(&mut self, node: NodeId, value: Option<String>, display: Display) {

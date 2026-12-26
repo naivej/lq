@@ -239,6 +239,163 @@ End
         prop_assert_eq!(actual, expected);
         prop_assert_eq!(painted_labels(&r.html), labels);
     }
+
+    // LyX 2.5.1 uses the PrettyFormat for a list item's name,
+    // RefFormat for a matching prefix, and plain numbers after the
+    // first key of a formatted reference. These strings come from
+    // exports of the counters fixture with local layout overrides.
+    #[test]
+    fn list_names_and_formatted_references_use_the_layout_at_the_target(
+        n in 1..10usize,
+        m in 1..10usize,
+        caps in any::<bool>(),
+        plural in any::<bool>(),
+        custom in any::<bool>(),
+        forward in any::<bool>(),
+        key in prop::sample::select(vec!["vol", "cha"]),
+    ) {
+        let mut header = String::from(
+            r#"\crossref_package refstyle
+\begin_local_layout
+Format 111
+Style Section
+ LabelCounter section
+ TocLevel 1
+End
+Style Enumerate
+ LatexType Item_Environment
+ LabelType Enumerate
+ LabelCounter enum
+End
+"#,
+        );
+        if custom {
+            header.push_str(
+                r#"Counter enumi
+ PrettyFormat "Object|Objects \Roman{enumi}"
+End
+Counter enumii
+ PrettyFormat "Object|Objects \Roman{enumi}.\alph{enumii}"
+End
+Counter section
+ PrettyFormat "Volume|Volumes ##"
+ RefFormat cha "Book|Books ##"
+End
+"#,
+            );
+        }
+        header.push_str("\\end_local_layout\n");
+        let mut entries = layout("Section", "Earlier").repeat(n - 1);
+        let volume = format!("{key}:test");
+        entries.push_str(&layout("Section", &format!("Latest\n{}", label(&volume))));
+        entries.push_str(&layout("Enumerate", "Previous").repeat(n - 1));
+        entries.push_str(&layout("Enumerate", &format!("Last\n{}", label("item:t"))));
+        entries.push_str("\\begin_deeper\n");
+        entries.push_str(&layout("Enumerate", "Earlier").repeat(m - 1));
+        entries.push_str(&layout("Enumerate", &format!("Child\n{}", label("item:s"))));
+        entries.push_str("\\end_deeper\n");
+        let opts = format!("caps \"{caps}\"\nplural \"{plural}\"\n");
+        let refs = reference("nameref", "item:t,item:s", "")
+            + &reference("formatted", "item:t,item:s", &opts)
+            + &reference("formatted", &format!("{volume},item:s"), &opts)
+            + &reference("nameref", &volume, "");
+        let refs = layout("Standard", &refs);
+        let body = if forward {
+            refs + &entries
+        } else {
+            entries + &refs
+        };
+        let (_, r) = render(&header, &body);
+        let text: Vec<_> = links(&r.html).map(|(_, s, _)| s).collect();
+        let item = if custom { "Object" } else { "Item" };
+        let unit = if !custom {
+            "Section"
+        } else if key == "cha" {
+            "Book"
+        } else {
+            "Volume"
+        };
+        let name = |s: &str| {
+            let mut word = s.to_owned();
+            if plural {
+                word.push('s');
+            }
+            if !caps {
+                word.make_ascii_lowercase();
+            }
+            word
+        };
+        let ordinal = if custom {
+            roman_number(n)
+        } else {
+            n.to_string()
+        };
+        let letter = (b'a' + m as u8 - 1) as char;
+        let sep = if custom { "." } else { "" };
+        prop_assert_eq!(
+            text,
+            vec![
+                format!("{item} {ordinal}"),
+                format!("{item} {ordinal}{sep}{letter}"),
+                format!("{} {ordinal}", name(item)),
+                format!("({letter})"),
+                format!("{} {n}", name(unit)),
+                format!("({letter})"),
+                "Latest".to_string(),
+            ]
+        );
+    }
+
+    // InsetLabel searches earlier paragraphs of the enclosing text
+    // for names. Stepping a counter in a branch does not put its
+    // title into the surrounding paragraph sequence.
+    #[test]
+    fn branch_headings_leave_their_number_but_not_their_inner_name(
+        previous in 0..5usize,
+        inside in 1..6usize,
+        after in 1..4usize,
+    ) {
+        let header = "\\branch live\n\\selected 1\n\\end_branch\n\\begin_local_layout\nFormat 111\nStyle Section\n LabelCounter section\n TocLevel 1\nEnd\n\\end_local_layout\n";
+        let mut source = layout("Section", "Outer").repeat(previous);
+        let inner = layout("Section", "Inner").repeat(inside);
+        source.push_str(&layout(
+            "Standard",
+            &inset("Branch live", &format!("inverted 0\nstatus open\n{inner}")),
+        ));
+        source.push_str(&layout("Standard", "Later").repeat(after));
+        source.push_str(&layout(
+            "Standard",
+            &(label("sec:outside")
+                + &reference("ref", "sec:outside", "")
+                + &reference("nameref", "sec:outside", "")),
+        ));
+        let (_, r) = render(header, &source);
+        let mut items = links(&r.html);
+        let number = (previous + inside).to_string();
+        let name = if previous == 0 {
+            format!("Section {number}")
+        } else {
+            "Outer".into()
+        };
+        prop_assert_eq!(items.next().unwrap().1, &number);
+        prop_assert_eq!(items.next().unwrap().1, &name);
+    }
+
+    #[test]
+    fn large_name_patterns_fall_back_to_the_unexpanded_counter(
+        digits in 128..512usize,
+        copies in 513..850usize,
+    ) {
+        let header = format!(
+            "\\begin_local_layout\nFormat 111\nCounter sample\n LabelString \"{}\"\n PrettyFormat \"{}\"\nEnd\nStyle Claim\n LabelCounter sample\nEnd\n\\end_local_layout\n",
+            "V".repeat(digits),
+            "##".repeat(copies)
+        );
+        let body = layout("Claim", &label("large"))
+            + &layout("Standard", &reference("formatted", "large", ""));
+        let (_, r) = render(&header, &body);
+        prop_assert_eq!(links(&r.html).next().unwrap().1, "V".repeat(digits));
+    }
 }
 
 fn roman_number(n: usize) -> String {

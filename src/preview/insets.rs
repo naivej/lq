@@ -649,6 +649,7 @@ pub(super) fn index_formula(block: NodeId, plan: &FormulaLinePlan<'_>, ctx: &mut
                     number.clone(),
                     LabelKind::Equation,
                     None,
+                    None,
                 );
             } else {
                 ctx.labels.page(block, label.clone(), ctx.foreign.as_ref());
@@ -677,8 +678,14 @@ pub(crate) fn walk_subequation_labels(
         if let Some(kind) = crate::text_utils::inset_args(doc, id) {
             if kind.starts_with("CommandInset label") {
                 if let Some(name) = find_property(doc, id, "name") {
-                    ctx.labels
-                        .define(id, name, parent.to_string(), LabelKind::Equation, None);
+                    ctx.labels.define(
+                        id,
+                        name,
+                        parent.to_string(),
+                        LabelKind::Equation,
+                        None,
+                        None,
+                    );
                 }
                 continue;
             }
@@ -1969,9 +1976,14 @@ pub(super) fn with_child_document<R>(
             return None;
         }
         let text = read_include_child(&resolved, filename, ctx)?;
-        let Some(source) =
-            ChildSource::parse(&text, canonical, &ctx.master_branches, IncludeMode::Preview)
-        else {
+        let Some(source) = ChildSource::parse(
+            &text,
+            canonical,
+            &ctx.master_branches,
+            IncludeMode::Preview {
+                reference_names: true,
+            },
+        ) else {
             ctx.warnings
                 .add(format!("Could not parse included file '{filename}'."));
             return None;
