@@ -1,8 +1,9 @@
 //! `lq undo` (Deno `cli.ts` undo branch).
 
-use super::common::{CliError, print_json, push_warning, with_line};
+use super::common::{CliError, push_warning};
 use super::mutate::{
-    MutationEnv, alloc_prop, block_tag, brief_children_text, commit_and_refresh, warn_refresh_post,
+    MutationEnv, alloc_prop, block_tag, brief_children_text, commit_and_refresh, report_undo,
+    warn_refresh_post,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::cache::hash_file;
@@ -17,7 +18,6 @@ use crate::undo::{
     SnapshotMode, clear_snapshot_for_file, collect_snapshots, find_node_path,
     load_snapshot_for_file, node_at_path,
 };
-use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -286,20 +286,7 @@ pub fn run_undo(
     let lines = (undone_count > 0)
         .then(|| commit_and_refresh(doc, &pre, env))
         .transpose()?;
-    let changes: Vec<_> = reverted
-        .into_iter()
-        .map(|(owner, label)| {
-            with_line(
-                json!({ "label": label }),
-                lines.as_ref().and_then(|lines| lines.line(owner)),
-            )
-        })
-        .collect();
-    print_json(json!({
-        "undone_changes": undone_count,
-        "changes": changes,
-        "method": "replay",
-    }));
+    report_undo(&reverted, lines.as_ref(), "replay", undone_count);
     Ok(())
 }
 
@@ -524,15 +511,7 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
             }
             clear_snapshot_for_file(Path::new(env.file_path), &current_hash, env.state);
             warn_refresh_post(env.file_path, env.refresh);
-            let changes: Vec<_> = restored
-                .into_iter()
-                .map(|(owner, label)| with_line(json!({ "label": label }), lines.line(owner)))
-                .collect();
-            print_json(json!({
-                "undone_changes": restored_count,
-                "changes": changes,
-                "method": "snapshot",
-            }));
+            report_undo(&restored, Some(&lines), "snapshot", restored_count);
             return Ok(());
         }
         snapshot_failure =

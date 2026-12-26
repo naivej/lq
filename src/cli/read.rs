@@ -1,6 +1,6 @@
 //! `lq read` (Deno `cli.ts` read branch).
 
-use super::common::{CliError, assert_no_selector_mistakes, print_json, push_warning};
+use super::common::{CliError, Sequence, assert_no_selector_mistakes, print_json, push_warning};
 use crate::annotated::Annotated;
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::query_in_document_order;
@@ -219,20 +219,17 @@ pub fn run_read(
 
     if !count_only && !text_only {
         #[derive(serde::Serialize)]
-        struct Read<'a> {
+        struct Read<T> {
             count: usize,
-            data: Vec<Annotated<'a>>,
+            data: T,
         }
-        let data = nodes
-            .iter()
-            .map(|&node| {
-                let region = traversal
-                    .get(&node)
-                    .map_or(TextRegion::Current, traversal_region);
-                let line = source_lines.then_some(ast).and_then(|doc| doc.line(node));
-                Annotated::node(ast, node, region, line)
-            })
-            .collect();
+        let data = Sequence(nodes.iter().map(|&node| {
+            let region = traversal
+                .get(&node)
+                .map_or(TextRegion::Current, traversal_region);
+            let line = source_lines.then_some(ast).and_then(|doc| doc.line(node));
+            Annotated::node(ast, node, region, line)
+        }));
         print_json(Read {
             count: nodes.len(),
             data,

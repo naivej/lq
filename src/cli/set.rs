@@ -1,9 +1,9 @@
 //! `lq set` (Deno `cli.ts` set branch).
 
-use super::common::{CliError, print_json, push_warning, with_line};
+use super::common::{CliError, push_warning};
 use super::mutate::{
-    MutationEnv, alloc_text, brief_text, commit_and_refresh, count_occurrences, hidden_prose_hint,
-    no_mutation_match, node_label, set_prop_value, set_text,
+    MutationEnv, alloc_text, commit_and_refresh, count_occurrences, hidden_prose_hint,
+    no_mutation_match, node_label, report_edit, set_prop_value, set_text,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::query::{ScopePredicate, mutation_scopes};
@@ -364,22 +364,13 @@ Use one of:\n  --find <substring>                 surgical replacement of a para
     } else {
         nodes.len()
     };
-    let changes: Vec<_> = nodes
-        .iter()
-        .map(|&n| {
-            with_line(
-                json!({
-                    "label": node_label(doc, n),
-                    "text": brief_text(doc, n, 80),
-                }),
-                lines.line(n),
-            )
-        })
-        .collect();
-    print_json(json!({
-        "modified_nodes": reported,
-        "changes": changes,
-    }));
+    report_edit(
+        doc,
+        nodes,
+        Some(&lines),
+        None,
+        json!({ "modified_nodes": reported }),
+    );
     Ok(())
 }
 

@@ -1,13 +1,12 @@
 //! `lq insert` (Deno `cli.ts` insert branch).
 
 use super::common::{
-    CliError, UserConfig, print_json, push_warning, read_payload, read_utf8_file,
-    resolve_document_layout_roots, with_line,
+    CliError, UserConfig, push_warning, read_payload, read_utf8_file, resolve_document_layout_roots,
 };
 use super::mutate::{
     MutationEnv, OpenRegion, alloc_block, alloc_prop, alloc_text, block_args, block_tag,
-    brief_text, commit_and_refresh, find_node_context, hidden_prose_hint, no_mutation_match,
-    node_label, open_region_info, set_prop_value, validate_raw_insets,
+    commit_and_refresh, find_node_context, hidden_prose_hint, no_mutation_match, open_region_info,
+    report_edit, set_prop_value, validate_raw_insets,
 };
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::inline_inset::{
@@ -723,24 +722,16 @@ pub fn run_insert(
     }
 
     let lines = commit_and_refresh(doc, &pre, env)?;
-    let changes: Vec<_> = nodes
-        .iter()
-        .map(|&n| {
-            with_line(
-                json!({
-                    "position": position,
-                    "label": node_label(doc, n),
-                    "text": brief_text(doc, n, 80),
-                }),
-                lines.line(n),
-            )
-        })
-        .collect();
-    print_json(json!({
-        "matched_nodes": inserted_count,
-        "inserted_blocks": inserted_blocks,
-        "changes": changes,
-    }));
+    report_edit(
+        doc,
+        nodes,
+        Some(&lines),
+        Some(position),
+        json!({
+            "matched_nodes": inserted_count,
+            "inserted_blocks": inserted_blocks,
+        }),
+    );
     Ok(())
 }
 

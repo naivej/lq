@@ -1,6 +1,6 @@
 //! Shared mutation CLI helpers (Deno `cli.ts` mutation preamble).
 
-use super::common::{CliError, ParsedArgs, push_warning};
+use super::common::{CliError, ParsedArgs, Sequence, print_json, push_warning};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::lyxserver::{RefreshMode, RefreshPreStep, refresh_post_step};
 use crate::paths::{StatePaths, StateScope};
@@ -322,6 +322,60 @@ pub fn blast_radius_warning(file_path: &str, selector: &str, n: usize) {
             "Selector matches {n} nodes. If this is not intended, run 'lq read {file_path} \"{selector}\"' to inspect them, or 'lq undo {file_path}' to revert the last mutation."
         ));
     }
+}
+
+#[derive(serde::Serialize)]
+struct Report<T> {
+    #[serde(flatten)]
+    summary: serde_json::Value,
+    changes: T,
+}
+
+pub(super) fn report_edit(
+    doc: &Document,
+    nodes: &[NodeId],
+    lines: Option<&SavedLines>,
+    position: Option<&str>,
+    summary: serde_json::Value,
+) {
+    #[derive(serde::Serialize)]
+    struct Edit<'a> {
+        label: String,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<&'a str>,
+    }
+    let changes = Sequence(nodes.iter().map(|&node| Edit {
+        label: node_label(doc, node),
+        text: brief_text(doc, node, 80),
+        line: lines.and_then(|saved| saved.line(node)),
+        position,
+    }));
+    print_json(Report { summary, changes });
+}
+
+pub(super) fn report_undo(
+    labels: &[(NodeId, String)],
+    lines: Option<&SavedLines>,
+    method: &str,
+    count: usize,
+) {
+    #[derive(serde::Serialize)]
+    struct Reverted<'a> {
+        label: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+    }
+    let changes = Sequence(labels.iter().map(|(node, label)| Reverted {
+        label,
+        line: lines.and_then(|saved| saved.line(*node)),
+    }));
+    print_json(Report {
+        summary: serde_json::json!({ "method": method, "undone_changes": count }),
+        changes,
+    });
 }
 
 pub(super) fn commit_and_refresh(

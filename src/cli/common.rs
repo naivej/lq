@@ -500,6 +500,16 @@ pub(super) fn with_line(mut object: Value, line: Option<u32>) -> Value {
     object
 }
 
+/// A borrowed, repeatable iterator over a result array. No JSON values or
+/// second array of per-node summaries are kept alive while writing it.
+pub(super) struct Sequence<I>(pub I);
+
+impl<I: Clone + Iterator<Item: Serialize>> Serialize for Sequence<I> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.clone())
+    }
+}
+
 #[derive(Serialize)]
 struct Response<T> {
     #[serde(flatten)]

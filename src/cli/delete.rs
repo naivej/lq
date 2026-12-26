@@ -1,7 +1,7 @@
 //! `lq delete` (Deno `cli.ts` delete branch).
 
-use super::common::{CliError, print_json, push_warning, with_line};
-use super::mutate::{MutationEnv, brief_text, commit_and_refresh, node_label, now_ts};
+use super::common::{CliError, print_json, push_warning};
+use super::mutate::{MutationEnv, commit_and_refresh, now_ts, report_edit};
 use crate::ast::{Document, NodeId, NodeKind};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::tracked_changes::{
@@ -54,22 +54,13 @@ pub fn run_delete(
         let new_root = mark_as_deleted(doc, &root_kids, true, &mark, author_id, &delete_ts, env)?;
         doc.set_children(doc.root(), new_root);
         let lines = commit_and_refresh(doc, &pre, env)?;
-        let changes: Vec<_> = nodes
-            .iter()
-            .map(|&n| {
-                with_line(
-                    json!({
-                        "label": node_label(doc, n),
-                        "text": brief_text(doc, n, 80),
-                    }),
-                    lines.line(n),
-                )
-            })
-            .collect();
-        print_json(json!({
-            "tracked_deleted_nodes": nodes.len(),
-            "changes": changes,
-        }));
+        report_edit(
+            doc,
+            &nodes,
+            Some(&lines),
+            None,
+            json!({ "tracked_deleted_nodes": nodes.len() }),
+        );
         return Ok(());
     }
 
@@ -79,19 +70,13 @@ pub fn run_delete(
     let new_root = filter_deleted(doc, &root_kids, &to_delete);
     doc.set_children(doc.root(), new_root);
     commit_and_refresh(doc, &pre, env)?;
-    let changes: Vec<_> = nodes
-        .iter()
-        .map(|&n| {
-            json!({
-                "label": node_label(doc, n),
-                "text": brief_text(doc, n, 80),
-            })
-        })
-        .collect();
-    print_json(json!({
-        "deleted_nodes": nodes.len(),
-        "changes": changes,
-    }));
+    report_edit(
+        doc,
+        nodes,
+        None,
+        None,
+        json!({ "deleted_nodes": nodes.len() }),
+    );
     Ok(())
 }
 
