@@ -264,11 +264,34 @@ if ('1024 x 8 table' -match $Filter -or '8k cells read' -match $Filter -or '8k c
 # Many top-level paragraphs and other grids, but only one table inside
 # a matching paragraph. Both pickers must select the same last grid.
 $manyGrids = Join-Path $dir 'many-grids.lyx'
+$tiny = "\begin_layout Standard`n\begin_inset Tabular`n<lyxtabular version=`"3`" rows=`"1`" columns=`"1`">`n<features>`n" +
+    "<column alignment=`"left`">`n<row>`n$cell</row>`n</lyxtabular>`n\end_inset`n\end_layout`n"
 if ('2k grids by host' -match $Filter -or '2k grids by position' -match $Filter) {
-    $tiny = "\begin_layout Standard`n\begin_inset Tabular`n<lyxtabular version=`"3`" rows=`"1`" columns=`"1`">`n<features>`n" +
-        "<column alignment=`"left`">`n<row>`n$cell</row>`n</lyxtabular>`n\end_inset`n\end_layout`n"
     $mixed = ($tiny.Replace('layout Standard','layout Quotation') * 1999) + $body + $tiny
     Set-Content -LiteralPath $manyGrids -Encoding utf8NoBOM -Value $sample.Replace($body, $mixed)
+}
+# A rich cell can have many inline runs with and without equal formulas.
+# Edit the surrounding prose without losing the original insets.
+$formulaCell = Join-Path $dir 'formula-cell.lyx'
+$formulaPatch = Join-Path $dir 'formula-cell.json'
+$repeatCell = Join-Path $dir 'repeat-cell.lyx'
+$repeatPatch = Join-Path $dir 'repeat-cell.json'
+function Write-FormulaCell($source, $patch, $distinct) {
+    $formulas = foreach ($i in 1..2000) {
+        if ($distinct) { '$x_{' + $i + '}$' } else { '$x$' }
+    }
+    $insets = foreach ($value in $formulas) { "\begin_inset Formula $value`n\end_inset" }
+    $xml = $tiny.Replace('item', ($insets -join "`n"))
+    Set-Content -LiteralPath $source -Encoding utf8NoBOM -Value $sample.Replace($body, $xml)
+    $runs = @('Notation ') + @(foreach ($value in $formulas) { @{ formula = $value } })
+    $json = ConvertTo-Json -InputObject @{ '1,1' = $runs } -Depth 5 -Compress
+    Set-Content -LiteralPath $patch -Encoding utf8NoBOM -Value $json
+}
+if ('2k cell formulas read' -match $Filter -or '2k cell formulas patch' -match $Filter) {
+    Write-FormulaCell $formulaCell $formulaPatch $true
+}
+if ('2k cell repeats patch' -match $Filter) {
+    Write-FormulaCell $repeatCell $repeatPatch $false
 }
 $anchors = Join-Path $dir 'anchors.lyx'
 if ('8k shared heading labels' -match $Filter -or '8k label counts' -match $Filter -or '8k label audit' -match $Filter) {
@@ -488,6 +511,9 @@ $cases = [ordered]@{
     '2k grids by position' = 'table', $manyGrids, '--nth', '2000'
     '8k cells read' = 'table', $tallTable
     '8k cells patch' = 'table', $edit, 'set', '--data', '{"900,5":"changed"}'
+    '2k cell formulas read' = 'table', $formulaCell
+    '2k cell formulas patch' = 'table', $edit, 'set', '--data-file', $formulaPatch
+    '2k cell repeats patch' = 'table', $edit, 'set', '--data-file', $repeatPatch
     '400 table rows replay' = 'undo', $edit, 'inset[Tabular]'
     '800 pending text' = 'set', $edit, 'layout text:change(inserted)', 'new'
     '800 mixed find' = 'set', $edit, 'layout text', 'changed', '--find', '.'
@@ -591,6 +617,10 @@ function Measure-Workload($exe, $name) {
         Copy-Item -LiteralPath $styled -Destination $edit
     } elseif ($name -eq '8k cells patch') {
         Copy-Item -LiteralPath $tallTable -Destination $edit
+    } elseif ($name -eq '2k cell formulas patch') {
+        Copy-Item -LiteralPath $formulaCell -Destination $edit
+    } elseif ($name -eq '2k cell repeats patch') {
+        Copy-Item -LiteralPath $repeatCell -Destination $edit
     } elseif ($name -eq '400 table rows replay') {
         Copy-Item -LiteralPath $table -Destination $edit
     } elseif ($name -in '40k dated edit', '40k dated deletion', '40k replace paragraph') {
