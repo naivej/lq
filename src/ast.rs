@@ -341,6 +341,17 @@ impl Document {
         self.alloc_at(kind, 0)
     }
 
+    /// Append borrowed fields directly to a saved document's edit buffer.
+    pub(crate) fn alloc_syntax(&mut self, kind: Syntax<'_>) -> NodeId {
+        let id = NodeId::from_index(self.node_count());
+        let Arena::Saved(source) = &mut self.arena else {
+            return self.alloc(kind.into_owned());
+        };
+        source.append(kind);
+        self.lines.push(0);
+        id
+    }
+
     pub(crate) fn alloc_at(&mut self, kind: NodeKind, line: u32) -> NodeId {
         let id = NodeId::from_index(self.node_count());
         match &mut self.arena {
@@ -430,20 +441,17 @@ impl Document {
 }
 
 pub(crate) fn alloc_text(doc: &mut Document, text: &str) -> NodeId {
-    doc.alloc(NodeKind::Text { text: text.into() })
+    doc.alloc_syntax(Syntax::Text(text))
 }
 
 pub(crate) fn alloc_prop(doc: &mut Document, key: &str, value: Option<&str>) -> NodeId {
-    doc.alloc(NodeKind::Property {
-        key: key.into(),
-        value: value.map(str::to_owned),
-    })
+    doc.alloc_syntax(Syntax::Property { key, value })
 }
 
 pub(crate) fn alloc_block(doc: &mut Document, tag: &str, args: Option<&str>) -> NodeId {
-    doc.alloc(NodeKind::Block {
-        tag: tag.into(),
-        args: args.map(str::to_owned),
+    doc.alloc_syntax(Syntax::Block {
+        tag,
+        args,
         is_begin_variant: true,
     })
 }

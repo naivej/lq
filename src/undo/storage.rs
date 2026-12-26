@@ -3,9 +3,11 @@
 //! the document only for a complete snapshot of the expected file.
 use super::{SnapshotEntry, SnapshotFile};
 use crate::annotated::OutputNode;
-use crate::ast::{Document, NodeId, NodeKind};
-use serde::{Deserialize, Serialize, Serializer};
+use crate::ast::{Document, NodeId, Syntax};
+use serde::de::{Error as _, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -113,6 +115,17 @@ enum Kind {
     Text,
 }
 
+// Most saved fields are slices of the JSON input. Only escaped strings
+// need their own decoded buffer.
+#[derive(Deserialize)]
+struct Field<'a>(#[serde(borrow)] Cow<'a, str>);
+
+impl Field<'_> {
+    fn text(&self) -> &str {
+        &self.0
+    }
+}
+
 // Adjacent levels of a LyX box are separated by four JSON containers.
 // Borrow each child array from the input. serde_json skips a RawValue
 // iteratively, so its recursion budget never limits the LyX tree.
@@ -121,12 +134,12 @@ enum Kind {
 struct StoredNode<'a> {
     #[serde(rename = "type")]
     kind: Kind,
-    tag: Option<String>,
-    args: Option<String>,
+    tag: Option<Field<'a>>,
+    args: Option<Field<'a>>,
     is_begin_variant: Option<bool>,
-    key: Option<String>,
-    value: Option<String>,
-    text: Option<String>,
+    key: Option<Field<'a>>,
+    value: Option<Field<'a>>,
+    text: Option<Field<'a>>,
     #[serde(borrow, default, deserialize_with = "present_children")]
     children: Option<&'a RawValue>,
 }
@@ -140,23 +153,62 @@ fn present_children<'de, D: serde::Deserializer<'de>>(
 }
 
 impl StoredNode<'_> {
-    fn kind(self) -> Option<NodeKind> {
+    fn kind(&self) -> Option<Syntax<'_>> {
         Some(match self.kind {
             Kind::Document => {
                 self.children?;
-                NodeKind::Document
+                Syntax::Document
             }
-            Kind::Block => NodeKind::Block {
-                tag: self.tag?,
-                args: self.args,
+            Kind::Block => Syntax::Block {
+                tag: self.tag.as_ref()?.text(),
+                args: self.args.as_ref().map(Field::text),
                 is_begin_variant: self.is_begin_variant?,
             },
-            Kind::Property => NodeKind::Property {
-                key: self.key?,
-                value: self.value,
+            Kind::Property => Syntax::Property {
+                key: self.key.as_ref()?.text(),
+                value: self.value.as_ref().map(Field::text),
             },
-            Kind::Text => NodeKind::Text { text: self.text? },
+            Kind::Text => Syntax::Text(self.text.as_ref()?.text()),
         })
+    }
+}
+
+// Keep the sibling list as IDs from the outset. Queue nested arrays as
+// borrowed slices so neither a long paragraph nor a deep stack of boxes
+// requires an intermediate tree of decoded strings.
+struct Restore<'a, 'de> {
+    doc: &'a mut Document,
+    pending: &'a mut Vec<(NodeId, &'de RawValue, usize)>,
+    depth: usize,
+}
+
+impl<'de> Visitor<'de> for Restore<'_, 'de> {
+    type Value = Vec<NodeId>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an array of saved LyX nodes")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut input: A) -> Result<Self::Value, A::Error> {
+        let mut ids = Vec::new();
+        while let Some(row) = input.next_element::<StoredNode<'de>>()? {
+            let kind = row
+                .kind()
+                .ok_or_else(|| A::Error::custom("incomplete snapshot node"))?;
+            let id = self.doc.alloc_syntax(kind);
+            if matches!(kind, Syntax::Document | Syntax::Block { .. }) {
+                if self.depth == crate::parser::MAX_BLOCK_DEPTH {
+                    return Err(A::Error::custom(
+                        "snapshot nesting exceeds the LyX document limit",
+                    ));
+                }
+                if let Some(nested) = row.children {
+                    self.pending.push((id, nested, self.depth + 1));
+                }
+            }
+            ids.push(id);
+        }
+        Ok(ids)
     }
 }
 
@@ -164,23 +216,25 @@ fn restore(doc: &mut Document, children: &RawValue, depth: usize) -> Option<Vec<
     if depth > crate::parser::MAX_BLOCK_DEPTH {
         return None;
     }
-    let rows: Vec<StoredNode<'_>> = serde_json::from_str(children.get()).ok()?;
-    let mut ids = Vec::with_capacity(rows.len());
-    for row in rows {
-        let nested = row.children;
-        let kind = row.kind()?;
-        let block = matches!(kind, NodeKind::Document | NodeKind::Block { .. });
-        if block && depth == crate::parser::MAX_BLOCK_DEPTH {
-            return None;
-        }
-        let id = doc.alloc(kind);
-        if let Some(nested) = nested.filter(|_| block) {
-            let contents = restore(doc, nested, depth + 1)?;
-            doc.set_children(id, contents);
-        }
-        ids.push(id);
+    let mut pending = Vec::new();
+    let roots = serde_json::Deserializer::from_str(children.get())
+        .deserialize_seq(Restore {
+            doc,
+            pending: &mut pending,
+            depth,
+        })
+        .ok()?;
+    while let Some((parent, children, depth)) = pending.pop() {
+        let ids = serde_json::Deserializer::from_str(children.get())
+            .deserialize_seq(Restore {
+                doc,
+                pending: &mut pending,
+                depth,
+            })
+            .ok()?;
+        doc.set_children(parent, ids);
     }
-    Some(ids)
+    Some(roots)
 }
 
 pub(super) fn read(
