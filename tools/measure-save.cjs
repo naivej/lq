@@ -74,7 +74,7 @@ async function measure() {
     }
     let cliBytes = 0;
     const read = previous => runLivePreview(binary, file, 30000, {
-      assetDir: dir, previousIcons: freshIcons ? undefined : previous?.icons,
+      assetDir: dir, previous: freshIcons ? {...previous, icons:undefined} : previous,
       spawnFn(...args) {
         cliBytes = 0;
         const child = spawn(...args);

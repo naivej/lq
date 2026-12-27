@@ -1,5 +1,6 @@
 /** Process-generation and last-valid-render state for the Preview adapter. */
 
+import { createHash } from "node:crypto";
 import { ChangeIndex, type LiveChanges } from "./previewChanges";
 import { COLUMN_FORMAT, TokenIndex, type TokenColumns, type LiveTokens } from "./previewTokens";
 export type { LiveToken, LiveTokenBundle, LiveTokenVia } from "./previewTokens";
@@ -245,16 +246,64 @@ function indexColumns(tokens: unknown): TokenIndex {
   return new TokenIndex(tokens as unknown as TokenColumns, contract);
 }
 
-interface IconOffer {
+export type PreviousRender = Partial<Pick<LiveRender, "tokens" | "changes" | "icons" | "rasterChecks">>;
+
+interface IndexKey {
+  key: string;
+  bytes: number;
+}
+
+// These are the same arrays held by the validated indexes. Only fingerprint
+// them when a later save can actually use them. A key must not keep a
+// previous document or index alive.
+const indexes = new WeakMap<object, {columns: unknown; saved?: IndexKey}>();
+
+function indexKey(index?: object): IndexKey | undefined {
+  const source = index && indexes.get(index);
+  if (!source) return;
+  if (!source.saved) {
+    const text = JSON.stringify(source.columns);
+    source.saved = {key: createHash("sha256").update(text).digest("hex"), bytes: Buffer.byteLength(text)};
+  }
+  return source.saved;
+}
+
+export function indexRequest(previous?: PreviousRender): string {
+  const tokens = indexKey(previous?.tokens);
+  const changes = indexKey(previous?.changes);
+  return "keys-1:" + (tokens?.key ?? "") + ":" + (changes?.key ?? "");
+}
+
+interface Offer {
   sources: ReadonlyMap<string, string>;
   remaining: number;
+  previous?: PreviousRender;
+}
+
+function receiveIndex<T extends object>(
+  value: unknown, prior: T | undefined, offer: Offer | undefined, decode: (data: unknown) => T,
+): T {
+  if (!object(value) || !("reuse" in value)) {
+    const index = decode(value);
+    if (offer) indexes.set(index, {columns: value});
+    return index;
+  }
+  const saved = prior && indexes.get(prior)?.saved;
+  if (!offer || !saved || !prior || saved.key !== value.reuse || saved.bytes !== value.bytes ||
+      Object.keys(value).length !== 2) {
+    contract("Preview referred to an unavailable index.");
+  }
+  offer.remaining -= saved.bytes;
+  if (offer.remaining < 0) {
+    throw new AdapterError("OUTPUT_LIMIT", "The preview and its indexes exceed the output limit. Try a smaller document.");
+  }
+  return prior;
 }
 
 // Only accept references we offered to this exact process. Count reused
 // bytes too, so a tiny response cannot expand into an unbounded page.
-function toolbarImages(value: unknown, offer?: IconOffer): ToolbarImage[] {
+function toolbarImages(value: unknown, offer?: Offer): ToolbarImage[] {
   if (!Array.isArray(value)) contract("Invalid Preview toolbar table.");
-  let remaining = offer?.remaining ?? 0;
   const seen = new Map<string, string>();
   return value.map(row => {
     if (!object(row)) contract("Invalid Preview toolbar image.");
@@ -264,9 +313,9 @@ function toolbarImages(value: unknown, offer?: IconOffer): ToolbarImage[] {
     }
     const prior = key && offer?.sources.get(key);
     if (src === undefined) {
-      if (!key || !prior) contract("Preview referred to an unavailable toolbar image.");
-      remaining -= prior.length;
-      if (remaining < 0) {
+      if (!offer || !key || !prior) contract("Preview referred to an unavailable toolbar image.");
+      offer.remaining -= prior.length;
+      if (offer.remaining < 0) {
         throw new AdapterError("OUTPUT_LIMIT", "The preview and its toolbar images exceed the output limit. Try a smaller document.");
       }
       return {key,src:prior};
@@ -284,7 +333,7 @@ function toolbarImages(value: unknown, offer?: IconOffer): ToolbarImage[] {
   });
 }
 
-export function parseLiveStdout(stdout: string, article?: string, offer?: IconOffer): LiveRender {
+export function parseLiveStdout(stdout: string, article?: string, offer?: Offer): LiveRender {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
@@ -379,7 +428,8 @@ export function parseLiveStdout(stdout: string, article?: string, offer?: IconOf
     validateNavigation(nav[key], key);
   }
   if (compact && !Array.isArray(obj.changes)) {
-    obj.changes = new ChangeIndex(obj.changes, contract);
+    obj.changes = receiveIndex<LiveChanges>(obj.changes, offer?.previous?.changes, article ? offer : undefined,
+      data => new ChangeIndex(data, contract));
   } else {
     if (!Array.isArray(obj.changes)) {
       contract("lq preview omitted changes.");
@@ -405,7 +455,7 @@ export function parseLiveStdout(stdout: string, article?: string, offer?: IconOf
     }
   }
   if (compact) {
-    obj.tokens = indexColumns(obj.tokens);
+    obj.tokens = receiveIndex<LiveTokens>(obj.tokens, offer?.previous?.tokens, article ? offer : undefined, indexColumns);
     obj.contract = LIVE_CONTRACT;
   } else {
     validateTokens(obj.tokens);

@@ -1,4 +1,5 @@
 import fc from "fast-check";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
@@ -8,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { runLivePreview, type PreviewChild, type SpawnFn } from "./lqRunner";
-import { AdapterError, LIVE_CONTRACT, emptyNavigate } from "./previewSession";
+import { AdapterError, LIVE_CONTRACT, type LiveRender, emptyNavigate } from "./previewSession";
 
 const VALID_PAYLOAD = JSON.stringify({
   contract: LIVE_CONTRACT,
@@ -272,6 +273,66 @@ describe("Preview transport properties", () => {
       }), {numRuns:250});
   });
 
+  it("reuses only the offered token and change indexes within the combined byte limit", async () => {
+    function block(data: unknown) {
+      const wire = JSON.stringify(data);
+      return {key:createHash("sha256").update(wire).digest("hex"),bytes:Buffer.byteLength(wire),data};
+    }
+    await fc.assert(fc.asyncProperty(fc.integer({min:1,max:100}), fc.boolean(),
+      fc.constantFrom("saved","new","missing","wrong","short","forged","corrupt","limit","icons"),
+      async (n, reuseTokens, variant) => {
+        const html = '<article class="lyx-live">🍎</article>';
+        const tokens = block({ids:[1,-1],selectors:[`layout[字]:nth-match(${n})`,0],includes:[]});
+        const changes = block({authors:["Åsa"],by:[1],ts:[String(n)],snippets:["\\字🦜\0"]});
+        const wire = (t:unknown,c:unknown,icons?:unknown) => html+"\0"+JSON.stringify({
+          ...JSON.parse(VALID_PAYLOAD),contract:"lyx-preview/columns-1",html:"",htmlBytes:Buffer.byteLength(html),
+          tokens:t,changes:c,icons,
+        });
+        const icon = {key:"c".repeat(64),src:"data:image/png;base64,YQ=="};
+        async function read(body:string, prior?:LiveRender, limit?:number) {
+          const p = pipe();
+          let sent: string | undefined;
+          const result = runLivePreview("lq","sample.lyx",5000,{
+            assetDir:"render",previous:prior,maxStdoutBytes:limit,
+            spawnFn(cmd,args,options) {
+              sent = options.env?.LQ_PREVIEW_INDEXES;
+              return p.spawn(cmd,args,options);
+            },
+          });
+          p.stdout.write(body);
+          p.close();
+          const render = await result;
+          assert.equal(sent,prior ? `keys-1:${tokens.key}:${changes.key}` : "keys-1::");
+          return render;
+        }
+        const first = await read(wire(tokens.data,changes.data,[icon]));
+        const old = reuseTokens ? tokens : changes;
+        const fresh = reuseTokens
+          ? block({authors:["Bob"],by:[-1],ts:["3"],snippets:["B"]})
+          : block({ids:[1],selectors:["layout"],includes:[]});
+        const same = {reuse:old.key,bytes:old.bytes};
+        if (variant === "wrong") same.reuse = "0".repeat(64);
+        if (variant === "short") same.bytes--;
+        if (variant === "forged") fresh.data = {...same,data:fresh.data};
+        if (variant === "corrupt") fresh.data = {};
+        const other = variant === "new" || variant === "forged" || variant === "corrupt" ? fresh.data :
+          reuseTokens ? {reuse:changes.key,bytes:changes.bytes} : {reuse:tokens.key,bytes:tokens.bytes};
+        const body = wire(reuseTokens?same:other,reuseTokens?other:same,
+          variant === "icons" ? [{key:icon.key}] : undefined);
+        const limit = variant === "limit" || variant === "icons"
+          ? Buffer.byteLength(body)+tokens.bytes+changes.bytes+(variant === "icons" ? icon.src.length : 0)-1
+          : undefined;
+        const result = read(body,variant === "missing" ? undefined : first,limit);
+        if (variant === "limit" || variant === "icons") {
+          await assert.rejects(result,isAdapterError("OUTPUT_LIMIT"));
+        } else if (variant === "saved" || variant === "new") {
+          const next = await result;
+          assert.equal(next.tokens === first.tokens, variant === "saved" || reuseTokens);
+          assert.equal(next.changes === first.changes,variant === "saved" || !reuseTokens);
+        } else await assert.rejects(result,isAdapterError("CONTRACT"));
+      }),{numRuns:150});
+  });
+
   it("reuses only offered toolbar bytes with the same limit as a fresh response", async () => {
     await fc.assert(fc.asyncProperty(fc.integer({min:1,max:140}), fc.boolean(),
       fc.constantFrom("same","new","lost","oversized","broken","markup","conflict"),
@@ -299,7 +360,7 @@ describe("Preview transport properties", () => {
         const p = pipe();
         let sent: string | undefined;
         const result = runLivePreview("lq","sample.lyx",5000,{
-          maxStdoutBytes:total - Number(kind==="oversized"), assetDir:"current", previousIcons:previous,
+          maxStdoutBytes:total - Number(kind==="oversized"), assetDir:"current", previous:{icons:previous},
           spawnFn(cmd,args,options) {
             sent = options.env?.LQ_PREVIEW_ICONS;
             return p.spawn(cmd,args,options);
@@ -339,7 +400,7 @@ describe("Preview transport properties", () => {
         const q = pipe();
         let delivered: string | undefined;
         const next = runLivePreview("lq","sample.lyx",5000,{
-          assetDir:"render-next",previousAssets:"render-first",rasterChecks:first.rasterChecks,
+          assetDir:"render-next",previousAssets:"render-first",previous:first,
           spawnFn(cmd,args,options) {
             delivered = options.env?.LQ_PREVIEW_RASTER_CHECKS;
             return q.spawn(cmd,args,options);

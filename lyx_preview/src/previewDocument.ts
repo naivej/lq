@@ -183,8 +183,7 @@ export class PreviewDocument {
         signal: abort.signal,
         assetDir: directory,
         previousAssets: this.assetDir,
-        rasterChecks: prior?.rasterChecks,
-        previousIcons: prior?.icons,
+        previous: prior,
       });
       if (abort.signal.aborted || !this.session.applySuccess(generation, render)) return;
       // Retire the old directory only after every split has installed its replacement.

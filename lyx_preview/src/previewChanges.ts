@@ -82,6 +82,7 @@ export function changeById(changes: LiveChanges, id: string): LiveChangeEntry | 
 }
 
 export function sameChangeOwners(a: LiveChanges, b: LiveChanges): boolean {
+  if (a === b) return true;
   if (!Array.isArray(a) && !Array.isArray(b)) return a.sameAuthors(b);
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {

@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { basename, dirname } from "node:path";
 import { COLUMN_FORMAT } from "./previewTokens";
-import { AdapterError, parseLiveStdout, type LiveRender, type ToolbarImage } from "./previewSession";
+import { AdapterError, indexRequest, parseLiveStdout, type LiveRender, type PreviousRender } from "./previewSession";
 
 export const DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_MAX_STDERR_BYTES = 1024 * 1024;
@@ -22,8 +22,7 @@ export interface RunOptions {
   signal?: AbortSignal;
   assetDir?: string;
   previousAssets?: string;
-  previousIcons?: readonly ToolbarImage[];
-  rasterChecks?: string;
+  previous?: PreviousRender;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
   spawnFn?: SpawnFn;
@@ -41,7 +40,7 @@ export function runLivePreview(
   options: RunOptions = {},
 ): Promise<LiveRender> {
   const {
-    signal, assetDir, previousAssets, rasterChecks,
+    signal, assetDir, previousAssets, previous,
     maxStdoutBytes = DEFAULT_MAX_STDOUT_BYTES,
     maxStderrBytes = DEFAULT_MAX_STDERR_BYTES,
     spawnFn = spawn,
@@ -60,7 +59,7 @@ export function runLivePreview(
     let settled = false;
     let child: PreviewChild;
     const icons = new Map<string, string>();
-    for (const {key, src} of options.previousIcons ?? []) {
+    for (const {key, src} of previous?.icons ?? []) {
       if (key) icons.set(key, src);
       if (icons.size === 128) break;
     }
@@ -73,9 +72,10 @@ export function runLivePreview(
           ...process.env,
           LQ_PREVIEW_ASSET_DIR: assetDir,
           LQ_PREVIEW_PREVIOUS_ASSETS: previousAssets ? basename(previousAssets) : "",
-          LQ_PREVIEW_RASTER_CHECKS: previousAssets && rasterChecks || "",
+          LQ_PREVIEW_RASTER_CHECKS: previousAssets && previous?.rasterChecks || "",
           LQ_PREVIEW_FORMAT: COLUMN_FORMAT,
           LQ_PREVIEW_HTML: "raw-1",
+          LQ_PREVIEW_INDEXES: indexRequest(previous),
           LQ_PREVIEW_ICONS: "keys-1:" + [...icons.keys()].join(""),
         } } : {}),
       });
@@ -166,7 +166,7 @@ export function runLivePreview(
       stdout = stderr = "";
       html = undefined;
       try {
-        resolve(parseLiveStdout(payload, article, { sources: icons, remaining: maxStdoutBytes - stdoutBytes }));
+        resolve(parseLiveStdout(payload, article, { previous, sources: icons, remaining: maxStdoutBytes - stdoutBytes }));
       } catch (error) {
         reject(error instanceof Error ? error : new AdapterError("PROCESS_ERROR", String(error)));
       }

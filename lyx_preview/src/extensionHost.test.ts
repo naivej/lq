@@ -109,7 +109,7 @@ try {
       _exe: string, file: string, _timeout: number, options: import("./lqRunner").RunOptions,
     ) => {
       rendered.push(file);
-      return pending ? pending(file, options.assetDir, options.previousAssets, options.rasterChecks) : render(file);
+      return pending ? pending(file, options.assetDir, options.previousAssets, options.previous?.rasterChecks) : render(file);
     } };
     if (request === "./liveSelection") return { ...liveSelection, LiveSelectionPersister: class {
       persist(file: string, record: liveSelection.LiveSelectionRecord | undefined) {
