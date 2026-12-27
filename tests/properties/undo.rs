@@ -573,6 +573,79 @@ proptest! {
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 
+    // A tracked paragraph stays in place. It must not drag untouched
+    // siblings (or private notes inside them) into the undo file.
+    #[test]
+    fn tracked_paragraph_deletions_restore_the_target_lines_without_copying_neighbors(
+        count in 2..35usize,
+        start in any::<usize>(),
+        second in any::<usize>(),
+        nested in any::<bool>(),
+        old_author in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({
+            "sourceLines":true, "trackChanges":true, "authorName":"Alice"
+        }));
+        let a = start % count;
+        let b = second % count;
+        let mut body = String::new();
+        for i in 0..count {
+            let author = if old_author && i == a {
+                "\\change_inserted 1 9\n"
+            } else {
+                ""
+            };
+            let end = if author.is_empty() {
+                ""
+            } else {
+                "\\change_unchanged\n"
+            };
+            body.push_str(&format!(
+                "\\begin_layout Standard\n{author}Target-{i}.\n{end}\\end_layout\n\n"
+            ));
+            if nested {
+                body.push_str(
+                    "\\begin_layout Labeling\nKeep\n\\begin_inset Note Note\nstatus collapsed\n\n\
+                     \\begin_layout Plain Layout\nPrivate memo\n\\end_layout\n\n\\end_inset\n\\end_layout\n"
+                );
+            }
+        }
+        let file = env.write_lyx("tracked.lyx", &body, AUTHORS);
+        let before = fs::read_to_string(&file).unwrap();
+        let lines: Vec<_> = before
+            .lines()
+            .enumerate()
+            .filter_map(|(i, s)| (s == "\\begin_layout Standard").then_some(i + 1))
+            .collect();
+        let sel = format!(
+            "layout[Standard]:nth-match({}),layout[Standard]:nth-match({})",
+            a + 1,
+            b + 1
+        );
+        let path = path_arg(&file);
+        let report = env.run(&["delete", path, &sel]);
+        let n = if a == b { 1 } else { 2 };
+        prop_assert_eq!(&report["tracked_deleted_nodes"], n, "{}", report);
+        let bytes = fs::read_to_string(&file).unwrap();
+        let name = format!("{}.json", lq::hash_text(&bytes));
+        let snapshot = fs::read_to_string(env.home.path().join(".lq/undo").join(name)).unwrap();
+        prop_assert_eq!(snapshot.matches("Target-").count(), n as usize);
+        prop_assert!(!snapshot.contains("Private memo"));
+        let undo = env.run(&["undo", path]);
+        prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
+        let mut targets = vec![lines[a], lines[b]];
+        targets.dedup();
+        let restored: Vec<_> = undo["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["label"] != "header")
+            .map(|row| row["line"].as_u64().unwrap() as usize)
+            .collect();
+        prop_assert_eq!(restored, targets);
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
+
     // A snapshot of the body and one of a nested paragraph can cover the
     // same nodes. Neither may reflect later edits to the other or the header.
     #[test]

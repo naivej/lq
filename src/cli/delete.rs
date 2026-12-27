@@ -45,7 +45,18 @@ pub fn run_delete(
             print_json(json!({"tracked_deleted_nodes": 0, "changes": []}));
             return Ok(());
         }
-        let pre = begin_snapshots(doc, &nodes, SnapshotMode::OnParent);
+        // A tracked paragraph keeps its slot. Only its children change.
+        // A text run or inset can rewrite the enclosing marker sequence,
+        // so mixed selections still need the parent snapshot.
+        let mode = if nodes
+            .iter()
+            .all(|&id| matches!(doc.kind(id), Syntax::Block { tag: "layout", .. }))
+        {
+            SnapshotMode::OnNode
+        } else {
+            SnapshotMode::OnParent
+        };
+        let pre = begin_snapshots(doc, &nodes, mode);
         let author_id = env.resolve_author_id(doc)?;
         let delete_ts = now_ts();
         ensure_tracking_changes_in_header(doc);
@@ -183,11 +194,11 @@ Run 'lq read {} \"{}\" --count' to verify the target.",
             }
         }
     }
-    if children != doc.children(parent)
-        && let Some(change) = paragraph_break_change(doc, parent)
-    {
-        restore_paragraph_break(doc, &mut children, &change);
+    if children != doc.children(parent) {
+        if let Some(change) = paragraph_break_change(doc, parent) {
+            restore_paragraph_break(doc, &mut children, &change);
+        }
+        doc.set_children(parent, children);
     }
-    doc.set_children(parent, children);
     Ok(())
 }
