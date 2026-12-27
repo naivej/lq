@@ -11,33 +11,17 @@ use std::borrow::Cow;
 /// Return the visible bytes and the marker state after a physical line.
 /// An opener can replace another author's marker without an intervening close.
 pub(crate) fn leaf(kind: Syntax<'_>, open: bool) -> (&str, bool) {
-    if let Syntax::Property { key, .. } = kind {
-        match key {
-            "change_inserted" => {
-                return (
-                    if open {
-                        "}\\change_inserted{"
-                    } else {
-                        "\\change_inserted{"
-                    },
-                    true,
-                );
-            }
-            "change_deleted" => {
-                return (
-                    if open {
-                        "}\\change_deleted{"
-                    } else {
-                        "\\change_deleted{"
-                    },
-                    true,
-                );
-            }
-            "change_unchanged" => return (if open { "}" } else { "" }, false),
-            _ => {}
-        }
+    let Syntax::Property { key, .. } = kind else {
+        return (kind.prose_text().unwrap_or_default(), open);
+    };
+    match (key, open) {
+        ("change_inserted", false) => ("\\change_inserted{", true),
+        ("change_inserted", true) => ("}\\change_inserted{", true),
+        ("change_deleted", false) => ("\\change_deleted{", true),
+        ("change_deleted", true) => ("}\\change_deleted{", true),
+        ("change_unchanged", _) => (if open { "}" } else { "" }, false),
+        _ => (kind.prose_text().unwrap_or_default(), open),
     }
-    (kind.prose_text().unwrap_or_default(), open)
 }
 
 pub fn extract_all_text(doc: &Document, node: NodeId, max_len: usize, in_marker: bool) -> String {

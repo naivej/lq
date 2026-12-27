@@ -820,6 +820,7 @@ proptest! {
             "body, inset[Foot] layout, property[emph]",
         ]),
         pad in prop::sample::select(vec![0usize, 261_919, 262_048, 262_138]),
+        run in prop_oneof![Just(0usize), 65_490..65_560usize, 130_994..131_108usize],
         crlf in any::<bool>(),
         count in any::<bool>(),
     ) {
@@ -828,6 +829,12 @@ proptest! {
             "#{}\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n",
             "x".repeat(pad)
         );
+        if run != 0 {
+            let long = "x".repeat(run);
+            doc.push_str(&format!(
+                "\\begin_layout Standard\n{long}東 \u{2003}\n  next\n{long}   \n\\end_layout\n"
+            ));
+        }
         for (depth, inside, marker, contents) in paragraphs {
             if marker {
                 doc.push_str("\\change_inserted 1 71\n");
