@@ -3,7 +3,7 @@
 use crate::ast::{Document, NodeId, Syntax};
 use crate::cache::hash_text;
 use crate::paths::StatePaths;
-use crate::serializer::{SavedLines, serialize_for_save};
+use crate::serializer::{Save, SavedLines};
 use crate::tracked_changes::get_header;
 mod storage;
 use std::fs;
@@ -412,11 +412,11 @@ pub(crate) fn commit_mutation_with_lines(
     source_lines: bool,
     before: Option<&str>,
 ) -> std::io::Result<(CommitResult, SavedLines)> {
-    let (new_file_text, lines) = serialize_for_save(doc, source_lines)?;
+    let revision = Save::prepare(doc, source_lines)?;
     let pending = PendingSnapshot::prepare(doc, file_path, pre_snapshots, state).ok();
-    let post_hash = hash_text(&new_file_text);
-    fs::write(file_path, new_file_text)?;
-    let snapshot_ok =
-        pending.is_some_and(|snapshot| snapshot.publish(&post_hash, before, state).is_ok());
+    let (lines, hash) = revision.write(file_path, pending.is_some())?;
+    let snapshot_ok = pending
+        .zip(hash)
+        .is_some_and(|(snapshot, hash)| snapshot.publish(&hash, before, state).is_ok());
     Ok((CommitResult { snapshot_ok }, lines))
 }

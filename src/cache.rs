@@ -17,7 +17,7 @@ pub(crate) fn max_cache_entries() -> usize {
     MAX_CACHE_ENTRIES.load(Ordering::Relaxed)
 }
 
-fn hex_digest(digest: &[u8]) -> String {
+pub(crate) fn hex_digest(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 

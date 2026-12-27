@@ -8,7 +8,7 @@ use crate::ast::{Document, NodeId, Syntax};
 use crate::cache::hash_file;
 use crate::excerpt::brief_children_text;
 use crate::registry::is_inline_style_key;
-use crate::serializer::serialize_for_save;
+use crate::serializer::Save;
 use crate::table::{is_tabular, replay_table_lines};
 use crate::tracked_changes::{
     ChangeKind, RegionState, get_header, has_direct_tracked_changes, has_tracked_changes,
@@ -477,16 +477,18 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
                     env.file_path
                 ));
             }
-            let (new_text, lines) = serialize_for_save(doc, env.source_lines)
+            let revision = Save::prepare(doc, env.source_lines)
                 .map_err(|error| CliError::new("WRITE_ERROR", error.to_string()))?;
-            if let Err(e) = std::fs::write(env.file_path, &new_text) {
-                return Err(CliError::new(
-                    "WRITE_ERROR",
-                    format!(
-                        "Failed to write file: {e}. Check the file path and write permissions."
-                    ),
-                ));
-            }
+            let (lines, _) = revision
+                .write(Path::new(env.file_path), false)
+                .map_err(|e| {
+                    CliError::new(
+                        "WRITE_ERROR",
+                        format!(
+                            "Failed to write file: {e}. Check the file path and write permissions."
+                        ),
+                    )
+                })?;
             clear_snapshot_for_file(Path::new(env.file_path), &current_hash, env.state);
             warn_refresh_post(env.file_path, env.refresh);
             report_undo(&restored, Some(&lines), "snapshot", restored_count);
