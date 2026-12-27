@@ -41,7 +41,7 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 | Count paths through overlapping sibling ranges before deduplication. Nested boundaries stay within their anchor and positions compose in query order. | [selectors][s-selectors] | D52–55, D104–105, D119<br>`98d6e4c` `97bb9e7` `4a405c2` `5beb4ae` `5ae67d0` `725ac2c` `2f9d208` |
 | An exclusion sees its own paragraph and descendants. Inherited styles and revisions work in nested tests. Each arm opts into notes and branches independently. | [selectors][s-selectors], [scan][s-scan], [text_utils][s-text_utils] | D87, D92–93, D96, D99, D115<br>`0b54be6` `3fa9fec` `4bbde6d` `d046a51` `1b6a419` `f3b3462` `fd08313` `53699bf` |
 | A phrase may cross formatting runs within one revision. It cannot mix deleted and inserted prose or cross inset owners. | [selectors][s-selectors], [find][s-find], [literal matches][s-literal] | D75, D77, D90, R067–068<br>`eddde9b` `657a0ea` `2bb4b28` `1ae01e8` `5f46d79` `8e7dc28` |
-| Shallow dumps project the full tracked tree. Count, read and scoped results preserve subtype counts, order, annotations and parser failures. | [read][s-read], [dump][s-dump] | D26, D34, D46, D62, D76, D84, D156<br>`9c32131` `6d43cd3` `b72a542` `16552c3` `8903402` `baef6ff` `b5df5d9` `d79641d` `48cd0bf` |
+| Shallow dumps project the full tracked tree. Count, read and scoped results preserve subtype counts, order, annotations and parser failures. | [read][s-read], [page replay][s-replay], [dump][s-dump] | D26, D34, D46, D62, D76, D84, D156<br>`9c32131` `6d43cd3` `b72a542` `16552c3` `8903402` `baef6ff` `b5df5d9` `d79641d` `48cd0bf` |
 | Text reads preserve change markers, direct ERT, status lines and inset summaries. Large-output warnings count the actual formatted text. | [read][s-read], [insets][s-insets] | D38–40, D45, D69, D100–101, D110, D137, R066<br>`265b366` `f5a34c9` `cc3dfc0` `e753a8d` `a1ec384` `5e2f980` `6129534` `bbcf713` `c2cc5fc` |
 | Search handles Unicode offsets, overlapping whole words, hidden scopes, escaped literal patterns and sparse hits. Addresses and source lines refer to saved occurrences. | [find][s-find], [search windows][s-search-windows], [block addresses][s-blocks], [locations][s-locations] | R068, R072<br>`5f46d79` `1e480ad` |
 | Depth, filter and scope keep the correct ancestors. A single pick has the same global position as its full list, including changes on table axes. | [outline][s-outline], [picks][s-picks] | D83, R069–071<br>`cefb6d9` `6abf17b` `062524b` |
@@ -182,6 +182,7 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 [s-previewRoster]: ../lyx_preview/src/previewRoster.test.ts
 [s-previewSession]: ../lyx_preview/src/previewSession.test.ts
 [s-raster]: ../src/preview/graphics.rs
+[s-replay]: ../src/cli/projection/tests.rs
 [s-read]: properties/read.rs
 [s-refresh]: properties/refresh.rs
 [s-scan]: ../src/query/scan/tests.rs

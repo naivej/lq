@@ -6,10 +6,11 @@ use super::common::{
     CliError, Sequence, assert_no_selector_mistakes, load_lyx_full, print_json, read_lyx_source,
     visit_lyx_windows,
 };
+use super::projection::Projection;
 use crate::annotated::Annotated;
 use crate::ast::{Document, NodeId};
 use crate::parser::{ParseError, parse_saved};
-use crate::query::{ScanPlan, Tally, query_in_document_order};
+use crate::query::{ReadBatch, ScanPlan, Tally, query_in_document_order};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::traversal::TraversalIndex;
 use std::collections::BTreeMap;
@@ -65,6 +66,21 @@ pub(super) fn run_read(
         );
         return Ok(());
     }
+    if !count_only
+        && let Some(mut reader) = plan.reader()
+        && visit_lyx_windows(file_path, reader.needs_visibility(), |window| {
+            reader.visit(window)
+        })?
+    {
+        let (batches, selected) = reader.finish();
+        print_selected(
+            Projection::new(batches, selected),
+            count,
+            text_only,
+            source_lines,
+        );
+        return Ok(());
+    }
     let source = read_lyx_source(file_path)?;
     if count_only {
         if let Some(tally) = plan.counts(&source).map_err(parse_error)? {
@@ -74,15 +90,12 @@ pub(super) fn run_read(
             return Ok(());
         }
     } else if let Some(selected) = plan.select(&source).map_err(parse_error)? {
-        let rows = super::projection::Projection::new(source, selected);
-        if text_only {
-            text::read_selected(&rows, count, source_lines);
-            return Ok(());
-        }
-        print_json(Read {
-            count: rows.count(),
-            data: rows.selected(source_lines),
-        });
+        print_selected(
+            Projection::new(vec![ReadBatch::whole(source)], selected),
+            count,
+            text_only,
+            source_lines,
+        );
         return Ok(());
     }
     // Overlapping paths need their full multiplicity. Reuse the same
@@ -91,6 +104,17 @@ pub(super) fn run_read(
         .map_err(parse_error)?
         .document;
     read_tree(&ast, selector, count, text_only, source_lines)
+}
+
+fn print_selected(rows: Projection, count: bool, text_only: bool, source_lines: bool) {
+    if text_only {
+        text::read_selected(&rows, count, source_lines);
+    } else {
+        print_json(Read {
+            count: rows.count(),
+            data: rows.selected(source_lines),
+        });
+    }
 }
 
 fn read_tree(

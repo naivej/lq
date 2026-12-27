@@ -1,10 +1,13 @@
 //! Replay a checked selection. Each serializer consumes only the children
 //! it is printing. When a descendant is selected too, remember where it
 //! starts so it can also be emitted as an independent result.
+#[cfg(test)]
+mod tests;
+
 use crate::annotated::OutputNode;
 use crate::ast::{Document, NodeId, Syntax};
-use crate::parser::{TreeBuilder, stream::SavedWindow};
-use crate::query::Selection;
+use crate::parser::TreeBuilder;
+use crate::query::{ReadBatch, Selection};
 use crate::text_utils::{TextRegion, advance_region};
 use crate::traversal::collects_text;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
@@ -12,7 +15,7 @@ use std::cell::RefCell;
 use std::iter::Peekable;
 
 pub(super) struct Projection {
-    source: SavedWindow,
+    batches: Vec<ReadBatch>,
     selected: Selection,
 }
 
@@ -21,16 +24,14 @@ pub(super) struct Row<'a> {
     pub kind: Syntax<'a>,
     pub line: u32,
     depth: usize,
+    connected: bool,
     inherited: TextRegion,
     pub selected: Option<TextRegion>,
 }
 
 impl Projection {
-    pub fn new(text: String, selected: Selection) -> Self {
-        Self {
-            source: SavedWindow::validated(text),
-            selected,
-        }
+    pub fn new(batches: Vec<ReadBatch>, selected: Selection) -> Self {
+        Self { batches, selected }
     }
 
     pub fn count(&self) -> usize {
@@ -38,36 +39,50 @@ impl Projection {
     }
 
     pub fn rows(&self) -> impl Iterator<Item = Row<'_>> + Clone {
-        let mut regions = vec![(TextRegion::Current, TextRegion::Current, false)];
-        self.source
-            .events()
-            .enumerate()
-            .map(move |(index, (depth, line, kind))| {
-                regions.truncate(depth + 1);
-                let (inherited, current, in_layout) = regions[depth];
-                // A raw inset setting has no status of its own. The same text
-                // in the enclosing subtree inherits the status of its parent.
-                let region = if !in_layout && matches!(kind, Syntax::Text(_)) {
-                    TextRegion::Current
-                } else {
-                    current
-                };
-                match kind {
-                    Syntax::Block { tag, .. } => {
-                        regions.push((current, current, collects_text(tag, in_layout)))
-                    }
-                    Syntax::Property { key, .. } => {
-                        regions[depth].1 = advance_region(current, inherited, key)
-                    }
-                    _ => {}
-                }
-                Row {
-                    kind,
-                    line,
-                    depth,
-                    inherited: current,
-                    selected: self.selected.contains(index).then_some(region),
-                }
+        self.batches
+            .iter()
+            .flat_map(move |batch| {
+                let mut regions = batch.regions.clone();
+                (batch.first..).zip(batch.source.events()).map(
+                    move |(index, (depth, line, kind))| {
+                        regions.truncate(depth + 1);
+                        let (inherited, current, in_layout) = regions[depth];
+                        // A raw inset setting has no status of its own. The same text
+                        // in the enclosing subtree inherits the status of its parent.
+                        let region = if !in_layout && matches!(kind, Syntax::Text(_)) {
+                            TextRegion::Current
+                        } else {
+                            current
+                        };
+                        match kind {
+                            Syntax::Block { tag, .. } => {
+                                regions.push((current, current, collects_text(tag, in_layout)))
+                            }
+                            Syntax::Property { key, .. } => {
+                                regions[depth].1 = advance_region(current, inherited, key)
+                            }
+                            _ => {}
+                        }
+                        (
+                            index,
+                            Row {
+                                connected: true,
+                                kind,
+                                line,
+                                depth,
+                                inherited: current,
+                                selected: self.selected.contains(index).then_some(region),
+                            },
+                        )
+                    },
+                )
+            })
+            .scan(0, |next, (index, mut row)| {
+                // Events on the far side of an omitted window can be deeper
+                // without belonging to the previous match.
+                row.connected = *next == index;
+                *next = index + 1;
+                Some(row)
             })
     }
 
@@ -81,7 +96,8 @@ impl Projection {
             let Some(region) = row.selected else { continue };
             let id = tree.push(0, row.line, row.kind);
             selected.push((id, region));
-            while let Some(child) = rows.next_if(|child| child.depth > row.depth) {
+            while let Some(child) = rows.next_if(|child| child.connected && child.depth > row.depth)
+            {
                 let id = tree.push(child.depth - row.depth, child.line, child.kind);
                 if let Some(region) = child.selected {
                     selected.push((id, region));
@@ -122,7 +138,7 @@ impl<'a, I: Iterator<Item = Row<'a>> + Clone> Cursor<I> {
 
     fn child(&mut self, depth: usize) -> Option<Row<'a>> {
         let row = self.rows.peek()?;
-        if row.depth != depth {
+        if !row.connected || row.depth != depth {
             return None;
         }
         if row.selected.is_some() && self.nested.is_none() {

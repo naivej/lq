@@ -2,6 +2,8 @@
 //! Track which tests hold at the current cursor. At block close combine
 //! the state on entry with the tests witnessed on actual descendant prose.
 mod counts;
+mod reader;
+pub(crate) use reader::ReadBatch;
 mod single;
 pub(crate) use counts::Tally;
 mod filters;

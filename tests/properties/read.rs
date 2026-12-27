@@ -666,4 +666,52 @@ proptest! {
         prop_assert!(expected.get("code").is_none(), "{}", expected);
         prop_assert_eq!(read(scopes), expected, "{}", scopes);
     }
+
+    #[test]
+    fn rare_results_survive_gaps_inside_an_open_change_and_between_unrelated_blocks(
+        first in 0..3usize,
+        second in 0..3usize,
+        depth in 1..5usize,
+        first_pad in 0..262_145usize,
+        case in prop::sample::select(vec![
+            "layout[Section]",
+            "layout:contains(keep)",
+            "inset[Foot] layout[Section]",
+            "layout[Section], inset[Foot]",
+            "layout[Section]:property(emph)",
+            "layout[Section]:change(deleted), inset[Foot] layout[Section]:change(inserted)",
+        ]),
+        text_only in any::<bool>(),
+        crlf in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let changes = ["unchanged", "deleted 2 77", "inserted 3 88"];
+        let pad = format!("{}\n", "λ".repeat(29_007)).repeat(12);
+        let before = "\\begin_layout Standard\n\\begin_inset Box Frameless\n".repeat(depth);
+        let after = "\\end_inset\n\\end_layout\n".repeat(depth);
+        let raw = format!(
+            "#{}\n\\begin_document\n\\begin_body\n\\change_{}\n\\begin_layout Section\nkeep first\n\\end_layout\n\
+             {before}\\begin_layout Standard\n\\emph on\n\\change_{}\n{pad}\
+             \\begin_inset Foot\nstatus collapsed\n\\begin_layout Section\nkeep last λ\n\\change_unchanged\ninside\n\
+             \\end_layout\n\\end_inset\nafter\n\\end_layout\n{after}\\change_unchanged\n\\end_body\n\\end_document\n",
+            "a".repeat(first_pad),
+            changes[first],
+            changes[second]
+        );
+        let path = env.write_file(
+            "gaps.lyx",
+            &if crlf { raw.replace('\n', "\r\n") } else { raw },
+        );
+        let full = format!("{case}, absent[Missing] ~ layout");
+        let read = |selector| {
+            let mut args = vec!["read", path_arg(&path), selector];
+            if text_only {
+                args.extend(["--text-only", "--count"]);
+            }
+            env.run(&args)
+        };
+        let expected = read(&full);
+        prop_assert!(expected.get("code").is_none(), "{}", expected);
+        prop_assert_eq!(read(case), expected, "{}", case);
+    }
 }
