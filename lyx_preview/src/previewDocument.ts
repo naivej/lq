@@ -39,7 +39,7 @@ function removeAssets(dir: string | undefined): void {
 export class PreviewDocument {
   readonly session = new PreviewSession();
   readonly filePath: string;
-  private readonly listeners = new Set<Listener>();
+  private readonly listeners = new Map<Listener, () => boolean>();
   private readonly disposables: vscode.Disposable[] = [];
   private abort?: AbortController;
   // A save can change a selected child independently of its master. Keep
@@ -103,8 +103,8 @@ export class PreviewDocument {
 
   get pending(): boolean { return this.abort !== undefined; }
 
-  attach(listener: Listener): vscode.Disposable {
-    this.listeners.add(listener);
+  attach(listener: Listener, canPatch: () => boolean): vscode.Disposable {
+    this.listeners.set(listener, canPatch);
     if (this.listeners.size === 1) void this.refresh();
     else listener("attached", false);
     return { dispose: () => {
@@ -125,7 +125,7 @@ export class PreviewDocument {
   private notify(event: Update, update?: PageUpdate): void {
     // Exactly one panel updates the shared outline and persisted selection.
     let first = true;
-    for (const listener of this.listeners) {
+    for (const listener of this.listeners.keys()) {
       listener(event, first, update);
       first = false;
     }
@@ -193,8 +193,12 @@ export class PreviewDocument {
       directory = previous;
       this.session.stale = this.document.isDirty;
       this.abort = undefined;
-      const update = prior && pageUpdate(prior, render);
-      if (prior && this.selection.belongsToPreview(this.filePath)) {
+      const rematch = this.selection.belongsToPreview(this.filePath);
+      // A hidden document still publishes a new outline and selection.
+      // Skip the HTML comparison if no selection or visible page needs it.
+      const update = prior && (rematch || [...this.listeners.values()].some(ready => ready()))
+        ? pageUpdate(prior, render) : undefined;
+      if (prior && rematch) {
         this.selection.rematch(prior, render, this.session.stale, update);
       }
       this.notify("rendered", update);

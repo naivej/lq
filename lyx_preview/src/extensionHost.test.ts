@@ -721,7 +721,7 @@ describe("native Preview provider and commands", () => {
   it("moves saved selections with the unchanged tail and leaves a cut owner stale until reselected", async () => {
     const tick = () => new Promise<void>(done => setImmediate(done));
     await fc.assert(fc.asyncProperty(fc.integer({min:2,max:9}), fc.integer({min:1,max:6}),
-      fc.integer({min:2,max:13}), fc.boolean(), async (splitBy, start, suffix, merging) => {
+      fc.integer({min:2,max:13}), fc.boolean(), fc.boolean(), async (splitBy, start, suffix, merging, hide) => {
         const doc = document(A), view = panel(true);
         let split = merging;
         const selector = (n:number) => "layout[Standard]:nth-match("+n+")";
@@ -742,11 +742,24 @@ describe("native Preview provider and commands", () => {
           view.message.fire({type:"select",id:"tok-"+position(),selectedText,page});
           async function save() {
             split = !split;
+            if (hide) {
+              view.visible = false;
+              view.active = false;
+              view.state.fire({webviewPanel:view});
+            }
             await doc.save();
             await tick();
-            const update = view.webview.messages.at(-1);
-            assert.equal(update.type,"refreshText");
-            page = update.page;
+            if (hide) {
+              assert.equal(view.page(), undefined);
+              view.visible = true;
+              view.activate();
+              page = view.page();
+              assert.ok(page);
+            } else {
+              const update = view.webview.messages.at(-1);
+              assert.equal(update.type,"refreshText");
+              page = update.page;
+            }
             view.message.fire({type:"ready",page});
             return selectionWrites.at(-1)?.record;
           }
@@ -766,7 +779,7 @@ describe("native Preview provider and commands", () => {
           view.message.fire({type:"select",id:"tok-"+position(),selectedText,page});
           assert.equal((await save())?.stale,false);
         } finally { view.dispose(); }
-      }), {numRuns:14});
+      }), {numRuns:28});
   });
 
   it("shares a tracked paragraph revision but keeps the surviving authors of each split", async () => {
@@ -943,6 +956,71 @@ describe("native Preview provider and commands", () => {
     assert.deepEqual(second.webview.messages.at(-1), { type: "setMode", mode: "tracked" });
     second.dispose();
     assert.equal(getCachedOutline(A), undefined);
+  });
+
+  it("publishes the latest saved page only when a hidden split becomes visible", async () => {
+    const tick = () => new Promise<void>(done => setImmediate(done));
+    await fc.assert(fc.asyncProperty(
+      fc.integer({min:2, max:14}), fc.boolean(), fc.boolean(), fc.boolean(),
+      async (saves, startsHidden, failed, hasNeighbor) => {
+        const doc = document(A);
+        const p = panel();
+        p.visible = !startsHidden;
+        const visible = hasNeighbor ? panel(true) : undefined;
+        const pages: string[] = [];
+        let html = "", call = 0;
+        Object.defineProperty(p.webview, "html", {
+          get() { return html; }, set(value: string) { html = value; pages.push(value); },
+        });
+        pending = async file => {
+          call++;
+          if (failed && call === saves + 1) throw new Error("Cannot read saved file");
+          const id = "version-" + call;
+          return { ...render(file), html: `<article class="lyx-live"><h1 id="${id}">${id}</h1></article>`,
+            outline: [{id, line:call, text:id, number:"1", level:1}] };
+        };
+        try {
+          await resolve(doc,p);
+          if (visible) await resolve(doc,visible);
+          if (!startsHidden) {
+            assert.match(html, /version-1/);
+            p.message.fire({type:"changeView", mode:"clean"});
+            p.message.fire({type:"ready"});
+            p.visible = false;
+            p.state.fire({webviewPanel:p});
+          }
+          const firstCount = pages.length;
+          const oldPage = p.page();
+          for (let n=1; n<=saves; n++) {
+            await doc.save();
+            await tick();
+            const current = "version-" + (failed && n === saves ? n : n+1);
+            assert.equal(call, n+1, "all splits share one saved render");
+            assert.equal(getCachedOutline(A)?.[0].text, current);
+            if (visible) assert.ok(visible.webview.html.includes(current));
+            assert.ok(!html.includes("version-"), "retired document is released while out of view");
+            p.message.fire({page:oldPage, type:"ready"});
+            p.message.fire({page:oldPage, type:"changeView", mode:"original"});
+          }
+          assert.ok(pages.length-firstCount <= 1, "no background page replacements");
+          const beforeReveal = pages.length;
+          p.visible = true;
+          p.state.fire({webviewPanel:p});
+          assert.equal(pages.length, beforeReveal+1);
+          assert.ok(html.includes("version-" + (failed ? saves : saves+1)));
+          assert.ok(html.includes('body data-mode="' + (startsHidden ? "tracked" : "clean") + '"'));
+          assert.equal(html.includes("Cannot read saved file"), failed);
+          p.activate();
+          assert.equal(pages.length, beforeReveal+1);
+          assert.equal(call, saves + 1, "revealing the split does not reread the file");
+        } finally {
+          visible?.dispose();
+          p.dispose();
+          docs.pop();
+          panels.splice(-1-Number(!!visible));
+        }
+      },
+    ), { numRuns: 22 });
   });
 
   it("shares pending, current and replacement renders until the last split closes", async () => {

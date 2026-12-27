@@ -56,6 +56,7 @@ class LivePreviewPanel {
   private get session() { return this.preview.session; }
   private disposed = false;
   private webviewReady = false;
+  private deferredPaint = false;
   private assetRoot?: string;
   private page = 0;
   private htmlPage = 0;
@@ -86,6 +87,7 @@ class LivePreviewPanel {
     if (token) this.disposables.push(token.onCancellationRequested(() => this.dispose()));
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
     this.panel.onDidChangeViewState((e) => {
+      if (e.webviewPanel.visible && this.deferredPaint) this.paint();
       if (e.webviewPanel.active) {
         LivePreviewPanel.panels.activate(this);
         roster.activatePreview(this.filePath);
@@ -98,7 +100,7 @@ class LivePreviewPanel {
     this.panel.webview.onDidReceiveMessage(async (msg: unknown) => {
       // The previous webview can still post after repaint. Token IDs and
       // change ordinals describe the page that created them.
-      if (this.disposed || !msg || typeof msg !== "object" || !("page" in msg) || !("type" in msg)) return;
+      if (this.disposed || this.deferredPaint || !msg || typeof msg !== "object" || !("page" in msg) || !("type" in msg)) return;
       if (msg.page !== String(this.page)) {
         // A reload starts with the last complete webview.html, before
         // subsequent text updates. Repaint with the latest saved page.
@@ -227,9 +229,9 @@ class LivePreviewPanel {
       } else if (first && event === "failed") {
         this.syncOutline();
       }
-      if (update && this.webviewReady && this.panel.visible !== false) this.updatePage(update);
+      if (update && this.canPatch()) this.updatePage(update);
       else this.paint();
-    }));
+    }, () => this.canPatch()));
   }
 
   static resolve(
@@ -354,6 +356,10 @@ class LivePreviewPanel {
     this.host.persistSelection(record, this.filePath);
   }
 
+  private canPatch(): boolean {
+    return this.webviewReady && this.panel.visible !== false;
+  }
+
   private updatePage(update: PageUpdate): void {
     const base = String(this.page);
     const page = ++this.page;
@@ -382,9 +388,20 @@ class LivePreviewPanel {
 
   private paint(): void {
     this.stopTextUpdate();
-    this.htmlPage = ++this.page;
     this.webviewReady = false;
     this.panel.title = titleFor(this.document);
+    if (this.panel.visible === false) {
+      // A hidden split keeps its live page until that page needs replacing.
+      // Release the old document once and paint the latest one on reveal.
+      if (this.deferredPaint) return;
+      this.deferredPaint = true;
+      if (this.htmlPage) {
+        this.panel.webview.html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">`;
+      }
+      return;
+    }
+    this.deferredPaint = false;
+    this.htmlPage = ++this.page;
     const html = this.session.lastValid
       ? rewriteLocalImages(this.session.lastValid.html, this.panel.webview)
       : undefined;
