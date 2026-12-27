@@ -622,6 +622,7 @@ proptest! {
         scopes in prop::sample::select(vec![
             "layout, inset, property",
             "body, layout, inset:change(inserted)",
+            "layout, property[emph]",
             "inset[Foot], inset[Foot] layout, layout property",
             "layout:nth-match(2n), property:nth-match(3n+1), inset:last",
             "layout:contains(marked), inset:property(emph), property[change_deleted]",
@@ -629,6 +630,7 @@ proptest! {
         ]),
         rows in prop::collection::vec((0..3usize, 0..3usize, 0..4usize), 2..9),
         pad in prop::sample::select(vec![0usize, 262_001, 262_093, 262_115]),
+        styles in prop_oneof![Just(0usize), 60..68usize, 1..141usize],
         crlf in any::<bool>(),
         text_only in any::<bool>(),
         count in any::<bool>(),
@@ -636,13 +638,14 @@ proptest! {
         let env = MutationSession::with_config(json!({"sourceLines":true}));
         let changes = ["unchanged", "deleted 2 77", "inserted 3 88"];
         let mut raw = format!("#{}\n\\begin_document\n\\begin_body\n", "a".repeat(pad));
+        let style_lines = "\\emph default\n".repeat(styles);
         for (index, (outer, inner, depth)) in rows.into_iter().enumerate() {
             let opening = format!(
                 "\\begin_inset Foot\nstatus open\n\\begin_layout Plain Layout\n\\change_{}\n",
                 changes[inner]
             );
             raw.push_str(&format!(
-                "\\begin_layout Standard\n\\change_{}\nstart {index}\n{}\\emph on\nmarked 字 {index}\n\\emph default\n{}finish {index}\n\\end_layout\n",
+                "\\begin_layout Standard\n\\change_{}\nstart {index}\n{style_lines}{}\\emph on\nmarked 字 {index}\n\\emph default\n{}finish {index}\n\\end_layout\n",
                 changes[outer], opening.repeat(depth), "\\end_layout\n\\end_inset\n".repeat(depth)
             ));
         }

@@ -11,6 +11,7 @@ use crate::query::{ReadBatch, Selection};
 use crate::text_utils::TextRegion;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::iter::Peekable;
 
 pub(super) struct Projection {
@@ -78,6 +79,7 @@ impl Projection {
         Cursor {
             rows: self.rows().peekable(),
             nested: None,
+            leaves: VecDeque::new(),
         }
     }
 
@@ -97,10 +99,14 @@ struct Results<'s> {
 pub(super) struct Cursor<I: Iterator> {
     rows: Peekable<I>,
     nested: Option<Peekable<I>>,
+    leaves: VecDeque<I::Item>,
 }
 
 impl<'a, I: Iterator<Item = Row<'a>> + Clone> Cursor<I> {
     pub fn next_selected(&mut self) -> Option<Row<'a>> {
+        if let Some(leaf) = self.leaves.pop_front() {
+            return Some(leaf);
+        }
         if let Some(resume) = self.nested.take() {
             self.rows = resume;
         }
@@ -110,6 +116,9 @@ impl<'a, I: Iterator<Item = Row<'a>> + Clone> Cursor<I> {
     pub fn materialize(&mut self, row: Row<'a>, tree: &mut TreeBuilder) -> NodeId {
         tree.clear();
         let root = tree.push(0, row.line, row.kind);
+        if !matches!(row.kind, Syntax::Block { .. }) {
+            return root;
+        }
         while let Some(child) = self.descendant(row.depth) {
             tree.push(child.depth - row.depth, child.line, child.kind);
         }
@@ -130,7 +139,15 @@ impl<'a, I: Iterator<Item = Row<'a>> + Clone> Cursor<I> {
             return None;
         }
         if row.selected.is_some() && self.nested.is_none() {
-            self.nested = Some(self.rows.clone());
+            // A paragraph and its formatting properties are often requested
+            // together. Reuse the selected leaves already parsed for the parent.
+            // For a nested subtree or a long run, resume at the first row we
+            // didn't keep. No other row can overtake that saved position.
+            if !matches!(row.kind, Syntax::Block { .. }) && self.leaves.len() < 64 {
+                self.leaves.push_back(*row);
+            } else {
+                self.nested = Some(self.rows.clone());
+            }
         }
         self.rows.next()
     }
