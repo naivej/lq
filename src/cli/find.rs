@@ -262,22 +262,6 @@ impl Query<'_> {
         })
     }
 
-    fn plain<S: SerializeSeq>(
-        &self,
-        paragraphs: &mut S,
-        at: String,
-        text: &str,
-        owner: u32,
-        line: u32,
-    ) -> Result<(), S::Error> {
-        paragraphs.serialize_element(&Paragraph {
-            at,
-            text,
-            matches: Sequence(|| self.hits(text, 0, |_| Some(line))),
-            line: self.source_lines.then_some(owner),
-        })
-    }
-
     fn paragraph<S: SerializeSeq>(
         &self,
         paragraphs: &mut S,

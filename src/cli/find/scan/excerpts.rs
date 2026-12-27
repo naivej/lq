@@ -3,10 +3,14 @@
 use super::capture::Windows;
 use super::{HiddenInsets, ParseError, Query};
 use crate::address::{BlockId, SourceAddresses};
+use crate::annotated::Sequence;
 use crate::ast::{NodeId, Syntax};
+use crate::cli::find::Paragraph;
 use crate::parser::{TreeBuilder, visit_document};
-use crate::prose::Prose;
+use crate::prose::{Prose, search_text};
+use crate::text_utils::ChangeContext;
 use serde::{Serialize, Serializer, ser::SerializeSeq};
+use std::borrow::Cow;
 
 pub(in crate::cli::find) struct Excerpts<'a> {
     source: Source<'a>,
@@ -77,50 +81,88 @@ pub(in crate::cli::find) fn excerpts<'a>(
     Source::File(source).index(hits, query, hidden)
 }
 
-struct Row<'a> {
-    depth: usize,
+/// A layout with no nested owners has one searchable run. Borrow an
+/// unsplit stretch of prose, and join wrapped or marked text only when
+/// it contributes more than one piece to the accepted revision.
+struct Flat<'a> {
     line: u32,
-    kind: Syntax<'a>,
-    address: Option<BlockId>,
+    address: BlockId,
+    changes: ChangeContext,
+    text: Cow<'a, str>,
+    // Exclusive character end and physical line, only with sourceLines.
+    sources: Vec<(usize, u32)>,
+}
+
+impl<'a> Flat<'a> {
+    fn push(&mut self, line: u32, kind: Syntax<'a>, source_lines: bool) {
+        let start = self.text.len();
+        search_text(kind, !self.changes.deleted(), |part| {
+            if self.text.is_empty() {
+                self.text = Cow::Borrowed(part);
+            } else if !part.is_empty() {
+                self.text.to_mut().push_str(part);
+            }
+        });
+        if source_lines && self.text.len() > start {
+            let chars = self.sources.last().map_or(0, |&(end, _)| end);
+            self.sources
+                .push((chars + self.text[start..].chars().count(), line));
+        }
+        if let Syntax::Property { key, .. } = kind {
+            self.changes.advance(key);
+        }
+    }
+
+    fn line_at(&self, start: usize) -> Option<u32> {
+        let slice = self.sources.partition_point(|&(end, _)| end <= start);
+        self.sources.get(slice).map(|&(_, line)| line)
+    }
 }
 
 struct Writer<'a, 'doc, S> {
     input: &'a Excerpts<'doc>,
     paragraphs: S,
-    rows: Vec<Row<'doc>>,
+    flat: Option<Flat<'doc>>,
     tree: TreeBuilder,
     owners: Vec<(NodeId, BlockId)>,
 }
 
 impl<'doc, S: SerializeSeq> Writer<'_, 'doc, S> {
-    fn flush(&mut self) -> Result<(), S::Error> {
-        if self.rows.is_empty() {
-            return Ok(());
-        }
-        let input = self.input;
-        if let [owner, child] = self.rows.as_slice()
-            && let Syntax::Block { tag: "layout", .. } = owner.kind
-            && let Some(address) = owner.address
-            && let Syntax::Text(text) = child.kind
-            && !text.contains("\\SpecialChar")
+    fn push(&mut self, depth: usize, line: u32, kind: Syntax<'doc>, address: Option<BlockId>) {
+        if depth == 0
+            && let Some(address) = address
+            && self.input.addresses.is_leaf_layout(address)
         {
-            input.query.plain(
-                &mut self.paragraphs,
-                input.addresses.selector(address),
-                text,
-                owner.line,
-                child.line,
-            )?;
-            self.rows.clear();
-            return Ok(());
-        }
-
-        for row in self.rows.drain(..) {
-            let node = self.tree.push(row.depth, row.line, row.kind);
-            if let Some(address) = row.address {
+            self.flat = Some(Flat {
+                line,
+                address,
+                changes: ChangeContext::CURRENT,
+                text: Cow::default(),
+                sources: Vec::new(),
+            });
+        } else if let Some(flat) = &mut self.flat {
+            if depth == 1 {
+                flat.push(line, kind, self.input.query.source_lines);
+            }
+        } else {
+            let node = self.tree.push(depth, line, kind);
+            if let Some(address) = address {
                 self.owners.push((node, address));
             }
         }
+    }
+
+    fn flush(&mut self) -> Result<(), S::Error> {
+        let input = self.input;
+        if let Some(flat) = self.flat.take() {
+            return self.paragraphs.serialize_element(&Paragraph {
+                at: input.addresses.selector(flat.address),
+                text: &flat.text,
+                matches: Sequence(|| input.query.hits(&flat.text, 0, |start| flat.line_at(start))),
+                line: input.query.source_lines.then_some(flat.line),
+            });
+        }
+
         let prose = Prose::scanned(&self.tree.doc, &input.hidden);
         for (node, address) in self.owners.drain(..) {
             input
@@ -139,7 +181,7 @@ impl Serialize for Excerpts<'_> {
         let mut writer = Writer {
             input: self,
             paragraphs: serializer.serialize_seq(None)?,
-            rows: Vec::new(),
+            flat: None,
             tree: TreeBuilder::new(),
             owners: Vec::new(),
         };
@@ -167,12 +209,7 @@ impl Serialize for Excerpts<'_> {
                     address = Some(owner);
                 }
                 if let Some(start) = outer {
-                    writer.rows.push(Row {
-                        depth: depth - start,
-                        line,
-                        kind,
-                        address,
-                    });
+                    writer.push(depth - start, line, kind, address);
                 }
             })
             .map_err(|e| serde::ser::Error::custom(e.message))?;

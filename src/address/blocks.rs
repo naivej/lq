@@ -131,6 +131,13 @@ impl<'a> SourceAddresses<'a> {
         self.close(0);
     }
 
+    /// The range counts every nested inset and layout, even hidden or
+    /// deleted ones. Without either, only direct text can match this layout.
+    pub fn is_leaf_layout(&self, block: BlockId) -> bool {
+        let i = block.0.index();
+        self.names[i].0 == Tag::Layout && self.index.links[i].end as usize == i + 1
+    }
+
     pub fn selector(&self, block: BlockId) -> String {
         selector(self, block.0, &self.index)
     }
