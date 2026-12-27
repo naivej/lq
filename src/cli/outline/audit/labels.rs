@@ -99,9 +99,22 @@ struct Standalone<'a> {
 
 fn rows<'a>(
     rows: &'a [Standalone<'_>],
-    render: &'a impl Fn(&Standalone<'_>) -> Value,
+    audit: &'a Audit<'_, '_>,
+    excerpts: &'a Excerpts<'_, '_>,
 ) -> impl Serialize + 'a {
-    Sequence(move || rows.iter().map(render))
+    Sequence(move || {
+        rows.iter().map(|row| {
+            let reference = row.reference;
+            let mut value = excerpts.reference(reference, reference.nth);
+            if let Some(target) = row.target {
+                value.target = Some(target.value(Some(audit.use_count(&reference.key))));
+            }
+            if row.issue.is_some() {
+                audit.attach_evidence(reference, &mut value);
+            }
+            value
+        })
+    })
 }
 
 impl Audit<'_, '_> {
@@ -164,17 +177,6 @@ impl Audit<'_, '_> {
         }
 
         let excerpts = Excerpts::new(self.source);
-        let render = |row: &Standalone<'_>| {
-            let reference = row.reference;
-            let mut value = excerpts.reference(reference, reference.nth);
-            if let Some(target) = row.target {
-                value["target"] = target.value(Some(self.use_count(&reference.key)));
-            }
-            if row.issue.is_some() {
-                self.attach_evidence(reference, &mut value);
-            }
-            value
-        };
         let mut references = Vec::new();
         let mut missing = Vec::new();
         let mut unverified = Vec::new();
@@ -202,7 +204,11 @@ impl Audit<'_, '_> {
                 target: target.map(|index| &self.definitions[index]),
                 issue: self.issue(reference),
             };
-            if filtered && !pick.matches_value(reference.nth, &render(&row)) {
+            if filtered
+                && !excerpts
+                    .reference(reference, reference.nth)
+                    .matches(pick, row.target)
+            {
                 continue;
             }
             note_key(&reference.key);
@@ -220,7 +226,7 @@ impl Audit<'_, '_> {
                 items: Sequence(|| {
                     group.uses.iter().map(|reference| {
                         let mut value = excerpts.reference(reference, reference.nth);
-                        value.as_object_mut().expect("reference").remove("key");
+                        value.key = None;
                         value
                     })
                 }),
@@ -230,10 +236,10 @@ impl Audit<'_, '_> {
             list: LABEL,
             name: self.source.list_name(LABEL),
             labels,
-            references: rows(&references, &render),
+            references: rows(&references, self, &excerpts),
             duplicates,
-            missing: rows(&missing, &render),
-            unverified: rows(&unverified, &render),
+            missing: rows(&missing, self, &excerpts),
+            unverified: rows(&unverified, self, &excerpts),
             unused,
             coverage: self.coverage(selector),
         });

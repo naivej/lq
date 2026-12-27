@@ -1,6 +1,6 @@
 mod labels;
 
-use super::{BROKEN_REFS, OutlineList, Selection, Source};
+use super::{BROKEN_REFS, OutlineList, Selection, Source, selection_text};
 use crate::ast::{NodeId, Syntax};
 use crate::bib::{bibliography_filenames, scan_bib_keys};
 use crate::cli::common::{Sequence, with_line};
@@ -10,7 +10,7 @@ use crate::counters::{
 };
 use crate::latex_math::{LiteralCommand, literal_commands, plan_formula_lines};
 use crate::paths::{read_text_file, resolve_document_asset};
-use crate::prose::{MarkerExcerpts, Prose, ert_source_parts};
+use crate::prose::{MarkerExcerpts, Prose, SentenceExcerpt, ert_source_parts};
 use crate::text_utils::{
     document_branches, external_references, formula_source_parts, hidden_inset, inset_param,
     listing_param, split_keys, tex_source_node_at,
@@ -753,14 +753,17 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                         return None;
                     }
                     let mut value = excerpts.reference(reference, nth);
-                    value["kind"] = json!(if reference.citation {
+                    if !value.matches(pick, None) {
+                        return None;
+                    }
+                    value.kind = Some(if reference.citation {
                         "citation"
                     } else {
                         "reference"
                     });
-                    value["status"] = json!(status.name());
+                    value.status = Some(status.name());
                     self.attach_evidence(reference, &mut value);
-                    pick.matches_value(nth, &value).then_some(value)
+                    Some(value)
                 })
         });
         OutlineList {
@@ -771,24 +774,21 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         }
     }
 
-    fn attach_evidence(&self, reference: &Reference, value: &mut Value) {
+    fn attach_evidence(&self, reference: &Reference, row: &mut ReferenceRow<'_>) {
         if reference.citation || reference.external_file.is_some() {
             return;
         }
         if let Some(choices) = self.keys.get(&reference.key) {
-            for (field, definitions) in [
-                ("inactive_definitions", &choices.inactive),
-                ("ert_definitions", &choices.ert),
-            ] {
-                if !definitions.is_empty() {
-                    value[field] = json!(
-                        definitions
-                            .iter()
-                            .map(|&index| self.definitions[index].location())
-                            .collect::<Vec<_>>()
-                    );
-                }
-            }
+            let locations = |definitions: &[usize]| {
+                (!definitions.is_empty()).then(|| {
+                    definitions
+                        .iter()
+                        .map(|&index| self.definitions[index].location())
+                        .collect()
+                })
+            };
+            row.inactive_definitions = locations(&choices.inactive);
+            row.ert_definitions = locations(&choices.ert);
         }
     }
 }
@@ -872,6 +872,60 @@ fn name_target(target: &mut Value, name: &str) {
     target["display"] = json!(display);
 }
 
+/// Keep these fields in the same order as the corresponding JSON object.
+/// Borrow the inventory's names and build selectors only for emitted rows.
+#[derive(serde::Serialize)]
+struct ReferenceRow<'a> {
+    active: bool,
+    at: String,
+    cmd: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ert_definitions: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excerpt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    external_file: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inactive_definitions: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u32>,
+    nth: usize,
+    source: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<Value>,
+}
+
+impl ReferenceRow<'_> {
+    fn matches(&self, pick: &Selection<'_>, target: Option<&Definition>) -> bool {
+        let fields = target.and_then(|target| target.target.as_deref());
+        let number = fields.and_then(|v| v["number"].as_str()).unwrap_or("");
+        pick.number.is_none_or(|n| n == number)
+            && pick.filter.as_ref().is_none_or(|pattern| {
+                let caption = fields.and_then(|v| v["caption"].as_str()).unwrap_or("");
+                selection_text([
+                    number,
+                    self.key.unwrap_or(""),
+                    self.cmd,
+                    self.excerpt.as_deref().unwrap_or(""),
+                    caption,
+                ])
+                .contains(pattern)
+            })
+    }
+}
+
 struct Excerpts<'a, 'doc> {
     source: &'a Source<'doc>,
     prose: Prose<'doc>,
@@ -887,43 +941,46 @@ impl<'a, 'doc> Excerpts<'a, 'doc> {
         }
     }
 
-    fn reference(&self, reference: &Reference, nth: usize) -> Value {
+    fn reference<'r>(&self, reference: &'r Reference, nth: usize) -> ReferenceRow<'r> {
         let node = reference.site.inset;
-        let mut value = with_line(
-            json!({
-                "nth": nth,
-                "key": reference.key,
-                "cmd": reference.command,
-                "source": reference.origin.name(),
-                "active": reference.active,
-                "at": self.source.at(node),
-            }),
-            self.source.line(reference.site.source_node),
-        );
-        if let Some(file) = &reference.external_file {
-            value["external_file"] = json!(file);
+        let host = self.host(node);
+        let excerpt = host.and_then(|host| self.excerpt(host, node));
+        ReferenceRow {
+            active: reference.active,
+            at: self.source.at(node),
+            cmd: &reference.command,
+            end: excerpt.as_ref().map(|clip| clip.end),
+            ert_definitions: None,
+            external_file: reference.external_file.as_deref(),
+            host_at: host.map(|id| self.source.at(id)),
+            inactive_definitions: None,
+            key: Some(&reference.key),
+            kind: None,
+            line: self.source.line(reference.site.source_node),
+            nth,
+            source: reference.origin.name(),
+            start: excerpt.as_ref().map(|clip| clip.start),
+            excerpt: excerpt.map(|clip| clip.text),
+            status: None,
+            target: None,
         }
-        let Some(host) = self.source.addresses.ancestors(node).find(|&id| {
+    }
+
+    fn host(&self, node: NodeId) -> Option<NodeId> {
+        self.source.addresses.ancestors(node).find(|&id| {
             matches!(
                 self.source.doc.kind(id),
                 Syntax::Block { tag: "layout", .. }
             )
-        }) else {
-            return value;
-        };
-        value["host_at"] = json!(self.source.at(host));
-        let Some(state) = self.source.traversal.get(&host) else {
-            return value;
-        };
-        let mut paragraphs = self.paragraphs.borrow_mut();
-        let paragraph = paragraphs
+        })
+    }
+
+    fn excerpt(&self, host: NodeId, node: NodeId) -> Option<SentenceExcerpt> {
+        let state = self.source.traversal.get(&host)?;
+        self.paragraphs
+            .borrow_mut()
             .entry(host)
-            .or_insert_with(|| self.prose.marker_excerpts(host, state));
-        if let Some(excerpt) = paragraph.excerpt(node, 200) {
-            value["excerpt"] = Value::String(excerpt.text);
-            value["start"] = json!(excerpt.start);
-            value["end"] = json!(excerpt.end);
-        }
-        value
+            .or_insert_with(|| self.prose.marker_excerpts(host, state))
+            .excerpt(node, 200)
     }
 }

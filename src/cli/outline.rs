@@ -319,21 +319,19 @@ impl<'a> Selection<'a> {
                 let fields = [
                     "text", "caption", "filename", "tex", "key", "cmd", "snippet", "excerpt",
                 ];
-                std::iter::once(number)
-                    .chain(fields.iter().filter_map(|&key| value[key].as_str()))
-                    .chain(value["target"]["caption"].as_str())
-                    .chain(
-                        value["keys"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str),
-                    )
-                    .filter(|text| !text.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_lowercase()
-                    .contains(pattern)
+                selection_text(
+                    std::iter::once(number)
+                        .chain(fields.iter().filter_map(|&key| value[key].as_str()))
+                        .chain(value["target"]["caption"].as_str())
+                        .chain(
+                            value["keys"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str),
+                        ),
+                )
+                .contains(pattern)
             })
     }
 
@@ -377,6 +375,15 @@ impl<'a> Selection<'a> {
         roots.reverse();
         roots
     }
+}
+
+fn selection_text<'a>(fields: impl IntoIterator<Item = &'a str>) -> String {
+    fields
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn ancestors(entries: &[Entry], parent: Option<usize>) -> impl Iterator<Item = usize> + '_ {
