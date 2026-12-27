@@ -40,13 +40,13 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 | Parse quoted brackets, commas and parentheses as content. Malformed ordinals, missing tags, unfinished arms and invalid subexpressions cannot broaden a mutation. | [selectors][s-selectors] | D5–8, D15, D39, D41, D43, D55, D112, D118, D127<br>`abedb61` `a51ebf1` `265b366` `fe0cc97` `1e5928e` `66f39f8` `5ae67d0` `9cf7ed8` `2f9d208` `3b4ef76` |
 | Count paths through overlapping sibling ranges before deduplication. Nested boundaries stay within their anchor and positions compose in query order. | [selectors][s-selectors] | D52–55, D104–105, D119<br>`98d6e4c` `97bb9e7` `4a405c2` `5beb4ae` `5ae67d0` `725ac2c` `2f9d208` |
 | An exclusion sees its own paragraph and descendants. Inherited styles and revisions work in nested tests. Each arm opts into notes and branches independently. | [selectors][s-selectors], [scan][s-scan], [text_utils][s-text_utils] | D87, D92–93, D96, D99, D115<br>`0b54be6` `3fa9fec` `4bbde6d` `d046a51` `1b6a419` `f3b3462` `fd08313` `53699bf` |
-| A phrase may cross formatting runs within one revision. It cannot mix deleted and inserted prose or cross inset owners. | [selectors][s-selectors], [find][s-find] | D75, D77, D90, R067–068<br>`eddde9b` `657a0ea` `2bb4b28` `1ae01e8` `5f46d79` `8e7dc28` |
+| A phrase may cross formatting runs within one revision. It cannot mix deleted and inserted prose or cross inset owners. | [selectors][s-selectors], [find][s-find], [literal matches][s-literal] | D75, D77, D90, R067–068<br>`eddde9b` `657a0ea` `2bb4b28` `1ae01e8` `5f46d79` `8e7dc28` |
 | Shallow dumps project the full tracked tree. Count, read and scoped results preserve subtype counts, order, annotations and parser failures. | [read][s-read], [dump][s-dump] | D26, D34, D46, D62, D76, D84, D156<br>`9c32131` `6d43cd3` `b72a542` `16552c3` `8903402` `baef6ff` `b5df5d9` `d79641d` `48cd0bf` |
 | Text reads preserve change markers, direct ERT, status lines and inset summaries. Large-output warnings count the actual formatted text. | [read][s-read], [insets][s-insets] | D38–40, D45, D69, D100–101, D110, D137, R066<br>`265b366` `f5a34c9` `cc3dfc0` `e753a8d` `a1ec384` `5e2f980` `6129534` `bbcf713` `c2cc5fc` |
-| Search handles Unicode offsets, overlapping whole words, hidden scopes, escaped literal patterns and sparse hits. Addresses and source lines refer to saved occurrences. | [find][s-find], [search windows][s-search-windows], [locations][s-locations] | R068, R072<br>`5f46d79` `1e480ad` |
+| Search handles Unicode offsets, overlapping whole words, hidden scopes, escaped literal patterns and sparse hits. Addresses and source lines refer to saved occurrences. | [find][s-find], [search windows][s-search-windows], [block addresses][s-blocks], [locations][s-locations] | R068, R072<br>`5f46d79` `1e480ad` |
 | Depth, filter and scope keep the correct ancestors. A single pick has the same global position as its full list, including changes on table axes. | [outline][s-outline], [picks][s-picks] | D83, R069–071<br>`cefb6d9` `6abf17b` `062524b` |
 | Duplicate labels, partial includes, foreign files and TeX evidence have distinct effects on numbering, confidence and reference counts. | [audit][s-audit], [counters][s-counters] | R071<br>`df5e586` `062524b` `c746b5f` |
-| Optional saved lines and scalar offsets distinguish repeated labels, aligned rows, edited blocks and restored content. | [locations][s-locations], [audit][s-audit] | R072<br>`1e480ad` `8a16368` `c746b5f` |
+| Optional saved lines and scalar offsets distinguish repeated labels, aligned rows, edited blocks and restored content. | [locations][s-locations], [affected parents][s-parents], [audit][s-audit] | R072<br>`1e480ad` `8a16368` `c746b5f` |
 
 ## Editing, tracking and undo
 
@@ -64,7 +64,7 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 | Deleting an insertion by its author removes it. Deleting accepted or foreign text marks it once, preserves earlier deletions and folds formatting without deleting an empty target twice. | [deletes][s-deletes], [edits][s-edits] | D123–126, R067<br>`5298904` `7453656` `1954e16` `406dbef` `c746b5f` |
 | Respect saved terminal paragraph breaks in replacements. Replaying a rejected break joins only paragraphs belonging to the same text. | [edits][s-edits], [undo][s-undo] | R067, R073<br>`ea2e069` `406dbef` `c746b5f` |
 | Clip complete characters after trimming and identify the real property and match counts. Warnings belong to the JSON result. | [edits][s-edits], [audit][s-audit] | D47–48, D59–62<br>`6464c89` `3559b8e` `8903402` `680fd25` `33fbe66` `c6803bc` |
-| Snapshots restore exact content and author headers. Identical edits in different files, blocked storage, a stale document or a no-op cannot silently substitute a different undo. | [undo][s-undo], [state][s-state] | D78–80, D84, D94–95, R061<br>`3bf3c49` `22bad3c` `1bb7e26` `aca8979` `16552c3` `4b53331` `a15d60e` `6d43cd3` `ef52e84` `8a16368` `406dbef` |
+| Snapshots restore exact content and author headers. Identical edits in different files, blocked storage, a stale document or a no-op cannot silently substitute a different undo. | [undo][s-undo], [snapshot paths][s-paths], [state][s-state] | D78–80, D84, D94–95, R061<br>`3bf3c49` `22bad3c` `1bb7e26` `aca8979` `16552c3` `4b53331` `a15d60e` `6d43cd3` `ef52e84` `8a16368` `406dbef` |
 | Replay only the chosen reviewer's changes, preserve other reviewers and explain zero or partial results. Cross-author replacements follow the LyX reject chain. | [undo][s-undo] | D57, D75, D85, D102–103, D127<br>`11e2e19` `2bb4b28` `d38c47a` `19ddba5` `d94c454` `9cf7ed8` `c746b5f` `af9ddb8` |
 
 ## Tables and captions
@@ -185,12 +185,16 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 [s-read]: properties/read.rs
 [s-refresh]: properties/refresh.rs
 [s-scan]: ../src/query/scan/tests.rs
+[s-blocks]: ../src/address/blocks.rs
+[s-parents]: ../src/cli/locations.rs
+[s-paths]: ../src/undo/tests.rs
 [s-search-windows]: ../src/cli/find/scan/tests.rs
 [s-selectors]: properties/selectors.rs
 [s-shortcuts]: properties/shortcuts.rs
 [s-state]: properties/state.rs
 [s-tables]: properties/tables.rs
 [s-tabular]: properties/tabular.rs
+[s-literal]: ../src/text_utils/literal.rs
 [s-direct]: ../src/text_utils/direct/tests.rs
 [s-text_utils]: ../src/text_utils.rs
 [s-titles]: properties/titles.rs
