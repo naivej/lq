@@ -374,4 +374,37 @@ proptest! {
             prop_assert!(!render.html.contains(&hidden));
         }
     }
+
+    #[test]
+    fn repeated_insets_keep_global_ranks_separate_from_paragraph_ranks(
+        groups in prop::collection::vec(
+            (0..3usize, prop::collection::vec(any::<bool>(), 1..5)), 1..26,
+        ),
+    ) {
+        let mut seen = [0; 3];
+        let mut expected = Vec::new();
+        let mut body = String::new();
+        for (i, (k, flags)) in groups.into_iter().enumerate() {
+            let kind = ["Foot", "Note Note", "Marginal"][k];
+            seen[k] += 1;
+            let owner = format!("inset[{kind}]:nth-match({})", seen[k]);
+            let mut inner = String::new();
+            for (j, &flag) in flags.iter().enumerate() {
+                let name = if flag { "Plain Layout" } else { "Standard" };
+                let text = format!("Host{i}Paragraph{j}End");
+                inner.push_str(&layout(name, &text));
+                let mut selector = format!("{owner} layout[{name}]");
+                if flags.iter().filter(|&&f| f == flag).count() > 1 {
+                    let nth = flags[..=j].iter().filter(|&&f| f == flag).count();
+                    selector.push_str(&format!(":nth-match({nth})"));
+                }
+                expected.push((text, selector));
+            }
+            body.push_str(&layout("Standard", &inset(kind, &inner)));
+        }
+        let (doc, result) = render("", &body);
+        for (text, selector) in expected {
+            prop_assert_eq!(mapped_layout(&doc, &result, &text), selector);
+        }
+    }
 }
