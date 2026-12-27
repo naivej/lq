@@ -117,11 +117,15 @@ proptest! {
                 text.push_str("\\begin_deeper\n");
             }
             text.push_str(&format!(
-                "\\begin_layout Standard\nouter {i}\n\\begin_inset {kind}\nstatus open\n\
-                 \\begin_layout Plain Layout\n{} Ω {i}\n\\end_layout\n\\end_inset\n\
-                 {} {i}\n\\end_layout\n\n",
+                concat!(
+                    "\\begin_layout Standard\nouter {i}\n\\begin_inset {kind}\nstatus open\n",
+                    "\\begin_layout Plain Layout\n{} Ω {i}\n\\end_layout\n\\end_inset\n",
+                    "{} {i}\n\\end_layout\n\n",
+                ),
                 word(inner),
-                word(outer)
+                word(outer),
+                kind = kind,
+                i = i,
             ));
             if indent {
                 text.push_str("\\end_deeper\n");
