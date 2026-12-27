@@ -567,6 +567,74 @@ proptest! {
     }
 
     #[test]
+    fn a_saved_preview_reuses_only_identical_index_columns(
+        n in 1usize..85,
+        change in 0u8..6,
+        value in "[a-z字🦜]{1,8}",
+        locations in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":locations}));
+        let header = "\\textclass article\n\\author 1 \"Alice\"\n";
+        let item = "\\begin_layout Standard\nFront\n\\change_inserted 1 99\nWord\n\\change_unchanged\n\\end_layout\n";
+        let body = item.repeat(n);
+        let path = env.write_lyx("preview.lyx", &body, header);
+        let args = ["preview", path_arg(&path)];
+        let columns = ("LQ_PREVIEW_FORMAT", "lyx-preview/columns-1");
+        let assets = ("LQ_PREVIEW_ASSET_DIR", path_arg(env.work.path()));
+        let stream = ("LQ_PREVIEW_HTML", "raw-1");
+        let read = |offer: &str| {
+            let frame = crate::common::run_cli_with_env(
+                &args,
+                &env.home,
+                env.work.path(),
+                &[assets, columns, stream, ("LQ_PREVIEW_INDEXES", offer)],
+            );
+            assert_eq!(frame.code, 0);
+            let (html, tail) = frame.stdout.rsplit_once('\0').unwrap();
+            let mut data: serde_json::Value = serde_json::from_str(tail).unwrap();
+            assert_eq!(
+                data.as_object_mut().unwrap().remove("htmlBytes"),
+                Some(json!(html.len()))
+            );
+            data["html"] = html.into();
+            let fields: std::collections::HashMap<&str, &serde_json::value::RawValue> =
+                serde_json::from_str(tail).unwrap();
+            let keys = ["tokens", "changes"].map(|field| lq::hash_text(fields[field].get()));
+            (data, keys)
+        };
+        let (first, keys) = read("keys-1::");
+        let offer = format!("keys-1:{}:{}", keys[0], keys[1]);
+        let edited = match change {
+            0 => body.replacen("Front", &value, 1),
+            1 => body.replacen("Word", &value, 1),
+            2 => body.replacen("99", "999", 1),
+            3 => body.replacen("Standard", "Itemize", 1),
+            4 => format!("{PARAGRAPHS}{body}"),
+            _ => body.replacen("Front", "Front\nNew line", 1),
+        };
+        env.write_lyx("preview.lyx", &edited, header);
+        let complete = env.run_env(&args, &[assets, columns]);
+        let (mut next, _) = read(&offer);
+        for (field, key) in ["tokens", "changes"].into_iter().zip(keys) {
+            let same = first[field] == complete[field];
+            prop_assert_eq!(next[field].get("reuse").is_some(), same);
+            if same {
+                prop_assert_eq!(next[field]["reuse"].as_str(), Some(key.as_str()));
+                prop_assert_eq!(
+                    next[field]["bytes"].as_u64().unwrap() as usize,
+                    serde_json::to_vec(&complete[field]).unwrap().len()
+                );
+                next[field] = first[field].clone();
+            }
+        }
+        prop_assert_eq!(next, complete);
+        prop_assert_eq!(
+            read("invalid").0,
+            env.run_env(&args, &[assets, columns, ("LQ_PREVIEW_INDEXES", &offer)])
+        );
+    }
+
+    #[test]
     fn nested_large_siblings_stream_in_order_and_preserve_change_boundaries(
         sizes in prop_oneof![
             prop::collection::vec(16384usize..21000, 2..5),

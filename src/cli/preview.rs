@@ -1,5 +1,7 @@
 //! `lq preview` (Deno `cli.ts` preview branch).
 
+mod indexes;
+
 use super::common::{
     CliError, LoadedLyx, UserConfig, print_compact_json, print_json, push_warning,
     write_preview_chunk,
@@ -11,6 +13,7 @@ use crate::preview::{
     PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewChanges, PreviewSourceOptions,
     PreviewTokens, ToolbarImage, build_live_response_with_options, with_render_stack,
 };
+use indexes::Index;
 use serde::Serialize;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -72,23 +75,24 @@ pub fn run_preview(
             Some(dir) => PreviewAssetOutput::Directory(dir),
             None => PreviewAssetOutput::LegacyCache(&state.cache),
         };
-        let mut result = build_live_response_with_options::<PreviewTokens, PreviewChanges>(
-            Path::new(file_path),
-            &ast,
-            &text,
-            Some(&text_hash),
-            LiveRenderOptions {
-                overlay_layouts_dir: config.layouts_dir.as_ref().map(PathBuf::from),
-                raster_dir: Some(state.cache.join("raster")),
-                ..Default::default()
-            },
-            PreviewSourceOptions {
-                share_icons: columns,
-                source_lines: config.source_lines.unwrap_or_default(),
-                structure_recovered,
-            },
-            assets,
-        )?;
+        let mut result =
+            build_live_response_with_options::<Index<PreviewTokens>, Index<PreviewChanges>>(
+                Path::new(file_path),
+                &ast,
+                &text,
+                Some(&text_hash),
+                LiveRenderOptions {
+                    overlay_layouts_dir: config.layouts_dir.as_ref().map(PathBuf::from),
+                    raster_dir: Some(state.cache.join("raster")),
+                    ..Default::default()
+                },
+                PreviewSourceOptions {
+                    share_icons: columns,
+                    source_lines: config.source_lines.unwrap_or_default(),
+                    structure_recovered,
+                },
+                assets,
+            )?;
         if structure_recovered {
             push_warning(PREVIEW_INCOMPLETE_WARNING);
             if !result
@@ -111,9 +115,18 @@ pub fn run_preview(
         }
         if asset_dir.is_some() {
             if columns {
-                result.response.use_columns();
+                result.response.contract = COLUMN_FORMAT.into();
+                result.response.tokens.data.columns = true;
+                result.response.changes.data.columns = true;
             }
             if stream {
+                if let Ok(request) = env::var("LQ_PREVIEW_INDEXES") {
+                    indexes::offer(
+                        &request,
+                        &mut result.response.tokens,
+                        &mut result.response.changes,
+                    );
+                }
                 write_preview_chunk(&[0]);
                 print_compact_json(Trailer {
                     metadata: result.response,

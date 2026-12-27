@@ -2,7 +2,7 @@
 //! pipe, a contiguous run of child owners needs its file and Include once.
 //! Both representations serialize the same rows without a JSON value tree.
 
-use super::{LivePreviewResponse, LiveToken, LiveTokenBundle, LiveTokenVia, PreviewChanges};
+use super::{LiveToken, LiveTokenBundle, LiveTokenVia};
 use crate::address::Selector;
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 use std::rc::Rc;
@@ -35,15 +35,7 @@ struct Row {
 #[derive(Default)]
 pub(crate) struct PreviewTokens {
     rows: Vec<Row>,
-    columns: bool,
-}
-
-impl LivePreviewResponse<PreviewTokens, PreviewChanges> {
-    pub(crate) fn use_columns(&mut self) {
-        self.contract = COLUMN_FORMAT.into();
-        self.tokens.columns = true;
-        self.changes.columns = true;
-    }
+    pub(crate) columns: bool,
 }
 
 impl PreviewTokens {

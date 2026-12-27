@@ -16,7 +16,7 @@ pub(crate) struct PreviewChanges {
     // document order but close inside out when they contain other marks.
     text: String,
     scratch: String,
-    pub(super) columns: bool,
+    pub(crate) columns: bool,
 }
 
 struct Mark {
