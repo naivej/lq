@@ -22,6 +22,54 @@ struct Labels<'a, L, R> {
     coverage: Value,
 }
 
+/// Labels search the displayed number, caption and key in that order.
+/// Reuse the shared part for consecutive labels of one counter. Only a
+/// pattern containing a space can span the boundary before the key.
+fn definition_filter<'d>(pick: &Selection<'_>) -> impl FnMut(&'d Definition) -> bool {
+    let mut previous: Option<&'d Value> = None;
+    let mut prefix_matches = false;
+    let mut tail = String::new();
+    move |definition| {
+        let target = definition.target.as_deref().unwrap_or(&Value::Null);
+        let number = target["number"].as_str().unwrap_or("");
+        if pick.number.is_some_and(|wanted| wanted != number) {
+            return false;
+        }
+        let Some(pattern) = pick.filter.as_deref() else {
+            return true;
+        };
+        if !previous.is_some_and(|last| std::ptr::eq(last, target)) {
+            previous = Some(target);
+            let caption = target["caption"].as_str().unwrap_or("");
+            let prefix = [number, caption]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            prefix_matches = prefix.contains(pattern);
+            tail.clear();
+            if !prefix_matches && !prefix.is_empty() && pattern.contains(' ') {
+                let start = prefix.ceil_char_boundary(prefix.len().saturating_sub(pattern.len()));
+                tail.push_str(&prefix[start..]);
+                tail.push(' ');
+            }
+        }
+        if prefix_matches {
+            return true;
+        }
+        let key = definition.key.to_lowercase();
+        if tail.is_empty() {
+            return key.contains(pattern);
+        }
+        let length = tail.len();
+        tail.push_str(&key);
+        let found = tail.contains(pattern);
+        tail.truncate(length);
+        found
+    }
+}
+
 struct Group<'a> {
     definition: &'a Definition,
     nth: usize,
@@ -95,6 +143,7 @@ impl Audit<'_, '_> {
         };
 
         let filtered = pick.number.is_some() || pick.filter.is_some();
+        let mut matches_definition = definition_filter(pick);
         for (index, definition) in self.definitions.iter().enumerate() {
             let Some(nth) = definition.nth else { continue };
             if !pick.wants_ordinal(nth) || !definition.site.eligible(eligible) {
@@ -107,7 +156,7 @@ impl Audit<'_, '_> {
                 count: chosen.then(|| self.use_count(&definition.key)),
                 uses: Vec::new(),
             };
-            if !filtered || pick.matches_value(nth, &group.fields()) {
+            if !filtered || matches_definition(definition) {
                 note_key(&definition.key);
                 shown.insert(index, groups.len());
                 groups.push(group);
