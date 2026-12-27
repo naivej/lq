@@ -385,14 +385,14 @@ proptest! {
     #[test]
     fn stepped_heading_levels_reparent_only_within_the_same_output_scope(
         steps in
-            prop::collection::vec((0..4usize, any::<bool>(), any::<bool>(), 0..4usize), 1..55),
+            prop::collection::vec((-1..4i32, any::<bool>(), any::<bool>(), 0..4usize), 1..55),
         visibility in 0..3usize,
-        max_depth in prop::option::of(0..4usize),
+        max_depth in prop::option::of(prop_oneof![6 => -2..4i32, 1 => Just(i32::MIN), 1 => Just(i32::MAX)]),
         filtered in any::<bool>(),
         source_lines in any::<bool>(),
     ) {
         let session = MutationSession::with_config(json!({"sourceLines":source_lines}));
-        let names = ["Chapter", "Section", "Subsection", "Subsubsection"];
+        let names = ["Part", "Chapter", "Section", "Subsection", "Subsubsection"];
         let mut body = String::new();
         let mut parents = Vec::new();
         let mut visible = Vec::new();
@@ -411,7 +411,7 @@ proptest! {
             }
             labels.push(keys);
             titles.push(text);
-            let heading = layout(names[level], &content);
+            let heading = layout(names[(level + 1) as usize], &content);
             if hidden {
                 body.push_str(&layout("Standard", &inset("Branch draft", &heading)));
             } else {
@@ -451,7 +451,7 @@ proptest! {
             1 => args.extend(["--scope", "inset[Branch draft]"]),
             2 => args.extend([
                 "--scope",
-                "layout[Chapter], layout[Subsection], layout[Subsubsection]",
+                "layout[Part], layout[Chapter], layout[Subsection], layout[Subsubsection]",
             ]),
             _ => {}
         }
@@ -463,6 +463,14 @@ proptest! {
             args.extend(["--depth", &depth]);
         }
         let report = outline(&session, &file, &args);
+        // D83. Depth is an absolute TocLevel. A negative operand passed as
+        // its own token must mean the same as the --depth=-1 spelling.
+        let joined = format!("--depth={depth}");
+        if max_depth.is_some_and(|n| n < 0) {
+            args.truncate(args.len() - 2);
+            args.push(&joined);
+            prop_assert_eq!(&report, &outline(&session, &file, &args));
+        }
         let mut stack: Vec<_> = report["items"]
             .as_array()
             .unwrap()
