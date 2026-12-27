@@ -457,4 +457,54 @@ proptest! {
         prop_assert_eq!(multiple.html, compact.html);
         prop_assert_eq!(multiple.tokens.len(), compact.tokens.len());
     }
+
+    // Changing a neighboring cell's paragraphs or number format cannot
+    // move an owner, trim class or decimal split into the next cell.
+    #[test]
+    fn empty_and_stacked_cells_do_not_inherit_the_previous_contents(
+        values in prop::collection::vec((0usize..4, any::<bool>(), 0usize..10), 2..35),
+    ) {
+        let body = grid(
+            "",
+            &["alignment=\"decimal\""],
+            &vec![""; values.len()],
+            |r, _| {
+                let (kind, painted, digit) = values[r];
+                let mut content = match kind {
+                    0 => String::new(),
+                    1 => layout("Plain Layout", &format!("{digit}.9")),
+                    _ => cell(r, 0),
+                };
+                if kind == 3 {
+                    content.push_str(&layout("Plain Layout", "Extra <&>"));
+                }
+                let attrs = if painted {
+                    "color=\"cyan\" topline=\"true\" toplineltrim=\"true\""
+                } else {
+                    ""
+                };
+                (attrs.into(), content)
+            },
+        );
+        let (_, response) = render("", &body);
+        let mut cells = response.html.split("<td ").skip(1);
+        for (r, (kind, painted, digit)) in values.into_iter().enumerate() {
+            let td = cells.next().unwrap().split_once("</td>").unwrap().0;
+            prop_assert_eq!(td.contains("background-color: cyan"), painted);
+            prop_assert_eq!(td.contains("lyx-trim-top lyx-trim-l"), painted);
+            prop_assert_eq!(td.contains("text-align: center"), kind != 1);
+            prop_assert_eq!(td.contains("decimal-int"), kind == 1);
+            prop_assert_eq!(td.matches("display:block").count(), if kind == 3 { 2 } else { 0 });
+            prop_assert_eq!(td.contains("Extra &lt;&amp;&gt;"), kind == 3);
+            match kind {
+                0 => prop_assert!(!td.contains("<span")),
+                1 => {
+                    prop_assert!(td.contains(&format!("1ch\">{digit}</span>")), "{}", td);
+                    prop_assert!(td.contains("2ch\">.9</span>"));
+                }
+                _ => prop_assert!(td.contains(&format!(">r{r}c0</span>")), "{}", td),
+            }
+        }
+        prop_assert!(cells.next().is_none());
+    }
 }
