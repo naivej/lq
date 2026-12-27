@@ -15,6 +15,9 @@ assert.ok(Number.isSafeInteger(paragraphs) && paragraphs >= 6 && paragraphs % 2 
 const split = process.argv.includes("--split");
 // Alternate the first tracked replacement with accepting every pending change.
 const review = process.argv.includes("--review");
+// Accept or restore a replacement in the middle of an existing review.
+const pending = process.argv.includes("--pending");
+if (pending) assert.ok(review, "Use --pending with --review.");
 const styled = process.argv.includes("--styled");
 const graphic = process.argv.includes("--graphic");
 const guide = process.argv.includes("--guide");
@@ -46,7 +49,8 @@ async function measure() {
       assert.ok(manual.includes("changed the nesting depth"));
     }
     const paragraph = s => "\\begin_layout Standard\n" + s + "\n\\end_layout\n";
-    const unchanged = paragraph("A saved paragraph in a long document.");
+    const unchanged = paragraph((pending ? "\\change_inserted 1 1700000000\n" : "") +
+      "A saved paragraph in a long document." + (pending ? "\n\\change_unchanged" : ""));
     const image = join(dir, "figure & #1.png");
     if (graphic) copyFileSync(resolve(__dirname,"../tests/fixtures/Synthetic/live-figure.png"),image);
     const figure = graphic ? paragraph("\\begin_inset Graphics\n\tfilename figure & #1.png\n\\end_inset") : "";
@@ -110,14 +114,25 @@ async function measure() {
         if (guide) {
           assert.ok(doc.querySelector("article").textContent.includes("changed the nesting depth (revision "+page+")"));
         } else if (review && page%2) {
-          assert.equal(doc.getElementById("lyx-authors"),null);
-          assert.equal(doc.querySelector("ins,del"),null);
+          if (!pending) {
+            assert.equal(doc.getElementById("lyx-authors"),null);
+            assert.equal(doc.querySelector("ins,del"),null);
+          }
           assert.equal(doc.getElementById("tok-"+(paragraphs/2+1+Number(graphic))).textContent,split ? "Revised" : "Revisedaccepted");
         } else {
-          assert.equal(doc.querySelector("ins").textContent, "text <" + page + "> & more");
+          const target = doc.getElementById("tok-"+(paragraphs/2+1+Number(graphic)+extra));
+          assert.equal(target.querySelector("ins").textContent, "text <" + page + "> & more");
           if (review) assert.equal(doc.querySelector("del").textContent,"old");
-          if (styled) assert.equal(doc.querySelector("ins em strong").textContent,String(page));
+          if (styled) assert.equal(target.querySelector("ins em strong").textContent,String(page));
           assert.equal(doc.querySelector("input[name=author]").value, "Alice");
+        }
+        if (pending) {
+          const last = paragraphs - 2 - Number(graphic) + (page%2 ? 0 : 2);
+          assert.equal(doc.getElementById("change-"+last)?.textContent, "A saved paragraph in a long document.");
+          assert.equal(doc.getElementById("change-"+(last+1)),null);
+          const anchors = JSON.parse(doc.querySelector("input[name=author]").dataset.anchors);
+          assert.equal(anchors.length, last);
+          assert.equal(anchors.at(-1), last);
         }
         if (graphic) assert.equal(current.window.document.querySelector("img").dataset.filepath, image);
         if (round) rows.push({full, bytes, host:rendered-start, dom:end-rendered, total:end-start});
@@ -127,7 +142,7 @@ async function measure() {
     console.table([true,false].map(full => {
       const samples = rows.filter(row => row.full === full);
       const mid = k => median(samples.map(row=>row[k]));
-      return {input:guide?"UserGuide":paragraphs, split, review, styled, graphic, method:full?"full":"update", pageBytes:mid("bytes"),
+      return {input:guide?"UserGuide":paragraphs, split, review, pending, styled, graphic, method:full?"full":"update", pageBytes:mid("bytes"),
         cliAndParseMs:mid("host"), pageMs:mid("dom"), combinedMs:mid("total")};
     }));
   } finally {

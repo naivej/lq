@@ -308,6 +308,114 @@ describe("Changes menu", () => {
       }), {numRuns:28});
   });
 
+  it("sends just the revised reviewers when thousands of later changes move", () => {
+    const names = fc.array(fc.constantFrom("Alice","Bób","字 & <me>"),{minLength:1,maxLength:6});
+    fc.assert(fc.property(names,fc.boolean(),fc.integer({min:4100,max:5700}), (added, accepting, count) => {
+      function page(edited:boolean) {
+        const changes:LiveChangeEntry[] = [];
+        const mark = (who:string, text:string) => {
+          const ordinal = changes.length+1;
+          const id = "change-"+ordinal;
+          changes.push({ordinal,anchorId:id,type:"inserted",ts:"1",author:who,snippet:text});
+          return `<ins class="change-inserted change-author-0" id="${id}" data-ref="${id}">${text}</ins>`;
+        };
+        const rows = Array.from({length:count},(_,i) => {
+          const text = i === 1 ? (edited ? added.map(name=>mark(name,"New")).join("") : "accepted") :
+            mark(i%2 ? "Alice" : "Bób","later");
+          return `<div class="standard" id="tok-${i+1}" data-ref="tok-${i+1}">${text}</div>`;
+        });
+        return {html:rows.join(""),changes,diagnostics:[]} as unknown as LiveRender;
+      }
+      const old = page(accepting), next = page(!accepting);
+      const update = pageUpdate(old,next);
+      assert.ok(update?.paragraphs);
+      assert.equal(update.reviewers,undefined);
+      assert.ok(JSON.stringify(update).length < 2048);
+    }),{numRuns:8});
+  });
+
+  it("renumbers pending changes and paragraph owners after accepting or restoring a replacement", async () => {
+    const markup = (n:number, content:string) =>
+      `<div class="standard" id="tok-${n}" data-ref="tok-${n}">${content}</div>`;
+    const author = fc.constantFrom("Alice","Bob","Dana & <co>");
+    await fc.assert(fc.asyncProperty(fc.array(author,{minLength:1,maxLength:10}),fc.array(author,{minLength:3,maxLength:20}),
+      fc.boolean(),fc.boolean(),fc.boolean(),fc.boolean(),async (head,tail,reverse,split,hide,damage) => {
+        const saved = (pending:boolean) => {
+          const changes: LiveChangeEntry[] = [];
+          const mark = (who:string, word:string, deleted=false) => {
+            const tag = deleted ? "del" : "ins", type = deleted ? "deleted" : "inserted";
+            const ordinal = changes.length+1;
+            const id = "change-"+ordinal;
+            changes.push({ordinal,ts:"1",author:who,type,anchorId:id,snippet:word});
+            const slot = ["Alice","Bob","Dana & <co>","Other"].indexOf(who);
+            return `<${tag} class="change-${type} change-author-${slot}" id="${id}" data-ref="${id}">${word}</${tag}>`;
+          };
+          let n = 0;
+          const div = (s:string) => markup(++n,s);
+          const rows = head.map((who,i)=>div(mark(who,"First "+i)));
+          rows.push(div(pending ? mark("Other","old",true)+mark("Bob","replacement") : "accepted"));
+          if (!pending && split) rows.push(div("next"));
+          rows.push(...tail.map((who,i)=>div("last "+mark(who,"Word "+i,i%2===0))));
+          rows.push(div("Final"));
+          return {html:rows.join(""),changes,diagnostics:[]} as unknown as LiveRender & {changes:LiveChangeEntry[]};
+        };
+        const previous = saved(!reverse), next = saved(reverse);
+        const patch = pageUpdate(previous,next);
+        assert.ok(patch?.paragraphs);
+        assert.ok(patch.paragraphs.before.length <= 2 && patch.paragraphs.after.length <= 2);
+        const selected = hide ? ["Alice"] : null;
+        const ui = controls(previous.html,previous.changes,selected,"tracked",7);
+        const expected = controls(next.html,next.changes,selected,"tracked",8);
+        try {
+          const request = {type:"refreshText",base:"7",page:"8",...patch,selected};
+          const last = ui.$("#change-"+previous.changes.length);
+          const first = ui.$("#change-1");
+          if (!hide) {
+            ui.window.getSelection()!.selectAllChildren(last);
+            ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+            assert.ok(ui.messages.some(msg=>msg.type === "changeFocus" && msg.id === last.id));
+            ui.messages.length = 0;
+          }
+          const original = ui.$("article").innerHTML;
+          if (damage) {
+            const box = ui.$("input[name=author]");
+            const anchors = box.dataset.anchors!;
+            box.dataset.anchors = "[1,1]";
+            ui.receive(request);
+            assert.deepEqual(ui.messages.at(-1),{type:"repaint",page:"8"});
+            box.dataset.anchors = anchors;
+            assert.equal(ui.$("article").innerHTML,original);
+            last.dataset.ref = "wrong";
+            ui.receive(request);
+            assert.deepEqual(ui.messages.at(-1),{type:"repaint",page:"8"});
+            last.dataset.ref = last.id;
+            assert.equal(ui.$("article").innerHTML,original);
+          }
+          ui.receive(request);
+          assert.deepEqual(ui.messages.at(-1),{type:"ready",page:"8"});
+          assert.equal(ui.$("#change-"+next.changes.length),last);
+          assert.equal(ui.$("#change-1"),first);
+          if (!hide) assert.ok(ui.messages.some(msg=>msg.type === "changeFocus" && msg.id === last.id && msg.page === "8"));
+          const check = () => {
+            const menu = (live: typeof ui) => Array.from(live.doc.querySelectorAll<HTMLInputElement>("input[name=author]"),
+              box=>[box.value,box.checked,box.parentElement?.textContent,box.dataset.anchors]);
+            assert.deepEqual(menu(ui),menu(expected));
+            assert.equal(ui.$("article").innerHTML,expected.$("article").innerHTML);
+          };
+          check();
+          for (const name of new Set(tail)) {
+            for (const view of [ui,expected]) {
+              const boxes = view.doc.querySelectorAll<HTMLInputElement>("input[name=author]");
+              Array.from(boxes).find(box => box.value === name)!.click();
+            }
+            // Let the menu restore the active selection before disposing the document.
+            await Promise.resolve();
+            check();
+          }
+        } finally {ui.window.close();expected.window.close();}
+      }), {numRuns:24});
+  });
+
   it("reconciles tracked edits, reviewer lists and filters with a fresh page in each view mode", () => {
     const entry = fc.record({
       who: fc.constantFrom("Alice","Bob","Dana & <co>","'\"字"),

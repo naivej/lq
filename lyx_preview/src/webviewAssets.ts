@@ -111,7 +111,9 @@ export const script = `(function () {
         }
       }
       var splice = msg.paragraphs && (${stageParagraphs.toString()})(msg.paragraphs);
-      if (!Array.isArray(edits) || targets.length !== edits.length || (msg.paragraphs && !splice)) {
+      var reviewers = msg.reviewerEdit ? changeMenu.revisedRows(msg.reviewerEdit) : msg.reviewers;
+      if (!Array.isArray(edits) || targets.length !== edits.length ||
+          (msg.paragraphs && !splice) || (msg.reviewerEdit && (!splice || !reviewers))) {
         vscode.postMessage({ type: "repaint", page: msg.page });
         return;
       }
@@ -125,8 +127,8 @@ export const script = `(function () {
       if (splice) {
         var focused = focusedChangeId && document.getElementById(focusedChangeId);
         splice();
-        if (focused && !focused.isConnected) postChangeFocus(null);
-        changeMenu.refresh(msg.reviewers, msg.selected);
+        if (focused && (!focused.isConnected || focused.id !== focusedChangeId)) postChangeFocus(focused.isConnected ? focused.id : null);
+        changeMenu.refresh(reviewers, msg.selected, msg.reviewerEdit);
       }
       if (msg.stale) setBanner("stale", "Unsaved edits — save to refresh the preview.");
       else if (msg.warning) setBanner("warning", msg.warning);

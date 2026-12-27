@@ -50,7 +50,7 @@ export class ChangeIndex {
 
   get length(): number { return this.columns.by.length; }
 
-  private author(index: number): string {
+  author(index: number): string {
     return this.columns.authors[Math.abs(this.columns.by[index]) - 1];
   }
 
@@ -118,4 +118,39 @@ export function changeAnchors(changes: LiveChanges, entries: number[]): (number 
 export interface AuthorRow {
   name: string;
   anchors: (string | number)[];
+}
+
+// When an acceptance shifts later IDs, the current author checklist already
+// holds all unaffected names. Transfer only the local replacement, after
+// proving the rest of the checklist will still refer to the same authors.
+export interface ReviewerEdit {
+  length: number;
+  offset: number;
+  remove: number;
+  names: string[];
+}
+
+export function reviewerEdit(
+  previous: LiveChanges, next: LiveChanges, before: string[], after: string[], tail: number,
+): ReviewerEdit | undefined {
+  const offset = previous.length-before.length-tail;
+  if (offset < 0 || offset+after.length+tail !== next.length) return;
+  const consecutive = (id: string, i: number) => id === "change-"+(offset+i+1);
+  if (!before.every(consecutive) || !after.every(consecutive)) return;
+  function canonical(changes: LiveChanges) {
+    return !Array.isArray(changes) ||
+      changes.every((row,i) => row.ordinal === i+1 && row.anchorId === "change-"+(i+1));
+  }
+  if (!canonical(previous) || !canonical(next)) return;
+  function name(rows: LiveChanges, index: number): string {
+    return Array.isArray(rows) ? rows[index].author : rows.author(index);
+  }
+  for (let i=0; i<offset; i++) {
+    if (name(previous,i) !== name(next,i)) return;
+  }
+  for (let i=0; i<tail; i++) {
+    if (name(previous,previous.length-tail+i) !== name(next,next.length-tail+i)) return;
+  }
+  const names = after.map((_,i) => name(next,offset+i));
+  return {length:previous.length, offset, remove:before.length, names};
 }

@@ -23,7 +23,8 @@ import {
   type LiveSelectionRecord,
 } from "./liveSelection";
 import { TokenIndex } from "./previewTokens";
-import type { LiveToken } from "./previewSession";
+import type { LiveChangeEntry, LiveRender, LiveToken } from "./previewSession";
+import { pageUpdate } from "./previewUpdate";
 
 const tokens: LiveToken[] = [
   { id: "tok-1", bundle: { selector: "layout[Standard]:nth-match(12)" } },
@@ -191,6 +192,52 @@ describe("resolveSelection / store", () => {
         assert.equal(next.line,origin === "same" ? 8 : undefined);
         assert.equal(next.diskHash,origin === "same" ? "after" : "before");
         assert.deepEqual(next.via,origin === "same" ? nextVia : {file:via.file,selector:via.selector});
+      }));
+  });
+
+  it("moves a retained mark or its paragraph only within the confirmed review suffix", () => {
+    fc.assert(fc.property(fc.integer({min:1,max:8}),fc.integer({min:2,max:25}),fc.boolean(),fc.boolean(),
+      fc.boolean(),fc.boolean(), (count,rows,accept,split,selectChange,otherFile) => {
+        const store = new LiveSelectionStore();
+        const saved = (pending:boolean, wrong:boolean) => {
+          const changes: LiveChangeEntry[] = [], tokens: LiveToken[] = [];
+          let paragraph = 0;
+          const paragraphId = () => "tok-"+paragraph;
+          const changeId = () => "change-"+changes.length;
+          const bundle = () => ({
+            selector:"layout[Standard]:nth-match("+paragraph+")",line:paragraph*3,
+            ...(wrong ? {file:"/tmp/other-child.lyx",diskHash:"changed"} : {}),
+          });
+          function mark(word: string) {
+            const ordinal = changes.length+1, id = "change-"+ordinal;
+            changes.push({ordinal,anchorId:id,author:"Alice",ts:"5",type:"inserted",snippet:word});
+            tokens.push({id,bundle:bundle()});
+            return `<ins class="change-inserted change-author-0" id="${id}" data-ref="${id}">${word}</ins>`;
+          }
+          function div(body:()=>string) {
+            paragraph++;
+            const id = paragraphId();
+            tokens.push({id,bundle:bundle()});
+            return `<div class="standard" id="${id}" data-ref="${id}">${body()}</div>`;
+          }
+          const html = div(()=>mark("First")) +
+            div(()=>pending ? Array.from({length:count},()=>mark("Pending")).join("") : "Accepted") +
+            (split && !pending ? div(()=>"Second") : "") +
+            Array.from({length:rows},(_,i)=>div(()=>mark("Word "+i))).join("");
+          const id = selectChange ? changeId() : paragraphId();
+          return {id, html,tokens,changes,diagnostics:[],source:{diskHash:"new"}} as unknown as LiveRender & {id:string};
+        };
+        const previous = saved(accept,false), next = saved(!accept,otherFile);
+        const selected = "Word "+(rows-1);
+        store.applySelect(previous.tokens,previous.id,selected,false,baseCtx);
+        const update = pageUpdate(previous,next);
+        assert.ok(update?.paragraphs?.changes);
+        const result = store.rematch(previous,next,false,update)!;
+        assert.equal(result.stale,otherFile);
+        assert.equal(result.selectedText,selected);
+        const expected = resolveSelection(next.tokens,next.id,selected,false,{...baseCtx,diskHash:"new"});
+        if (!otherFile) assert.deepEqual(result,expected);
+        else assert.equal(result.line,undefined);
       }));
   });
 

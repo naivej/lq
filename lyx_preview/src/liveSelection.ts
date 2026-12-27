@@ -158,7 +158,13 @@ export function rematchSelection(
 // an owner only through an unchanged suffix verified by paragraphUpdate.
 // Inside the splice the original selection may no longer have one owner.
 function movedOwner(id: string | undefined, update: ParagraphUpdate | undefined): string | null | undefined {
-  if (!update || !id || update.before.length === update.after.length) return;
+  if (!update || !id) return;
+  if (update.changes && /^change-[1-9]\d*$/.test(id)) {
+    const {first, count, by} = update.changes;
+    const ordinal = Number(id.slice(7));
+    if (ordinal >= first && ordinal < first+count) return "change-"+(ordinal+by);
+  }
+  if (update.before.length === update.after.length) return;
   const index = update.before.findIndex(p => p.id === id);
   if (index !== -1) {
     return JSON.stringify(update.before[index]) === JSON.stringify(update.after[index]) ? undefined : null;

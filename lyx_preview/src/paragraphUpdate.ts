@@ -15,6 +15,8 @@ export interface ParagraphUpdate {
   after: Paragraph[];
   /** Unchanged following owners whose consecutive tok-N IDs moved. */
   tail?: number;
+  /** An unchanged run of later tracked changes, in old ordinal order. */
+  changes?: Shift;
 }
 
 const opening = /^<div class="standard( change-deleted)?" id="(tok-[1-9]\d*)" data-ref="\2"(?: style="text-align: (left|center|right|justify)")?>$/;
@@ -65,37 +67,65 @@ function readParagraphs(html: string, text: (value: string) => string | undefine
   return result;
 }
 
-// Splitting a Standard paragraph allocates another token. Read the
-// unchanged suffix backwards, comparing everything except consecutive
-// pairs of id and data-ref attributes. Named anchors stay byte-identical.
-function shiftedTail(a: string, b: string, start: number) {
-  const marker = ' id="tok-';
-  const pair = / id="tok-([1-9]\d*)" data-ref="tok-\1"/y;
-  const keepA = a.indexOf(">",start), keepB = b.indexOf(">",start);
-  let x = a.length, y = b.length, count = 0, first = 0, delta = 0;
-  for (;;) {
-    const i = a.lastIndexOf(marker, x - 1), j = b.lastIndexOf(marker, y - 1);
-    if (i <= keepA || j <= keepB) break;
-    pair.lastIndex = i;
-    const before = pair.exec(a);
-    const end = pair.lastIndex;
-    pair.lastIndex = j;
-    const after = pair.exec(b);
-    if (!before || !after || a.slice(end,x) !== b.slice(pair.lastIndex,y)) break;
-    const from = Number(before[1]), to = Number(after[1]);
-    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from === to) break;
-    if (count && (from !== first - 1 || to - from !== delta)) return;
-    first = from;
-    delta = to - from;
-    count++;
-    x = i;
-    y = j;
+// Compare from the end of the article. At each matching paragraph boundary
+// we know the entire suffix is identical, modulo consecutive pairs of id
+// and data-ref attributes. Paragraphs and change marks have separate ranks.
+interface Shift { first: number; count: number; by: number }
+
+function suffix(a: string, b: string, start: number) {
+  const pair = / id="(tok|change)-([1-9]\d*)" data-ref="\1-\2"/y;
+  function owner(html: string, cursor: number) {
+    const at = html.lastIndexOf(' id="',cursor-1);
+    if (at < start) return;
+    pair.lastIndex = at;
+    const match = pair.exec(html);
+    if (!match || pair.lastIndex < cursor) return;
+    const value = Number(match[2]);
+    if (!Number.isSafeInteger(value)) return;
+    return {at, name:match[1], value, matched:pair.lastIndex-cursor};
   }
-  if (!count) return;
-  const close = "</div>";
-  const left = a.lastIndexOf(close,x), right = b.lastIndexOf(close,y);
-  if (left < start || right < start || a.slice(left,x) !== b.slice(right,y)) return;
-  return {left:left+close.length, right:right+close.length, count, first, delta};
+  function sequence() {
+    let last = 0, by = 0, count = 0, saved = 0;
+    return {
+      add(from: number, to: number) {
+        if (!count) { last = from; by = to-from; }
+        if (!by || from !== last-count || by !== to-from) return false;
+        count++;
+        return true;
+      },
+      save() { saved = count; },
+      shift(): Shift | undefined {
+        return saved ? {first:last-saved+1, count:saved, by} : undefined;
+      },
+    };
+  }
+  const tokens = sequence(), changes = sequence();
+  let x = a.length, y = b.length, left = x, right = y;
+  while (x > start && y > start) {
+    if (a.charCodeAt(x-1) === b.charCodeAt(y-1)) {
+      if (a[x-1] === ">" && a.endsWith("</div>",x) && b.endsWith("</div>",y)) {
+        left = x;
+        right = y;
+        tokens.save();
+        changes.save();
+      }
+      x--;
+      y--;
+      continue;
+    }
+    const from = owner(a,x), to = owner(b,y);
+    if (!from || !to || from.name !== to.name || from.matched !== to.matched) break;
+    const range = from.name === "tok" ? tokens : changes;
+    if (!range.add(from.value,to.value)) break;
+    x = from.at;
+    y = to.at;
+  }
+  return {left, right, tokens:tokens.shift(), changes:changes.shift()};
+}
+
+export function localMarks(rows: Paragraph[]): string[] {
+  return rows.flatMap(p => p.children.flatMap(run =>
+    typeof run !== "string" && run.mark ? [run.mark.id] : []));
 }
 
 export function paragraphUpdate(a: string, b: string, budget: number, text: (value:string) => string | undefined): ParagraphUpdate | undefined {
@@ -107,30 +137,26 @@ export function paragraphUpdate(a: string, b: string, budget: number, text: (val
   if (first < marker.length || first === Math.min(a.length, b.length)) return;
   const start = a.lastIndexOf(marker, first - marker.length);
   if (start < 0 || first - start > budget) return;
-  const tail = shiftedTail(a,b,start);
-  let left = tail?.left ?? a.length, right = tail?.right ?? b.length;
-  if (!tail) {
-    while (left > start && right > start && a.charCodeAt(left - 1) === b.charCodeAt(right - 1)) {
-      left--;
-      right--;
-    }
-    const close = "</div>";
-    const end = (s: string, pos: number) => s.indexOf(close, Math.max(start, pos - close.length)) + close.length;
-    left = end(a, left);
-    right = end(b, right);
-    if (left < close.length || right < close.length || a.slice(left) !== b.slice(right)) return;
-  }
+  const {left, right, tokens, changes} = suffix(a,b,start);
   if (left + right - 2 * start > budget) return;
   const before = readParagraphs(a.slice(start, left), text);
   const after = readParagraphs(b.slice(start, right), text);
   if (!before || !after || before[0].id !== after[0].id) return;
-  if (tail) {
-    const base = tail.first - before.length;
+  const update: ParagraphUpdate = {before, after};
+  if (tokens) {
+    const base = tokens.first-before.length;
     const consecutive = (p:Paragraph, i:number) => p.id === "tok-" + (base+i);
-    if (after.length - before.length !== tail.delta || !before.every(consecutive) || !after.every(consecutive)) return;
-    return {before, after, tail:tail.count};
+    if (after.length - before.length !== tokens.by || !before.every(consecutive) || !after.every(consecutive)) return;
+    update.tail = tokens.count;
   }
-  return {before, after};
+  if (changes) {
+    const prior = localMarks(before), next = localMarks(after);
+    const base = changes.first-prior.length;
+    const consecutive = (id:string, i:number) => id === "change-" + (base+i);
+    if (next.length - prior.length !== changes.by || !prior.every(consecutive) || !next.every(consecutive)) return;
+    update.changes = changes;
+  }
+  return update;
 }
 
 /** Runs in the webview. Validate every existing node before the caller
@@ -190,47 +216,68 @@ export function stageParagraphs(update: ParagraphUpdate): (() => void) | undefin
     old.add(current);
     current = current.nextSibling;
   }
-  const tail: HTMLElement[] = [];
+  // Check every affected ID before detaching any nodes. A shrinking
+  // range may reuse IDs of removed owners, never those of a neighbor.
+  const article = first.closest("article.lyx-live")!;
+  function stageShift(prefix: string, shift?: Shift) {
+    const nodes: HTMLElement[] = [];
+    const {first:from, count, by} = shift ?? {first:0, count:0, by:0};
+    if (shift) {
+      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(count) || !Number.isSafeInteger(by) ||
+          from < 1 || count < 1 || !by || from+by < 1 || Math.abs(by) > 65536) return;
+      for (let i=0; i<count; i++) {
+        const id = prefix+(from+i);
+        const node = document.getElementById(id);
+        if (!node || node.dataset.ref !== id || !article.contains(node) || old.has(node.closest("div")!)) return;
+        nodes.push(node);
+      }
+      const start = by > 0 ? from+count : from+by;
+      for (let i=0; i<Math.abs(by); i++) {
+        const target = document.getElementById(prefix+(start+i));
+        if (target && !old.has(target.closest("div")!)) return;
+      }
+    }
+    function rename(i: number) {
+      const node = nodes[i];
+      node.id = prefix+(from+by+i);
+      node.dataset.ref = node.id;
+    }
+    return {
+      available(id: string) {
+        const node = document.getElementById(id);
+        return !node || old.has(node.closest("div")!) || nodes[Number(id.slice(prefix.length))-from] === node;
+      },
+      apply() {
+        if (by > 0) for (let i=nodes.length-1; i>=0; i--) rename(i);
+        if (by < 0) for (let i=0; i<nodes.length; i++) rename(i);
+      },
+    };
+  }
   const base = Number(update.before[0].id.slice(4));
-  const from = base + update.before.length;
   const delta = update.after.length - update.before.length;
   if (update.tail !== undefined) {
-    if (!Number.isSafeInteger(update.tail) || update.tail < 1 || !delta) return;
     const consecutive = (p:Paragraph, i:number) => p.id === "tok-" + (base+i);
     if (!update.before.every(consecutive) || !update.after.every(consecutive)) return;
-    const article = first.closest("article.lyx-live")!;
-    for (let i=0; i<update.tail; i++) {
-      const id = "tok-" + (from+i);
-      const node = document.getElementById(id);
-      if (!node || node.dataset.ref !== id || !article.contains(node)) return;
-      tail.push(node);
-    }
-    for (let i=0; i<delta; i++) {
-      if (document.getElementById("tok-" + (from+tail.length+i))) return;
-    }
   }
+  const tokens = stageShift("tok-", update.tail === undefined ? undefined :
+    {first:base+update.before.length, count:update.tail, by:delta});
+  const changes = stageShift("change-", update.changes);
+  if (!tokens || !changes) return;
   const fresh = document.createDocumentFragment();
   for (const p of update.after) {
-    const existing = document.getElementById(p.id);
-    if (existing && !old.has(existing) && tail[Number(p.id.slice(4))-from] !== existing) return;
+    if (!tokens.available(p.id)) return;
     const el = build(p);
     if (!el) return;
     for (const mark of el.querySelectorAll("ins,del")) {
-      const owner = document.getElementById(mark.id);
-      if (owner && !old.has(owner.closest("div")!)) return;
+      if (!changes.available(mark.id)) return;
     }
     fresh.append(el);
   }
-  function renumber(i: number) {
-    const node = tail[i];
-    node.id = "tok-" + (from + delta + i);
-    node.dataset.ref = node.id;
-  }
+  const parent = first.parentNode!;
   return () => {
-    // Move away from the splice on insertion, towards it after a removal.
-    if (delta > 0) for (let i=tail.length-1; i>=0; i--) renumber(i);
-    first.before(fresh);
     for (const el of old) el.remove();
-    if (delta < 0) for (let i=0; i<tail.length; i++) renumber(i);
+    tokens.apply();
+    changes.apply();
+    parent.insertBefore(fresh,current);
   };
 }

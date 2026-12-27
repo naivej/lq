@@ -1,4 +1,4 @@
-import type { AuthorRow } from "./previewChanges";
+import type { AuthorRow, ReviewerEdit } from "./previewChanges";
 import type { AuthorFilter, ChangeViewMode } from "./changeView";
 
 /** Embedded in the nonce-protected webview script. Keep browser dependencies inside this function. */
@@ -37,7 +37,7 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     }
   }
 
-  function applyFilter(force = false) {
+  function applyFilter(force = false, edit?: ReviewerEdit) {
     // Resolve only the authors that changed. Keep their IDs in the menu instead of
     // retaining a second copy of every change, paragraph and disclosure in JS.
     const paragraphs = new Set<Element>();
@@ -56,6 +56,8 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
       if (hide) hidden.add(box);
       else hidden.delete(box);
       for (const anchor of JSON.parse(box.dataset.anchors!) as (number | string)[]) {
+        // Retained marks already have the filter decorations for this panel.
+        if (edit && typeof anchor === "number" && (anchor <= edit.offset || anchor > edit.offset+edit.names.length)) continue;
         const id = typeof anchor === "number" ? "change-" + anchor : anchor;
         const el = document.getElementById(id);
         if (!el?.matches(changeSelector)) continue;
@@ -89,9 +91,42 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     updateFocus();
   }
 
+  // IDs in the checklist are the complete change order. Reconstruct the
+  // new groups only after checking that each old ID is present exactly once.
+  function revisedRows(edit: ReviewerEdit): AuthorRow[] | undefined {
+    const {length, offset, remove, names} = edit;
+    if (!Number.isSafeInteger(length) || !Number.isSafeInteger(offset) || !Number.isSafeInteger(remove) ||
+        offset < 0 || remove < 0 || offset+remove > length ||
+        !Array.isArray(names) || !names.every(name => typeof name === "string")) return;
+    const previous: string[] = [];
+    let count = 0;
+    for (const box of authors) {
+      let entries: unknown;
+      try { entries = JSON.parse(box.dataset.anchors!); } catch { return; }
+      if (!Array.isArray(entries)) return;
+      for (const n of entries) {
+        if (!Number.isSafeInteger(n) || n <= 0 || n > length || previous[n-1] !== undefined) return;
+        previous[n-1] = box.value;
+        count++;
+      }
+    }
+    if (count !== length) return;
+    const groups = new Map<string,AuthorRow>();
+    let ordinal = 0;
+    function add(name: string) {
+      let row = groups.get(name);
+      if (!row) groups.set(name,row = {name, anchors:[]});
+      row.anchors.push(++ordinal);
+    }
+    for (let i=0; i<offset; i++) add(previous[i]);
+    names.forEach(add);
+    for (let i=offset+remove; i<length; i++) add(previous[i]);
+    return [...groups.values()];
+  }
+
   // A saved paragraph can introduce the first reviewer or remove the last.
   // Keep the existing menu, its mode and its keyboard handlers in place.
-  function refresh(rows?: AuthorRow[], selected?: AuthorFilter) {
+  function refresh(rows?: AuthorRow[], selected?: AuthorFilter, edit?: ReviewerEdit) {
     if (!rows) {
       if (hidden.size) applyFilter(true);
       return;
@@ -129,7 +164,7 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
       }
       modes.find(button => button.dataset.mode === "clean")!.before(checklist);
     }
-    applyFilter(true);
+    applyFilter(!edit, edit);
   }
 
   function setMode(mode: ChangeViewMode) {
@@ -228,5 +263,5 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     }
   }
   applyFilter();
-  return { setMode, revealTarget, refresh };
+  return { setMode, revealTarget, refresh, revisedRows };
 }

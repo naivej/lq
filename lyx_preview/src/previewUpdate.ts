@@ -1,5 +1,5 @@
-import { paragraphUpdate, type ParagraphUpdate } from "./paragraphUpdate";
-import { changeAnchors, changesByAuthor, sameChangeOwners, type AuthorRow } from "./previewChanges";
+import { localMarks, paragraphUpdate, type ParagraphUpdate } from "./paragraphUpdate";
+import { changeAnchors, changesByAuthor, reviewerEdit, sameChangeOwners, type AuthorRow, type ReviewerEdit } from "./previewChanges";
 import type { LiveRender } from "./previewSession";
 
 const entities: Record<string, string> = {
@@ -14,6 +14,7 @@ export interface PageUpdate {
   edits: PageEdit[];
   paragraphs?: ParagraphUpdate;
   reviewers?: AuthorRow[];
+  reviewerEdit?: ReviewerEdit;
 }
 
 interface PageEdit {
@@ -62,8 +63,19 @@ export function unchangedOwner(previous: string, html: string, id: string, updat
   // already verified the rest of the element, including its dimensions.
   const image = update?.edits.find(edit => edit.image && edit.id === id);
   if (image) return image.before === image.after;
-  const body = ownerMarkup(previous, id);
-  return body !== undefined && body === ownerMarkup(html, id);
+  let body = ownerMarkup(previous, id);
+  if (body === undefined) return false;
+  if (update?.paragraphs?.changes) {
+    // An unchanged paragraph can contain shifted change IDs.
+    const {first, count, by} = update.paragraphs.changes;
+    body = body.replace(/ id="change-([1-9]\d*)" data-ref="change-\1"/g, (attr,n) => {
+      const ordinal = Number(n);
+      if (ordinal < first || ordinal >= first+count) return attr;
+      const mark = "change-"+(ordinal+by);
+      return ' id="'+mark+'" data-ref="'+mark+'"';
+    });
+  }
+  return body === ownerMarkup(html, id);
 }
 
 // When structural changes force a repaint an old ordinal may name a
@@ -178,9 +190,17 @@ export function pageUpdate(previous: LiveRender, next: LiveRender): PageUpdate |
   }
   const paragraphs = paragraphUpdate(a, b, 65536 - size, t => plain(t) ? decodePreviewText(t) : undefined);
   if (!paragraphs) return;
+  const shifted = paragraphs.changes;
+  if (shifted && (shifted.first+shifted.count-1 !== previous.changes.length ||
+      previous.changes.length+shifted.by !== next.changes.length)) return;
   if (sameOwners) return {edits, paragraphs};
+  if (shifted || next.changes.length > 4096) {
+    const patch = reviewerEdit(previous.changes, next.changes, localMarks(paragraphs.before),
+      localMarks(paragraphs.after), shifted?.count ?? 0);
+    if (!patch || patch.names.some(name => (size += name.length+1) > 65536)) return;
+    return {edits, paragraphs, reviewerEdit:patch};
+  }
   // Every split has its own checked names. Share just the new author rows.
-  if (next.changes.length > 4096) return;
   const reviewers: AuthorRow[] = [];
   for (const [name, group] of changesByAuthor(next.changes)) {
     const anchors = changeAnchors(next.changes, group);
