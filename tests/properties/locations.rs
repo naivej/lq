@@ -505,6 +505,7 @@ proptest! {
         }
         compact["tokens"] = tokens.into();
         let marks = &compact["changes"];
+        prop_assert_eq!(&marks["markedDisclosures"], &json!(true));
         let by = marks["by"].as_array().unwrap();
         let breaks = marks["breaks"].as_array().unwrap();
         let authors = marks["authors"].as_array().unwrap();

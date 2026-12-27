@@ -525,4 +525,59 @@ proptest! {
         prop_assert_eq!(r.changes.len(), expected.len());
         prop_assert!(!html.contains("<details"));
     }
+
+    // The work area marks each inset with its enclosing change. Preview
+    // must give the webview the same answer as finding the nearest live
+    // <ins> or <del>, including after an inner change ends.
+    #[test]
+    fn disclosures_follow_the_nearest_open_change_and_restore_the_outer_mark(
+        outer in prop::sample::select(vec!["", "inserted", "deleted"]),
+        rows in prop::collection::vec(
+            (
+                prop::sample::select(vec!["", "inserted", "deleted"]),
+                prop::sample::select(vec!["Foot", "Note Note", "Box Boxed", "Phantom Phantom"]),
+            ),
+            1..12,
+        ),
+        description in any::<bool>(),
+    ) {
+        let wrap = |kind: &str, body: String| {
+            if kind.is_empty() {
+                body
+            } else {
+                tracked(kind, &body)
+            }
+        };
+        let mut expected = vec![outer];
+        let mut body = String::new();
+        for (kind, inset) in rows {
+            let inner = plain_inset(inset, &plain_inset("Note Note", "Inner"));
+            body.push_str(&wrap(kind, inner));
+            let nearest = if kind.is_empty() { outer } else { kind };
+            expected.extend([nearest, nearest]);
+            body.push_str(&plain_inset("Foot", "After"));
+            expected.push(outer);
+        }
+        let name = if description { "Description" } else { "Standard" };
+        let block = "Term definition\n".to_owned() + &plain_inset("Box Boxed", &body);
+        let paragraph = wrap(outer, block) + &plain_inset("Note Note", "Outside");
+        expected.push("");
+        let (_, r) = render("\\author 17 \"Reviewer\"\n", &layout(name, &paragraph));
+        let actual = r
+            .html
+            .split("<details ")
+            .skip(1)
+            .map(|tail| {
+                let (attrs, _) = tail.split_once('>').unwrap();
+                if attrs.contains("data-change-kind=\"ins\"") {
+                    "inserted"
+                } else if attrs.contains("data-change-kind=\"del\"") {
+                    "deleted"
+                } else {
+                    ""
+                }
+            })
+            .collect::<Vec<_>>();
+        prop_assert_eq!(actual, expected);
+    }
 }

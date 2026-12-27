@@ -842,6 +842,7 @@ fn disclosure_open(
         write!(html, "{}", id.attrs()).unwrap();
     }
     html.push_str(extra_attrs);
+    html.push_str(ctx.changes.disclosure_mark());
     html.push_str(r#"><summary class=""#);
     push_escaped(html, sum_cls);
     html.push_str(r#"">"#);

@@ -16,6 +16,7 @@ pub(crate) struct PreviewChanges {
     // document order but close inside out when they contain other marks.
     text: String,
     scratch: String,
+    enclosing: Option<LiveChangeType>,
     pub(crate) columns: bool,
 }
 
@@ -39,6 +40,7 @@ impl Mark {
 
 pub(super) struct Run<'a> {
     index: usize,
+    parent: Option<LiveChangeType>,
     pub author_id: i32,
     pub type_: LiveChangeType,
     pub slot: u32,
@@ -96,6 +98,16 @@ impl Snippet {
 }
 
 impl PreviewChanges {
+    /// The nearest open <ins> or <del> owns a disclosure's label and
+    /// expanded box. The webview can paint both without walking the page.
+    pub(super) fn disclosure_mark(&self) -> &'static str {
+        match self.enclosing {
+            Some(LiveChangeType::Inserted) => r#" data-change-kind="ins""#,
+            Some(LiveChangeType::Deleted) => r#" data-change-kind="del""#,
+            None => "",
+        }
+    }
+
     // Author numbers are local to the file. A child can use the same
     // number for another author, who must get a new color and name.
     pub(super) fn begin<'a>(
@@ -126,6 +138,7 @@ impl PreviewChanges {
         });
         Run {
             index,
+            parent: self.enclosing.replace(type_.clone()),
             type_,
             author_id: id,
             slot: author % super::mapping::AUTHOR_COLOR_COUNT,
@@ -138,6 +151,7 @@ impl PreviewChanges {
     }
 
     pub(super) fn complete(&mut self, mut run: Run<'_>, paragraph_break: bool) {
+        self.enclosing = run.parent;
         let mark = &mut self.rows[run.index];
         let start = self.text.len();
         self.text.push_str(run.stamp);
@@ -176,8 +190,9 @@ impl Serialize for PreviewChanges {
         if !self.columns {
             return serializer.collect_seq(self.entries());
         }
-        let mut out = serializer.serialize_struct("ChangeColumns", 5)?;
+        let mut out = serializer.serialize_struct("ChangeColumns", 6)?;
         let rows = &self.rows;
+        out.serialize_field("markedDisclosures", &true)?;
         out.serialize_field("authors", &self.authors)?;
         out.serialize_field(
             "by",
