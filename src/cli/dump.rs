@@ -1,8 +1,9 @@
 //! `lq dump` — stream full or depth-limited documents.
 
+mod document;
+
 use super::common::{
     CliError, ParsedArgs, assert_no_selector_mistakes, load_lyx_full, print_json, push_warning,
-    read_lyx_source,
 };
 use crate::annotated::Annotated;
 use crate::ast::{Document, NodeId, Syntax};
@@ -59,12 +60,11 @@ pub fn run_dump(
 ) -> Result<(), CliError> {
     let depth = flags.str("depth").map(parse_depth).transpose();
     let Some(selector) = selector else {
-        let text = read_lyx_source(file_path)?;
         // Preserve the file error if both the file and the flag are invalid.
         let limit = depth
             .as_ref()
             .map_or(0, |depth| depth.unwrap_or(usize::MAX));
-        let tree = super::projection::Projection::scan(&text, None, limit)?;
+        let tree = document::DocumentDump::read(file_path, limit)?;
         if let Some(limit) = depth?
             && limit > tree.depth
         {
@@ -75,7 +75,7 @@ pub fn run_dump(
         }
         print_json(Dump {
             count: None,
-            data: tree.document(),
+            data: tree,
         });
         return Ok(());
     };

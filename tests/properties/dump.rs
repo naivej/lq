@@ -103,4 +103,60 @@ proptest! {
         prop_assert_eq!(&error["code"], "INVALID_FLAG");
         prop_assert!(error.get("data").is_none());
     }
+
+    #[test]
+    fn a_depth_cutoff_keeps_counts_and_change_state_across_omitted_windows(
+        depth in 0..=4usize,
+        crlf in any::<bool>(),
+        deleted in any::<bool>(),
+        blocks in 1..8usize,
+        width in 32_768..70_000usize,
+        bad_tail in any::<bool>(),
+    ) {
+        let work = WorkDir::new();
+        let home = IsolatedHome::new();
+        let file = work.path().join("cut.lyx");
+        let marker = if deleted { "deleted" } else { "inserted" };
+        let make = |piece: &str| {
+            let mut src = format!(
+                "#LyX\n\\begin_document\n\\begin_header\n\\end_header\n\\begin_body\n\\change_{marker} 1 42\n"
+            );
+            for i in 0..blocks {
+                src.push_str(&format!(
+                    "\\begin_layout Standard\nbefore {i}\n\\begin_inset ERT\n"
+                ));
+                for _ in 0..7 {
+                    src.push_str(piece);
+                    src.push_str("\n\\begin_layout Plain Layout\n\\end_layout\n");
+                }
+                src.push_str("\\end_inset\nafter\n\\end_layout\n\n");
+            }
+            src.push_str("\\change_unchanged\n\\begin_layout Empty\n\\end_layout\n\\end_body\n\\end_document\n");
+            if crlf { src.replace('\n', "\r\n") } else { src }
+        };
+        fs::write(&file, make("λ")).unwrap();
+        let expected = run_cli_with(&["dump", path_arg(&file)], &home, work.path());
+        prop_assert_eq!(expected.code, 0);
+        let mut expected = json_stdout(&expected);
+        cut(&mut expected["data"], depth);
+        let mut large = make(&"λ".repeat(width));
+        if bad_tail {
+            large.push_str("\\end_document\n");
+        }
+        fs::write(&file, large).unwrap();
+        let result = run_cli_with(
+            &["dump", path_arg(&file), "--depth", &depth.to_string()],
+            &home,
+            work.path(),
+        );
+        let actual = json_stdout(&result);
+        if bad_tail {
+            prop_assert_eq!(result.code, 1);
+            prop_assert_eq!(&actual["code"], "PARSE_ERROR");
+            prop_assert!(actual.get("data").is_none());
+        } else {
+            prop_assert_eq!(result.code, 0);
+            prop_assert_eq!(actual, expected);
+        }
+    }
 }

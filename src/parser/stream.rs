@@ -47,6 +47,39 @@ pub(crate) struct SavedWindow {
 }
 
 impl SavedWindow {
+    /// A pipe, a small document or a file with an unusually long line.
+    pub(crate) fn document(
+        text: String,
+        visit: impl FnMut(usize, u32, Syntax<'_>),
+    ) -> Result<Self, ParseError> {
+        super::visit_document(&text, visit)?;
+        Ok(Self {
+            before: Progress::default(),
+            text,
+        })
+    }
+
+    /// Replay a successfully checked batch on demand. The bytes and the
+    /// parser stack are identical to those of the validation pass.
+    pub(crate) fn events(&self) -> impl Iterator<Item = (usize, u32, Syntax<'_>)> {
+        let mut scanner = self.before.resume();
+        let mut notes = Vec::new();
+        self.text.split('\n').filter_map(move |line| {
+            let mut event = None;
+            scanner
+                .feed(
+                    std::iter::once(line),
+                    false,
+                    &mut notes,
+                    &mut |depth, line, kind| {
+                        event = Some((depth, line, kind));
+                    },
+                )
+                .expect("validated input");
+            event
+        })
+    }
+
     pub(crate) fn first_line(&self) -> usize {
         self.before.lines.saturating_add(1)
     }
@@ -57,12 +90,27 @@ impl SavedWindow {
     ) -> Result<(), ParseError> {
         self.before
             .resume()
-            .feed(&self.text, false, &mut Vec::new(), &mut visit)
+            .feed(self.text.split('\n'), false, &mut Vec::new(), &mut visit)
             .map(drop)
     }
 }
 
 impl<'a> Window<'a> {
+    /// Copy the backing bytes only if an event will be needed again.
+    pub(crate) fn retain(
+        self,
+        mut needed: impl FnMut(usize, u32, Syntax<'a>) -> bool,
+    ) -> Result<Option<SavedWindow>, ParseError> {
+        let before = self.progress.clone();
+        let text = self.text;
+        let mut keep = false;
+        self.visit(|d, l, k| keep |= needed(d, l, k))?;
+        Ok(keep.then(|| SavedWindow {
+            before,
+            text: text.to_owned(),
+        }))
+    }
+
     pub(crate) fn save(&self) -> SavedWindow {
         SavedWindow {
             before: self.progress.clone(),
@@ -82,7 +130,7 @@ impl<'a> Window<'a> {
         mut visit: impl FnMut(usize, u32, Syntax<'a>),
     ) -> Result<usize, ParseError> {
         let mut scan = self.progress.resume();
-        scan.feed(self.text, false, &mut Vec::new(), &mut visit)?;
+        scan.feed(self.text.split('\n'), false, &mut Vec::new(), &mut visit)?;
         *self.progress = Progress {
             open: scan
                 .stack
@@ -244,7 +292,10 @@ mod tests {
             let result = visit_document(&text, |d, l, k| expected.push((d, l, k.into_owned())));
             let mut actual = Vec::new();
             let streamed = windows(text.as_bytes(), size, |_| false, |window| {
-                window.visit(|d, l, k| actual.push((d, l, k.into_owned())))
+                if let Some(batch) = window.retain(|_, _, _| true)? {
+                    actual.extend(batch.events().map(|(d, l, k)| (d, l, k.into_owned())));
+                }
+                Ok(())
             });
             match (result, streamed) {
                 (Ok(()), Ok(true)) => prop_assert_eq!(actual, expected),

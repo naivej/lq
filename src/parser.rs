@@ -264,7 +264,7 @@ fn scan<'a>(
     let mut scanner = Scanner::default();
     let mut notes = Vec::new();
     let recover = mode == Mode::Recover;
-    let complete = scanner.feed(text, recover, &mut notes, visit)?;
+    let complete = scanner.feed(text.split('\n'), recover, &mut notes, visit)?;
     if complete {
         return Ok(notes);
     }
@@ -291,13 +291,13 @@ impl<'a> Scanner<'a> {
     /// True only at the explicit end of a recovered Preview document.
     fn feed<'s: 'a>(
         &mut self,
-        text: &'s str,
+        lines: impl Iterator<Item = &'s str>,
         recover: bool,
         notes: &mut Vec<String>,
         visit: &mut dyn FnMut(usize, u32, Syntax<'s>),
     ) -> Result<bool, ParseError> {
         let stack = &mut self.stack;
-        for line in text.split('\n') {
+        for line in lines {
             let line = line.strip_suffix('\r').unwrap_or(line);
             if self.lines == u32::MAX as usize {
                 return Err(ParseError {

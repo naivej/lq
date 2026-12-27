@@ -77,7 +77,7 @@ pub(super) fn run_read(
         if text_only {
             return text::read_selected(&source, selected, count, source_lines);
         }
-        let rows = super::projection::Projection::scan(&source, Some(selected), usize::MAX)?;
+        let rows = super::projection::Projection::scan(&source, selected)?;
         print_json(Read {
             count: rows.count(),
             data: rows.selected(source_lines),
