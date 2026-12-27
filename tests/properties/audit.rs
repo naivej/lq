@@ -706,4 +706,71 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn label_filters_join_each_shared_number_and_caption_to_only_its_own_key(
+        name in prop::sample::select(vec![
+            "An ending Σ",
+            "A place é字",
+            "Second\t Part",
+            "INCİR",
+            "  Two   spaces  ",
+        ]),
+        title in prop::sample::select(vec!["Name Σ", "ΛΟΓΟΣ", "A heading", "Symbols 🙂ß", ""]),
+        suffix in prop::sample::select(vec!["Σ", "İ", "é", "🙂Φ", "K"]),
+        per_title in 1..7usize,
+        sample in any::<usize>(),
+        how in 0..8usize,
+        number in any::<bool>(),
+    ) {
+        let session = MutationSession::new();
+        let mut body = layout("Standard", &label("loose"));
+        for (i, heading) in [name, title, name].iter().enumerate() {
+            body.push_str(&layout("Section", &format!("{heading}\n")));
+            for j in 0..per_title {
+                body.push_str(&layout("Standard", &label(&format!("K{i}{suffix}{j}"))));
+            }
+        }
+        let file = session.write_lyx("shared.lyx", &body, "\\textclass article\n");
+        let all = outline(&session, &file, &["label"]);
+        let rows = all["labels"].as_array().unwrap();
+        let chosen = &rows[1 + sample % (per_title * 3)];
+        let field = |row: &Value, key: &str| row[key].as_str().unwrap_or("").to_owned();
+        let displayed = field(chosen, "number");
+        let caption = field(chosen, "caption");
+        let key = field(chosen, "key");
+        let last = caption.chars().next_back().unwrap_or(' ');
+        let pattern = match how {
+            0 => format!("{last} K"),
+            1 => format!("{displayed} {caption}"),
+            2 => key.clone(),
+            3 => format!("{caption} {key}"),
+            4 => String::from(" "),
+            5 => format!("{last} {key}").to_lowercase(),
+            6 => String::from("Ξ Λ"),
+            _ => format!("{displayed} {caption} {key}").to_uppercase(),
+        };
+        let mut args = vec!["label", "--filter", &pattern];
+        let numbered = number && !displayed.is_empty();
+        if numbered {
+            args.extend(["--number", &displayed]);
+        }
+        let matches = outline(&session, &file, &args);
+        let expected = rows
+            .iter()
+            .filter(|row| {
+                let number = field(row, "number");
+                let value = [number.as_str(), &field(row, "caption"), &field(row, "key")]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (!numbered || number == displayed)
+                    && value.to_lowercase().contains(&pattern.to_lowercase())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        prop_assert_eq!(matches["labels"].as_array(), Some(&expected));
+        prop_assert_eq!(&matches["unused"], &all["unused"]);
+    }
 }
