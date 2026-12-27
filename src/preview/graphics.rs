@@ -6,7 +6,7 @@ use files::{PendingRaster, RasterChecks, RenderAssets, publish_raster, validated
 pub(crate) use icons::{Icons, ToolbarImage};
 
 use super::Article;
-use super::insets::{graphic_file_attrs, graphic_inline_attrs};
+use super::insets::graphic_file_attrs;
 use crate::cache::{hash_bytes, hash_file, max_cache_entries, prune_raster_dir};
 
 use std::collections::{HashMap, HashSet};
@@ -233,19 +233,20 @@ impl RasterImages {
     }
 
     pub(crate) fn enable_legacy_output(&mut self, cache: &Path, document: &Path) {
-        if self.max_entries > 0 {
+        let storage = (self.max_entries > 0).then(|| {
             let document = document
                 .canonicalize()
-                .unwrap_or_else(|_| document.to_path_buf());
-            let identity = hash_bytes(document.as_os_str().as_encoded_bytes());
-            self.legacy = Some(LegacyRasters {
-                cache: cache.to_path_buf(),
-                identity,
-                images: Vec::new(),
-                published: HashSet::new(),
-                inline_size: 0,
-            });
-        }
+                .unwrap_or_else(|_| document.to_owned());
+            LegacyDirectory {
+                cache: cache.to_owned(),
+                identity: hash_bytes(document.as_os_str().as_encoded_bytes()),
+            }
+        });
+        // Even a cache-free response should own only one image per source.
+        self.legacy = Some(LegacyRasters {
+            storage,
+            ..Default::default()
+        });
     }
 
     pub(crate) fn get(&mut self, source: &Path, magick: Option<&Path>) -> Option<&RasterImage> {
@@ -293,9 +294,11 @@ fn resolve_raster(
     if !source.is_file() {
         return None;
     }
-    let filename = (cache_dir.is_some() || assets.is_some() || legacy.is_some())
-        .then(|| raster_name(source))
-        .flatten();
+    let filename = (cache_dir.is_some()
+        || assets.is_some()
+        || legacy.as_ref().is_some_and(|r| r.storage.is_some()))
+    .then(|| raster_name(source))
+    .flatten();
     let asset = assets
         .zip(filename.as_deref())
         .map(|(assets, name)| assets.dir.join(name));
@@ -371,8 +374,11 @@ fn resolve_raster(
     if let Some(legacy) = legacy {
         let id = legacy.images.len();
         // The source and recipe stay stable when ImageMagick varies PNG metadata.
-        let identity =
-            filename.map_or_else(|| hash_bytes(&png), |name| hash_bytes(name.as_bytes()));
+        let identity = if legacy.storage.is_some() {
+            filename.map_or_else(|| hash_bytes(&png), |name| hash_bytes(name.as_bytes()))
+        } else {
+            String::new()
+        };
         legacy.images.push(LegacyRaster { identity, png });
         return Some(RasterImage {
             source: RasterSource::Deferred(id),
@@ -386,9 +392,14 @@ fn png_data_uri(png: &[u8]) -> String {
     format!("{PNG_DATA_URI_PREFIX}{}", base64_encode(png))
 }
 
-struct LegacyRasters {
+struct LegacyDirectory {
     cache: PathBuf,
     identity: String,
+}
+
+#[derive(Default)]
+struct LegacyRasters {
+    storage: Option<LegacyDirectory>,
     images: Vec<LegacyRaster>,
     published: HashSet<PathBuf>,
     inline_size: usize,
@@ -416,7 +427,7 @@ impl LegacyRasters {
         {
             return None;
         }
-        let (dir, _lock) = self.open_asset_directory(true).ok()?;
+        let (dir, _lock) = self.storage.as_ref()?.open(true).ok()?;
         let path = dir.join(format!("{}.png", hash_bytes(name.as_bytes())));
         if !self.published.contains(&path) && !frame.refresh_asset(&path) {
             return None;
@@ -429,12 +440,15 @@ impl LegacyRasters {
         let use_files = !self.published.is_empty()
             || (!self.images.is_empty()
                 && self.inline_size.saturating_add(body_bytes()) > INLINE_PREVIEW_BUDGET);
-        let assets = self.open_asset_directory(use_files).ok();
+        let assets = self
+            .storage
+            .as_ref()
+            .and_then(|storage| storage.open(use_files).ok());
         let mut referenced = self.published;
         let now = SystemTime::now();
         let attrs: Vec<_> = self
             .images
-            .iter()
+            .into_iter()
             .map(|image| {
                 if use_files && let Some((dir, _lock)) = &assets {
                     let file = dir.join(format!("{}.png", image.identity));
@@ -448,7 +462,14 @@ impl LegacyRasters {
                         return graphic_file_attrs(&file);
                     }
                 }
-                graphic_inline_attrs(&png_data_uri(&image.png))
+                // The encoder emits ASCII without HTML metacharacters. Write directly
+                // into the final attribute instead of copying the entire URL twice.
+                let mut attr = String::with_capacity(inline_size(image.png.len()) + 7);
+                attr.push_str(" src=\"");
+                attr.push_str(PNG_DATA_URI_PREFIX);
+                append_base64(&mut attr, &image.png);
+                attr.push('"');
+                attr
             })
             .collect();
         if let Some((dir, _lock)) = assets {
@@ -456,8 +477,10 @@ impl LegacyRasters {
         }
         attrs
     }
+}
 
-    fn open_asset_directory(&self, create: bool) -> io::Result<(PathBuf, fs::File)> {
+impl LegacyDirectory {
+    fn open(&self, create: bool) -> io::Result<(PathBuf, fs::File)> {
         if create {
             fs::create_dir_all(&self.cache)?;
         }
@@ -581,8 +604,13 @@ fn record_magick_spawn() {
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    append_base64(&mut out, bytes);
+    out
+}
+
+fn append_base64(out: &mut String, bytes: &[u8]) {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
     let mut i = 0;
     while i + 3 <= bytes.len() {
         let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | bytes[i + 2] as u32;
@@ -606,13 +634,13 @@ fn base64_encode(bytes: &[u8]) -> String {
         out.push(T[((n >> 6) & 63) as usize] as char);
         out.push('=');
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::files::{copy_raster, open_cached_raster, publish_from};
     use super::*;
+    use crate::preview::insets::graphic_inline_attrs;
     use flate2::write::{GzEncoder, ZlibEncoder};
     use flate2::{Compression, Crc};
     use std::io::Write;
@@ -783,6 +811,38 @@ mod tests {
             prop_assert!(!actual.contains("data-lq-"));
             prop_assert_eq!(actual.contains("data-filepath="), margin > 0);
             prop_assert_eq!(actual.contains(&png_data_uri(PNG_FIXTURE)), margin <= 0);
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn disabled_cache_keeps_one_inline_image_per_source_even_over_budget(
+            tail in prop::collection::vec(any::<u8>(), 0..100),
+            count in 1..15usize,
+            over in any::<bool>(),
+        ) {
+            // Seed the converted image bytes so this property never has
+            // to start ImageMagick. Output caching has its own directory.
+            let dir = temp_dir("inline-only");
+            let cache = dir.join("no-cache");
+            let mut graphics = RasterImages::new(None, None);
+            graphics.max_entries = 0;
+            graphics.enable_legacy_output(&cache, &dir.join("chapter.lyx"));
+            let bytes = [PNG_FIXTURE, &tail].concat();
+            let expected = graphic_inline_attrs(&png_data_uri(&bytes));
+            let legacy = graphics.legacy.as_mut().expect("standalone image table");
+            legacy.images.push(LegacyRaster {
+                identity: "graph".to_owned(),
+                png: bytes,
+            });
+            if over {
+                legacy.inline_size = INLINE_PREVIEW_BUDGET;
+            }
+            let markers = r#"<img data-lq-raster="0">"#.repeat(count);
+            let mut page = Article::new(markers.into(), Vec::new());
+            graphics.resolve(&mut page, 0);
+            prop_assert_eq!(page.rasters.len(), 1);
+            prop_assert_eq!(page.to_string(), format!("<img{expected}>").repeat(count));
+            prop_assert!(!cache.exists());
             fs::remove_dir_all(dir).unwrap();
         }
 
