@@ -1,4 +1,4 @@
-// node --expose-gc tools/measure-tokens.cjs path/to/out=path/to/lq [...]
+// node --expose-gc tools/measure-tokens.cjs [--paragraphs=N] path/to/out=path/to/lq [...]
 //
 // Actual extension runner with an isolated working directory and local files.
 // Capture byte counts on the same stdout stream the adapter consumes.
@@ -7,7 +7,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const median = times => Number(times.sort((a, b) => a - b)[times.length >> 1].toFixed(3));
-const builds = process.argv.slice(2);
+const args = process.argv.slice(2);
+const sizes = args.filter(arg => arg.startsWith("--paragraphs=")).map(arg => Number(arg.slice(13)));
+const builds = args.filter(arg => !arg.startsWith("--paragraphs="));
+assert.ok(sizes.every(n => Number.isSafeInteger(n) && n > 0), "Pass a positive paragraph count");
 assert.ok(global.gc && builds.length, "Pass --expose-gc and at least one compiled directory and binary pair");
 
 async function measure(build, file) {
@@ -99,9 +102,21 @@ async function main() {
       column.repeat(8) + ("<row>\n" + cell.repeat(8) + "</row>\n").repeat(1024) +
       "</lyxtabular>\n\\end_inset\n\\end_layout\n";
     const rows = [];
-    for (const file of [create("paragraphs.lyx", paragraph.repeat(20000)), create("master.lyx", include.repeat(80)),
-      create("changes.lyx", tracked), create("notes.lyx", foot.repeat(8000)), create("table.lyx", table)]) {
-      for (const build of builds) rows.push(await measure(build, file));
+    const files = sizes.length
+      ? sizes.map(n => create(n + "-paragraphs.lyx", paragraph.repeat(n)))
+      : [create("paragraphs.lyx", paragraph.repeat(20000)), create("master.lyx", include.repeat(80)),
+        create("changes.lyx", tracked), create("notes.lyx", foot.repeat(8000)), create("table.lyx", table)];
+    for (const file of files) {
+      for (const build of builds) {
+        try {
+          rows.push(await measure(build, file));
+        } catch (error) {
+          // A requested size can cross the adapter's real guard. Do not
+          // relax the limit or report partial bytes as a successful render.
+          if (!sizes.length || error.code !== "OUTPUT_LIMIT") throw error;
+          rows.push({build, file: path.basename(file), count: error.code});
+        }
+      }
     }
     console.table(rows);
   } finally {
