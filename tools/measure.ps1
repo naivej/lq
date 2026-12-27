@@ -434,8 +434,8 @@ Set-Content -LiteralPath $referencesDoc -Encoding utf8NoBOM -Value $sample.Repla
 # A reference audit needs keys and parse coverage, while bib needs entries.
 $paper = Join-Path $dir 'paper.lyx'
 $bibliography = Join-Path $dir 'bibliography.lyx'
-if ('20k bibliography path' -match $Filter) {
-    $reference = @"
+if ('20k bibliography path' -match $Filter -or ($LargeReads -and '64MiB bibliography path' -match $Filter)) {
+    $bibBlock = @"
 \begin_layout Standard
 \begin_inset CommandInset bibtex
 LatexCommand bibtex
@@ -443,7 +443,7 @@ bibfiles "library"
 \end_inset
 \end_layout
 "@
-    Set-Content -LiteralPath $bibliography -Encoding utf8NoBOM -Value $sample.Replace($body, "$body$reference`n")
+    Set-Content -LiteralPath $bibliography -Encoding utf8NoBOM -Value $sample.Replace($body, "$body$bibBlock`n")
     Set-Content -LiteralPath (Join-Path $dir 'library.bib') -Encoding utf8NoBOM -Value '@book{intro, title={Introduction}}'
 }
 $bib = Join-Path $dir 'refs.bib'
@@ -720,6 +720,19 @@ if ($LargeEdits) {
     $cases['1M descendant set'] = 'set', $edit, 'layout text:property(emph):last', 'Revised'
 }
 if ($LargeReads) {
+    if ('64MiB bibliography path' -match $Filter) {
+        $bookWithBib = Join-Path $dir 'book-bib.lyx'
+        $stream = [IO.StreamWriter]::new($bookWithBib,$false,[Text.UTF8Encoding]::new($false))
+        try {
+            $stream.Write($sample.Substring(0,$sample.IndexOf($body)))
+            for ($i=0; $i -lt 64; $i++) { $stream.Write($batch) }
+            $stream.WriteLine($bibBlock)
+            $stream.Write($sample.Substring($sample.IndexOf($body)+$body.Length))
+        } finally { $stream.Dispose() }
+        $cases['64MiB bibliography path'] = 'bib', $bookWithBib
+    }
+    $cases['64MiB all body'] = 'read', $proseFile, 'body'
+    $cases['1M nested matches'] = 'read', $million, 'layout, text:property(emph)'
     $cases['64MiB shallow dump'] = 'dump', $proseFile, '--depth', '2'
     $cases['64MiB full dump'] = 'dump', $proseFile
     $cases['64MiB all paragraphs'] = 'read', $proseFile, 'layout[Standard]'
