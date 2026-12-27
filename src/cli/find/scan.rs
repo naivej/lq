@@ -199,7 +199,7 @@ pub(super) fn excerpts<'a>(
         if outer.is_some_and(|start| depth <= start) {
             outer = None;
         }
-        let block = addresses.record(depth, kind);
+        let block = addresses.record(depth, line, kind, &hidden);
         let address = if hits.next_if_eq(&line).is_some() {
             outer.get_or_insert(depth);
             block
@@ -240,7 +240,7 @@ impl Serialize for Excerpts<'_> {
             {
                 self.query.plain(
                     &mut paragraphs,
-                    self.addresses.visible_selector(address),
+                    self.addresses.selector(address),
                     text,
                     owner.line,
                     child.line,
@@ -257,7 +257,7 @@ impl Serialize for Excerpts<'_> {
             for (node, address) in owners.drain(..) {
                 self.query
                     .paragraph(&mut paragraphs, &tree.doc, &prose, node, || {
-                        self.addresses.visible_selector(address)
+                        self.addresses.selector(address)
                     })?;
             }
             tree.clear();
