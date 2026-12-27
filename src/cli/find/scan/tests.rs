@@ -233,4 +233,76 @@ proptest! {
         let actual = search.finish(&pattern, false);
         prop_assert_eq!(actual, runs.iter().any(|run| run.contains(&needle)));
     }
+
+    #[test]
+    fn saved_excerpts_use_the_same_runs_lines_and_markers_as_the_full_tree(
+        groups in prop::collection::vec(prop::collection::vec(0..17usize, 0..25), 1..14),
+        needle in prop::sample::select(vec![
+            "α", "β", "αβ", "\\", "β α", "[αβ]+", "^α", "β$", "🙂", ".",
+        ]),
+        word in any::<bool>(),
+        regex in any::<bool>(),
+        source_lines in any::<bool>(),
+        capacity in 1..120usize,
+    ) {
+        use crate::address::build_query_index;
+        use crate::cli::find::Paragraphs;
+        let mut text = String::from("#LyX\n\\begin_document\n\\begin_body\n");
+        let parts = [
+            "α\n",
+            "β\n",
+            "αβ β α\n",
+            "🙂\n",
+            "\\series bold\n",
+            "\\change_deleted 1 101\n",
+            "\\change_inserted 2 202\n",
+            "\\change_unchanged\n",
+            "\\SpecialChar ldots\n",
+            "\\backslash\n",
+            "α\\SpecialChar LyX\n",
+            "\n",
+            "\\begin_inset Foot\n\\begin_layout Plain Layout\nαβ🙂\n\\end_layout\n\\end_inset\n",
+            "\\begin_inset space ~\n\\end_inset\n",
+            "\\begin_inset Quotes eld\n\\end_inset\n",
+            "\\begin_inset Note Note\n\\begin_layout Plain Layout\nα\n\\end_layout\n\\end_inset\n",
+            "\\begin_deeper\nβ\n\\end_deeper\n",
+        ];
+        for group in groups {
+            text.push_str("\\begin_layout Standard\n");
+            for i in group {
+                text.push_str(parts[i]);
+            }
+            text.push_str("\\end_layout\n");
+        }
+        text.push_str("\\end_body\n\\end_document\n");
+        let pattern = Pattern::new(needle, regex && needle != "\\", false)
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        let query = || Query {
+            pattern: &pattern,
+            word,
+            source_lines,
+        };
+        let doc = parse(&text, false).unwrap();
+        let index = build_query_index(&doc, doc.root());
+        let expected = serde_json::to_string(&Paragraphs {
+            doc: &doc,
+            index: &index,
+            selected: None,
+            query: query(),
+        })
+        .unwrap();
+        let mut capture = Capture::default();
+        let mut stream = WindowSearch::new(&pattern, word, None, Some(&mut capture)).unwrap();
+        let complete = windows(
+            text.as_bytes(),
+            capacity,
+            HiddenInsets::needs_index,
+            |window| stream.visit(window),
+        )
+        .unwrap();
+        prop_assert!(complete);
+        prop_assert!(stream.finish().is_some());
+        let actual = capture.excerpts(query()).unwrap();
+        prop_assert_eq!(serde_json::to_string(&actual).unwrap(), expected);
+    }
 }
