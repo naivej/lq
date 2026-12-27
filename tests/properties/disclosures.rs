@@ -399,7 +399,14 @@ proptest! {
             ]
         );
         prop_assert_eq!(response.html.matches("class=\"standard\"").count(), 2);
-        prop_assert_eq!(response.html.matches(&text).count(), 2);
+        // "e wrap" can also occur inside class="disclose wrap".
+        let visible = response
+            .html
+            .split('>')
+            .filter_map(|tail| tail.split_once('<'))
+            .filter(|(content, _)| content.trim() == text)
+            .count();
+        prop_assert_eq!(visible, 2, "{}", response.html);
     }
 
     // The same paragraph may cross several output batches. Its size must
