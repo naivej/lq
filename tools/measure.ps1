@@ -7,6 +7,7 @@ param(
     [switch] $LongRanges,
     [switch] $DeepPreview,
     [switch] $LargeReads,
+    [switch] $LargeEdits,
     [switch] $KeepInputs,
     [Alias('InstalledCitations')]
     [switch] $InstalledLyX
@@ -675,10 +676,10 @@ if ($DeepPreview) {
 }
 # A million syntax nodes. Keep this optional for builds that allocate a
 # full document and traversal state even when asked for just one match.
-if ($LargeReads) {
+if ($LargeReads -or $LargeEdits) {
     $million = Join-Path $dir 'million.lyx'
     $proseFile = Join-Path $dir 'book.lyx'
-    if ($Filter -eq '.' -or '64MiB layout count' -match $Filter -or '64MiB styled count' -match $Filter -or
+    if ($LargeEdits -or $Filter -eq '.' -or '64MiB layout count' -match $Filter -or '64MiB styled count' -match $Filter -or
         '64MiB layout last' -match $Filter -or '64MiB search count' -match $Filter -or '64MiB phrase count' -match $Filter -or
         '64MiB early layout' -match $Filter -or '64MiB middle text' -match $Filter -or '64MiB last odd layout' -match $Filter) {
         # Long paragraphs are split across physical lines by the LyX writer.
@@ -692,6 +693,19 @@ if ($LargeReads) {
             $stream.Write($sample.Substring($sample.IndexOf($body)+$body.Length))
         } finally { $stream.Dispose() }
     }
+    $styled = "\begin_layout Standard`nA`n\emph on`nstyled`n\emph default`ndone`n\series bold`nend`n\end_layout`n"
+    Set-Content -LiteralPath $million -Encoding utf8NoBOM -Value $sample.Replace($body, $styled * 125000)
+}
+if ($LargeEdits) {
+    $cases['64MiB set paragraph'] = 'set', $edit, 'layout[Standard]:nth-match(32768)', 'Revised'
+    $cases['64MiB set undo'] = 'undo', $edit
+    $cases['64MiB find replace'] = 'set', $edit, 'layout:last', 'revised', '--find', 'ordinary'
+    $cases['64MiB insert'] = 'insert', $edit, 'layout:last', 'after', '--layout', 'Standard', '--text', 'Added'
+    $cases['64MiB insert undo'] = 'undo', $edit
+    $cases['64MiB delete'] = 'delete', $edit, 'layout:first'
+    $cases['1M styled set'] = 'set', $edit, 'layout:property(emph):last', 'Revised'
+}
+if ($LargeReads) {
     $cases['64MiB layout count'] = 'read', $proseFile, 'layout[Standard]', '--count'
     $cases['64MiB styled count'] = 'read', $proseFile, 'text:property(emph)', '--count'
     $cases['64MiB layout last'] = 'read', $proseFile, 'layout:last'
@@ -700,8 +714,6 @@ if ($LargeReads) {
     $cases['64MiB last odd layout'] = 'read', $proseFile, 'layout:property(emph):nth-match(odd):last'
     $cases['64MiB search count'] = 'find', $proseFile, 'missing', '--count'
     $cases['64MiB phrase count'] = 'read', $proseFile, 'layout:contains("prose. A")', '--count'
-    $styled = "\begin_layout Standard`nA`n\emph on`nstyled`n\emph default`ndone`n\series bold`nend`n\end_layout`n"
-    Set-Content -LiteralPath $million -Encoding utf8NoBOM -Value $sample.Replace($body, $styled * 125000)
     $cases['1M styled count'] = 'read', $million, 'layout:property(emph)', '--count'
     $cases['1M styled last'] = 'read', $million, 'layout:property(emph):last'
     $cases['1M styled stride'] = 'read', $million, 'text:property(emph):nth-match(odd)', '--count'
@@ -761,7 +773,13 @@ function Measure-Workload($exe, $name) {
         $cases[$name][3] = if ([IO.File]::ReadAllText($smallEdit).Contains('First')) { 'Second' } else { 'First' }
         return Measure-LqProcess $exe $cases[$name] -Cwd $busy
     }
-    if ($name -eq '3k insert after') {
+    if ($name -in '64MiB set paragraph','64MiB set undo','64MiB find replace','64MiB insert','64MiB insert undo','64MiB delete') {
+        Copy-Item -LiteralPath $proseFile -Destination $edit
+        if ($name -eq '64MiB set undo') { $null = Measure-LqProcess $exe $cases['64MiB set paragraph'] }
+        if ($name -eq '64MiB insert undo') { $null = Measure-LqProcess $exe $cases['64MiB insert'] }
+    } elseif ($name -eq '1M styled set') {
+        Copy-Item -LiteralPath $million -Destination $edit
+    } elseif ($name -eq '3k insert after') {
         Copy-Item -LiteralPath $lists -Destination $edit
     } elseif ($name -eq '12k named branches') {
         Copy-Item -LiteralPath $namedBranches -Destination $edit
