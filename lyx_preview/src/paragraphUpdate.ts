@@ -187,7 +187,7 @@ export function paragraphUpdate(
 
 /** Runs in the webview. Validate every existing node before the caller
  * commits this splice alongside text and graphic updates. */
-export function stageParagraphs(update: ParagraphUpdate): (() => void) | undefined {
+export function stageParagraphs(update: ParagraphUpdate): (() => ReadonlyMap<string,HTMLElement>) | undefined {
   function fill(parent: HTMLElement, runs: Run[]): boolean {
     for (const run of runs) {
       if (typeof run === "string") {
@@ -290,12 +290,14 @@ export function stageParagraphs(update: ParagraphUpdate): (() => void) | undefin
   const changes = stageShift("change-", update.changes);
   if (!tokens || !changes) return;
   const fresh = document.createDocumentFragment();
+  const marks = new Map<string,HTMLElement>();
   for (const p of update.after) {
     if (!tokens.available(p.id)) return;
     const el = build(p);
     if (!el) return;
-    for (const mark of el.querySelectorAll("ins,del")) {
-      if (!changes.available(mark.id)) return;
+    for (const mark of el.querySelectorAll<HTMLElement>("ins,del")) {
+      if (!changes.available(mark.id) || marks.has(mark.id)) return;
+      marks.set(mark.id, mark);
     }
     fresh.append(el);
   }
@@ -305,5 +307,6 @@ export function stageParagraphs(update: ParagraphUpdate): (() => void) | undefin
     tokens.apply();
     changes.apply();
     parent.insertBefore(fresh,current);
+    return marks;
   };
 }

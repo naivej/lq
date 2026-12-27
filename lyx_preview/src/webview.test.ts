@@ -416,6 +416,48 @@ describe("Changes menu", () => {
       }), {numRuns:24});
   });
 
+  it("keeps reviewer decorations outside a restyled paragraph untouched", () => {
+    fc.assert(fc.property(fc.array(fc.boolean(), {minLength:6, maxLength:40}), fc.boolean(),
+      fc.constantFrom("tracked", "original", "clean") as fc.Arbitrary<ChangeViewMode>, (deleted, reverse, mode) => {
+        const middle = Math.floor(deleted.length/2);
+        const changes: LiveChangeEntry[] = deleted.map((remove, i) => ({
+          ordinal:i+1, anchorId:"change-"+(i+1), ts:"1", author:i%3 ? "Alice" : "Bob",
+          type:remove ? "deleted" : "inserted", snippet:"word"+i,
+        }));
+        function page(styled:boolean) {
+          const html = changes.map(({ordinal,anchorId:id,type,snippet},i) => {
+            const tag = type === "deleted" ? "del" : "ins";
+            const cls = type === "deleted" ? "standard change-deleted" : "standard";
+            const run = styled && i === middle ? `<strong>${snippet}</strong>` : snippet;
+            return `<div class="${cls}" id="tok-${ordinal}" data-ref="tok-${ordinal}">` +
+              `<${tag} class="change-${type} change-author-${i%3 ? 0 : 1}" id="${id}" data-ref="${id}">${run}</${tag}></div>`;
+          }).join("");
+          return {html, changes, diagnostics:[]} as unknown as LiveRender;
+        }
+        const before = page(reverse), after = page(!reverse);
+        const update = pageUpdate(before,after);
+        assert.ok(update?.paragraphs);
+        const selected = ["Bob"];
+        const ui = controls(before.html,changes,selected,mode,11);
+        const expected = controls(after.html,changes,selected,mode,12);
+        try {
+          const observer = new ui.window.MutationObserver(() => {});
+          observer.observe(ui.$("article"), {subtree:true, attributes:true});
+          ui.receive({type:"refreshText", base:"11", page:"12", ...update, selected});
+          assert.deepEqual(ui.messages.at(-1), {type:"ready", page:"12"});
+          assert.equal(ui.$("article").innerHTML,expected.$("article").innerHTML);
+          const untouched = observer.takeRecords().filter(record => {
+            const node = (record.target as Element).closest("div.standard");
+            return node && node.id !== "tok-"+(middle+1);
+          });
+          observer.disconnect();
+          assert.equal(untouched.length,0);
+          for (const view of [ui,expected]) view.tick("Alice");
+          assert.equal(ui.$("article").innerHTML,expected.$("article").innerHTML);
+        } finally { ui.window.close(); expected.window.close(); }
+      }), {numRuns:24});
+  });
+
   it("reconciles tracked edits, reviewer lists and filters with a fresh page in each view mode", () => {
     const entry = fc.record({
       who: fc.constantFrom("Alice","Bob","Dana & <co>","'\"字"),

@@ -37,7 +37,7 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     }
   }
 
-  function applyFilter(force = false, edit?: ReviewerEdit) {
+  function applyFilter(force = false, replaced?: ReadonlyMap<string,HTMLElement>) {
     // Resolve only the authors that changed. Keep their IDs in the menu instead of
     // retaining a second copy of every change, paragraph and disclosure in JS.
     const paragraphs = new Set<Element>();
@@ -55,11 +55,12 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
       if (!force && hidden.has(box) === hide) continue;
       if (hide) hidden.add(box);
       else hidden.delete(box);
+      // A splice builds undecorated marks. All surviving nodes already
+      // have this panel's filter state, even if their IDs shifted.
+      if (replaced && (!hide || !replaced.size)) continue;
       for (const anchor of JSON.parse(box.dataset.anchors!) as (number | string)[]) {
-        // Retained marks already have the filter decorations for this panel.
-        if (edit && typeof anchor === "number" && (anchor <= edit.offset || anchor > edit.offset+edit.names.length)) continue;
         const id = typeof anchor === "number" ? "change-" + anchor : anchor;
-        const el = document.getElementById(id);
+        const el = replaced ? replaced.get(id) : document.getElementById(id);
         if (!el?.matches(changeSelector)) continue;
         mark(el, hide, box.value);
         // A single inserted run can start in a Description term and
@@ -126,9 +127,9 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
 
   // A saved paragraph can introduce the first reviewer or remove the last.
   // Keep the existing menu, its mode and its keyboard handlers in place.
-  function refresh(rows?: AuthorRow[], selected?: AuthorFilter, edit?: ReviewerEdit) {
+  function refresh(replaced: ReadonlyMap<string,HTMLElement>, rows?: AuthorRow[], selected?: AuthorFilter, edit?: ReviewerEdit) {
     if (!rows) {
-      if (hidden.size) applyFilter(true);
+      if (hidden.size && replaced.size) applyFilter(true, replaced);
       return;
     }
     function addBox(label: string, checked: boolean) {
@@ -164,7 +165,7 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
       }
       modes.find(button => button.dataset.mode === "clean")!.before(checklist);
     }
-    applyFilter(!edit, edit);
+    applyFilter(!edit, edit ? replaced : undefined);
   }
 
   function setMode(mode: ChangeViewMode) {

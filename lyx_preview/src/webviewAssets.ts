@@ -126,9 +126,9 @@ export const script = `(function () {
       document.body.dataset.page = page = msg.page;
       if (splice) {
         var focused = focusedChangeId && document.getElementById(focusedChangeId);
-        splice();
+        var replaced = splice();
         if (focused && (!focused.isConnected || focused.id !== focusedChangeId)) postChangeFocus(focused.isConnected ? focused.id : null);
-        changeMenu.refresh(reviewers, msg.selected, msg.reviewerEdit);
+        changeMenu.refresh(replaced, reviewers, msg.selected, msg.reviewerEdit);
       }
       if (msg.stale) setBanner("stale", "Unsaved edits — save to refresh the preview.");
       else if (msg.warning) setBanner("warning", msg.warning);
