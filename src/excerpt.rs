@@ -6,8 +6,39 @@ use crate::text_utils::{
     formula_source, has_status_param, inset_args, inset_kind, inset_param, is_paragraph_block,
     separate_paragraph,
 };
-use crate::tracked_changes::{is_change_closer, is_change_opener};
 use std::borrow::Cow;
+
+/// Return the visible bytes and the marker state after a physical line.
+/// An opener can replace another author's marker without an intervening close.
+pub(crate) fn leaf(kind: Syntax<'_>, open: bool) -> (&str, bool) {
+    if let Syntax::Property { key, .. } = kind {
+        match key {
+            "change_inserted" => {
+                return (
+                    if open {
+                        "}\\change_inserted{"
+                    } else {
+                        "\\change_inserted{"
+                    },
+                    true,
+                );
+            }
+            "change_deleted" => {
+                return (
+                    if open {
+                        "}\\change_deleted{"
+                    } else {
+                        "\\change_deleted{"
+                    },
+                    true,
+                );
+            }
+            "change_unchanged" => return (if open { "}" } else { "" }, false),
+            _ => {}
+        }
+    }
+    (kind.prose_text().unwrap_or_default(), open)
+}
 
 pub fn extract_all_text(doc: &Document, node: NodeId, max_len: usize, in_marker: bool) -> String {
     let mut out = Excerpt::new(max_len, false);
@@ -103,24 +134,20 @@ impl Excerpt {
         self.text
     }
 
-    fn node(&mut self, doc: &Document, node: NodeId, in_marker: bool) {
+    fn node(&mut self, doc: &Document, node: NodeId, in_marker: bool) -> bool {
         match doc.kind(node) {
-            kind if let Some(text) = kind.prose_text() => self.push(text),
-            Syntax::Property { key, .. } => {
-                if in_marker && (is_change_opener(key) || is_change_closer(key)) {
-                    self.push("}");
+            Syntax::Block { .. } => {
+                match inset_args(doc, node) {
+                    Some(args) => self.inset(doc, node, args, inset_prose),
+                    None => self.children(doc, doc.children(node).iter().copied(), in_marker),
                 }
-                if is_change_opener(key) {
-                    self.push("\\");
-                    self.push(key);
-                    self.push("{");
-                }
+                in_marker
             }
-            Syntax::Block { .. } => match inset_args(doc, node) {
-                Some(args) => self.inset(doc, node, args, inset_prose),
-                None => self.children(doc, doc.children(node).iter().copied(), in_marker),
-            },
-            Syntax::Document | Syntax::Text(_) => {}
+            kind => {
+                let (text, marker) = leaf(kind, in_marker);
+                self.push(text);
+                marker
+            }
         }
     }
 
@@ -152,15 +179,8 @@ impl Excerpt {
                 self.omitted = self.omitted.max(next.omitted);
             } else {
                 let start = self.text.len();
-                self.node(doc, child, marker_open);
+                marker_open = self.node(doc, child, marker_open);
                 separate_paragraph(&mut self.text, start, paragraph, &mut after_paragraph);
-            }
-            if let Syntax::Property { key, .. } = doc.kind(child) {
-                if is_change_opener(key) {
-                    marker_open = true;
-                } else if is_change_closer(key) {
-                    marker_open = false;
-                }
             }
         }
         if !in_marker && marker_open {

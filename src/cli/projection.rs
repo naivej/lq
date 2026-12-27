@@ -5,10 +5,10 @@
 mod tests;
 
 use crate::annotated::OutputNode;
-use crate::ast::{Document, NodeId, Syntax};
+use crate::ast::{NodeId, Syntax};
 use crate::parser::TreeBuilder;
 use crate::query::{ReadBatch, Selection};
-use crate::text_utils::{TextRegion, is_change_marker_key};
+use crate::text_utils::TextRegion;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use std::cell::RefCell;
 use std::iter::Peekable;
@@ -22,25 +22,10 @@ pub(super) struct Projection {
 pub(super) struct Row<'a> {
     pub kind: Syntax<'a>,
     pub line: u32,
-    depth: usize,
+    pub depth: usize,
     connected: bool,
     inherited: TextRegion,
     pub selected: Option<TextRegion>,
-}
-
-impl Row<'_> {
-    fn plain_leaf(&self) -> bool {
-        match self.kind {
-            Syntax::Text(_) => true,
-            Syntax::Property { key, .. } => !is_change_marker_key(key),
-            _ => false,
-        }
-    }
-}
-
-pub(super) enum Item<'a> {
-    Flat(Row<'a>, &'a [Row<'a>]),
-    Node(&'a Document, NodeId, TextRegion),
 }
 
 impl Projection {
@@ -89,50 +74,10 @@ impl Projection {
             })
     }
 
-    /// A text run or a paragraph of ordinary lines and font directives
-    /// needs no editable tree. If we encounter an inset, another match or
-    /// a change, feed the prefix into the normal subtree builder.
-    pub fn visit(&self, mut emit: impl FnMut(Item<'_>)) {
-        let mut tree = TreeBuilder::new();
-        let mut selected = Vec::new();
-        let mut leaves = Vec::new();
-        let mut rows = self.rows().peekable();
-        while let Some(row) = rows.next() {
-            let Some(region) = row.selected else { continue };
-            let inside = |child: &Row<'_>| child.connected && child.depth > row.depth;
-            if region == TextRegion::Current {
-                if row.plain_leaf() {
-                    emit(Item::Flat(row, &[]));
-                    continue;
-                }
-                if matches!(row.kind, Syntax::Block { tag: "layout", .. }) {
-                    while let Some(child) = rows.next_if(|next| {
-                        inside(next) && next.selected.is_none() && next.plain_leaf()
-                    }) {
-                        leaves.push(child);
-                    }
-                    if !rows.peek().is_some_and(inside) {
-                        emit(Item::Flat(row, &leaves));
-                        leaves.clear();
-                        continue;
-                    }
-                }
-            }
-            let id = tree.push(0, row.line, row.kind);
-            selected.push((id, region));
-            for child in leaves.drain(..) {
-                tree.push(1, child.line, child.kind);
-            }
-            while let Some(child) = rows.next_if(inside) {
-                let id = tree.push(child.depth - row.depth, child.line, child.kind);
-                if let Some(region) = child.selected {
-                    selected.push((id, region));
-                }
-            }
-            for (id, region) in selected.drain(..) {
-                emit(Item::Node(&tree.doc, id, region));
-            }
-            tree.clear();
+    pub fn cursor(&self) -> Cursor<impl Iterator<Item = Row<'_>> + Clone> {
+        Cursor {
+            rows: self.rows().peekable(),
+            nested: None,
         }
     }
 
@@ -149,22 +94,39 @@ struct Results<'s> {
     lines: bool,
 }
 
-struct Cursor<I: Iterator> {
+pub(super) struct Cursor<I: Iterator> {
     rows: Peekable<I>,
     nested: Option<Peekable<I>>,
 }
 
 impl<'a, I: Iterator<Item = Row<'a>> + Clone> Cursor<I> {
-    fn next_selected(&mut self) -> Option<Row<'a>> {
+    pub fn next_selected(&mut self) -> Option<Row<'a>> {
         if let Some(resume) = self.nested.take() {
             self.rows = resume;
         }
         self.rows.find(|row| row.selected.is_some())
     }
 
+    pub fn materialize(&mut self, row: Row<'a>, tree: &mut TreeBuilder) -> NodeId {
+        tree.clear();
+        let root = tree.push(0, row.line, row.kind);
+        while let Some(child) = self.descendant(row.depth) {
+            tree.push(child.depth - row.depth, child.line, child.kind);
+        }
+        root
+    }
+
+    pub fn descendant(&mut self, depth: usize) -> Option<Row<'a>> {
+        self.next_if(|next| next > depth)
+    }
+
     fn child(&mut self, depth: usize) -> Option<Row<'a>> {
+        self.next_if(|next| next == depth)
+    }
+
+    fn next_if(&mut self, test: impl FnOnce(usize) -> bool) -> Option<Row<'a>> {
         let row = self.rows.peek()?;
-        if !row.connected || row.depth != depth {
+        if !row.connected || !test(row.depth) {
             return None;
         }
         if row.selected.is_some() && self.nested.is_none() {
@@ -176,10 +138,7 @@ impl<'a, I: Iterator<Item = Row<'a>> + Clone> Cursor<I> {
 
 impl Serialize for Results<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let cursor = RefCell::new(Cursor {
-            rows: self.projection.rows().peekable(),
-            nested: None,
-        });
+        let cursor = RefCell::new(self.projection.cursor());
         let mut seq = serializer.serialize_seq(Some(self.projection.count()))?;
         loop {
             let Some(row) = cursor.borrow_mut().next_selected() else {

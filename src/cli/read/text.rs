@@ -1,9 +1,12 @@
 //! The selector engine and the streaming structural reader share the
 //! same excerpt formatter, count semantics and UTF-16 output warning.
+mod blocks;
+
 use crate::ast::{Document, NodeId, Syntax};
 use crate::cli::common::{print_json, push_warning};
-use crate::cli::projection::{Item, Projection};
+use crate::cli::projection::Projection;
 use crate::excerpt::extract_all_text;
+use crate::parser::TreeBuilder;
 use crate::query::Tally;
 use crate::text_utils::{
     TextRegion, advance_region, is_change_marker_key, is_paragraph_block, separate_paragraph,
@@ -21,39 +24,58 @@ struct Output<T> {
     text: T,
 }
 
-type Emit<'a> = dyn FnMut(&str) + 'a;
+// Count matches even when their excerpts are empty, but leave gaps only
+// between nonempty excerpts. A single match can span many input windows.
+struct Joined<'a> {
+    out: &'a mut dyn Write,
+    units: usize,
+    matches: usize,
+    separate: bool,
+}
+
+impl Joined<'_> {
+    fn begin(&mut self) {
+        self.matches += 1;
+        self.separate = self.units != 0;
+    }
+}
+
+impl Write for Joined<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if text.is_empty() {
+            return Ok(());
+        }
+        if self.separate {
+            self.out.write_str("\n\n")?;
+            self.units += 2;
+            self.separate = false;
+        }
+        self.units += text.encode_utf16().count();
+        self.out.write_str(text)
+    }
+}
 
 struct Excerpts<F>(F);
 
-impl<F: Fn(&mut Emit<'_>)> Serialize for Excerpts<F> {
+impl<F: Fn(&mut Joined<'_>) -> fmt::Result> Serialize for Excerpts<F> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         // serde_json escapes each fragment directly into the output buffer.
         serializer.collect_str(self)
     }
 }
 
-impl<F: Fn(&mut Emit<'_>)> fmt::Display for Excerpts<F> {
+impl<F: Fn(&mut Joined<'_>) -> fmt::Result> fmt::Display for Excerpts<F> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut units = 0;
-        let mut matches = 0;
-        let mut result = Ok(());
-        (self.0)(&mut |text| {
-            if result.is_err() {
-                return;
-            }
-            matches += 1;
-            if !text.is_empty() {
-                if units != 0 {
-                    units += 2;
-                    result = out.write_str("\n\n");
-                }
-                units += text.encode_utf16().count();
-                result = result.and_then(|()| out.write_str(text));
-            }
-        });
-        result?;
-        out.write_str("\n")?;
-        units += 1;
+        let mut joined = Joined {
+            out,
+            units: 0,
+            matches: 0,
+            separate: false,
+        };
+        (self.0)(&mut joined)?;
+        joined.out.write_str("\n")?;
+        let units = joined.units + 1;
+        let matches = joined.matches;
         if units > 10 * 1024 {
             let size_kb = (units + 512) / 1024;
             push_warning(format!(
@@ -64,7 +86,11 @@ impl<F: Fn(&mut Emit<'_>)> fmt::Display for Excerpts<F> {
     }
 }
 
-fn print(count: Option<BTreeMap<String, usize>>, line: Option<u32>, visit: impl Fn(&mut Emit<'_>)) {
+fn print(
+    count: Option<BTreeMap<String, usize>>,
+    line: Option<u32>,
+    visit: impl Fn(&mut Joined<'_>) -> fmt::Result,
+) {
     print_json(Output {
         count,
         line,
@@ -90,10 +116,12 @@ pub(super) fn read_nodes(
         &[id] if source_lines => doc.line(id),
         _ => None,
     };
-    print(count, line, |emit| {
+    print(count, line, |out| {
         for &id in nodes {
-            emit(&text_of_node(doc, id, region(id)));
+            out.begin();
+            out.write_str(&text_of_node(doc, id, region(id)))?;
         }
+        Ok(())
     });
 }
 
@@ -112,26 +140,30 @@ pub(super) fn read_selected(rows: &Projection, count: bool, source_lines: bool) 
             }
         }
     }
-    print(tally.map(Tally::finish), line, |emit| {
-        let mut paragraph = String::new();
-        rows.visit(|item| match item {
-            Item::Node(doc, id, region) => emit(&text_of_node(doc, id, region)),
-            Item::Flat(row, children) if matches!(row.kind, Syntax::Block { .. }) => {
-                paragraph.clear();
-                write!(paragraph, "{} ", row.kind.label()).unwrap();
-                let prefix = paragraph.len();
-                for text in children.iter().filter_map(|line| line.kind.prose_text()) {
-                    paragraph.push_str(if paragraph.len() == prefix {
-                        text.trim_start()
-                    } else {
-                        text
-                    });
+    print(tally.map(Tally::finish), line, |out| {
+        let mut blocks = blocks::Blocks::default();
+        let mut tree = TreeBuilder::new();
+        let mut cursor = rows.cursor();
+        while let Some(row) = cursor.next_selected() {
+            let region = row.selected.unwrap();
+            out.begin();
+            match row.kind {
+                Syntax::Block { tag, .. } if tag != "inset" && region == TextRegion::Current => {
+                    blocks.write(row, &mut cursor, &mut tree, out)?;
                 }
-                let end = paragraph.trim_end().len().max(prefix);
-                emit(&paragraph[..end]);
+                Syntax::Property { .. } => {
+                    out.write_str(crate::excerpt::leaf(row.kind, false).0.trim())?
+                }
+                Syntax::Text(text) if region == TextRegion::Current => {
+                    out.write_str(text.trim())?
+                }
+                _ => {
+                    let id = cursor.materialize(row, &mut tree);
+                    out.write_str(&text_of_node(&tree.doc, id, region))?;
+                }
             }
-            Item::Flat(row, _) => emit(row.kind.prose_text().unwrap_or_default().trim()),
-        });
+        }
+        Ok(())
     });
 }
 
