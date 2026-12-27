@@ -1,16 +1,15 @@
+mod changes;
+
 use super::{BROKEN_REFS, Entry, LABEL, Selection, Source, TOC, add_labels};
 use crate::ast::{NodeId, Syntax};
 use crate::counters::{float_kind, include_is_listings, is_longtable};
-use crate::excerpt::extract_children_text;
 use crate::latex_math::plan_formula_lines;
 use crate::text_utils::{
     document_branches, formula_source, formula_source_parts, inset_args, inset_param,
     is_non_output_inset, listing_param, lyx_bool, split_keys, tex_source_node_at,
 };
-use crate::tracked_changes::{
-    document_authors, get_header, is_change_opener, paragraph_break_marker, parse_change_marker,
-    scan_region_end,
-};
+use crate::tracked_changes::{document_authors, get_header};
+use changes::Change;
 use serde::ser::SerializeSeq;
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -74,11 +73,27 @@ pub(super) struct ListItems<'a, 'doc> {
 }
 
 impl ListItems<'_, '_> {
-    fn write_group<S: SerializeSeq>(
-        &self,
-        entries: &mut [Entry],
-        out: &mut S,
-    ) -> Result<(), S::Error> {
+    fn write_part<S: SerializeSeq>(&self, part: Part<'_>, out: &mut S) -> Result<(), S::Error> {
+        let entries = match part {
+            Part::Entries(entries) => entries,
+            Part::Change {
+                nth,
+                change,
+                authors,
+            } => {
+                if (self.eligible)(change.node)
+                    && self.pick.number.is_none()
+                    && self
+                        .pick
+                        .filter
+                        .as_ref()
+                        .is_none_or(|pattern| change.snippet.to_lowercase().contains(pattern))
+                {
+                    out.serialize_element(&change.row(self.source, nth, authors))?;
+                }
+                return Ok(());
+            }
+        };
         self.source.add_lines(entries);
         if let [entry] = entries {
             if (self.eligible)(entry.node) && self.pick.matches(entry) {
@@ -108,8 +123,8 @@ impl serde::Serialize for ListItems<'_, '_> {
                 nth: self.pick.nth,
                 saved: Tally::default(),
                 entries: &mut Vec::new(),
-                emit: Some(&mut |entries| {
-                    result = self.write_group(entries, &mut out);
+                emit: Some(&mut |part| {
+                    result = self.write_part(part, &mut out);
                     result.is_ok()
                 }),
             },
@@ -119,7 +134,16 @@ impl serde::Serialize for ListItems<'_, '_> {
     }
 }
 
-type EmitGroup<'a> = dyn FnMut(&mut [Entry]) -> bool + 'a;
+enum Part<'a> {
+    Entries(&'a mut [Entry]),
+    Change {
+        nth: usize,
+        change: Change<'a>,
+        authors: &'a HashMap<i32, String>,
+    },
+}
+
+type EmitGroup<'a> = dyn FnMut(Part<'_>) -> bool + 'a;
 
 enum Output<'a> {
     Discover {
@@ -156,20 +180,9 @@ impl Catalog<'_> {
         else {
             return true;
         };
-        let ok = entries.is_empty() || emit(entries);
+        let ok = entries.is_empty() || emit(Part::Entries(entries));
         entries.clear();
         ok
-    }
-
-    fn change_value(&self, kind: &str, marker: Option<&str>, snippet: String) -> Value {
-        let change = parse_change_marker(marker);
-        json!({
-            "kind": kind,
-            "author": change.author_id,
-            "author_name": self.authors.get(&change.author_id),
-            "ts": change.ts,
-            "snippet": snippet.trim()
-        })
     }
 
     fn wants(&self, key: &str) -> bool {
@@ -379,10 +392,7 @@ impl<'a> Source<'a> {
         catalog: &mut Catalog<'_>,
     ) -> bool {
         let roots = catalog.emits_roots();
-        let mut row = 0;
-        let mut column = 0;
-        let mut change_end = 0;
-        let mut break_at = None;
+        let mut changes = changes::Runs::new(nodes, table);
         for (position, &node) in nodes.iter().enumerate() {
             let block = self.doc.view(node);
             let mut child_owners = owners;
@@ -398,53 +408,8 @@ impl<'a> Source<'a> {
                     child_owners = self.collect_inset(node, args.trim(), owners, catalog);
                 }
             }
-            if catalog.wants("change")
-                && let Syntax::Property { key, value } = block.kind
-                && is_change_opener(key)
-                && let Some(host) = self.addresses.ancestors(node).find(|&id| {
-                    matches!(self.doc.kind(id), Syntax::Block { tag, .. } if tag == "layout" || tag == "inset")
-                })
-            {
-                catalog.add("change", node, |catalog| {
-                    // Until the closer or a different author/kind, every
-                    // marker ends at the same boundary, even across dates.
-                    if position >= change_end {
-                        let end = scan_region_end(self.doc, nodes, position + 1, key, true);
-                        change_end = end.closer.or(end.next_opener).unwrap_or(nodes.len());
-                        if change_end == nodes.len() {
-                            break_at = paragraph_break_marker(self.doc, host).map(|(id, _)| id);
-                        }
-                    }
-                    let region = nodes[position + 1..change_end].iter().copied();
-                    let snippet = extract_children_text(self.doc, region, 200, false);
-                    let mut change = catalog.change_value(
-                        &key["change_".len()..], value, snippet,
-                    );
-                    if break_at == Some(node) {
-                        change["paragraph_break"] = json!(true);
-                    }
-                    change["at"] = json!(self.at(host));
-                    Entry::leaf(node, change)
-                });
-            }
-            if catalog.wants("change")
-                && let Some(table) = table
-                && let Syntax::Text(text) = block.kind
-                && let Some((axis, index)) = table_axis_position(text, &mut row, &mut column)
-                && let Some(raw) = crate::table::xml_attr(text, "change")
-                && let Some((kind @ ("inserted" | "deleted"), marker)) =
-                    raw.split_once(char::is_whitespace)
-            {
-                catalog.add("change", node, |catalog| {
-                    let mut value = catalog.change_value(
-                        kind,
-                        Some(marker.trim_start()),
-                        format!("Table {axis} {index}"),
-                    );
-                    value[axis] = json!(index);
-                    value["at"] = json!(self.at(table));
-                    Entry::leaf(node, value)
-                });
+            if catalog.wants("change") && !changes.visit(self, position, block.kind, catalog) {
+                return false;
             }
             let table = (inset_args(self.doc, node) == Some("Tabular")).then_some(node);
             if !self.walk(block.children, child_owners, table, catalog)
@@ -715,22 +680,5 @@ impl<'a> Source<'a> {
         };
         value["at"] = json!(self.at(node));
         value
-    }
-}
-
-fn table_axis_position(
-    text: &str,
-    row: &mut usize,
-    column: &mut usize,
-) -> Option<(&'static str, usize)> {
-    let text = text.trim_start();
-    if text.starts_with("<row ") || text.starts_with("<row>") {
-        *row += 1;
-        Some(("row", *row))
-    } else if text.starts_with("<column ") || text.starts_with("<column>") {
-        *column += 1;
-        Some(("column", *column))
-    } else {
-        None
     }
 }
