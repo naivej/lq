@@ -15,7 +15,7 @@ use std::iter::Peekable;
 
 pub(super) struct Projection {
     batches: Vec<ReadBatch>,
-    selected: Selection,
+    selected: Vec<Selection>,
 }
 
 #[derive(Clone, Copy)]
@@ -44,15 +44,21 @@ pub(super) enum Item<'a> {
 }
 
 impl Projection {
-    pub fn new(batches: Vec<ReadBatch>, selected: Selection) -> Self {
+    pub fn new(batches: Vec<ReadBatch>, selected: Vec<Selection>) -> Self {
         Self { batches, selected }
     }
 
     pub fn count(&self) -> usize {
-        self.selected.count()
+        self.selected.iter().map(Selection::count).sum()
     }
 
     pub fn rows(&self) -> impl Iterator<Item = Row<'_>> + Clone {
+        self.selected
+            .iter()
+            .flat_map(move |group| self.group(group))
+    }
+
+    fn group<'s>(&'s self, group: &'s Selection) -> impl Iterator<Item = Row<'s>> + Clone {
         self.batches
             .iter()
             .flat_map(move |batch| {
@@ -68,17 +74,17 @@ impl Projection {
                                 line,
                                 depth,
                                 inherited: current,
-                                selected: self.selected.contains(index).then_some(region),
+                                selected: group.contains(index).then_some(region),
                             },
                         )
                     },
                 )
             })
-            .scan(0, |next, (index, mut row)| {
+            .scan(None, |next, (index, mut row)| {
                 // Events on the far side of an omitted window can be deeper
                 // without belonging to the previous match.
-                row.connected = *next == index;
-                *next = index + 1;
+                row.connected = *next == Some(index);
+                *next = Some(index + 1);
                 Some(row)
             })
     }

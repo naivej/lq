@@ -51,7 +51,7 @@ fn positions(text: &str, selector: &str) -> (Vec<usize>, Vec<usize>) {
     let selection = plan.select(text).unwrap().unwrap();
     let mut pos = 0;
     visit_document(text, |_, _, _| {
-        if selection.contains(pos) {
+        if selection[0].contains(pos) {
             actual.push(pos);
         }
         pos += 1;
@@ -780,5 +780,62 @@ proptest! {
             })
             .unwrap();
         }
+    }
+
+    #[test]
+    fn text_unions_assign_each_run_to_its_first_matching_arm_after_ranking(
+        rows in prop::collection::vec(
+            (
+                0..5usize,
+                0..3usize,
+                0..3usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..8,
+        ),
+        active in any::<bool>(),
+        arms in prop::collection::vec(
+            prop::sample::select(vec![
+                "layout",
+                "property",
+                "text:change(deleted)",
+                "text:first",
+                "text:nth-match(odd)",
+                "inset[Foot] text",
+                "layout[Plain] text:property(emph)",
+                "text:change(inserted):nth-match(3n+1)",
+                "layout[Plain]:last",
+                "text:note",
+                "inset[Note] layout",
+                "layout:contains(word)",
+                "layout[Standard] text:nth-match(-2n+7)",
+                "text",
+                "layout text",
+                "property:first",
+                "text:nth-match(2n+3):last",
+            ]),
+            1..9,
+        ),
+        insert_at in 0..12usize,
+    ) {
+        use crate::query::query_in_document_order;
+        let mut parts = arms;
+        parts.insert(insert_at.min(parts.len()), "text:change(current)");
+        let raw = parts.join(", ");
+        let text = source(rows, active);
+        let doc = parse(&text, false).unwrap();
+        let expected = query_in_document_order(&doc, &raw)
+            .unwrap()
+            .into_iter()
+            .map(|id| id.index() - 1)
+            .collect::<Vec<_>>();
+        let plan = ScanPlan::parse(&raw, false).expect("mixed prose arms");
+        let result = plan.select(&text).unwrap().expect("disjoint ranked paths");
+        let actual = result
+            .iter()
+            .flat_map(|set| set.0.positions())
+            .collect::<Vec<_>>();
+        prop_assert_eq!(actual, expected, "{}", raw);
     }
 }

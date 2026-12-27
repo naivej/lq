@@ -26,6 +26,7 @@ pub(crate) struct ScanPlan {
     ancestors: Vec<Ancestor>,
     results: u64,
     structural: bool,
+    arm_order: bool,
     ordered: u64,
     needs_visibility: bool,
     with_contains: u64,
@@ -55,8 +56,8 @@ struct Frame {
     hits: Hits,
 }
 
-/// Only positional arms need independent ranks. Other arms contribute
-/// directly to the final set, even when the same node satisfies both.
+/// Record separate candidates only for positional tests and text unions.
+/// Other arms contribute directly to the final set.
 struct Ranks<'p> {
     plan: &'p ScanPlan,
     union: Matches,
@@ -66,7 +67,7 @@ struct Ranks<'p> {
 impl<'p> Ranks<'p> {
     fn new(plan: &'p ScanPlan) -> Self {
         let mut candidates = Vec::new();
-        if plan.ordered != 0 {
+        if plan.ordered != 0 || plan.arm_order {
             candidates.resize_with(plan.filters.len(), Matches::default);
         }
         Self {
@@ -77,14 +78,40 @@ impl<'p> Ranks<'p> {
     }
 
     fn record(&mut self, index: usize, mask: u64) {
-        if mask & self.plan.results & !self.plan.ordered != 0 {
+        let separate = if self.plan.arm_order {
+            self.plan.results
+        } else {
+            self.plan.ordered
+        };
+        if mask & self.plan.results & !separate != 0 {
             self.union.insert(index);
         }
-        let mut arms = mask & self.plan.ordered;
+        let mut arms = mask & separate;
         while arms != 0 {
             self.candidates[arms.trailing_zeros() as usize].insert(index);
             arms &= arms - 1;
         }
+    }
+
+    /// Text unions keep arm order. Resolve each arm's ordinals before
+    /// subtracting rows already emitted by earlier arms.
+    fn in_arm_order(self) -> Vec<Selection> {
+        let mut emitted = Matches::default();
+        let mut groups = Vec::new();
+        for (index, mut hits) in self.candidates.into_iter().enumerate() {
+            if hits.is_empty() {
+                continue;
+            }
+            if self.plan.ordered & (1 << index) != 0 {
+                let mut ranked = Matches::default();
+                self.plan.filters[index].apply_positions(hits, &mut ranked);
+                hits = ranked;
+            }
+            if hits.take_new(&mut emitted) {
+                groups.push(Selection(hits));
+            }
+        }
+        groups
     }
 
     fn finish(mut self) -> Matches {
@@ -109,8 +136,13 @@ impl Selection {
 }
 
 impl ScanPlan {
-    pub(crate) fn select(&self, text: &str) -> Result<Option<Selection>, ParseError> {
-        Ok(self.record(text, |_| {})?.map(Selection))
+    pub(crate) fn select(&self, text: &str) -> Result<Option<Vec<Selection>>, ParseError> {
+        if self.arm_order {
+            let mut ranks = Ranks::new(self);
+            let unique = self.scan(text, |index, _, mask| ranks.record(index, mask))?;
+            return Ok(unique.then(|| ranks.in_arm_order()));
+        }
+        Ok(self.record(text, |_| {})?.map(|hits| vec![Selection(hits)]))
     }
 
     fn record<'a>(

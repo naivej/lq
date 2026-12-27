@@ -27,6 +27,20 @@ impl Matches {
         self.words.is_empty()
     }
 
+    /// Retain and claim only the positions not already claimed by a prior arm.
+    pub(super) fn take_new(&mut self, seen: &mut Self) -> bool {
+        if seen.words.len() < self.words.len() {
+            seen.words.resize(self.words.len(), 0);
+        }
+        let mut any = false;
+        for (bits, old) in self.words.iter_mut().zip(&mut seen.words) {
+            *bits &= !*old;
+            *old |= *bits;
+            any |= *bits != 0;
+        }
+        any
+    }
+
     fn extend(&mut self, other: Self) {
         if self.words.len() < other.words.len() {
             self.words.resize(other.words.len(), 0);

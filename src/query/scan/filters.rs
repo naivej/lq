@@ -97,9 +97,8 @@ impl ScanPlan {
         for mut group in compiled.groups {
             let part = group.parts.pop()?;
             // Text unions retain arm order except for counts.
-            if !count_only && groups.len() > 1 && part.syntax.tag.as_deref() == Some("text") {
-                return None;
-            }
+            plan.arm_order |=
+                !count_only && groups.len() > 1 && part.syntax.tag.as_deref() == Some("text");
             let ordered = part.syntax.pseudos.iter().any(is_ordinal);
             let mut ancestor = 0;
             let mut scope = Vec::new();

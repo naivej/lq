@@ -254,11 +254,16 @@ impl Reader<'_> {
             - 1
     }
 
-    pub(crate) fn finish(self) -> Option<(Vec<ReadBatch>, Selection)> {
+    pub(crate) fn finish(self) -> Option<(Vec<ReadBatch>, Vec<Selection>)> {
         if self.scan.overlap {
             return None;
         }
         debug_assert!(self.pending.is_empty());
-        Some((self.saved, Selection(self.ranks.union)))
+        let results = if self.scan.plan.arm_order {
+            self.ranks.in_arm_order()
+        } else {
+            vec![Selection(self.ranks.union)]
+        };
+        Some((self.saved, results))
     }
 }

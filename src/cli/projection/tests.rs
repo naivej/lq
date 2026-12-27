@@ -54,6 +54,11 @@ proptest! {
             "inset:nth-match(5n+2), layout[Section]:first",
             "body layout:nth-match(2n), inset:contains(needle)",
             "layout:nth-match(-2n+5), property:nth-match(3n+2)",
+            "layout, text, inset, property, text:property(emph)",
+            "text:change(inserted), inset[Foot] text, text, property",
+            "layout[Section], text:nth-match(3n), text:property(emph)",
+            "text:first, text:nth-match(odd), text:nth-match(-3n+23), text",
+            "layout:nth-match(2n), inset[Foot], text:note",
         ]),
         crlf in any::<bool>(),
     ) {
