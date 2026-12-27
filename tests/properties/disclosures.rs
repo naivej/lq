@@ -455,4 +455,53 @@ proptest! {
             serde_json::to_value(large.tokens).unwrap()
         );
     }
+
+    #[test]
+    fn neighboring_disclosures_escape_each_label_once_and_keep_their_own_content(
+        rows in prop::collection::vec((0..5usize, 1..6usize), 2..10),
+        name in prop::sample::select(vec!["A & B", "<tag>", "字's", "1 > 0", "A &amp; B"]),
+        change in prop::sample::select(vec!["inserted", "deleted"]),
+    ) {
+        let header =
+            format!("\\author 17 \"Review\"\n\\branch {name}\n\\selected 1\n\\end_branch\n");
+        let mut source = String::new();
+        let mut expected = Vec::new();
+        for (i, (kind, n)) in rows.into_iter().enumerate() {
+            let (tag, label) = match kind {
+                0 => ("Note Note".to_owned(), "Note".to_owned()),
+                1 => ("Note Comment".to_owned(), "Comment".to_owned()),
+                2 => ("Marginal".to_owned(), "Margin".to_owned()),
+                3 => ("Note Greyedout".to_owned(), "Greyedout".to_owned()),
+                _ => (format!("Branch {name}"), format!("Branch: {name}")),
+            };
+            let contents = format!("Body{i}.{}", name.repeat(n));
+            let nested = plain_inset(&tag, &contents);
+            source.push_str(&format!("left{i}\n{}right{i}\n", tracked(change, &nested)));
+            expected.push((label, contents));
+        }
+        let (_, r) = render(&header, &layout("Standard", &source));
+        let escape = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('\'', "&#39;")
+                .replace('"', "&quot;")
+        };
+        let mut html = r.html.as_str();
+        for (i, (label, contents)) in expected.iter().enumerate() {
+            let (left, rest) = html.split_once("</details>").unwrap();
+            let (summary, body) = left.split_once("</summary>").unwrap();
+            prop_assert!(summary.contains(&format!("left{i}")), "{}", summary);
+            prop_assert!(
+                summary.ends_with(&format!(">{}", escape(label))),
+                "{}",
+                summary
+            );
+            prop_assert_eq!(body.matches(&escape(contents)).count(), 1, "{}", body);
+            let (_, tail) = rest.split_once(&format!("right{i}")).unwrap();
+            html = tail;
+        }
+        prop_assert_eq!(r.changes.len(), expected.len());
+        prop_assert!(!html.contains("<details"));
+    }
 }
