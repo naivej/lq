@@ -470,4 +470,50 @@ proptest! {
         prop_assert_eq!(response.changes[1].author.as_str(), "Bob");
         prop_assert_eq!(response.changes[1].snippet.as_str(), "InsidePartial");
     }
+
+    // An outer change opens before all the changes it contains, but its
+    // snippet and paragraph-break flag are only complete once they close.
+    #[test]
+    fn nested_changes_keep_their_own_timestamps_and_snippets(
+        parts in prop::collection::vec(
+            (any::<u64>(), 1usize..100, any::<bool>(), any::<bool>()),
+            1..15,
+        ),
+        copies in 1usize..4,
+    ) {
+        let mut content = String::new();
+        let mut rows = Vec::new();
+        for (i, &(stamp, n, marked, deleted)) in parts.iter().enumerate().rev() {
+            let time = format!("00{stamp}");
+            let who = if deleted { "deleted" } else { "inserted" };
+            let before = format!("{i}字  {}", "🚀".repeat(n));
+            let end = if marked { "" } else { "\n\\change_unchanged" };
+            let (inner, label) = if content.is_empty() {
+                (String::new(), "")
+            } else {
+                (inset("Note Note", &content), "[Note Note]")
+            };
+            let text = format!("\\change_{who} 2 {time}\n{before}\n{inner}After {i}{end}");
+            content = layout(if i == 0 { "Standard" } else { "Plain Layout" }, &text);
+            let plain = format!("{before}{label}After {i}");
+            let snippet = plain
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(80)
+                .collect::<String>();
+            rows.push((time, snippet, marked, deleted));
+        }
+        let (_, result) = render("\\author 2 \"Mina\"\n", &content.repeat(copies));
+        prop_assert_eq!(result.changes.len(), rows.len() * copies);
+        for (i, change) in result.changes.iter().enumerate() {
+            let (ts, excerpt, marked, deleted) = &rows[rows.len() - 1 - i % rows.len()];
+            prop_assert_eq!(change.ordinal as usize, i + 1);
+            prop_assert_eq!(&change.ts, ts);
+            prop_assert_eq!(&change.snippet, excerpt);
+            prop_assert_eq!(change.paragraph_break, *marked);
+            prop_assert_eq!(change.type_ == lq::LiveChangeType::Deleted, *deleted);
+        }
+    }
 }
