@@ -7,6 +7,25 @@ use std::fmt::Write;
 
 const BATCH: usize = 64 * 1024;
 
+/// Keep space for an ordinary paragraph, an inset body and its nested
+/// text while streaming a page. A large paste or a deeply nested layout
+/// cannot increase the pool beyond four batches.
+#[derive(Default)]
+pub(super) struct Buffers(Vec<String>);
+
+impl Buffers {
+    pub fn start(&mut self) -> Fragment {
+        self.0.pop().unwrap_or_default().into()
+    }
+
+    fn release(&mut self, mut text: String) {
+        if self.0.len() < 4 && (1..=BATCH).contains(&text.capacity()) {
+            text.clear();
+            self.0.push(text);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Fragment {
     // Ordinary paragraphs only use the last string. Completed large runs
@@ -48,13 +67,14 @@ impl Fragment {
             && rest.all(|s| s.trim().is_empty())
     }
 
-    pub fn append(&mut self, mut inner: Self) {
+    pub fn append(&mut self, mut inner: Self, buffers: &mut Buffers) {
         if inner.parts.is_empty() && inner.tail.len() < BATCH {
             if self.tail.is_empty() {
-                self.tail = inner.tail;
+                std::mem::swap(&mut self.tail, &mut inner.tail);
             } else {
                 self.tail.push_str(&inner.tail);
             }
+            buffers.release(inner.tail);
             return;
         }
         if self.parts.is_empty() {
@@ -75,9 +95,9 @@ impl Fragment {
         }
     }
 
-    pub fn wrap(self, opening: String, closing: &str) -> Self {
+    pub fn wrap(self, opening: String, closing: &str, buffers: &mut Buffers) -> Self {
         let mut outer = Self::from(opening);
-        outer.append(self);
+        outer.append(self, buffers);
         outer.tail.push_str(closing);
         outer
     }
@@ -121,13 +141,14 @@ pub(super) struct Page<'a> {
 }
 
 impl Page<'_> {
-    pub fn append(&mut self, html: Fragment) {
+    pub fn append(&mut self, html: Fragment, buffers: &mut Buffers) {
         if self.send.is_some() {
             for part in html.parts() {
                 self.push_str(part);
             }
+            buffers.release(html.tail);
         } else {
-            self.buffer.append(html);
+            self.buffer.append(html, buffers);
         }
     }
 

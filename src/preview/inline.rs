@@ -100,7 +100,7 @@ fn render(
     let mut has_content = false;
     let mut wrap_end = None;
     let mut out = Inline {
-        html: Fragment::default(),
+        html: ctx.buffers.start(),
         fonts: outer
             .map(|parent| parent.fonts.inherited())
             .unwrap_or_default(),

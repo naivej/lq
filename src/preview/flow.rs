@@ -87,7 +87,10 @@ pub(super) fn render_flow_items(
     ctx: &mut RenderCtx<'_>,
     outer_state: Option<&Inline<'_>>,
 ) -> Fragment {
-    let mut page = Page::default();
+    let mut page = Page {
+        buffer: ctx.buffers.start(),
+        send: None,
+    };
     write_flow(items, ctx, outer_state, &mut page);
     page.buffer
 }
@@ -236,7 +239,7 @@ pub(super) fn write_flow(
             }
             lists.close_from(0, html);
             if standalone_wrap {
-                html.append(inner);
+                html.append(inner, &mut ctx.buffers);
                 return;
             }
             let first_of_run = i == 0
@@ -254,7 +257,7 @@ pub(super) fn write_flow(
                 item.style.attributes(ctx, item.node)
             )
             .unwrap();
-            html.append(inner);
+            html.append(inner, &mut ctx.buffers);
             html.push_str("</div>");
         });
         i += 1;

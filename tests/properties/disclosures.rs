@@ -436,14 +436,28 @@ proptest! {
                 inner
             };
         }
-        let source = layout("Standard", &"a".repeat(before))
-            + &layout("Standard", &body)
-            + &layout("Standard", "End");
+        // Exercise both a fresh paragraph and reused space after a large
+        // one. An empty paragraph inside a note must never show old text.
+        let mut source = layout("Standard", &"a".repeat(before));
+        for kind in &kinds {
+            source += &layout("Standard", &plain_inset(kind, "Prelude"));
+        }
+        source += &layout("Standard", &body);
+        for kind in kinds.iter().rev() {
+            let note = inset(
+                kind,
+                &(layout("Plain Layout", "  ") + &layout("Plain Layout", "Tail")),
+            );
+            source += &layout("Standard", &note);
+        }
+        source += &layout("Standard", "End");
         let value = "x".repeat(size) + "🌿 <字> &";
         let escaped = "x".repeat(size) + "🌿 &lt;字&gt; &amp;";
         let (_, small) = render("", &source);
         let (_, large) = render("", &source.replace("ReplaceHere", &value));
         prop_assert_eq!(small.html.matches("ReplaceHere").count(), 1);
+        prop_assert_eq!(large.html.matches("Prelude").count(), kinds.len());
+        prop_assert_eq!(large.html.matches("Tail").count(), kinds.len());
         prop_assert!(
             small.html.replace("ReplaceHere", &escaped) == large.html,
             "size = {}, kinds = {:?}",

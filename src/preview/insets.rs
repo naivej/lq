@@ -104,7 +104,7 @@ fn render_inset_body(
 ) {
     if kind == "ERT" {
         let body = wrap_plain_text_marker(ctx, "ert", "ERT", &ert_plain_text(ctx.doc(), block));
-        return parent_state.html.append(body.into());
+        return parent_state.html.append(body.into(), &mut ctx.buffers);
     }
     // A container's body may itself contain many paragraphs and insets.
     // Give the owner its ID after rendering the body, then wrap those
@@ -128,6 +128,7 @@ fn render_inset_body(
         let inner = layout_fragments(block, parent_state, ctx).wrap(
             r#"<span class="note_greyedout" style="color:#A0A0A0">"#.into(),
             "</span>",
+            &mut ctx.buffers,
         );
         return disclose(
             &mut parent_state.html,
@@ -175,7 +176,7 @@ fn render_inset_body(
         let label = phantom_summary_label(kind);
         if nested.is_empty() {
             let body = wrap_plain_text_marker(ctx, "phantom", &label, "");
-            return parent_state.html.append(body.into());
+            return parent_state.html.append(body.into(), &mut ctx.buffers);
         }
         let inner = flow::render_flow_items(&nested, ctx, Some(parent_state));
         return disclose(&mut parent_state.html, ctx, "phantom", &label, inner, None);
@@ -209,10 +210,10 @@ fn render_inset_body(
     }
     if kind == "Text" {
         let body = layout_fragments(block, parent_state, ctx);
-        return parent_state.html.append(body);
+        return parent_state.html.append(body, &mut ctx.buffers);
     }
     let body = render_specialized(block, kind, parent_state, ctx, owner_parent);
-    parent_state.html.append(body.into());
+    parent_state.html.append(body.into(), &mut ctx.buffers);
 }
 
 fn render_specialized(
@@ -820,7 +821,7 @@ fn disclose(
     opts: Option<(&str, &str)>,
 ) {
     disclosure_open(&mut html.tail, ctx, class_name, summary_label, opts, "");
-    html.append(body);
+    html.append(body, &mut ctx.buffers);
     html.tail.push_str("</span></details>");
 }
 
@@ -1239,6 +1240,7 @@ fn render_box(block: NodeId, kind: &str, parent_state: &mut Inline<'_>, ctx: &mu
     let inner = layout_fragments(block, parent_state, ctx).wrap(
         format!(r#"<div class="{}"{style}>"#, escape_live_html(variant)),
         "</div>",
+        &mut ctx.buffers,
     );
     disclose(
         &mut parent_state.html,

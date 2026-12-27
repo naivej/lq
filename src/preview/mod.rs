@@ -753,6 +753,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
         }
     };
     let mut ctx = RenderCtx {
+        buffers: fragment::Buffers::default(),
         warnings,
         diagnostics: loaded_layouts.diagnostics,
         counters: crate::counters::CounterState::default(),
@@ -954,6 +955,7 @@ impl Warnings {
 }
 
 pub(crate) struct RenderCtx<'a> {
+    buffers: fragment::Buffers,
     pub warnings: Warnings,
     pub diagnostics: Vec<LiveDiagnostic>,
     pub counters: crate::counters::CounterState,
