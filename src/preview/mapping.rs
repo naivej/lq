@@ -3,7 +3,7 @@
 use super::quotes::Language;
 use super::tokens::OwnerId;
 use super::{FlowItem, ForeignInclude, RenderCtx, escape_live_html};
-use crate::address::{QueryIndex, Selector, address};
+use crate::address::{QueryIndex, Selector};
 use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::header_value;
 
@@ -74,9 +74,13 @@ impl TokenOwner {
     }
 }
 
-pub(crate) fn token_owner(ctx: &RenderCtx<'_>, node: NodeId) -> TokenOwner {
+pub(crate) fn token_owner(ctx: &mut RenderCtx<'_>, node: NodeId) -> TokenOwner {
+    let (doc, index) = match &ctx.foreign {
+        Some(file) => (&file.source.doc, file.source.addresses()),
+        None => (ctx.ast, &ctx.query_index),
+    };
     TokenOwner {
-        selector: address(ctx.doc(), node, active_query_index(ctx)),
+        selector: ctx.addresses.address(doc, node, index),
         node: Some(node),
     }
 }

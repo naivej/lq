@@ -165,12 +165,13 @@ impl<'a> SelectorCodes<'a> {
     // nth-match of that literal. Neither depends on earlier numeric slots.
     fn encode(&mut self, selector: &'a Selector) -> Code<'a> {
         if let Some(last) = self.last_literal
+            && last.tail == selector.tail
             && last.label == selector.label
         {
             if last.rank == selector.rank {
                 return Code::Number(0);
             }
-            if last.rank != 0 && selector.rank != 0 {
+            if last.tail == 0 && last.rank != 0 && selector.rank != 0 {
                 return Code::Number(i64::from(selector.rank));
             }
         }

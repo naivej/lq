@@ -78,6 +78,8 @@ pub(crate) struct Selector {
     pub label: Arc<str>,
     // Zero means a unique nested selector that needs no nth-match.
     pub rank: u32,
+    // Bytes after the last ranked component, normally zero.
+    pub tail: u32,
 }
 
 impl Selector {
@@ -85,17 +87,19 @@ impl Selector {
         Self {
             label: label.into(),
             rank: 0,
+            tail: 0,
         }
     }
 }
 
 impl fmt::Display for Selector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.label)?;
+        let (label, tail) = self.label.split_at(self.label.len() - self.tail as usize);
+        f.write_str(label)?;
         if self.rank != 0 {
             write!(f, ":nth-match({})", self.rank)?;
         }
-        Ok(())
+        f.write_str(tail)
     }
 }
 
@@ -283,26 +287,38 @@ impl QueryIndex {
         Selector {
             label: hits.label.clone(),
             rank,
+            tail: 0,
         }
     }
 }
 
 pub(crate) fn node_selector(doc: &Document, node: NodeId, index: &QueryIndex) -> String {
-    selector(doc, node, index).to_string()
-}
-
-pub(crate) fn address(doc: &Document, node: NodeId, index: &QueryIndex) -> Selector {
     selector(doc, node, index)
 }
 
-fn selector(doc: &impl Names, node: NodeId, index: &QueryIndex) -> Selector {
-    let mut path: Vec<_> = index
-        .visibility
-        .enclosing(node)
-        .filter(|&id| id != node)
-        .collect();
+fn selector(doc: &impl Names, node: NodeId, index: &QueryIndex) -> String {
+    let mut out = String::new();
+    let mut path = Vec::new();
+    let (parents, leaf) = parts(doc, node, index, &mut path);
+    for part in parents {
+        write!(out, "{part} ").unwrap();
+    }
+    write!(out, "{leaf}").unwrap();
+    out
+}
+
+// Use the same ancestor path and local ranks for public CLI addresses
+// and for Preview's shared labels.
+fn parts<'a>(
+    doc: &'a impl Names,
+    node: NodeId,
+    index: &'a QueryIndex,
+    path: &'a mut Vec<NodeId>,
+) -> (impl ExactSizeIterator<Item = Selector> + 'a, Selector) {
+    path.clear();
+    path.extend(index.visibility.enclosing(node).filter(|&id| id != node));
     if matches!(doc.name(node), Some((Tag::Layout, _))) {
-        index.add_layout_ancestors(doc, node, &mut path);
+        index.add_layout_ancestors(doc, node, path);
     } else if doc.inset(node) == Some("Graphics")
         && let Some(owner) = index.ancestors(node).find(|&id| {
             let args = doc.inset(id);
@@ -311,22 +327,64 @@ fn selector(doc: &impl Names, node: NodeId, index: &QueryIndex) -> Selector {
     {
         path.push(owner);
     }
-    if path.is_empty() {
-        return index.part(doc, node, None);
-    }
     path.sort_unstable_by_key(|id| index.links[id.index()].start);
     path.dedup();
+    let leaf = index.part(doc, node, path.last().copied());
     let mut parent = None;
-    let mut label = String::new();
-    for id in path {
-        write!(label, "{} ", index.part(doc, id, parent)).unwrap();
+    let parents = path.iter().map(move |&id| {
+        let part = index.part(doc, id, parent);
         parent = Some(id);
-    }
-    let last = index.part(doc, node, parent);
-    label.push_str(&last.label);
-    Selector {
-        label: label.into(),
-        rank: last.rank,
+        part
+    });
+    (parents, leaf)
+}
+
+/// Repeated cells and notes often vary only in the rank of an enclosing
+/// inset. Keep the last nested label, including any unranked suffix. A
+/// change of document is safe because sharing compares the complete text.
+#[derive(Default)]
+pub(crate) struct Addresses {
+    path: Vec<NodeId>,
+    parts: Vec<Selector>,
+    text: String,
+    last: Option<Arc<str>>,
+}
+
+impl Addresses {
+    pub(crate) fn address(&mut self, doc: &Document, node: NodeId, index: &QueryIndex) -> Selector {
+        let (parents, leaf) = parts(doc, node, index, &mut self.path);
+        if parents.len() == 0 {
+            return leaf;
+        }
+        self.parts.clear();
+        self.parts.extend(parents);
+        self.parts.push(leaf);
+        // The outermost component always has a global rank.
+        let variable = self.parts.iter().rposition(|part| part.rank != 0).unwrap();
+        self.text.clear();
+        let mut split = 0;
+        for (i, part) in self.parts.iter().enumerate() {
+            if i > 0 {
+                self.text.push(' ');
+            }
+            if i == variable {
+                self.text.push_str(&part.label);
+                split = self.text.len();
+            } else {
+                write!(self.text, "{part}").unwrap();
+            }
+        }
+        let Ok(tail) = u32::try_from(self.text.len() - split) else {
+            return Selector::literal(&selector(doc, node, index));
+        };
+        if self.last.as_deref() != Some(&self.text) {
+            self.last = Some(self.text.as_str().into());
+        }
+        Selector {
+            label: self.last.as_ref().unwrap().clone(),
+            rank: self.parts[variable].rank,
+            tail,
+        }
     }
 }
 

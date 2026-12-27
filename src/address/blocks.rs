@@ -132,7 +132,7 @@ impl<'a> SourceAddresses<'a> {
     }
 
     pub fn selector(&self, block: BlockId) -> String {
-        selector(self, block.0, &self.index).to_string()
+        selector(self, block.0, &self.index)
     }
 }
 
