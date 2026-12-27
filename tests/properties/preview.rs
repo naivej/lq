@@ -249,4 +249,60 @@ proptest! {
         }
         prop_assert_eq!(selected.len(), occurrences.len() * 3);
     }
+
+    #[test]
+    fn formulas_preserve_their_neighbors_and_limit_equation_snippets_after_collapsing_spaces(
+        pieces in prop::collection::vec((0..6usize, 1..42usize, any::<bool>()), 2..16),
+        word in prop::sample::select(vec!["α", "x+1", "雪", "a≠b", "Z", "𝔸"]),
+    ) {
+        let mut body = String::new();
+        let mut expected = Vec::new();
+        let mut equations = Vec::new();
+        for (n, &(k, times, tag)) in pieces.iter().enumerate() {
+            let core = word.repeat(times);
+            let source = match k {
+                0 => format!("${core}$"),
+                1 => format!(r"\[{core}\]"),
+                2 => format!(r"$\frac{{{core}}}{{x}}$"),
+                3 => format!(r"${core}^2$"),
+                4 => format!(r"${core} \over y$"),
+                _ => {
+                    let long = format!("{core}    +   {core}   +\n   {core}");
+                    equations.push(
+                        format!("{core} + {core} + {core}")
+                            .chars()
+                            .take(60)
+                            .collect::<String>(),
+                    );
+                    let tag = if tag {
+                        format!(r"\tag*{{{word}}}")
+                    } else {
+                        String::new()
+                    };
+                    format!("\\begin{{equation}}\n{long}{tag}\n\\end{{equation}}")
+                }
+            };
+            let number = (k == 5).then(|| equations.len().to_string());
+            let isolated = lq::render_formula_html(&source, &[number.as_deref()], None);
+            expected.push(format!("before-{n}{}after-{n}", isolated));
+            body.push_str(&format!(
+                "before-{n}\n{}after-{n}\n",
+                inset("Formula", &format!("{source}\n"))
+            ));
+        }
+        let (_, r) = render("", &layout("Standard", &body));
+        let actual: Vec<_> = r
+            .navigate
+            .equations
+            .iter()
+            .map(|e| e.text.as_str())
+            .collect();
+        prop_assert_eq!(actual, equations);
+        let mut html = r.html;
+        for token in r.tokens {
+            let id = token.id;
+            html = html.replace(&format!(" id=\"{id}\" data-ref=\"{id}\""), "");
+        }
+        prop_assert!(html.contains(&expected.join("")), "{}", html);
+    }
 }
