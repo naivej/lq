@@ -19,11 +19,10 @@ mod table;
 mod undo;
 
 use crate::ast::{Document, NodeId, Syntax};
-use crate::cache::set_max_cache_entries;
 use crate::help::{find_by_alias, find_by_reach, home_page};
 use crate::help_render::{RichMode, render_page};
 use crate::lyxserver::RefreshMode;
-use crate::paths::{StateScope, resolve_state_paths};
+use crate::paths::{StatePaths, StateScope, resolve_state_paths};
 use crate::query::{EditSelection, select_edits};
 use crate::tracked_changes::{has_layout_ancestor, is_content_node};
 use common::{
@@ -89,6 +88,18 @@ fn spec_for(command: &str) -> &'static [common::FlagDef] {
         "schema" | "preview" | "delete" | "undo" => EMPTY_SPEC,
         _ => EMPTY_SPEC,
     }
+}
+
+fn current_state() -> Result<StatePaths, CliError> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(state_paths) = resolve_state_paths(&cwd, None) else {
+        return Err(CliError::new(
+            "NO_HOME",
+            "Could not determine a home directory for global state. Set HOME or USERPROFILE, \
+or create a local .lq directory and run the command from that project.",
+        ));
+    };
+    Ok(state_paths)
 }
 
 pub fn run_cli(args: &[String]) {
@@ -244,14 +255,11 @@ Select the LyX document to edit."
         return Ok(());
     }
 
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let Some(state_paths) = resolve_state_paths(&cwd, None) else {
-        return Err(CliError::new(
-            "NO_HOME",
-            "Could not determine a home directory for global state. Set HOME or USERPROFILE, \
-or create a local .lq directory and run the command from that project.",
-        ));
-    };
+    if command == "preview" {
+        return preview::run_preview(file_path);
+    }
+
+    let state_paths = current_state()?;
     let loaded = load_user_config(&state_paths);
     let user_config = loaded.config;
     let source_lines = user_config.source_lines.unwrap_or_default();
@@ -331,14 +339,7 @@ or create a local .lq directory and run the command from that project.",
         return find::run_find(file_path, &parsed, source_lines);
     }
 
-    let loaded = load_lyx_full(file_path, command == "preview")?;
-    if command == "preview" {
-        let max_cache_entries = user_config
-            .max_cache_entries
-            .map_or(50, |value| usize::try_from(value).unwrap_or(usize::MAX));
-        set_max_cache_entries(max_cache_entries);
-        return preview::run_preview(file_path, loaded, &user_config, &state_paths);
-    }
+    let loaded = load_lyx_full(file_path, false)?;
     let mut ast = loaded.ast;
 
     if command == "schema" {

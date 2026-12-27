@@ -3,11 +3,10 @@
 mod indexes;
 
 use super::common::{
-    CliError, LoadedLyx, UserConfig, print_compact_json, print_json, push_warning,
-    write_preview_chunk,
+    CliError, LoadedLyx, load_lyx_full, load_user_config, print_compact_json, print_json,
+    push_warning, write_preview_chunk,
 };
-use crate::cache::hash_text;
-use crate::paths::StatePaths;
+use crate::cache::{hash_text, set_max_cache_entries};
 use crate::preview::{
     COLUMN_FORMAT, DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions,
     PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewChanges, PreviewSourceOptions,
@@ -33,47 +32,85 @@ struct Trailer<T> {
     icons: Vec<ToolbarImage>,
 }
 
-pub fn run_preview(
-    file_path: &str,
-    loaded: LoadedLyx,
-    config: &UserConfig,
-    state: &StatePaths,
-) -> Result<(), CliError> {
+struct Offers {
+    previous: String,
+    checks: String,
+    icons: String,
+    indexes: String,
+}
+
+enum Output {
+    Public,
+    Compact { dir: PathBuf, columns: bool },
+    Stream { dir: PathBuf, offers: Offers },
+}
+
+impl Output {
+    fn requested() -> Self {
+        let Some(dir) = env::var_os("LQ_PREVIEW_ASSET_DIR")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute() && dir.is_dir())
+        else {
+            return Self::Public;
+        };
+        let columns = env::var("LQ_PREVIEW_FORMAT").as_deref() == Ok(COLUMN_FORMAT);
+        if !columns || env::var("LQ_PREVIEW_HTML").as_deref() != Ok("raw-1") {
+            return Self::Compact { dir, columns };
+        }
+        Self::Stream {
+            dir,
+            offers: Offers {
+                previous: env::var("LQ_PREVIEW_PREVIOUS_ASSETS").unwrap_or_default(),
+                checks: env::var("LQ_PREVIEW_RASTER_CHECKS").unwrap_or_default(),
+                icons: env::var("LQ_PREVIEW_ICONS").unwrap_or_default(),
+                indexes: env::var("LQ_PREVIEW_INDEXES").unwrap_or_default(),
+            },
+        }
+    }
+}
+
+pub fn run_preview(file_path: &str) -> Result<(), CliError> {
+    render(file_path, Output::requested())
+}
+
+fn render(file_path: &str, mut output: Output) -> Result<(), CliError> {
+    let state = super::current_state()?;
+    let config = load_user_config(&state).config;
     let LoadedLyx {
         ast,
         text,
         structure_recovered,
-    } = loaded;
+    } = load_lyx_full(file_path, true)?;
+    set_max_cache_entries(
+        config
+            .max_cache_entries
+            .map_or(50, |value| usize::try_from(value).unwrap_or(usize::MAX)),
+    );
     let text_hash = hash_text(&text);
-    let asset_dir = env::var_os("LQ_PREVIEW_ASSET_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute() && dir.is_dir());
-    let columns =
-        asset_dir.is_some() && env::var("LQ_PREVIEW_FORMAT").as_deref() == Ok(COLUMN_FORMAT);
-    let stream = columns && env::var("LQ_PREVIEW_HTML").as_deref() == Ok("raw-1");
-    let previous = env::var("LQ_PREVIEW_PREVIOUS_ASSETS").ok();
+    let columns = matches!(
+        output,
+        Output::Stream { .. } | Output::Compact { columns: true, .. }
+    );
     let rendered = with_render_stack(&ast, || {
         let mut html_bytes = 0;
         let mut icons = Vec::new();
-        let offer = env::var("LQ_PREVIEW_ICONS").ok();
-        let mut raster_checks = env::var("LQ_PREVIEW_RASTER_CHECKS").unwrap_or_default();
         let mut send = |html: &str| {
             write_preview_chunk(html.as_bytes());
             html_bytes += html.len();
         };
-        let assets = match asset_dir.as_deref() {
-            Some(dir) if stream => PreviewAssetOutput::Stream {
+        let assets = match &mut output {
+            Output::Stream { dir, offers } => PreviewAssetOutput::Stream {
                 dir,
-                previous: previous.as_deref(),
-                checks: &mut raster_checks,
-                toolbar: offer
-                    .as_deref()
-                    .and_then(|s| s.strip_prefix("keys-1:"))
+                previous: Some(&offers.previous),
+                checks: &mut offers.checks,
+                toolbar: offers
+                    .icons
+                    .strip_prefix("keys-1:")
                     .map(|keys| (keys, &mut icons)),
                 send: &mut send,
             },
-            Some(dir) => PreviewAssetOutput::Directory(dir),
-            None => PreviewAssetOutput::LegacyCache(&state.cache),
+            Output::Compact { dir, .. } => PreviewAssetOutput::Directory(dir),
+            Output::Public => PreviewAssetOutput::LegacyCache(&state.cache),
         };
         let mut result =
             build_live_response_with_options::<Index<PreviewTokens>, Index<PreviewChanges>>(
@@ -113,32 +150,28 @@ pub fn run_preview(
         for warning in result.warnings {
             push_warning(warning);
         }
-        if asset_dir.is_some() {
-            if columns {
-                result.response.contract = COLUMN_FORMAT.into();
-                result.response.tokens.data.columns = true;
-                result.response.changes.data.columns = true;
-            }
-            if stream {
-                if let Ok(request) = env::var("LQ_PREVIEW_INDEXES") {
-                    indexes::offer(
-                        &request,
-                        &mut result.response.tokens,
-                        &mut result.response.changes,
-                    );
-                }
+        if columns {
+            result.response.contract = COLUMN_FORMAT.into();
+            result.response.tokens.data.columns = true;
+            result.response.changes.data.columns = true;
+        }
+        match output {
+            Output::Stream { offers, .. } => {
+                indexes::offer(
+                    &offers.indexes,
+                    &mut result.response.tokens,
+                    &mut result.response.changes,
+                );
                 write_preview_chunk(&[0]);
                 print_compact_json(Trailer {
                     metadata: result.response,
                     html_bytes,
-                    raster_checks,
+                    raster_checks: offers.checks,
                     icons,
                 });
-            } else {
-                print_compact_json(result.response);
             }
-        } else {
-            print_json(result.response);
+            Output::Compact { .. } => print_compact_json(result.response),
+            Output::Public => print_json(result.response),
         }
         Ok(())
     });
