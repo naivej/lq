@@ -49,6 +49,45 @@ fn assert_stream_matches_columns(env: &MutationSession, args: &[&str]) {
 proptest! {
     #![proptest_config(crate::common::property_cases(12))]
 
+    // Flushes can separate a directive from its value, a UTF-8 run
+    // from the next separator or a layout from its closing marker.
+    #[test]
+    fn large_saved_revisions_share_the_same_bytes_hash_and_reported_lines(
+        boundary in prop::sample::select(vec![65536usize, 131072, 262144, 524288]),
+        delta in 0..15usize,
+        unit in prop::sample::select(vec!["a", "é", "字", "🗒", "The first line\n"]),
+        crlf in any::<bool>(),
+        trailing in 0..5usize,
+        tracking in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({
+            "trackChanges": tracking, "authorName": "Alice", "sourceLines": true
+        }));
+        let prefix = unit.repeat(boundary / unit.len() + delta - 7);
+        let body = format!(
+            "\\begin_layout Standard\n{prefix}\n\\end_layout\n\n\\begin_layout Standard\nold\n\\end_layout\n"
+        );
+        let file = env.write_lyx("buffer.lyx", &body, "\\textclass article\n");
+        let mut text = fs::read_to_string(&file).unwrap();
+        text = text.trim_end().to_owned() + &"\n".repeat(trailing);
+        fs::write(&file, &text).unwrap();
+        line_endings(&file, crlf);
+        let input = path_arg(&file);
+        let set = env.run(&["set", input, "layout:last", "new\nsecond line"]);
+        prop_assert_eq!(&set["modified_nodes"], 1, "{}", set);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert!(saved.contains(&prefix));
+        prop_assert!(saved.contains("second line"));
+        prop_assert_eq!(lq::serialize(&lq::parse(&saved,false).unwrap()), saved.clone());
+        let key = format!("{}.json", lq::hash_text(&saved));
+        prop_assert!(env.home.path().join(".lq/undo").join(key).is_file());
+        let line = *lines(&file, "\\begin_layout Standard").last().unwrap();
+        prop_assert_eq!(records(&set["changes"]), vec![line]);
+        let reverted = env.run(&["undo",input]);
+        prop_assert_eq!(&reverted["method"], "snapshot", "{}", reverted);
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+
     #[test]
     fn overlapping_union_edits_and_undo_point_at_distinct_saved_lines(
         pads in prop::collection::vec(0usize..5, 1..8),
