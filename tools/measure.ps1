@@ -248,12 +248,13 @@ Body
 }
 $dense = Join-Path $dir 'dense.lyx'
 $manyLines = Join-Path $dir 'lines.lyx'
-if ('400k untracked hits' -match $Filter) {
+if ('400k untracked hits' -match $Filter -or ($LargeReads -and '400k paragraph matches' -match $Filter)) {
     $text = "old " * 400000
     $paragraph = "\begin_layout Standard`n$text`n\end_layout`n"
     Set-Content -LiteralPath $dense -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
 }
-if ('120k wrapped lines' -match $Filter -or '120k wrapped undo' -match $Filter -or '120k wrapped count' -match $Filter -or '120k wrapped phrase' -match $Filter) {
+if ('120k wrapped lines' -match $Filter -or '120k wrapped undo' -match $Filter -or '120k wrapped count' -match $Filter -or
+    '120k wrapped phrase' -match $Filter -or ($LargeReads -and ('120k wrapped search','120k wrapped matches' -match $Filter))) {
     $text = "Each line in this styled paragraph has words. `n" * 120000
     $paragraph = "\begin_layout Standard`n\emph on`n${text}once`n\end_layout`n"
     Set-Content -LiteralPath $manyLines -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
@@ -262,7 +263,7 @@ if ('120k wrapped lines' -match $Filter -or '120k wrapped undo' -match $Filter -
 # the short label that accompanies it in the Changes list.
 $revision = Join-Path $dir 'revision.lyx'
 if ('6MiB pasted revision' -match $Filter -or '6MiB pasted revision pipe' -match $Filter -or
-    '6MiB regex sparse' -match $Filter -or '6MiB regex phrases' -match $Filter) {
+    '6MiB regex sparse' -match $Filter -or '6MiB regex phrases' -match $Filter -or ($LargeReads -and '6MiB repeated matches' -match $Filter)) {
     $paste = "An edited paragraph in a draft. " * 196608
     $inputBody = "\begin_layout Standard`n\change_inserted 2 123`n$paste`n\change_unchanged`n\end_layout`n"
     Set-Content -LiteralPath $revision -Encoding utf8NoBOM -Value $sample.Replace($body, $inputBody)
@@ -800,6 +801,12 @@ if ($LargeReads) {
         } finally { $stream.Dispose() }
         $cases['64MiB bibliography path'] = 'bib', $bookWithBib
     }
+    # Distinguish a single very wide row from many input lines and
+    # distinguish the cost of retaining all hits from projecting the text.
+    $cases['400k paragraph matches'] = 'find', $dense, 'old'
+    $cases['120k wrapped search'] = 'find', $manyLines, 'once'
+    $cases['120k wrapped matches'] = 'find', $manyLines, 'Each'
+    $cases['6MiB repeated matches'] = 'find', $revision, 'a'
     $cases['64MiB all body'] = 'read', $proseFile, 'body'
     $cases['1M mixed order'] = 'read', $million, 'layout, text:property(emph)'
     $cases['1M overlapping text'] = 'read', $million, 'text:property(emph), text, property[emph]'

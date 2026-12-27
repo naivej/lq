@@ -565,4 +565,55 @@ proptest! {
         ]);
         prop_assert_eq!(&count["count"], &json!(n));
     }
+
+    #[test]
+    fn wide_paragraphs_keep_every_match_across_unicode_wraps_and_marker_gaps(
+        marker in prop::sample::select(vec!["a", "ž", "首", "🙂"]),
+        repeats in 1..513usize,
+        width in 1..19usize,
+        regex in any::<bool>(),
+        lines in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines": lines}));
+        let needle = format!("{marker}β");
+        let block = format!(" {needle}.").repeat(repeats);
+        let mut body = format!("\\begin_layout Standard\n字{block}\n\\end_layout\n");
+        let text = format!("字{block}");
+
+        body.push_str("\\begin_layout Standard\n字\n");
+        let mut owners = Vec::new();
+        for (i, start) in (0..repeats).step_by(width).enumerate() {
+            let n = width.min(repeats - start);
+            // The second paragraph starts on line 9. Each chunk occupies seven lines.
+            let line = 11 + 7 * i;
+            owners.extend(std::iter::repeat_n(line, n));
+            body.push_str(&format!(
+                "{} {marker}\n\\change_deleted 1 17\n{needle}\n\\change_unchanged\n\\emph on\nβ.\n\\emph default\n",
+                format!(" {needle}.").repeat(n - 1)
+            ));
+        }
+        body.push_str("\\end_layout\n");
+        let expected = [vec![7; repeats], owners];
+
+        let file = env.write_lyx("dense.lyx", &body, "");
+        let mut args = vec!["find", path_arg(&file), &needle];
+        if regex {
+            args.push("--regex");
+        }
+        let result = env.run(&args);
+        let paragraphs = result["paragraphs"].as_array().unwrap();
+        prop_assert_eq!(paragraphs.len(), expected.len());
+        for (paragraph, owners) in paragraphs.iter().zip(&expected) {
+            prop_assert_eq!(&paragraph["text"], &text);
+            let hits = paragraph["matches"].as_array().unwrap();
+            prop_assert_eq!(hits.len(), repeats);
+            for (i, (hit, line)) in hits.iter().zip(owners).enumerate() {
+                let start = i * 4 + 2;
+                prop_assert_eq!(&hit["match"], &needle);
+                prop_assert_eq!(&hit["start"], start);
+                prop_assert_eq!(&hit["end"], start + 2);
+                prop_assert_eq!(hit.get("line").cloned(), lines.then(|| json!(line)));
+            }
+        }
+    }
 }
