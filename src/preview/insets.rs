@@ -54,21 +54,24 @@ pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>, attrs: &str)
 }
 
 pub(super) fn render_inset(
+    doc: &Document,
     block: NodeId,
     parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> Fragment {
-    let Syntax::Block { tag, args, .. } = ctx.doc().kind(block) else {
-        return Fragment::default();
-    };
-    if tag != "inset" {
+    let Some(kind) = crate::text_utils::inset_args(doc, block) else {
         return render_children(block, Some(parent_state), ctx).into();
-    }
-    let kind = args.unwrap_or("").trim().to_string();
+    };
     let owner = token_owner(ctx, block);
     let previous = ctx.current_inset.replace(owner);
     let previous_node = previous.as_ref().and_then(|owner| owner.node);
-    let html = render_inset_body(block, &kind, parent_state, ctx, previous_node);
+    let html = if kind.starts_with("FormulaMacro") {
+        Fragment::default()
+    } else if kind.starts_with("Formula") {
+        render_formula_navigate(doc, block, ctx, parent_state.changes.locally_deleted()).into()
+    } else {
+        render_inset_body(block, kind, parent_state, ctx, previous_node)
+    };
     ctx.current_inset = previous;
     html
 }
@@ -182,12 +185,6 @@ fn render_specialized(
     ctx: &mut RenderCtx<'_>,
     owner_parent: Option<NodeId>,
 ) -> String {
-    if kind == "FormulaMacro" || kind.starts_with("FormulaMacro") {
-        return String::new();
-    }
-    if kind == "Formula" || kind.starts_with("Formula ") || kind.starts_with("Formula") {
-        return render_formula_navigate(block, ctx, parent_state.changes.locally_deleted());
-    }
     if kind == "Newpage" || kind.starts_with("Newpage ") {
         return r#"<div class="lyx-pagebreak" role="separator" aria-label="New page"><span class="lyx-break-label">New page</span></div>"#.into();
     }
@@ -689,8 +686,13 @@ pub(crate) fn walk_subequation_labels(
     }
 }
 
-fn render_formula_navigate(block: NodeId, ctx: &mut RenderCtx<'_>, deleted: bool) -> String {
-    let source = formula_source(ctx.doc(), block);
+fn render_formula_navigate(
+    doc: &Document,
+    block: NodeId,
+    ctx: &mut RenderCtx<'_>,
+    deleted: bool,
+) -> String {
+    let source = formula_source(doc, block);
     let plan = plan_formula_lines(&source);
     let nos = formula_numbers(block, &plan, ctx, deleted);
     let navigable = !deleted && ctx.document_numbers().formula(block).is_some();

@@ -174,7 +174,7 @@ fn walk_index(
             continue;
         }
         if hidden_inset(doc, id, kind, ctx.branches())
-            || index_generated_inset(ctx, id, kind, state)
+            || index_generated_inset(doc, ctx, id, kind, state)
         {
             continue;
         }
@@ -533,7 +533,7 @@ fn index_child_lists(
                 }
                 if tag == "inset"
                     && (hidden_inset(doc, id, kind, ctx.branches())
-                        || index_generated_inset(ctx, id, kind, state))
+                        || index_generated_inset(doc, ctx, id, kind, state))
                 {
                     continue;
                 }
@@ -545,6 +545,7 @@ fn index_child_lists(
 }
 
 fn index_generated_inset(
+    doc: &Document,
     ctx: &mut RenderCtx<'_>,
     id: NodeId,
     kind: &str,
@@ -569,7 +570,7 @@ fn index_generated_inset(
         {
             ctx.labels.page(id, name, ctx.foreign.as_ref());
         } else if kind == "Formula" || kind.starts_with("Formula ") {
-            let source = insets::formula_source(ctx.doc(), id);
+            let source = insets::formula_source(doc, id);
             let plan = crate::latex_math::plan_formula_lines(&source);
             for name in plan.lines.into_iter().flat_map(|line| line.labels) {
                 ctx.labels.page(id, name, ctx.foreign.as_ref());

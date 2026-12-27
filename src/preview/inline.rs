@@ -209,7 +209,7 @@ fn render(
                     out.split_term(term, ctx);
                 }
                 out.fonts.open(&mut out.html.tail);
-                let html = render_inset(child, &out, ctx);
+                let html = render_inset(doc, child, &out, ctx);
                 // A label occupies a destination, but draws no content.
                 has_content |= !out.changes.locally_deleted()
                     && !html.is_empty()

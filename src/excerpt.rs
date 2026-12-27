@@ -190,7 +190,7 @@ impl Excerpt {
             let param = |key| inset_param(doc, node, key).unwrap_or("");
             let remaining = (self.limit - self.text.len()).max(1);
             let value: Cow<'_, str> = match kind {
-                "Formula" => formula_source(doc, node).into(),
+                "Formula" => formula_source(doc, node),
                 "CommandInset ref" => param("reference").into(),
                 "CommandInset label" => param("name").into(),
                 "CommandInset citation" | "CommandInset bibitem" => param("key").into(),

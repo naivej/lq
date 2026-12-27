@@ -1,6 +1,7 @@
 //! Flat-model text walkers (Deno `text_utils.ts`).
 
 use crate::ast::{Document, NodeId, Syntax};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::{ControlFlow, Range};
 
@@ -365,7 +366,7 @@ pub(crate) fn has_status_param(doc: &Document, inset: NodeId) -> bool {
     false
 }
 
-pub(crate) fn formula_source(doc: &Document, node: NodeId) -> String {
+pub(crate) fn formula_source(doc: &Document, node: NodeId) -> Cow<'_, str> {
     formula_source_parts(doc, node, false).0
 }
 
@@ -373,56 +374,72 @@ pub(crate) fn formula_source_parts(
     doc: &Document,
     node: NodeId,
     retain_spans: bool,
-) -> (String, Vec<(Range<usize>, NodeId)>) {
+) -> (Cow<'_, str>, Vec<(Range<usize>, NodeId)>) {
     let args = inset_args(doc, node).unwrap_or("");
-    let from_args = args
+    let header = args
         .strip_prefix("FormulaMacro")
         .or_else(|| args.strip_prefix("Formula"))
         .unwrap_or("")
         .trim();
-    let mut children = String::new();
+
+    // The usual one-line formula already lives in the inset header.
+    // A single opaque body line can be borrowed in exactly the same way.
+    let mut text = Cow::Borrowed(header);
     let mut spans = Vec::new();
+    if retain_spans && !header.is_empty() {
+        spans.push((0..header.len(), node));
+    }
+    let mut has_body = false;
     for &child in doc.children(node) {
-        let start = children.len();
-        match doc.kind(child) {
-            Syntax::Text(text) => children.push_str(text),
+        let kind = match doc.kind(child) {
+            Syntax::Text(line) if !has_body => {
+                let line = line.trim_start();
+                if line.is_empty() {
+                    continue;
+                }
+                Syntax::Text(line)
+            }
+            kind @ (Syntax::Text(_) | Syntax::Property { .. }) => kind,
+            _ => continue,
+        };
+        if !text.is_empty() {
+            text.to_mut().push('\n');
+        }
+        let start = text.len();
+        match kind {
+            Syntax::Text(line) if start == 0 => text = Cow::Borrowed(line),
+            Syntax::Text(line) => text.to_mut().push_str(line),
             Syntax::Property { key, value } => {
-                children.push('\\');
-                children.push_str(key);
+                let out = text.to_mut();
+                out.push('\\');
+                out.push_str(key);
                 if let Some(value) = value {
-                    children.push(' ');
-                    children.push_str(value);
+                    out.push(' ');
+                    out.push_str(value);
                 }
             }
-            _ => continue,
+            _ => unreachable!(),
         }
-        if retain_spans {
-            spans.push((start..children.len(), child));
-        }
-        children.push('\n');
-    }
-    let body = children.trim();
-    let prefix = if from_args.is_empty() || body.is_empty() {
-        0
-    } else {
-        from_args.len() + 1
-    };
-    if retain_spans {
-        let leading = children.len() - children.trim_start().len();
-        let body_end = leading + body.len();
-        for (span, _) in &mut spans {
-            span.start = prefix + span.start.min(body_end).saturating_sub(leading);
-            span.end = prefix + span.end.min(body_end).saturating_sub(leading);
-        }
-        spans.retain(|(span, _)| !span.is_empty());
-        if !from_args.is_empty() {
-            spans.insert(0, (0..from_args.len(), node));
+        has_body = true;
+        if retain_spans && start < text.len() {
+            spans.push((start..text.len(), child));
         }
     }
-    let text = match (from_args, body) {
-        ("", content) | (content, "") => content.to_string(),
-        (args, content) => format!("{args}\n{content}"),
-    };
+    // A trailing run can include empty physical lines. Drop their
+    // locations as well, keeping separators outside the adjacent spans.
+    if has_body {
+        let end = text.trim_end().len();
+        match &mut text {
+            Cow::Borrowed(line) => *line = &line[..end],
+            Cow::Owned(lines) => lines.truncate(end),
+        }
+        while spans.last().is_some_and(|(span, _)| span.start >= end) {
+            spans.pop();
+        }
+        if let Some((span, _)) = spans.last_mut() {
+            span.end = end;
+        }
+    }
     (text, spans)
 }
 
