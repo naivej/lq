@@ -38,6 +38,11 @@ proptest! {
             "inset[Foot]:not(:contains(needle)), layout:contains(needle)",
             "layout:contains(needle):not(inset[Foot]), layout[Plain]:note",
             "body:contains(needle), layout[Section]",
+            "layout:nth-match(3n+1), inset:nth-match(-2n+4), property[emph]",
+            "layout:property(emph):nth-match(odd):nth-match(2n)",
+            "inset:nth-match(5n+2), layout[Section]:first",
+            "body layout:nth-match(2n), inset:contains(needle)",
+            "layout:nth-match(-2n+5), property:nth-match(3n+2)",
         ]),
         crlf in any::<bool>(),
     ) {
@@ -71,7 +76,7 @@ proptest! {
         )
         .unwrap();
         prop_assert!(complete);
-        let (pages, members) = reader.finish();
+        let (pages, members) = reader.finish().unwrap();
         let selected = plan.select(&text).unwrap().unwrap();
         let actual = Projection::new(pages, members);
         let expected = Projection::new(vec![ReadBatch::whole(text)], selected);

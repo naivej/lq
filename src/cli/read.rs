@@ -49,37 +49,36 @@ pub(super) fn run_read(
         }
     }
     let parse_error = |e: ParseError| CliError::new("PARSE_ERROR", e.message);
-    if !count_only
-        && let Some(mut single) = plan.single()
-        && visit_lyx_windows(file_path, single.needs_visibility(), |window| {
-            single.visit(window)
-        })?
-        && let Some((doc, region)) = single.finish().map_err(parse_error)?
-    {
-        print_nodes(
-            &doc,
-            doc.children(doc.root()),
-            &|_| region,
-            count,
-            text_only,
-            source_lines,
-        );
-        return Ok(());
-    }
-    if !count_only
-        && let Some(mut reader) = plan.reader()
-        && visit_lyx_windows(file_path, reader.needs_visibility(), |window| {
-            reader.visit(window)
-        })?
-    {
-        let (batches, selected) = reader.finish();
-        print_selected(
-            Projection::new(batches, selected),
-            count,
-            text_only,
-            source_lines,
-        );
-        return Ok(());
+    if !count_only {
+        if let Some(mut single) = plan.single() {
+            if visit_lyx_windows(file_path, single.needs_visibility(), |window| {
+                single.visit(window)
+            })? && let Some((doc, region)) = single.finish().map_err(parse_error)?
+            {
+                print_nodes(
+                    &doc,
+                    doc.children(doc.root()),
+                    &|_| region,
+                    count,
+                    text_only,
+                    source_lines,
+                );
+                return Ok(());
+            }
+        } else if let Some(mut reader) = plan.reader()
+            && visit_lyx_windows(file_path, reader.needs_visibility(), |window| {
+                reader.visit(window)
+            })?
+            && let Some((batches, selected)) = reader.finish()
+        {
+            print_selected(
+                Projection::new(batches, selected),
+                count,
+                text_only,
+                source_lines,
+            );
+            return Ok(());
+        }
     }
     let source = read_lyx_source(file_path)?;
     if count_only {

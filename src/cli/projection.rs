@@ -8,8 +8,7 @@ use crate::annotated::OutputNode;
 use crate::ast::{Document, NodeId, Syntax};
 use crate::parser::TreeBuilder;
 use crate::query::{ReadBatch, Selection};
-use crate::text_utils::{TextRegion, advance_region};
-use crate::traversal::collects_text;
+use crate::text_utils::TextRegion;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use std::cell::RefCell;
 use std::iter::Peekable;
@@ -45,24 +44,7 @@ impl Projection {
                 let mut regions = batch.regions.clone();
                 (batch.first..).zip(batch.source.events()).map(
                     move |(index, (depth, line, kind))| {
-                        regions.truncate(depth + 1);
-                        let (inherited, current, in_layout) = regions[depth];
-                        // A raw inset setting has no status of its own. The same text
-                        // in the enclosing subtree inherits the status of its parent.
-                        let region = if !in_layout && matches!(kind, Syntax::Text(_)) {
-                            TextRegion::Current
-                        } else {
-                            current
-                        };
-                        match kind {
-                            Syntax::Block { tag, .. } => {
-                                regions.push((current, current, collects_text(tag, in_layout)))
-                            }
-                            Syntax::Property { key, .. } => {
-                                regions[depth].1 = advance_region(current, inherited, key)
-                            }
-                            _ => {}
-                        }
+                        let (current, region) = regions.event(depth, kind);
                         (
                             index,
                             Row {

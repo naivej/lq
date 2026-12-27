@@ -47,10 +47,19 @@ impl Matches {
     }
 
     pub(super) fn positions(&self) -> impl Iterator<Item = usize> {
+        self.positions_in(0..usize::MAX)
+    }
+
+    pub(super) fn positions_in(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = usize> {
         self.words
             .iter()
             .copied()
             .enumerate()
+            .take(range.end.div_ceil(64))
+            .skip(range.start / 64)
             .flat_map(|(word, mut bits)| {
                 std::iter::from_fn(move || {
                     if bits == 0 {
@@ -61,6 +70,7 @@ impl Matches {
                     Some(index)
                 })
             })
+            .filter(move |index| range.contains(index))
     }
 }
 
