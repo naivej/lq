@@ -669,6 +669,60 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
         #[test]
+        fn the_first_decodable_toolbar_source_wins_across_themes(
+            choices in prop::array::uniform4(0u8..5),
+            fallback in any::<bool>(),
+            text in "[a-z字]{1,12}",
+            upper in any::<bool>(),
+        ) {
+            let dir = temp_dir("icon-source");
+            let mut expected = None;
+            for (theme, choice) in ["", "oxygen", "adwaita", "classic"]
+                .into_iter()
+                .zip(choices)
+            {
+                let folder = dir.join(theme);
+                fs::create_dir_all(&folder).unwrap();
+                let svg = if upper { "SVG" } else { "svg" };
+                let source = format!("<{svg}><title>{theme}-{text}</title></{svg}>");
+                let path = folder.join("tool.svgz");
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+                match choice {
+                    0 => continue,
+                    1 => encoder.write_all(b"not an icon").unwrap(),
+                    2 => encoder.write_all(&[0xff, 0xde]).unwrap(),
+                    _ => encoder.write_all(source.as_bytes()).unwrap(),
+                }
+                let mut bytes = encoder.finish().unwrap();
+                if choice == 3 {
+                    bytes.truncate(bytes.len() - 4);
+                }
+                if choice == 4 {
+                    expected.get_or_insert_with(|| {
+                        format!(
+                            "data:image/svg+xml;base64,{}",
+                            base64_encode(source.as_bytes())
+                        )
+                    });
+                }
+                fs::write(path, bytes).unwrap();
+            }
+            if fallback {
+                fs::write(dir.join("classic/tool.png"), PNG_FIXTURE).unwrap();
+                expected.get_or_insert_with(|| png_data_uri(PNG_FIXTURE));
+            }
+            let mut icons = Icons::new(Some(dir.clone()), false);
+            let mut warnings = crate::preview::Warnings::default();
+            let actual = icons
+                .lookup("tool", None, &mut warnings)
+                .source_attr
+                .clone();
+            fs::remove_dir_all(dir).unwrap();
+            let attr = expected.map(|uri| format!(r#"src="{uri}""#));
+            prop_assert_eq!(actual.as_deref(), attr.as_deref());
+        }
+
+        #[test]
         fn compact_toolbar_carries_one_image_per_file_regardless_of_aliases(
             commands in prop::collection::vec((0..4u8, any::<bool>()), 1..50),
         ) {

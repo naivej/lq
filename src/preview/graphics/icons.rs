@@ -121,8 +121,12 @@ fn load_icon(images: &Path, base: &str, magick: Option<&Path>) -> Option<String>
     let mut compressed = None;
     for theme in ["", "oxygen", "adwaita", "classic"] {
         let file = images.join(theme).join(format!("{base}.svgz"));
-        if file.is_file() {
-            if let Some(uri) = svgz_to_svg_data_uri(&file) {
+        // A successful open is the lookup. Decode that exact handle so a
+        // replacement cannot change the icon between checking and reading.
+        if let Ok(source) = fs::File::open(&file)
+            && source.metadata().is_ok_and(|info| info.is_file())
+        {
+            if let Some(uri) = svgz_to_svg_data_uri(source) {
                 return Some(uri);
             }
             compressed.get_or_insert(file);
@@ -139,8 +143,7 @@ fn load_icon(images: &Path, base: &str, magick: Option<&Path>) -> Option<String>
     magick_png_bytes(&compressed?, magick).map(|png| png_data_uri(&png))
 }
 
-fn svgz_to_svg_data_uri(path: &Path) -> Option<String> {
-    let file = fs::File::open(path).ok()?;
+fn svgz_to_svg_data_uri(file: impl Read) -> Option<String> {
     let mut decoder = GzDecoder::new(file);
     let mut svg = String::new();
     decoder.read_to_string(&mut svg).ok()?;
