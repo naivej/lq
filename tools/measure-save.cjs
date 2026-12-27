@@ -18,15 +18,21 @@ const split = process.argv.includes("--split");
 const review = process.argv.includes("--review");
 // Accept or restore a replacement in the middle of an existing review.
 const pending = process.argv.includes("--pending");
-if (pending) assert.ok(review, "Use --pending with --review.");
+// Restyle a pending change without accepting it or changing its owner.
+const restyle = process.argv.includes("--restyle");
+const filtered = process.argv.includes("--filtered");
+if (restyle) assert.ok(pending && !review, "Use --restyle with --pending alone.");
+if (filtered) assert.ok(pending, "Use --filtered with --pending.");
+if (pending) assert.ok(review || restyle, "Use --pending with --review or --restyle.");
+const authors = filtered ? [] : null;
 const styled = process.argv.includes("--styled");
 const graphic = process.argv.includes("--graphic");
 const guide = process.argv.includes("--guide");
 const freshIcons = process.argv.includes("--fresh-icons");
-if (guide) assert.ok(!(review || split || styled || graphic), "Use --guide on its own.");
+if (guide) assert.ok(!(review || restyle || split || styled || graphic), "Use --guide on its own.");
 const median = xs => +xs.sort((a,b) => a-b)[xs.length >> 1].toFixed(2);
 function open(render, page) {
-  const html = renderWebviewHtml({ title:"Saved", render, stale:false, pending:false, page, scriptNonce:"measure" });
+  const html = renderWebviewHtml({ title:"Saved", render, authors, stale:false, pending:false, page, scriptNonce:"measure" });
   const { window } = new JSDOM(html, { runScripts:"outside-only" });
   let ready;
   window.acquireVsCodeApi = () => ({postMessage(msg) { if (msg.type === "ready") ready = msg.page; }});
@@ -61,7 +67,7 @@ async function measure() {
         writeFileSync(file, manual.replace("changed the nesting depth", "changed the nesting depth (revision " + n + ")"));
         return;
       }
-      const changed = styled ? "text <\n\\emph on\n\\series bold\n"+n+"\n\\series default\n\\emph default\n> & more"
+      const changed = (restyle ? n%2 : styled) ? "text <\n\\emph on\n\\series bold\n"+n+"\n\\series default\n\\emph default\n> & more"
         : "text <" + n + "> & more";
       const deletion = review ? "\\change_deleted 1 1700000000\nold\n\\change_unchanged\n" : "";
       const edit = review && n%2 ? "accepted" :
@@ -107,12 +113,13 @@ async function measure() {
         } else {
           const update = pageUpdate(previous, next);
           assert.ok(update);
-          assert.equal(!!update.paragraphs, review || split);
+          assert.equal(!!update.paragraphs, review || restyle || split);
           const edits = update.edits.map(edit =>
             edit.image ? {...edit, src: require("node:url").pathToFileURL(edit.after).href} : edit);
           if (guide) assert.equal(edits.filter(edit => !edit.image).length,1);
-          else assert.equal(edits.length, Number(!review && !split) + Number(graphic));
-          const data = {type:"refreshText", base: String(page-1), page: String(page), ...update, edits, stale:false};
+          else assert.equal(edits.length, Number(!review && !restyle && !split) + Number(graphic));
+          const data = {type:"refreshText", base: String(page-1), page: String(page), ...update, edits,
+            selected:(update.reviewers || update.reviewerEdit) && authors, stale:false};
           bytes = Buffer.byteLength(JSON.stringify(data));
           const {window} = current;
           window.dispatchEvent(new window.MessageEvent("message",{data}));
@@ -134,11 +141,12 @@ async function measure() {
           const target = doc.getElementById("tok-"+(paragraphs/2+1+Number(graphic)+extra));
           assert.equal(target.querySelector("ins").textContent, "text <" + page + "> & more");
           if (review) assert.equal(doc.querySelector("del").textContent,"old");
-          if (styled) assert.equal(target.querySelector("ins em strong").textContent,String(page));
+          if (restyle ? page%2 : styled) assert.equal(target.querySelector("ins em strong").textContent,String(page));
+          assert.equal(target.querySelector("ins").classList.contains("change-unchecked"),filtered);
           assert.equal(doc.querySelector("input[name=author]").value, "Alice");
         }
         if (pending) {
-          const last = paragraphs - 2 - Number(graphic) + (page%2 ? 0 : 2);
+          const last = paragraphs - 2 - Number(graphic) + (restyle ? 1 : page%2 ? 0 : 2);
           assert.equal(doc.getElementById("change-"+last)?.textContent, "A saved paragraph in a long document.");
           assert.equal(doc.getElementById("change-"+(last+1)),null);
           const anchors = JSON.parse(doc.querySelector("input[name=author]").dataset.anchors);
@@ -153,7 +161,7 @@ async function measure() {
     console.table([true,false].map(full => {
       const samples = rows.filter(row => row.full === full);
       const mid = k => median(samples.map(row=>row[k]));
-      return {input:guide?"UserGuide":paragraphs, split, review, pending, styled, graphic, method:full?"full":"update", cliBytes:mid("cliBytes"), pageBytes:mid("bytes"),
+      return {input:guide?"UserGuide":paragraphs, split, review, pending, restyle, filtered, styled, graphic, method:full?"full":"update", cliBytes:mid("cliBytes"), pageBytes:mid("bytes"),
         cliAndParseMs:mid("host"), pageMs:mid("dom"), combinedMs:mid("total")};
     }));
   } finally {
