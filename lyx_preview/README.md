@@ -19,3 +19,5 @@ LyX Preview is registered as a VS Code editor and renders a read-only preview of
 2. Set `lyx-preview.unmanagedLqPath` to the path of an existing `lq` executable, or set `lyx-preview.lqPath` to where LyX Preview should download and update `lq` from GitHub Releases. If you set both, Preview uses the existing executable when it finds it. Both settings accept `~`.
 3. Add `lqsel.json` to `.gitignore`.
 4. Run `npx skills add naivej/lq` to install the `use-lq` skill for AI agent workflows.
+
+LyX Preview downloads a compressed copy of `lq` when the release provides one. It checks the download and the unpacked executable against the release checksums before replacing your installed copy.

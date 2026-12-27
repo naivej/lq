@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
+import { createBrotliDecompress } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { chmod, mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -77,6 +78,46 @@ async function* download(response: Response, hash: ReturnType<typeof createHash>
   }
 }
 
+// Check the advertised transfer before decoding it. Only the raw binary
+// with its own checksum may replace the managed CLI. Both writes stream
+// to private files alongside the target so promotion stays atomic.
+async function stage(path: string, write: (file: WriteStream) => Promise<void>): Promise<void> {
+  const file = createWriteStream(path, { flags: "wx", mode: 0o600, highWaterMark: 512 * 1024 });
+  // A response can fail before the asynchronous open completes. Wait for
+  // close even on that path so cleanup cannot run before the file exists.
+  const closed = new Promise<void>(resolve => file.once("close", resolve));
+  try {
+    await write(file);
+  } finally {
+    file.destroy();
+    await closed;
+  }
+}
+
+async function receive(response: Response, path: string, name: string, expected: string): Promise<void> {
+  const hash = createHash("sha256");
+  await stage(path, file => pipeline(download(response, hash), file));
+  const got = hash.digest("hex");
+  if (got !== expected) {
+    throw new LqEnsureError(
+      `Downloaded ${name} hash mismatch (expected ${expected}, got ${got}). Retry the download, check that lyx-preview.lqPath is writable, or set lyx-preview.unmanagedLqPath to a binary you built.`,
+      "HASH_MISMATCH",
+    );
+  }
+}
+
+async function unpack(path: string, tmp: string): Promise<void> {
+  try {
+    await stage(tmp, file => pipeline(createReadStream(path), createBrotliDecompress(), file));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).syscall) throw error;
+    throw new LqEnsureError(
+      "Could not unpack the lq download. Retry the download or set lyx-preview.unmanagedLqPath to an existing binary.",
+      "HASH_MISMATCH",
+    );
+  }
+}
+
 async function install(tmp: string, target: string): Promise<void> {
   try {
     await rename(tmp, target);
@@ -133,7 +174,6 @@ export async function ensureManagedLq(
   }
 
   const sumsUrl = latestDownloadUrl("SHA256SUMS");
-  const assetUrl = latestDownloadUrl(asset);
 
   let sumsText: string;
   try {
@@ -172,27 +212,18 @@ export async function ensureManagedLq(
   }
 
   deps.onProgress?.("Updating lq…");
-  const binRes = await fetchOk(assetUrl, fetchFn);
+  const packed = sums.get(asset + ".br");
+  const name = packed ? asset + ".br" : asset;
+  const binRes = await fetchOk(latestDownloadUrl(name), fetchFn);
   const dir = dirname(managedPath);
   const tmp = join(dir, `.lq-download-${randomUUID()}.tmp`);
   try {
     await mkdir(dir, { recursive: true });
-    const hash = createHash("sha256");
-    const file = createWriteStream(tmp, { flags: "wx", mode: 0o600, highWaterMark: 512 * 1024 });
-    // A response may fail before the asynchronous open completes. Wait for
-    // close even on that path so cleanup cannot run before the file exists.
-    const closed = new Promise<void>(resolve => file.once("close", resolve));
-    try {
-      await pipeline(download(binRes, hash), file);
-    } finally {
-      await closed;
-    }
-    const got = hash.digest("hex");
-    if (got !== expected) {
-      throw new LqEnsureError(
-        `Downloaded ${asset} hash mismatch (expected ${expected}, got ${got}). Retry the download, check that lyx-preview.lqPath is writable, or set lyx-preview.unmanagedLqPath to a binary you built.`,
-        "HASH_MISMATCH",
-      );
+    if (packed) {
+      await receive(binRes, tmp + ".br", name, packed);
+      await unpack(tmp + ".br", tmp);
+    } else {
+      await receive(binRes, tmp, name, expected);
     }
     // Verify the bytes on disk before making the download executable or visible.
     if (await sha256File(tmp) !== expected) {
@@ -209,6 +240,7 @@ export async function ensureManagedLq(
     throw new LqEnsureError(`Cannot write ${managedPath}: ${detail}. Check that lyx-preview.lqPath names a writable file.`, "NOT_WRITABLE");
   } finally {
     await rm(tmp, { force: true }).catch(() => undefined);
+    if (packed) await rm(tmp + ".br", { force: true }).catch(() => undefined);
   }
 
   deps.onProgress?.("lq is ready to use.");

@@ -1,4 +1,5 @@
 import fc from "fast-check";
+import { brotliCompressSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -285,6 +286,52 @@ describe("lqEnsure", () => {
           rmSync(dir, { recursive: true, force: true });
         }
       }), { numRuns: 24 });
+  });
+
+  it("verifies both compressed and installed bytes before replacing an existing CLI", async () => {
+    await fc.assert(fc.asyncProperty(fc.uint8Array({ minLength:2, maxLength:4096 }),
+      fc.integer({min:1,max:132}), fc.constantFrom("valid","interrupted","packed","raw","truncated","missing"),
+      async (input, size, outcome) => {
+        const dir = mkdtempSync(join(tmpdir(), "lq-packed-"));
+        const target = join(dir,"lq");
+        const data = Buffer.from(input);
+        const original = Buffer.from("previous CLI");
+        const other = createHashHex(Buffer.from("unrelated"));
+        const packed = brotliCompressSync(data);
+        const body = outcome === "truncated" ? packed.subarray(0,packed.length-1) : packed;
+        const hash = outcome === "packed" ? other : createHashHex(body);
+        const rawHash = outcome === "raw" ? other : createHashHex(data);
+        const sums = hash + " *lq_linux64.br\r\n" +
+          (outcome === "missing" ? "" : rawHash + "  lq_linux64\n");
+        const requests: string[] = [];
+        writeFileSync(target,original);
+        try {
+          const fetchFn = async (url: string) => {
+            const file = url.split("/").at(-1)!;
+            requests.push(file);
+            if (file === "SHA256SUMS") return new Response(sums);
+            let at = 0;
+            return new Response(new ReadableStream<Uint8Array>({
+              pull(controller) {
+                if (outcome === "interrupted" && at) return controller.error(new Error("offline"));
+                if (at >= body.length) return controller.close();
+                controller.enqueue(body.subarray(at,at + size));
+                at += size;
+              },
+            }));
+          };
+          const result = ensureManagedLq(target,{fetchFn, platform:"linux",arch:"x64"});
+          if (outcome === "valid") assert.equal((await result).updated,true);
+          else {
+            const code = outcome === "missing" ? "MISSING_ASSET" :
+              outcome === "interrupted" ? "NETWORK" : "HASH_MISMATCH";
+            await assert.rejects(result,(e:unknown) => e instanceof LqEnsureError && e.code === code);
+          }
+          assert.deepEqual(requests,outcome === "missing" ? ["SHA256SUMS"] : ["SHA256SUMS","lq_linux64.br"]);
+          assert.deepEqual(readFileSync(target),outcome === "valid" ? data : original);
+          assert.deepEqual(readdirSync(dir),["lq"]);
+        } finally { rmSync(dir,{recursive:true,force:true}); }
+      }),{numRuns:36});
   });
 
   it("keeps a previous install offline only when fallback is allowed", async () => {

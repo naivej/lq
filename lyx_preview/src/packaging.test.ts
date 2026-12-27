@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { ensureManagedLq, parseSha256Sums } from "./lqEnsure";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -113,6 +116,54 @@ describe("packaging and repo invariants", () => {
         assert.equal(path.posix.extname(asset), path.posix.extname(target.bin));
         assert.ok(url.href.startsWith(`${repository}/releases/latest/download/`));
       }));
+  });
+
+  it("round-trips the compressed release and keeps the six standalone assets intact", async () => {
+    const workflow = fs.readFileSync(path.join(EXT_ROOT, "../.github/workflows/release.yml"), "utf8");
+    const names = Array.from(workflow.matchAll(/^\s+asset:\s+(\S+)$/gm), m => m[1]);
+    assert.equal(names.length, 6);
+    const command = workflow.match(/node \.\.\/tools\/prepare-release\.cjs ([^\r\n]+)/);
+    assert.deepEqual(command?.[1].trim().split(/\s+/), names);
+    assert.match(workflow, /release\/\*\.br\b/);
+    const { prepareRelease } = require("../../tools/prepare-release.cjs") as {
+      prepareRelease(dir: string, names: string[]): void;
+    };
+    await fc.assert(fc.asyncProperty(fc.uint8Array({minLength:1, maxLength:200}), fc.integer({min:2, max:100}),
+      async (seed, repeat) => {
+        const dir = fs.mkdtempSync(path.join(tmpdir(),"lq-assets-"));
+        try {
+          for (const name of names) {
+            const raw = Buffer.concat([Buffer.from(name),...Array<Uint8Array>(repeat).fill(seed)]);
+            fs.writeFileSync(path.join(dir,name),raw);
+          }
+          prepareRelease(dir,names);
+          const read = (file: string) => fs.readFileSync(path.join(dir,file));
+          const sums = parseSha256Sums(read("SHA256SUMS").toString());
+          assert.equal(sums.size, 2*names.length);
+          for (const platform of ["linux","win32","darwin"] as const) {
+            for (const arch of ["x64","arm64"]) {
+              const name = releaseAssetForPlatform(platform,arch)!;
+              const raw = read(name);
+              assert.deepEqual(raw,Buffer.concat([Buffer.from(name),...Array<Uint8Array>(repeat).fill(seed)]));
+              for (const file of [name,name+".br"]) {
+                assert.equal(sums.get(file),createHash("sha256").update(read(file)).digest("hex"));
+              }
+              const requested: string[] = [];
+              const fetchFn = async (url: string) => {
+                const key = path.posix.basename(url);
+                requested.push(key);
+                return new Response(read(key));
+              };
+              const target = path.join(dir,"managed");
+              const deps = {platform,arch,fetchFn};
+              assert.deepEqual(await ensureManagedLq(target,deps),{asset:name,updated:true});
+              assert.deepEqual(read("managed"),raw);
+              assert.equal((await ensureManagedLq(target,deps)).updated,false);
+              assert.deepEqual(requested,["SHA256SUMS",name+".br","SHA256SUMS"]);
+            }
+          }
+        } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+      }), {numRuns:4});
   });
 
   it("keeps version metadata aligned with the lockfile", () => {

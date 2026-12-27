@@ -117,12 +117,16 @@ jobs:
         with:
           path: artifacts
 
-      - name: Flatten and checksum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Compress CLI downloads and checksum both formats
         run: |
           mkdir -p release
           find artifacts -type f -exec cp {} release/ \;
           cd release
-          sha256sum lq_win64.exe lq_win_arm64.exe lq_mac64 lq_mac_arm64 lq_linux64 lq_linux_arm64 > SHA256SUMS
+          node ../tools/prepare-release.cjs lq_win64.exe lq_win_arm64.exe lq_mac64 lq_mac_arm64 lq_linux64 lq_linux_arm64
           ls -l
 
       - uses: softprops/action-gh-release@v2
@@ -135,6 +139,7 @@ jobs:
             release/lq_mac_arm64
             release/lq_linux64
             release/lq_linux_arm64
+            release/*.br
             release/SHA256SUMS
           generate_release_notes: true
         env:

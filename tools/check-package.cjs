@@ -3,10 +3,11 @@
 // Requires tar.exe on Windows, unzip elsewhere, and the extension dev dependencies.
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } = require("node:fs");
+const { createReadStream, copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
+const { Readable } = require("node:stream");
 const { pathToFileURL } = require("node:url");
 const Module = require("node:module");
 const { JSDOM } = require("../lyx_preview/node_modules/jsdom");
@@ -39,13 +40,14 @@ const host = {
   EventEmitter: class { event = event().listen; fire() {} },
   TreeItem: class { constructor(label) { this.label = label; } }, ThemeIcon: class {},
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
-  Uri, RelativePattern: class {}, StatusBarAlignment: { Right: 2 },
+  Uri, RelativePattern: class {}, StatusBarAlignment: { Right: 2 }, ProgressLocation: { Notification: 1 },
   commands: { async executeCommand() {}, registerCommand(name, callback) { commands.set(name, callback); return stub; } },
   window: {
     createTreeView(_, options) { tree = options.treeDataProvider; return stub; },
     createStatusBarItem: () => ({ ...stub, show() {}, hide() {} }),
     registerCustomEditorProvider(_, provider) { editor = provider; return stub; },
     onDidChangeActiveTextEditor: event().listen,
+    withProgress: (_options, work) => work({ report() {} }),
     showInformationMessage() {}, showErrorMessage(message) { errors.push(message); },
   },
   workspace: {
@@ -66,8 +68,27 @@ async function until(test, describe) {
 async function run() {
   const root = mkdtempSync(join(tmpdir(), "lyx-package-"));
   const closed = event(), received = event();
-  let extension, dom;
+  const fetch = globalThis.fetch, requests = [];
+  let extension, dom, asset;
   try {
+    if (process.argv.includes("--managed")) {
+      // Exercise the actual release packer and the minified updater without
+      // fetching or installing anything outside this private workspace.
+      asset = require("../lyx_preview/out/lqPlatform").releaseAssetForPlatform();
+      assert.ok(asset, "No managed release for this platform");
+      const staging = join(root, "release");
+      mkdirSync(staging);
+      copyFileSync(binary,join(staging,asset));
+      require("./prepare-release.cjs").prepareRelease(staging,[asset]);
+      settings.unmanagedLqPath = "";
+      settings.lqPath = join(root,"managed",process.platform === "win32" ? "lq.exe" : "lq");
+      globalThis.fetch = async url => {
+        const file = new URL(url).pathname.split("/").at(-1);
+        assert.ok(file === "SHA256SUMS" || file === asset + ".br");
+        requests.push(file);
+        return new Response(Readable.toWeb(createReadStream(join(staging,file))));
+      };
+    }
     const manifest = JSON.parse(readAsset("package.json"));
     const main = join(root, "extension.js");
     writeFileSync(main, readAsset(manifest.main.replace(/^\.\//, "")));
@@ -216,6 +237,11 @@ async function run() {
     assert.ok(webview.html.includes("Edited twice &lt;α&gt; &amp; again"));
     assert.ok(!webview.html.includes(script.nonce));
     assert.deepEqual(errors, []);
+    if (asset) {
+      assert.deepEqual(requests,["SHA256SUMS",asset+".br"]);
+      assert.ok(readFileSync(settings.lqPath).equals(readFileSync(binary)));
+      console.log("Verified managed install of",asset,"from a local compressed release.");
+    }
     closed.fire();
     await until(() => !existsSync(path), () => "Selection outlived closed panel.");
     await until(() => !existsSync(assets), () => "Preview files outlived closed panel.");
@@ -224,6 +250,7 @@ async function run() {
     closed.fire();
     await extension?.deactivate();
     dom?.window.close();
+    globalThis.fetch = fetch;
     rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }
 }
