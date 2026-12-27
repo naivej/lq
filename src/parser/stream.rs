@@ -85,6 +85,15 @@ impl SavedWindow {
         })
     }
 
+    /// Reuse the strict scanner, including its original delimiter stack.
+    /// Replaying consumes the saved progress and cannot alter other pages.
+    pub(crate) fn replay<R>(mut self, read: impl FnOnce(Window<'_>) -> R) -> R {
+        read(Window {
+            progress: &mut self.before,
+            text: &self.text,
+        })
+    }
+
     pub(crate) fn first_line(&self) -> usize {
         self.before.lines.saturating_add(1)
     }

@@ -125,18 +125,18 @@ impl Structural {
     }
 }
 
-pub(crate) struct Reader<'p> {
-    structural: Option<Structural>,
+/// Resolve every forward rank whose earlier candidates have closed.
+/// Reads can keep matching pages. Searches need all pages in order, but
+/// only until the scopes that can affect their owners are known.
+pub(super) struct Filtered<'p> {
     scan: Scan<'p, NodeKind>,
     ranks: Ranks<'p>,
     ordered: Vec<(usize, Forward)>,
     decided: usize,
-    pending: VecDeque<(ReadBatch, bool)>,
-    saved: Vec<ReadBatch>,
 }
 
 impl ScanPlan {
-    pub(crate) fn reader(&self) -> Option<Reader<'_>> {
+    pub(super) fn filtered(&self) -> Option<Filtered<'_>> {
         let mut ordered = Vec::new();
         for (index, filter) in self.filters.iter().enumerate() {
             if self.ordered & (1 << index) == 0 {
@@ -158,60 +158,35 @@ impl ScanPlan {
                 },
             ));
         }
-        Some(Reader {
-            structural: self.structural.then(|| Structural {
-                regions: Regions::new(),
-                root: None,
-            }),
+        Some(Filtered {
             scan: Scan::new(self, NodeKind::Document),
             ranks: Ranks::new(self),
             ordered,
             decided: 0,
-            pending: VecDeque::new(),
-            saved: Vec::new(),
         })
     }
 }
 
-impl Reader<'_> {
-    pub(crate) fn needs_visibility(&self) -> bool {
-        self.scan.plan.needs_visibility
+impl Filtered<'_> {
+    pub(super) fn next(&self) -> usize {
+        self.scan.next
     }
 
-    pub(crate) fn visit(&mut self, window: Window<'_>) -> Result<(), ParseError> {
-        if let Some(direct) = &mut self.structural {
-            if let Some(batch) = direct.visit(
-                window,
-                &mut self.scan.next,
-                &mut self.ranks,
-                &mut self.ordered,
-            )? {
-                self.saved.push(batch);
-            }
-            return Ok(());
-        }
-        if self.scan.overlap {
-            return window.visit(|_, _, _| {});
-        }
-        let input = ReadBatch {
-            first: self.scan.next,
-            source: window.save(),
-            regions: Regions(
-                self.scan
-                    .frames
-                    .iter()
-                    .map(|(_, frame)| (frame.entry.region, frame.cursor.region, frame.collect_text))
-                    .collect(),
-            ),
-        };
-        self.pending.push_back((input, false));
+    pub(super) fn overlap(&self) -> bool {
+        self.scan.overlap
+    }
+
+    pub(super) fn visit(
+        &mut self,
+        window: Window<'_>,
+        mut emit: impl FnMut(usize, u64),
+    ) -> Result<Option<usize>, ParseError> {
         let mut scan = self.scan.resume();
-        let mut earliest = usize::MAX;
         let plain = scan.plan.results & !scan.plan.ordered;
         scan.filter_window(window, |index, _, mask, _| {
             self.ranks.record(index, mask);
             if mask & plain != 0 {
-                earliest = earliest.min(index);
+                emit(index, mask & plain);
             }
         })?;
         let open = scan
@@ -225,12 +200,73 @@ impl Reader<'_> {
             for index in self.ranks.candidates[*arm].positions_in(self.decided..through) {
                 if ranks.advance() {
                     self.ranks.union.insert(index);
-                    earliest = earliest.min(index);
+                    emit(index, 1 << *arm);
                 }
             }
         }
         self.decided = through;
         self.scan = scan.save();
+        Ok(open)
+    }
+}
+
+pub(crate) struct Reader<'p> {
+    structural: Option<Structural>,
+    filter: Filtered<'p>,
+    pending: VecDeque<(ReadBatch, bool)>,
+    saved: Vec<ReadBatch>,
+}
+
+impl ScanPlan {
+    pub(crate) fn reader(&self) -> Option<Reader<'_>> {
+        Some(Reader {
+            structural: self.structural.then(|| Structural {
+                regions: Regions::new(),
+                root: None,
+            }),
+            filter: self.filtered()?,
+            pending: VecDeque::new(),
+            saved: Vec::new(),
+        })
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn needs_visibility(&self) -> bool {
+        self.filter.scan.plan.needs_visibility
+    }
+
+    pub(crate) fn visit(&mut self, window: Window<'_>) -> Result<(), ParseError> {
+        let filter = &mut self.filter;
+        if let Some(direct) = &mut self.structural {
+            if let Some(batch) = direct.visit(
+                window,
+                &mut filter.scan.next,
+                &mut filter.ranks,
+                &mut filter.ordered,
+            )? {
+                self.saved.push(batch);
+            }
+            return Ok(());
+        }
+        if filter.overlap() {
+            return window.visit(|_, _, _| {});
+        }
+        let input = ReadBatch {
+            first: filter.scan.next,
+            source: window.save(),
+            regions: Regions(
+                filter
+                    .scan
+                    .frames
+                    .iter()
+                    .map(|(_, frame)| (frame.entry.region, frame.cursor.region, frame.collect_text))
+                    .collect(),
+            ),
+        };
+        self.pending.push_back((input, false));
+        let mut earliest = usize::MAX;
+        let open = filter.visit(window, |index, _| earliest = earliest.min(index))?;
         if earliest != usize::MAX {
             // A match ends on this page, possibly after several nested
             // matches. Keep every page back to its opening event.
@@ -255,14 +291,14 @@ impl Reader<'_> {
     }
 
     pub(crate) fn finish(self) -> Option<(Vec<ReadBatch>, Vec<Selection>)> {
-        if self.scan.overlap {
+        if self.filter.scan.overlap {
             return None;
         }
         debug_assert!(self.pending.is_empty());
-        let results = if self.scan.plan.arm_order {
-            self.ranks.in_arm_order()
+        let results = if self.filter.scan.plan.arm_order {
+            self.filter.ranks.in_arm_order()
         } else {
-            vec![Selection(self.ranks.union)]
+            vec![Selection(self.filter.ranks.union)]
         };
         Some((self.saved, results))
     }

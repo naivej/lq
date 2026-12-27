@@ -158,18 +158,35 @@ impl<'p> WindowSearch<'p> {
     pub(super) fn new(
         pattern: &'p Pattern<'p>,
         word: bool,
-        scope: Option<BlockScope<'p>>,
+        plan: Option<&'p ScanPlan>,
         capture: Option<&'p mut Capture>,
-    ) -> Self {
+    ) -> Option<Self> {
+        let scope = match plan {
+            None => None,
+            Some(plan) => Some(plan.window_scope()?),
+        };
         let (hits, windows) = capture.map(|c| (&mut c.hits, &mut c.windows)).unzip();
-        Self {
+        Some(Self {
             walk: Walker::new(pattern, word, HiddenInsets::default(), scope, hits),
             windows,
             frames: Vec::new(),
-        }
+        })
     }
 
-    pub(super) fn visit<'a>(&mut self, window: Window<'a>) -> Result<(), ParseError> {
+    pub(super) fn visit(&mut self, window: Window<'_>) -> Result<(), ParseError> {
+        let Some(scope) = &mut self.walk.scope else {
+            return self.read(window);
+        };
+        if let Some(ready) = scope.prepare(window)? {
+            return self.read(ready);
+        }
+        while let Some(page) = self.walk.scope.as_mut().and_then(BlockScope::next_page) {
+            page.replay(|window| self.read(window))?;
+        }
+        Ok(())
+    }
+
+    fn read<'a>(&mut self, window: Window<'a>) -> Result<(), ParseError> {
         let mut frames: Vec<Frame<'a>> = std::mem::take(&mut self.frames);
         let before = self.walk.total;
         let mut openings = self.windows.as_mut().map(|save| save.start(&window));
@@ -196,7 +213,7 @@ impl<'p> WindowSearch<'p> {
     }
 
     pub(super) fn finish(mut self) -> Option<usize> {
-        if !self.walk.body {
+        if !self.walk.body || !self.walk.scope.as_ref().is_none_or(BlockScope::complete) {
             return None;
         }
         self.walk.close(&mut self.frames, 0);

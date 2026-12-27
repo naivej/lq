@@ -11,8 +11,8 @@ pub(super) struct Filter {
     pub(super) syntax: SelectorPart,
     bit: u64,
     ancestor: u64,
-    required: u64,
-    excluded: u64,
+    pub(super) required: u64,
+    pub(super) excluded: u64,
     notes: Vec<Option<String>>,
     bare_text: bool,
     scope: Vec<String>,
@@ -29,7 +29,7 @@ pub(super) struct Ancestor {
 
 #[derive(Clone, Copy)]
 pub(super) struct Visibility {
-    permitted: u64,
+    pub(super) permitted: u64,
     note: Option<&'static str>,
 }
 
@@ -248,103 +248,5 @@ impl ScanPlan {
             }
         }
         found
-    }
-}
-
-/// A search owner is in scope if it or an ancestor matched, and the
-/// matching arm permits every intervening hidden inset. Keep one mask
-/// per open block, including blocks outside the main body.
-pub(crate) struct BlockScope<'p> {
-    plan: &'p ScanPlan,
-    roots: Vec<Matches>,
-    next: usize,
-    open: Vec<ScopeFrame>,
-}
-
-#[derive(Clone, Copy)]
-struct ScopeFrame {
-    path: u64,
-    visibility: Visibility,
-    selected: u64,
-}
-
-impl ScanPlan {
-    pub(crate) fn immediate_scope(&self) -> bool {
-        self.ordered == 0
-            && self
-                .filters
-                .iter()
-                .all(|f| f.required == 0 && f.excluded == 0)
-    }
-
-    pub(crate) fn blocks(&self) -> BlockScope<'_> {
-        BlockScope {
-            plan: self,
-            roots: Vec::new(),
-            next: 0,
-            open: Vec::new(),
-        }
-    }
-
-    pub(crate) fn scoped_blocks(
-        &self,
-        source: &str,
-    ) -> Result<Option<BlockScope<'_>>, crate::parser::ParseError> {
-        let mut scope = self.blocks();
-        if !self.immediate_scope() {
-            let mut ranks = super::Ranks::separate(self, self.results);
-            if !self.scan(source, |index, _, mask| ranks.record(index, mask))? {
-                return Ok(None);
-            }
-            scope.roots = ranks.resolved();
-        }
-        Ok(Some(scope))
-    }
-}
-
-impl BlockScope<'_> {
-    pub(crate) fn includes(
-        &mut self,
-        depth: usize,
-        line: u32,
-        kind: Syntax<'_>,
-        hidden: &crate::text_utils::branches::HiddenInsets,
-    ) -> bool {
-        let index = self.next;
-        self.next += 1;
-        let Syntax::Block { tag, args, .. } = kind else {
-            return false;
-        };
-        self.open.truncate(depth);
-        let parent = self.open.last().copied().unwrap_or(ScopeFrame {
-            path: 0,
-            visibility: Visibility::ROOT,
-            selected: 0,
-        });
-        let visibility =
-            parent
-                .visibility
-                .enter(self.plan, tag, args, hidden.hidden(line, tag, args));
-        let (matches, path) = if self.roots.is_empty() {
-            (
-                self.plan.matches(kind, 0, 0, visibility, parent.path),
-                self.plan.enter(parent.path, kind).0,
-            )
-        } else {
-            let mut matches = 0;
-            for (arm, roots) in self.roots.iter().enumerate() {
-                if roots.contains(index) {
-                    matches |= 1 << arm;
-                }
-            }
-            (matches, 0)
-        };
-        let selected = (parent.selected | matches) & visibility.permitted;
-        self.open.push(ScopeFrame {
-            path,
-            visibility,
-            selected,
-        });
-        selected != 0
     }
 }

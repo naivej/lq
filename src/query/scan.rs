@@ -7,7 +7,8 @@ pub(crate) use reader::ReadBatch;
 mod single;
 pub(crate) use counts::Tally;
 mod filters;
-pub(crate) use filters::BlockScope;
+mod scope;
+pub(crate) use scope::BlockScope;
 mod phrases;
 #[cfg(test)]
 mod tests;

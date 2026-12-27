@@ -375,18 +375,14 @@ pub(super) fn run_find(
     let blocks = scope.and_then(|raw| ScanPlan::parse(raw, true));
     let streamable = scope.is_none() || blocks.is_some();
     let pattern = Pattern::from_flags(flags);
-    if streamable
-        && blocks.as_ref().is_none_or(ScanPlan::immediate_scope)
-        && let Ok(pattern) = &pattern
-    {
+    if streamable && let Ok(pattern) = &pattern {
         let mut capture = scan::Capture::default();
-        let mut search = scan::WindowSearch::new(
+        if let Some(mut search) = scan::WindowSearch::new(
             pattern,
             word,
-            blocks.as_ref().map(ScanPlan::blocks),
+            blocks.as_ref(),
             (!count).then_some(&mut capture),
-        );
-        if visit_lyx_windows(file_path, true, |window| search.visit(window))?
+        ) && visit_lyx_windows(file_path, true, |window| search.visit(window))?
             && let Some(total) = search.finish()
         {
             let query = Query {

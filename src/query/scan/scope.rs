@@ -1,0 +1,172 @@
+//! A search scope can depend on prose that occurs after its owner.
+//! Keep the source of an undecided page so its paragraphs can still
+//! be searched without reopening a file that may have changed.
+use super::{Matches, Ranks, ScanPlan, Visibility, reader::Filtered};
+use crate::ast::Syntax;
+use crate::parser::{
+    ParseError,
+    stream::{SavedWindow, Window},
+};
+use crate::text_utils::branches::HiddenInsets;
+use std::collections::VecDeque;
+
+/// A search owner is in scope if it or an ancestor matched, and the
+/// matching arm permits every intervening hidden inset. Keep one mask
+/// per open block, including blocks outside the main body.
+pub(crate) struct BlockScope<'p> {
+    plan: &'p ScanPlan,
+    pending: Option<Box<Pending<'p>>>,
+    roots: Vec<Matches>,
+    next: usize,
+    open: Vec<ScopeFrame>,
+}
+
+#[derive(Clone, Copy)]
+struct ScopeFrame {
+    path: u64,
+    visibility: Visibility,
+    selected: u64,
+}
+
+impl ScanPlan {
+    fn immediate_scope(&self) -> bool {
+        self.ordered == 0
+            && self
+                .filters
+                .iter()
+                .all(|f| f.required == 0 && f.excluded == 0)
+    }
+
+    fn blocks(&self) -> BlockScope<'_> {
+        BlockScope {
+            plan: self,
+            pending: None,
+            roots: Vec::new(),
+            next: 0,
+            open: Vec::new(),
+        }
+    }
+
+    pub(crate) fn window_scope(&self) -> Option<BlockScope<'_>> {
+        let mut scope = self.blocks();
+        if !self.immediate_scope() {
+            scope
+                .roots
+                .resize_with(self.filters.len(), Matches::default);
+            scope.pending = Some(Box::new(Pending {
+                filter: self.filtered()?,
+                pages: VecDeque::new(),
+                ready: 0,
+            }));
+        }
+        Some(scope)
+    }
+
+    pub(crate) fn scoped_blocks(&self, source: &str) -> Result<Option<BlockScope<'_>>, ParseError> {
+        let mut scope = self.blocks();
+        if !self.immediate_scope() {
+            let mut ranks = Ranks::separate(self, self.results);
+            if !self.scan(source, |index, _, mask| ranks.record(index, mask))? {
+                return Ok(None);
+            }
+            scope.roots = ranks.resolved();
+        }
+        Ok(Some(scope))
+    }
+}
+
+struct Pending<'p> {
+    filter: Filtered<'p>,
+    pages: VecDeque<(usize, SavedWindow)>,
+    ready: usize,
+}
+
+impl BlockScope<'_> {
+    /// A simple scope is known on entry. More complex filters may need
+    /// later lines, so return only pages whose ranks can no longer change.
+    pub(crate) fn prepare<'a>(
+        &mut self,
+        window: Window<'a>,
+    ) -> Result<Option<Window<'a>>, ParseError> {
+        let Some(pending) = &mut self.pending else {
+            return Ok(Some(window));
+        };
+        if pending.filter.overlap() {
+            window.visit(|_, _, _| {})?;
+            return Ok(None);
+        }
+        pending
+            .pages
+            .push_back((pending.filter.next(), window.save()));
+        let open = pending.filter.visit(window, |pos, mut mask| {
+            while mask != 0 {
+                self.roots[mask.trailing_zeros() as usize].insert(pos);
+                mask &= mask - 1;
+            }
+        })?;
+        pending.ready = open.map_or(pending.pages.len(), |position| {
+            pending
+                .pages
+                .partition_point(|(first, _)| *first <= position)
+                - 1
+        });
+        Ok(None)
+    }
+
+    pub(crate) fn next_page(&mut self) -> Option<SavedWindow> {
+        let pending = self.pending.as_mut()?;
+        pending.ready = pending.ready.checked_sub(1)?;
+        pending.pages.pop_front().map(|(_, page)| page)
+    }
+
+    pub(crate) fn complete(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_none_or(|p| !p.filter.overlap() && p.pages.is_empty())
+    }
+
+    pub(crate) fn includes(
+        &mut self,
+        depth: usize,
+        line: u32,
+        kind: Syntax<'_>,
+        hidden: &HiddenInsets,
+    ) -> bool {
+        let index = self.next;
+        self.next += 1;
+        let Syntax::Block { tag, args, .. } = kind else {
+            return false;
+        };
+        self.open.truncate(depth);
+        let parent = self.open.last().copied().unwrap_or(ScopeFrame {
+            path: 0,
+            visibility: Visibility::ROOT,
+            selected: 0,
+        });
+        let visibility =
+            parent
+                .visibility
+                .enter(self.plan, tag, args, hidden.hidden(line, tag, args));
+        let (matches, path) = if self.roots.is_empty() {
+            (
+                self.plan.matches(kind, 0, 0, visibility, parent.path),
+                self.plan.enter(parent.path, kind).0,
+            )
+        } else {
+            let mut matches = 0;
+            for (arm, roots) in self.roots.iter().enumerate() {
+                if roots.contains(index) {
+                    matches |= 1 << arm;
+                }
+            }
+            (matches, 0)
+        };
+        let selected = (parent.selected | matches) & visibility.permitted;
+        self.open.push(ScopeFrame {
+            path,
+            visibility,
+            selected,
+        });
+        selected != 0
+    }
+}

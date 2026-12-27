@@ -46,6 +46,11 @@ proptest! {
             Some("inset[Note Note], layout[Plain]"),
             Some("document body"),
             Some("inset[Foot], inset[Note Note] layout, inset[ERT]"),
+            Some("layout:property(emph), inset[Note] layout:contains(ab)"),
+            Some("inset[Note]:not(inset[Foot]), layout:change(deleted)"),
+            Some("layout:change(current):nth-match(odd), inset[Note] layout:first"),
+            Some("body layout:contains(b):nth-match(2n+1), inset[ERT]:first"),
+            Some("layout:not(inset[Foot]):contains(b), inset[Foot] layout:nth-match(-2n+7)"),
         ]),
     ) {
         let mut source = String::from("#LyX\n\\begin_document\n\\begin_body\n");
@@ -79,8 +84,8 @@ proptest! {
         let expected = owners(&doc, &find_body(&doc), &visibility, selected.as_ref())
             .filter(|&node| matches_owner(&doc, node, &pattern, word))
             .count();
-        let plan = scope.map(|raw| ScanPlan::parse(raw,true).unwrap());
-        let mut counter = WindowSearch::new(&pattern, word, plan.as_ref().map(ScanPlan::blocks), None);
+        let plan = scope.map(|raw| ScanPlan::parse(raw, true).unwrap());
+        let mut counter = WindowSearch::new(&pattern, word, plan.as_ref(), None).unwrap();
         let complete = windows(
             source.as_bytes(),
             capacity,
@@ -106,6 +111,10 @@ proptest! {
             Some("inset[Note],layout"),
             Some("inset[Foot] layout"),
             Some("inset[ERT]"),
+            Some("layout:contains(hit):nth-match(odd)"),
+            Some("inset[Note] layout:contains(hit),layout:contains(hit):first"),
+            Some("layout:not(inset[Foot]):nth-match(3n+2), inset[Foot] layout:nth-match(even)"),
+            Some("inset[Note]:not(text:change(deleted)), layout[Standard]:contains(word)"),
         ]),
         regex in any::<bool>(),
     ) {
@@ -136,7 +145,7 @@ proptest! {
             text = text.replace('\n', "\r\n");
         }
         let pattern = Pattern::new("hit", regex, false).unwrap_or_else(|e| panic!("{}", e.message));
-        let scope = raw.map(|s| ScanPlan::parse(s,true).unwrap());
+        let scope = raw.map(|s| ScanPlan::parse(s, true).unwrap());
         let query = || Query {
             pattern: &pattern,
             word: false,
@@ -148,7 +157,8 @@ proptest! {
             .unwrap();
         let expected = excerpts(&text, &mut hits, query(), hidden).unwrap();
         let mut captured = Capture::default();
-        let mut stream = WindowSearch::new(&pattern, false, scope.as_ref().map(ScanPlan::blocks), Some(&mut captured));
+        let mut stream =
+            WindowSearch::new(&pattern, false, scope.as_ref(), Some(&mut captured)).unwrap();
         let complete = windows(text.as_bytes(), capacity, HiddenInsets::needs_index, |w| {
             stream.visit(w)
         })
