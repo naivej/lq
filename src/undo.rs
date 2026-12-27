@@ -6,6 +6,8 @@ use crate::paths::StatePaths;
 use crate::serializer::{Save, SavedLines};
 use crate::tracked_changes::get_header;
 mod storage;
+#[cfg(test)]
+mod tests;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -100,7 +102,7 @@ pub fn collect_snapshots(
     mode: SnapshotMode,
 ) -> Vec<SnapshotEntry> {
     // Library callers can keep multiple independent snapshots indefinitely.
-    let mut entries = snapshot_entries(doc, nodes, mode, Coverage::All);
+    let mut entries = snapshot_entries(doc, nodes, mode, Coverage::All, doc.node_count());
     for entry in &mut entries {
         for child in &mut entry.children {
             *child = doc.clone_subtree(*child);
@@ -116,9 +118,31 @@ pub(crate) fn begin_snapshots(
     nodes: &[NodeId],
     mode: SnapshotMode,
 ) -> Vec<SnapshotEntry> {
-    let entries = snapshot_entries(doc, nodes, mode, Coverage::Outermost);
-    doc.begin_edit();
-    entries
+    Checkpoint::begin(doc).snapshots(doc, nodes, mode)
+}
+
+/// A search can identify its actual targets only after rewriting their
+/// content. Keep the original tree addressable until that list is known.
+pub(crate) struct Checkpoint {
+    nodes: usize,
+}
+
+impl Checkpoint {
+    pub(crate) fn begin(doc: &mut Document) -> Self {
+        doc.begin_edit();
+        Self {
+            nodes: doc.node_count(),
+        }
+    }
+
+    pub(crate) fn snapshots(
+        self,
+        doc: &Document,
+        targets: &[NodeId],
+        mode: SnapshotMode,
+    ) -> Vec<SnapshotEntry> {
+        snapshot_entries(doc, targets, mode, Coverage::Outermost, self.nodes)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -140,13 +164,19 @@ struct Plan {
 
 impl Plan {
     fn collect(&mut self, doc: &Document, parent: NodeId, path: &mut Vec<usize>, mut rank: usize) {
-        let children = doc.children(parent);
+        let children = match self.coverage {
+            Coverage::All => doc.children(parent),
+            Coverage::Outermost => doc.before_edit(parent).children,
+        };
         let start = self.entries.len();
         for (pos, &id) in children.iter().enumerate() {
             // A library document can share children. Only the first
             // occurrence of a target participates, as in find_node_path.
             let first = std::mem::replace(&mut self.targets[id.index()], usize::MAX);
-            let block = is_block(doc, id);
+            let block = match self.coverage {
+                Coverage::All => is_block(doc, id),
+                Coverage::Outermost => matches!(doc.before_edit(id).kind, Syntax::Block { .. }),
+            };
             let mut own = if self.mode == SnapshotMode::OnParent || !block {
                 rank = rank.min(first);
                 usize::MAX
@@ -186,8 +216,9 @@ fn snapshot_entries(
     nodes: &[NodeId],
     mode: SnapshotMode,
     coverage: Coverage,
+    count: usize,
 ) -> Vec<SnapshotEntry> {
-    let mut targets = vec![usize::MAX; doc.node_count()];
+    let mut targets = vec![usize::MAX; count];
     for (order, &id) in nodes.iter().enumerate().rev() {
         if let Some(rank) = targets.get_mut(id.index()) {
             *rank = order;

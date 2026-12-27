@@ -1496,7 +1496,9 @@ moves it to the end of the paragraph and reports a warning.
 
 A default `set` on an inset is rejected because it would destroy the inset's
 structure (e.g. wiping `LatexCommand` and `name` lines).
-With tracking on, editing inset metadata is rejected (`lq help tracked-changes`)."#,
+With tracking on, editing inset metadata is rejected (`lq help tracked-changes`).
+
+With `--find`, `changes` lists each target with a match once, in selector order."#,
             },
             HelpSection {
                 heading: "Saved source lines",

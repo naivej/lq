@@ -617,6 +617,7 @@ proptest! {
             "{}",
             warnings
         );
+        prop_assert_eq!(result["changes"].as_array().unwrap().len(), count);
         for row in result["changes"].as_array().unwrap() {
             prop_assert_eq!(&row["label"], &selector);
         }

@@ -140,7 +140,7 @@ pub(super) fn replace(
     parents: &TextParents,
     needle: &str,
     edit: &Edit<'_>,
-) -> Result<usize, CliError> {
+) -> Result<Vec<NodeId>, CliError> {
     let selector = env.selector.expect("invariant: set requires a selector");
     let branches = document_branches(doc);
     let mut direct = HashMap::new();
@@ -295,9 +295,9 @@ fn report(
     selector: &str,
     find: &str,
     stats: Stats,
-) -> Result<usize, CliError> {
+) -> Result<Vec<NodeId>, CliError> {
     let mut total_find_matches = 0;
-    let mut find_nodes_with_hits = 0;
+    let mut changed = Vec::new();
     // The warning follows the first successful selection of each label,
     // independently of the order in which paragraphs were rewritten.
     let mut indices = HashMap::new();
@@ -305,7 +305,7 @@ fn report(
     for (&node, count) in nodes.iter().zip(stats.hits) {
         if count > 0 {
             total_find_matches += count;
-            find_nodes_with_hits += 1;
+            changed.push(node);
             let label = match doc.kind(node) {
                 Syntax::Property { .. } => NodeLabel::Bare("property"),
                 kind => kind.label(),
@@ -335,6 +335,7 @@ fn report(
         }
         return Err(CliError::new("NO_MATCH", msg));
     }
+    let find_nodes_with_hits = changed.len();
     let plural = if total_find_matches == 1 { "" } else { "s" };
     let mut message = format!(
         "--find matched {total_find_matches} occurrence{plural} of '{find}' across {find_nodes_with_hits} node(s): "
@@ -348,5 +349,5 @@ fn report(
     }
     message.push_str(". To target a specific occurrence, use a longer unique substring (include surrounding words).");
     push_warning(message);
-    Ok(find_nodes_with_hits)
+    Ok(changed)
 }

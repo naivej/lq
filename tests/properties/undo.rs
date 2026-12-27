@@ -573,6 +573,92 @@ proptest! {
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 
+    // DL87 F6 also applies to the rows in changes and the undo file.
+    // A missing paragraph must not turn into a reported edit merely
+    // because another member of the selector had an occurrence.
+    #[test]
+    fn sparse_replacements_report_and_restore_only_the_original_hit_owners(
+        size in 4..36usize,
+        rank in any::<usize>(),
+        tracked in any::<bool>(),
+        overlap in any::<bool>(),
+        swapped in any::<bool>(),
+        note in any::<bool>(),
+        multiline in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({
+            "sourceLines":true, "authorName":"Alice", "trackChanges":tracked
+        }));
+        let first = 1 + rank % (size - 2);
+        let mut body = String::new();
+        for n in 0..size {
+            body.push_str("\\begin_layout Standard\n");
+            if n == first || n == size - 1 {
+                body.push_str(&format!("hit-{n} OLD\n"));
+            } else {
+                body.push_str(&format!("excluded-{n}\n"));
+            }
+            if note && n == 0 {
+                body.push_str("\\begin_inset Note Note\nstatus collapsed\n\n\\begin_layout Plain Layout\nprivate OLD\n\\end_layout\n\n\\end_inset\n");
+            }
+            body.push_str("\\end_layout\n\n");
+        }
+        let file = env.write_lyx("sparse.lyx", &body, "\\textclass article\n");
+        let path = path_arg(&file);
+        let before = fs::read_to_string(&file).unwrap();
+        let mut selector = if swapped {
+            "layout[Standard]:last, layout[Standard]"
+        } else {
+            "layout[Standard], layout[Standard]:last"
+        }
+        .to_owned();
+        if overlap {
+            selector.push_str(", layout[Standard] text");
+        }
+        let value = if multiline { "new\nline" } else { "new" };
+        let report = env.run(&["set", path, &selector, value, "--find", "OLD"]);
+        prop_assert_eq!(&report["modified_nodes"], 2, "{}", report);
+        let mut positions = vec![first, size - 1];
+        if swapped {
+            positions.reverse();
+        }
+        let expected_lines = |input: &str| {
+            let lines: Vec<_> = input
+                .lines()
+                .enumerate()
+                .filter_map(|(i, row)| (row == "\\begin_layout Standard").then_some(i + 1))
+                .collect();
+            positions.iter().map(|&n| lines[n]).collect::<Vec<_>>()
+        };
+        let saved = fs::read_to_string(&file).unwrap();
+        let rows = report["changes"].as_array().unwrap();
+        prop_assert_eq!(rows.len(), 2);
+        for ((row, n), line) in rows.iter().zip(&positions).zip(expected_lines(&saved)) {
+            prop_assert_eq!(&row["line"], line);
+            prop_assert!(
+                row["text"].as_str().unwrap().contains(&format!("hit-{n}")),
+                "{}",
+                row
+            );
+        }
+        if note {
+            prop_assert!(saved.contains("private OLD"));
+        }
+        let name = format!("{}.json", lq::hash_text(&saved));
+        let snapshot = fs::read_to_string(env.home.path().join(".lq/undo").join(name)).unwrap();
+        prop_assert!(!snapshot.contains("excluded-") && !snapshot.contains("private OLD"));
+        let undo = env.run(&["undo", path]);
+        let restored: Vec<_> = undo["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["label"] != "header")
+            .map(|row| row["line"].as_u64().unwrap() as usize)
+            .collect();
+        prop_assert_eq!(restored, expected_lines(&before));
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
+
     // A tracked paragraph stays in place. It must not drag untouched
     // siblings (or private notes inside them) into the undo file.
     #[test]

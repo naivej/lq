@@ -13,8 +13,9 @@ use crate::tracked_changes::{
     paragraph_break_change, restore_paragraph_break, rewrite_layout_text,
     rewrite_tracked_text_nodes, trim_common_affixes, wrap_in_change_markers,
 };
-use crate::undo::{SnapshotMode, begin_snapshots};
+use crate::undo::{Checkpoint, SnapshotMode};
 use serde_json::json;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 mod find;
@@ -78,7 +79,7 @@ pub fn run_set(
     }
     let new_value = env.rest.join(" ");
 
-    let pre_snapshots = begin_snapshots(doc, nodes, SnapshotMode::OnNode);
+    let before = Checkpoint::begin(doc);
     let tracking = env.content_tracking(doc, nodes)?;
     let track_content = tracking.is_some();
     let (author, ts) = tracking.unwrap_or_default();
@@ -87,22 +88,23 @@ pub fn run_set(
         author,
         ts: &ts,
     };
-    let reported = if let Some(needle) = find_str {
-        find::replace(doc, nodes, env, text_parents, needle, &edit)?
+    let changed = if let Some(needle) = find_str {
+        Cow::Owned(find::replace(doc, nodes, env, text_parents, needle, &edit)?)
     } else {
         replace_values(doc, nodes, env, text_parents, replace_all, &edit)?;
-        nodes.len()
+        Cow::Borrowed(nodes)
     };
     if track_content {
         ensure_tracking_changes_in_header(doc);
     }
+    let pre_snapshots = before.snapshots(doc, &changed, SnapshotMode::OnNode);
     let lines = commit_and_refresh(doc, &pre_snapshots, env)?;
     report_edit(
         doc,
-        nodes,
+        &changed,
         Some(&lines),
         None,
-        json!({ "modified_nodes": reported }),
+        json!({ "modified_nodes": changed.len() }),
     );
     Ok(())
 }
