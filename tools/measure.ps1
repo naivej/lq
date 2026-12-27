@@ -695,7 +695,8 @@ if ($LargeReads -or $LargeEdits) {
         '64MiB layout last' -match $Filter -or '64MiB search count' -match $Filter -or '64MiB phrase count' -match $Filter -or
         '64MiB early layout' -match $Filter -or '64MiB middle text' -match $Filter -or '64MiB last odd layout' -match $Filter -or
         '64MiB descendant count' -match $Filter -or '64MiB descendant last' -match $Filter -or
-        '64MiB scoped count' -match $Filter -or '64MiB scoped miss' -match $Filter) {
+        '64MiB scoped count' -match $Filter -or '64MiB scoped miss' -match $Filter -or
+        '64MiB scoped hits' -match $Filter -or '64MiB sparse search' -match $Filter) {
         # Long paragraphs are split across physical lines by the LyX writer.
         $line = ("A paragraph with ordinary prose. " * 2) + "`n"
         $section = "\begin_layout Standard`n\emph on`n" + ($line * 15) + "\emph default`n\end_layout`n"
@@ -703,7 +704,10 @@ if ($LargeReads -or $LargeEdits) {
         try {
             $stream.Write($sample.Substring(0,$sample.IndexOf($body)))
             $batch = $section * 1024
-            for ($i=0; $i -lt 64; $i++) { $stream.Write($batch) }
+            $withHit = $batch.Remove(0, $section.Length).Insert(0, $section.Replace('ordinary', 'distinct'))
+            for ($i=0; $i -lt 64; $i++) {
+                if ($i % 8 -eq 4) { $stream.Write($withHit) } else { $stream.Write($batch) }
+            }
             $stream.Write($sample.Substring($sample.IndexOf($body)+$body.Length))
         } finally { $stream.Dispose() }
     }
@@ -735,6 +739,8 @@ if ($LargeReads) {
     $cases['64MiB descendant last'] = 'read', $proseFile, 'layout text:property(emph):last', '--text-only'
     $cases['64MiB scoped count'] = 'find', $proseFile, 'ordinary', '--scope', 'layout[Standard]', '--count'
     $cases['64MiB scoped miss'] = 'find', $proseFile, 'missing', '--scope', 'body layout[Standard]'
+    $cases['64MiB scoped hits'] = 'find', $proseFile, 'distinct', '--scope', 'body layout[Standard]'
+    $cases['64MiB sparse search'] = 'find', $proseFile, 'distinct'
     $cases['1M styled count'] = 'read', $million, 'layout:property(emph)', '--count'
     $cases['1M styled last'] = 'read', $million, 'layout:property(emph):last'
     $cases['1M styled stride'] = 'read', $million, 'text:property(emph):nth-match(odd)', '--count'
