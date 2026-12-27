@@ -507,3 +507,48 @@ proptest! {
         );
     }
 }
+
+proptest! {
+    #![proptest_config(crate::common::property_cases(5))]
+
+    // Heading levels need not correspond to nested document blocks.
+    // Exercise the binary, with a flat source and a deeply nested result.
+    #[test]
+    fn deep_custom_headings_keep_every_selected_child(
+        depth in 360..440usize,
+        step in 1..5i32,
+    ) {
+        let layouts = crate::common::WorkDir::new();
+        fs::write(
+            layouts.path().join("article.layout"),
+            "Style Standard\n  Align Block\nEnd\n",
+        )
+        .unwrap();
+        let env = MutationSession::with_config(json!({"layoutsDir": layouts.path()}));
+        let mut header = String::from("\\textclass article\n\\begin_local_layout\nFormat 111\n");
+        let mut body = String::new();
+        for i in 0..depth {
+            let name = format!("Heading{i}");
+            header.push_str(&format!(
+                "Style {name}\n TocLevel {}\nEnd\n",
+                i as i32 * step
+            ));
+            body.push_str(&layout(&name, &format!("Name{i}\n")));
+        }
+        header.push_str("\\end_local_layout\n");
+        let file = env.write_lyx("deep.lyx", &body, &header);
+        let out =
+            crate::common::run_cli_with(&["outline", path_arg(&file)], &env.home, env.work.path());
+        prop_assert_eq!(out.code, 0, "{}", out.stderr);
+        // RawValue validates the output without the test reader's own
+        // depth limit. Parent fields follow their children in the report.
+        let value = serde_json::from_str::<&serde_json::value::RawValue>(&out.stdout).unwrap();
+        let ranks = value
+            .get()
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("\"nth\": "))
+            .map(|n| n.trim_end_matches(',').parse::<usize>().unwrap())
+            .collect::<Vec<_>>();
+        prop_assert_eq!(ranks, (1..=depth).rev().collect::<Vec<_>>());
+    }
+}

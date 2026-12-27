@@ -1,6 +1,6 @@
 mod changes;
 
-use super::{BROKEN_REFS, Entry, LABEL, Selection, Source, TOC, add_labels};
+use super::{BROKEN_REFS, Entry, LABEL, Selection, Source, TOC};
 use crate::ast::{NodeId, Syntax};
 use crate::counters::{float_kind, include_is_listings, is_longtable};
 use crate::latex_math::plan_formula_lines;
@@ -104,7 +104,7 @@ impl ListItems<'_, '_> {
                 .iter()
                 .map(|entry| (self.eligible)(entry.node))
                 .collect();
-            for value in self.pick.project(entries, &visible, true) {
+            for value in self.pick.project(entries, &visible) {
                 out.serialize_element(&value)?;
             }
         }
@@ -430,32 +430,26 @@ impl<'a> Source<'a> {
         }
         let style = self.layout.styles.get(name);
         let level = self.levels.get(name).copied();
-        let entry = |level: Option<i32>| {
-            let owner = self.short_title(node, style).unwrap_or(node);
-            let mut value = json!({"layout": name, "text": self.title(owner), "at": self.at(node)});
-            self.add_number(node, &mut value);
-            if level.is_some() {
-                let labels = self
-                    .doc
-                    .children(node)
-                    .iter()
-                    .filter_map(|&child| self.label(node, child))
-                    .collect();
-                add_labels(&mut value, labels);
-            }
-            Entry {
-                level,
-                container: level.is_some(),
-                ..Entry::leaf(node, value)
-            }
-        };
-        if level.is_some() {
-            catalog.add(TOC, node, |_| entry(level));
+        if let Some(level) = level {
+            // The contents list needs the position and level first. Resolve
+            // the remaining fields from this node only after selection.
+            catalog.add(TOC, node, |_| Entry {
+                level: Some(level),
+                container: true,
+                line_node: None,
+                ..Entry::leaf(node, Value::Null)
+            });
         }
         if let Some(key) = style.and_then(|style| style.add_to_toc.as_deref())
             && (key != TOC || level.is_none())
         {
-            catalog.add(key, node, |_| entry(None));
+            catalog.add(key, node, |_| {
+                let owner = self.short_title(node, style).unwrap_or(node);
+                let mut value =
+                    json!({"layout": name,"text": self.title(owner),"at": self.at(node)});
+                self.add_number(node, &mut value);
+                Entry::leaf(node, value)
+            });
         }
     }
 

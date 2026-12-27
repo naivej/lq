@@ -135,15 +135,8 @@ impl<'a> Selection<'a> {
         include
     }
 
-    pub(super) fn project(
-        &self,
-        entries: &mut [Entry],
-        eligible: &[bool],
-        expand_container: bool,
-    ) -> Vec<Value> {
-        let include = self.arrange(entries, eligible, expand_container, |entry| {
-            self.matches(entry)
-        });
+    pub(super) fn project(&self, entries: &mut [Entry], eligible: &[bool]) -> Vec<Value> {
+        let include = self.arrange(entries, eligible, true, |entry| self.matches(entry));
         let mut children: Vec<Vec<Value>> = vec![Vec::new(); entries.len()];
         let mut roots = Vec::new();
         for index in (0..entries.len()).rev().filter(|&i| include[i]) {

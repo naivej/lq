@@ -1,6 +1,7 @@
 //! The saved document's Outline lists.
 
 mod audit;
+mod contents;
 mod discovery;
 mod lists;
 mod selection;
@@ -44,9 +45,6 @@ pub(super) struct Entry {
 impl Entry {
     fn finish(&mut self, children: Vec<Value>) -> Value {
         self.value["nth"] = json!(self.nth);
-        if let Some(level) = self.level {
-            self.value["level"] = json!(level);
-        }
         if self.container {
             self.value["children"] = Value::Array(children);
         }
@@ -117,10 +115,9 @@ pub(super) fn run_outline(
             if let Some(entry) = entries.first_mut() {
                 entry.nth = nth;
             }
-            source.print_list(list, pick, entries, |node| {
+            return source.print_list(list, pick, entries, |node| {
                 source.visibility().is_visible(node)
             });
-            return Ok(());
         }
     }
     let (document, skipped) = if discover && selector.is_none() {
@@ -231,7 +228,7 @@ pub(super) fn run_outline(
                 format!("Unknown Outline list '{list}'. Run 'lq outline FILE --lists'."),
             ));
         }
-        source.print_list(list, &pick, entries, |node| eligible(list, node));
+        source.print_list(list, &pick, entries, |node| eligible(list, node))?;
     }
     Ok(())
 }
@@ -270,24 +267,6 @@ impl<T: serde::Serialize> serde::Serialize for WithItems<T> {
     }
 }
 
-fn set_heading_parents(entries: &mut [Entry], visibility: &crate::text_utils::NonOutputIndex) {
-    let mut stacks = HashMap::<Option<NodeId>, Vec<(usize, i32)>>::new();
-    for (index, entry) in entries.iter_mut().enumerate() {
-        let stack = stacks
-            .entry(visibility.enclosing(entry.node).next())
-            .or_default();
-        let Some(level) = entry.level else { continue };
-        while stack
-            .last()
-            .is_some_and(|&(_, parent_level)| parent_level >= level)
-        {
-            stack.pop();
-        }
-        entry.parent = stack.last().map(|&(parent, _)| parent);
-        stack.push((index, level));
-    }
-}
-
 impl<'a> Source<'a> {
     fn print_list(
         &self,
@@ -295,21 +274,22 @@ impl<'a> Source<'a> {
         pick: &Selection<'_>,
         mut entries: Vec<Entry>,
         eligible: impl Fn(NodeId) -> bool,
-    ) {
+    ) -> Result<(), CliError> {
         let visible: Vec<_> = entries
             .iter()
             .map(|entry| eligible(entry.node) && pick.accepts_level(entry))
             .collect();
         if list == TOC {
-            set_heading_parents(&mut entries, &self.addresses.visibility);
+            return self.print_contents(pick, &mut entries, &visible);
         }
-        let items = pick.project(&mut entries, &visible, list != TOC);
+        let items = pick.project(&mut entries, &visible);
         print_json(OutlineList {
             list,
             name: self.list_name(list),
             items,
             coverage: None,
         });
+        Ok(())
     }
 
     fn new(
@@ -459,6 +439,16 @@ impl<'a> Source<'a> {
     }
 
     fn write_number(&self, node: NodeId, value: &mut Value, show_counter: bool) {
+        match self.displayed_number(node, show_counter) {
+            Ok(number) => value["number"] = json!(number),
+            Err(reason) => {
+                value["number"] = Value::Null;
+                value["number_reason"] = json!(reason);
+            }
+        }
+    }
+
+    fn displayed_number(&self, node: NodeId, show_counter: bool) -> Result<&str, &'static str> {
         if let Some(number) = self.numbers.get(&node) {
             let display = if show_counter && number.display().is_empty() {
                 number.counter.as_deref().unwrap_or("")
@@ -470,14 +460,9 @@ impl<'a> Source<'a> {
             } else {
                 number.reason
             };
-            if let Some(reason) = reason {
-                value["number"] = Value::Null;
-                value["number_reason"] = json!(reason);
-            } else {
-                value["number"] = json!(display);
-            }
+            reason.map_or(Ok(display), Err)
         } else {
-            value["number"] = json!("");
+            Ok("")
         }
     }
 
