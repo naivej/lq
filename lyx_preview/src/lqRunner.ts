@@ -18,6 +18,16 @@ export type SpawnFn = (
   options: { cwd: string; windowsHide: boolean; stdio: ["ignore", "pipe", "pipe"]; env?: NodeJS.ProcessEnv },
 ) => PreviewChild;
 
+export interface RunOptions {
+  signal?: AbortSignal;
+  assetDir?: string;
+  previousAssets?: string;
+  rasterChecks?: string;
+  maxStdoutBytes?: number;
+  maxStderrBytes?: number;
+  spawnFn?: SpawnFn;
+}
+
 /**
  * Run `lq preview <file>` and resolve the parsed Preview render (DL132 P1/P3).
  * An aborted signal kills the child; stdout/stderr are byte-capped so a
@@ -27,13 +37,14 @@ export function runLivePreview(
   lqPath: string,
   filePath: string,
   timeoutMs: number,
-  signal?: AbortSignal,
-  maxStdoutBytes = DEFAULT_MAX_STDOUT_BYTES,
-  maxStderrBytes = DEFAULT_MAX_STDERR_BYTES,
-  spawnFn: SpawnFn = spawn,
-  assetDir?: string,
-  previousAssets?: string,
+  options: RunOptions = {},
 ): Promise<LiveRender> {
+  const {
+    signal, assetDir, previousAssets, rasterChecks,
+    maxStdoutBytes = DEFAULT_MAX_STDOUT_BYTES,
+    maxStderrBytes = DEFAULT_MAX_STDERR_BYTES,
+    spawnFn = spawn,
+  } = options;
   return new Promise((resolve, reject) => {
     const cancelled = () => new AdapterError("CANCELLED", "Preview superseded or panel closed.");
     if (signal?.aborted) {
@@ -56,6 +67,7 @@ export function runLivePreview(
           ...process.env,
           LQ_PREVIEW_ASSET_DIR: assetDir,
           LQ_PREVIEW_PREVIOUS_ASSETS: previousAssets ? basename(previousAssets) : "",
+          LQ_PREVIEW_RASTER_CHECKS: previousAssets && rasterChecks || "",
           LQ_PREVIEW_FORMAT: COLUMN_FORMAT,
           LQ_PREVIEW_HTML: "raw-1",
         } } : {}),

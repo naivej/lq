@@ -70,7 +70,7 @@ async function measure() {
         (split && n%2 ? paragraph("Revised") + paragraph(edit) : paragraph("Revised\n" + edit)) +
         unchanged.repeat(paragraphs/2-2) + paragraph("End") + "\\end_body\n\\end_document\n");
     }
-    const read = () => runLivePreview(binary, file, 30000, undefined, undefined, undefined, undefined, dir);
+    const read = () => runLivePreview(binary, file, 30000, {assetDir: dir});
     write(0);
     let previous = await read();
     current = open(previous, 0);

@@ -24,8 +24,10 @@ async function measure(build, file) {
     child.stdout.on("data", chunk => { bytes += Buffer.byteLength(chunk); });
     return child;
   };
-  const refresh = () => runLivePreview(path.resolve(binary), file, 30000,
-    undefined, undefined, undefined, spawnFn, cwd);
+  // Older builds use positional parameters after timeoutMs.
+  const refresh = () => runLivePreview.length > 3
+    ? runLivePreview(path.resolve(binary), file, 30000, undefined, undefined, undefined, spawnFn, cwd)
+    : runLivePreview(path.resolve(binary), file, 30000, {spawnFn, assetDir: cwd});
   await refresh();
   const times = [], lookups = [], focus = [], heap = [];
   let count;

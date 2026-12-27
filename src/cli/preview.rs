@@ -24,6 +24,8 @@ struct Trailer<T> {
     #[serde(flatten)]
     metadata: T,
     html_bytes: usize,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    raster_checks: String,
 }
 
 pub fn run_preview(
@@ -47,6 +49,7 @@ pub fn run_preview(
     let previous = env::var("LQ_PREVIEW_PREVIOUS_ASSETS").ok();
     let rendered = with_render_stack(&ast, || {
         let mut html_bytes = 0;
+        let mut raster_checks = env::var("LQ_PREVIEW_RASTER_CHECKS").unwrap_or_default();
         let mut send = |html: &str| {
             write_preview_chunk(html.as_bytes());
             html_bytes += html.len();
@@ -55,6 +58,7 @@ pub fn run_preview(
             Some(dir) if stream => PreviewAssetOutput::Stream {
                 dir,
                 previous: previous.as_deref(),
+                checks: &mut raster_checks,
                 send: &mut send,
             },
             Some(dir) => PreviewAssetOutput::Directory(dir),
@@ -106,6 +110,7 @@ pub fn run_preview(
                 print_compact_json(Trailer {
                     metadata: result.response,
                     html_bytes,
+                    raster_checks,
                 });
             } else {
                 print_compact_json(result.response);

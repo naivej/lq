@@ -55,7 +55,7 @@ impl RenderAssets {
         }
     }
 
-    pub fn link_previous(&self, dest: &Path) -> Option<RasterFile> {
+    pub fn link_previous(&self, dest: &Path, checks: &mut RasterChecks) -> Option<RasterFile> {
         let dir = self.previous.as_ref()?;
         let source = dir.join(dest.file_name()?);
         if !dir.symlink_metadata().ok()?.is_dir()
@@ -67,11 +67,81 @@ impl RenderAssets {
         // The previous page might be retired while a cancelled process
         // is still running. Validate our own link after taking it.
         fs::hard_link(source, dest).ok()?;
-        let raster = open_cached_raster(dest);
+        let raster = checks.open(dest, true);
         if raster.is_none() {
             let _ = fs::remove_file(dest);
         }
         raster
+    }
+}
+
+// A line drawing can occupy only a few KiB on disk but expand into
+// millions of pixels. Only a match against the last displayed page can
+// skip row decoding. The on-disk cache always goes through the decoder.
+#[derive(Default)]
+pub(super) struct RasterChecks {
+    enabled: bool,
+    previous: std::collections::HashSet<String>,
+    current: std::collections::BTreeSet<String>,
+}
+
+impl RasterChecks {
+    // 128 SHA-256 values fit in an 8 KiB environment variable.
+    const LIMIT: usize = 128;
+    const MAX_BYTES: u64 = 256 * 1024;
+
+    pub fn new(validated: &str) -> Self {
+        let mut checks = Self {
+            enabled: true,
+            ..Self::default()
+        };
+        if validated.len() <= 64 * Self::LIMIT
+            && validated.len().is_multiple_of(64)
+            && validated.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            for i in (0..validated.len()).step_by(64) {
+                checks.previous.insert(validated[i..i + 64].to_owned());
+            }
+        }
+        checks
+    }
+
+    pub fn finish(self) -> String {
+        self.current.into_iter().collect()
+    }
+
+    pub fn open(&mut self, path: &Path, private: bool) -> Option<RasterFile> {
+        self.validate(File::open(path).ok()?, path, private)
+    }
+
+    fn validate(&mut self, mut file: File, path: &Path, private: bool) -> Option<RasterFile> {
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let len = meta.len();
+        file.rewind().ok()?;
+        let width = if self.enabled && self.current.len() < Self::LIMIT && len <= Self::MAX_BYTES {
+            // Hash the source/recipe key and the exact bytes given to
+            // the decoder. A timestamp or matching header isn't enough.
+            let name = path.file_name()?.as_encoded_bytes();
+            let start = name.len() + 1;
+            let mut bytes = vec![0; start + len as usize];
+            bytes[..name.len()].copy_from_slice(name);
+            file.read_exact(&mut bytes[start..]).ok()?;
+            let digest = crate::cache::hash_bytes(&bytes);
+            let png = &bytes[start..];
+            let width = if private && self.previous.contains(&digest) {
+                super::png_pixel_width_bytes(png)?
+            } else {
+                validated_png_width(io::Cursor::new(png), len)?
+            };
+            self.current.insert(digest);
+            width
+        } else {
+            validated_png_width(BufReader::new(&mut file), len)?
+        };
+        Some(RasterFile { file, len, width })
     }
 }
 
@@ -82,21 +152,10 @@ pub(super) struct RasterFile {
 }
 
 pub(super) fn open_cached_raster(path: &Path) -> Option<RasterFile> {
-    RasterFile::validate(File::open(path).ok()?)
+    RasterChecks::default().open(path, false)
 }
 
 impl RasterFile {
-    fn validate(mut file: File) -> Option<Self> {
-        let meta = file.metadata().ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        let len = meta.len();
-        file.rewind().ok()?;
-        let width = validated_png_width(BufReader::new(&mut file), len)?;
-        Some(Self { file, len, width })
-    }
-
     pub(super) fn publish(&mut self, dest: &Path) -> io::Result<()> {
         publish_from(dest, |out| copy_raster(&mut self.file, self.len, out))
     }
@@ -187,10 +246,11 @@ impl<'a> PendingRaster<'a> {
     // invalidate the new frame. We can still copy or embed its contents.
     pub(super) fn convert(
         self,
+        checks: &mut RasterChecks,
         render: impl FnOnce(File) -> io::Result<()>,
     ) -> Option<(RasterFile, bool)> {
         render(self.file.try_clone().ok()?).ok()?;
-        let image = RasterFile::validate(self.file)?;
+        let image = checks.validate(self.file, self.dest, false)?;
         let published = self.path.publish(self.dest).is_ok();
         Some((image, published))
     }

@@ -46,7 +46,7 @@ const treeReveals: any[][] = [];
 let outlineProvider: vscode.TreeDataProvider<vscode.TreeItem>;
 let provider: vscode.CustomTextEditorProvider;
 let providerOptions: any;
-let pending: ((file: string, assetDir: string | undefined, previous?: string) => Promise<LiveRender>) | undefined;
+let pending: ((file: string, assetDir: string | undefined, previous?: string, checks?: string) => Promise<LiveRender>) | undefined;
 const context = { subscriptions: [] as any[] };
 const windowHost: any = {
   activeTextEditor: undefined,
@@ -106,9 +106,11 @@ try {
     if (request === "vscode") return fakeVscode;
     if (request === "./lqClient") return { ensureCompanionLq: async () => {}, discoverLqBinary: () => "fake-lq" };
     if (request === "./lqRunner") return { runLivePreview: async (
-      _exe: string, file: string, _timeout: number, _signal: AbortSignal,
-      _stdout: undefined, _stderr: undefined, _spawn: undefined, assetDir?: string, previous?: string,
-    ) => { rendered.push(file); return pending ? pending(file, assetDir, previous) : render(file); } };
+      _exe: string, file: string, _timeout: number, options: import("./lqRunner").RunOptions,
+    ) => {
+      rendered.push(file);
+      return pending ? pending(file, options.assetDir, options.previousAssets, options.rasterChecks) : render(file);
+    } };
     if (request === "./liveSelection") return { ...liveSelection, LiveSelectionPersister: class {
       persist(file: string, record: liveSelection.LiveSelectionRecord | undefined) {
         persisted.push(file);
@@ -343,14 +345,16 @@ describe("native Preview provider and commands", () => {
   it("keeps displayed rasters through failed and concurrent renders, then retires them on replacement or close", async () => {
     const dirs: string[] = [];
     const sources: (string | undefined)[] = [];
-    pending = async (file, dir, previous) => {
+    const checkHistory: (string | undefined)[] = [];
+    pending = async (file, dir, previous, checks) => {
+      checkHistory.push(checks);
       sources.push(previous);
       if (!dir) throw new Error("missing preview asset directory");
       dirs.push(dir);
       const asset = join(dir, "converted.png");
       writeFileSync(asset, "rendered asset");
       if (dirs.length === 3) throw new Error("render failed");
-      return { ...render(file), html: `<img data-filepath="${asset}">` };
+      return { ...render(file), rasterChecks: String(dirs.length).repeat(64), html: `<img data-filepath="${asset}">` };
     };
     const doc = document(A), first = panel(true), second = panel();
     await resolve(doc, first);
@@ -378,6 +382,7 @@ describe("native Preview provider and commands", () => {
     await new Promise<void>(done => setImmediate(done));
     assert.equal(first.webview.options, options);
     assert.deepEqual(sources, [undefined, undefined, dirs[0], dirs[0]]);
+    assert.deepEqual(checkHistory, [undefined, undefined, "1".repeat(64), "1".repeat(64)]);
     assert.equal(dirname(dirs[3]),dirname(dirs[0]));
     assert.notEqual(dirs[3],dirs[0]);
     assert.ok(hasRoot(first, dirname(dirs[3])));

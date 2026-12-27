@@ -649,6 +649,7 @@ pub(crate) enum PreviewAssetOutput<'a> {
     Stream {
         dir: &'a Path,
         previous: Option<&'a str>,
+        checks: &'a mut String,
         send: &'a mut dyn FnMut(&str),
     },
     LegacyCache(&'a Path),
@@ -714,27 +715,34 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
             .unwrap_or_else(|| Path::new("."));
         crate::paths::resolve_state_paths(cwd, None).map(|s| s.cache.join("raster"))
     });
-    let mut rasters = graphics::RasterImages::new(
-        raster_dir,
-        match asset_output {
-            PreviewAssetOutput::Directory(dir) | PreviewAssetOutput::Stream { dir, .. } => {
-                Some(dir)
+    let (rasters, send, checks) = match asset_output {
+        PreviewAssetOutput::Stream {
+            dir,
+            previous,
+            checks,
+            send,
+        } => {
+            let mut rasters = graphics::RasterImages::new(raster_dir, Some(dir));
+            if let Some(leaf) = previous {
+                rasters.reuse_previous(leaf, checks);
             }
-            _ => None,
-        },
-    );
-    if let PreviewAssetOutput::Stream {
-        previous: Some(leaf),
-        ..
-    } = asset_output
-    {
-        rasters.reuse_previous(leaf);
-    }
-    if let PreviewAssetOutput::LegacyCache(cache) = asset_output
-        && let Some(document) = options.file_path.as_deref()
-    {
-        rasters.enable_legacy_output(cache, document);
-    }
+            (rasters, Some(send), Some(checks))
+        }
+        PreviewAssetOutput::Directory(dir) => (
+            graphics::RasterImages::new(raster_dir, Some(dir)),
+            None,
+            None,
+        ),
+        PreviewAssetOutput::Embedded | PreviewAssetOutput::LegacyCache(_) => {
+            let mut rasters = graphics::RasterImages::new(raster_dir, None);
+            if let PreviewAssetOutput::LegacyCache(cache) = asset_output
+                && let Some(document) = options.file_path.as_deref()
+            {
+                rasters.enable_legacy_output(cache, document);
+            }
+            (rasters, None, None)
+        }
+    };
     let mut ctx = RenderCtx {
         warnings,
         diagnostics: loaded_layouts.diagnostics,
@@ -796,14 +804,14 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     index::index_document(&body, &mut ctx);
     let mut page = fragment::Page {
         buffer: format!("<article{}>", article_par_attrs(ast, ctx.par_indent)).into(),
-        send: match asset_output {
-            PreviewAssetOutput::Stream { send, .. } => Some(send),
-            _ => None,
-        },
+        send,
     };
     let body_start = page.buffer.tail.len();
     flow::write_flow(&flow::flatten_flow(&ctx, &body), &mut ctx, None, &mut page);
     let mut html = ctx.rasters.finish(page.buffer.finish(), body_start);
+    if let Some(checks) = checks {
+        *checks = ctx.rasters.take_checks();
+    }
     ctx.icons.finish(&mut html);
     html.push_str("</article>");
     if let Some(send) = page.send {

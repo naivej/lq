@@ -73,7 +73,7 @@ describe("runLivePreview", () => {
         seenCwd = options.cwd;
         return base(command, args, options);
       };
-      const render = await runLivePreview("fake", file, 5000, undefined, undefined, undefined, lq);
+      const render = await runLivePreview("fake", file, 5000, {spawnFn: lq});
       assert.equal(render.contract, LIVE_CONTRACT);
       assert.equal(render.outline[0]?.text, "Intro");
       assert.equal(seenCwd, dirname(file));
@@ -87,7 +87,7 @@ describe("runLivePreview", () => {
     try {
       const lq = writeFake(dir, "slow", "setTimeout(function () { process.exit(0); }, 5000);\n");
       const ac = new AbortController();
-      const promise = runLivePreview("fake", join(tmpdir(), "a.lyx"), 30000, ac.signal, undefined, undefined, lq);
+      const promise = runLivePreview("fake", join(tmpdir(), "a.lyx"), 30000, {signal: ac.signal, spawnFn: lq});
       setTimeout(() => ac.abort(), 100);
       await assert.rejects(promise, isAdapterError("CANCELLED"));
     } finally {
@@ -105,12 +105,13 @@ describe("runLivePreview", () => {
         assert.equal(options.env?.LQ_PREVIEW_FORMAT, "lyx-preview/columns-1");
         assert.equal(options.env?.LQ_PREVIEW_HTML, "raw-1");
         assert.equal(options.env?.LQ_PREVIEW_PREVIOUS_ASSETS, "");
+        assert.equal(options.env?.LQ_PREVIEW_RASTER_CHECKS, "");
         const child = base(command, args, options);
         child.once("close", () => { closed = true; });
         return child;
       };
       const ac = new AbortController();
-      const result = runLivePreview("fake", join(dir, "a.lyx"), 5000, ac.signal, undefined, undefined, spawnWithAssets, dir);
+      const result = runLivePreview("fake", join(dir, "a.lyx"), 5000, {signal: ac.signal, spawnFn: spawnWithAssets, assetDir: dir});
       ac.abort();
       await assert.rejects(result, isAdapterError("CANCELLED"));
       assert.equal(closed, true);
@@ -126,7 +127,7 @@ describe("runLivePreview", () => {
       const ac = new AbortController();
       ac.abort();
       await assert.rejects(
-        runLivePreview("fake", join(tmpdir(), "a.lyx"), 30000, ac.signal, undefined, undefined, lq),
+        runLivePreview("fake", join(tmpdir(), "a.lyx"), 30000, {signal: ac.signal, spawnFn: lq}),
         isAdapterError("CANCELLED"),
       );
     } finally {
@@ -139,7 +140,7 @@ describe("runLivePreview", () => {
     try {
       const lq = writeFake(dir, "slow", "setTimeout(function () { process.exit(0); }, 5000);\n");
       await assert.rejects(
-        runLivePreview("fake", join(tmpdir(), "a.lyx"), 200, undefined, undefined, undefined, lq),
+        runLivePreview("fake", join(tmpdir(), "a.lyx"), 200, {spawnFn: lq}),
         adapterMessage("TIMEOUT", /timeoutMs/, /large/),
       );
     } finally {
@@ -156,7 +157,7 @@ describe("runLivePreview", () => {
         "for (var i = 0; i < 200; i++) process.stdout.write('x'.repeat(100) + '\\n');\n",
       );
       await assert.rejects(
-        runLivePreview("fake", join(tmpdir(), "a.lyx"), 5000, undefined, 64, 64, lq),
+        runLivePreview("fake", join(tmpdir(), "a.lyx"), 5000, {maxStdoutBytes: 64, maxStderrBytes: 64, spawnFn: lq}),
         adapterMessage("OUTPUT_LIMIT", /protect memory/, /smaller document/),
       );
     } finally {
@@ -173,7 +174,7 @@ describe("runLivePreview", () => {
         "for (var i = 0; i < 200; i++) process.stderr.write('x'.repeat(100) + '\\n');\n",
       );
       await assert.rejects(
-        runLivePreview("fake", join(tmpdir(), "a.lyx"), 5000, undefined, 16 * 1024 * 1024, 64, lq),
+        runLivePreview("fake", join(tmpdir(), "a.lyx"), 5000, {maxStderrBytes: 64, spawnFn: lq}),
         adapterMessage("OUTPUT_LIMIT", /protect memory/, /smaller document/),
       );
     } finally {
@@ -209,8 +210,11 @@ describe("Preview transport properties", () => {
         const payload = Buffer.from(JSON.stringify({...JSON.parse(VALID_PAYLOAD),html}));
         const warning = Buffer.from(html);
         const p = pipe();
-        const result = runLivePreview("lq","sample.lyx",5000,undefined,
-          payload.length - Number(overflow === "stdout"), warning.length - Number(overflow === "stderr"),p.spawn);
+        const result = runLivePreview("lq","sample.lyx",5000,{
+          maxStdoutBytes: payload.length - Number(overflow === "stdout"),
+          maxStderrBytes: warning.length - Number(overflow === "stderr"),
+          spawnFn: p.spawn,
+        });
         for (let offset = 0; offset < Math.max(payload.length,warning.length); offset += step) {
           p.stdout.write(payload.subarray(offset,offset+step));
           p.stderr.write(warning.subarray(offset,offset+step));
@@ -245,8 +249,13 @@ describe("Preview transport properties", () => {
           source = options.env?.LQ_PREVIEW_PREVIOUS_ASSETS;
           return p.spawn(cmd,args,options);
         };
-        const result = runLivePreview("lq","sample.lyx",5000,undefined,
-          payload.length - Number(variant === "limit"), 256, launch, join(tmpdir(),"assets"), join(tmpdir(),previous));
+        const result = runLivePreview("lq","sample.lyx",5000,{
+          maxStdoutBytes: payload.length - Number(variant === "limit"),
+          maxStderrBytes: 256,
+          spawnFn: launch,
+          assetDir: join(tmpdir(),"assets"),
+          previousAssets: join(tmpdir(),previous),
+        });
         assert.equal(source, previous);
         for (let i=0; i<payload.length; i+=step) p.stdout.write(payload.subarray(i,i+step));
         p.close();
@@ -263,11 +272,48 @@ describe("Preview transport properties", () => {
       }), {numRuns:250});
   });
 
+  it("carries only bounded image checks between two complete streamed pages", async () => {
+    await fc.assert(fc.asyncProperty(fc.constantFrom(0,1,2,63,64,127,128,129),
+      fc.constantFrom("valid","broken","partial"), async (count, variant) => {
+        const checks = "ab".repeat(32 * count) +
+          (variant === "broken" ? "x".repeat(64) : variant === "partial" ? "3" : "");
+        const html = '<article class="lyx-live"></article>';
+        const payload = html + "\0" + JSON.stringify({
+          ...JSON.parse(VALID_PAYLOAD), contract:"lyx-preview/columns-1",
+          tokens:{ids:[],selectors:[],includes:[]}, html:"", htmlBytes:html.length, rasterChecks:checks,
+        });
+        const p = pipe();
+        const result = runLivePreview("lq","sample.lyx",5000,{spawnFn:p.spawn,assetDir:"render-first"});
+        p.stdout.write(payload);
+        p.close();
+        if (variant !== "valid" || count < 1 || count > 128) {
+          await assert.rejects(result,isAdapterError("CONTRACT"));
+          return;
+        }
+        const first = await result;
+        const q = pipe();
+        let delivered: string | undefined;
+        const next = runLivePreview("lq","sample.lyx",5000,{
+          assetDir:"render-next",previousAssets:"render-first",rasterChecks:first.rasterChecks,
+          spawnFn(cmd,args,options) {
+            delivered = options.env?.LQ_PREVIEW_RASTER_CHECKS;
+            return q.spawn(cmd,args,options);
+          },
+        });
+        q.stdout.write(VALID_PAYLOAD);
+        q.close();
+        assert.equal(delivered,checks);
+        assert.equal((await next).rasterChecks,undefined);
+      }));
+  });
+
   it("waits for the asset writer to close and preserves the first failure through late events", async () => {
     await fc.assert(fc.asyncProperty(fc.constantFrom("abort","stdout","stderr"),fc.string({minLength:1}),async (event,extra) => {
       const p = pipe();
       const abort = new AbortController();
-      const result = runLivePreview("lq","input.lyx",5000,abort.signal,8,8,p.spawn,"preview-assets");
+      const result = runLivePreview("lq","input.lyx",5000,{
+        signal: abort.signal, maxStdoutBytes:8, maxStderrBytes:8, spawnFn:p.spawn, assetDir:"preview-assets",
+      });
       let settled = false;
       const error = assert.rejects(result, isAdapterError(event === "abort" ? "CANCELLED" : "OUTPUT_LIMIT"))
         .finally(() => {settled = true;});

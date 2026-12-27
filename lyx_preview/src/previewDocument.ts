@@ -178,10 +178,13 @@ export class PreviewDocument {
       const path = discoverLqBinary(uri);
       this.root ??= mkdtempSync(join(tmpdir(), "lyx-preview-"));
       directory = mkdtempSync(join(this.root, "render-"));
-      const render = await runLivePreview(
-        path, this.filePath, timeoutMs, abort.signal, undefined, undefined, undefined, directory, this.assetDir,
-      );
       const prior = this.session.lastValid;
+      const render = await runLivePreview(path, this.filePath, timeoutMs, {
+        signal: abort.signal,
+        assetDir: directory,
+        previousAssets: this.assetDir,
+        rasterChecks: prior?.rasterChecks,
+      });
       if (abort.signal.aborted || !this.session.applySuccess(generation, render)) return;
       // Retire the old directory only after every split has installed its replacement.
       const previous = this.assetDir;

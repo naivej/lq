@@ -2,7 +2,7 @@
 
 mod files;
 mod icons;
-use files::{PendingRaster, RenderAssets, open_cached_raster, publish_raster, validated_png_width};
+use files::{PendingRaster, RasterChecks, RenderAssets, publish_raster, validated_png_width};
 pub(crate) use icons::Icons;
 
 use super::insets::{graphic_file_attrs, graphic_inline_attrs};
@@ -201,6 +201,7 @@ impl RasterImage {
 pub(crate) struct RasterImages {
     cache_dir: Option<PathBuf>,
     assets: Option<RenderAssets>,
+    checks: RasterChecks,
     max_entries: usize,
     memo: HashMap<PathBuf, Option<RasterImage>>,
     legacy: Option<LegacyRasters>,
@@ -212,17 +213,23 @@ impl RasterImages {
         Self {
             cache_dir: cache_dir.filter(|_| max_entries > 0),
             assets: asset_dir.map(RenderAssets::new),
+            checks: RasterChecks::default(),
             max_entries,
             memo: HashMap::new(),
             legacy: None,
         }
     }
 
-    pub(crate) fn reuse_previous(&mut self, leaf: &str) {
+    pub(crate) fn take_checks(&mut self) -> String {
+        std::mem::take(&mut self.checks).finish()
+    }
+
+    pub(crate) fn reuse_previous(&mut self, leaf: &str, validated: &str) {
         if self.max_entries > 0
             && let Some(assets) = &mut self.assets
         {
             assets.reuse_previous(leaf);
+            self.checks = RasterChecks::new(validated);
         }
     }
 
@@ -254,6 +261,7 @@ impl RasterImages {
                     self.assets.as_ref(),
                     self.max_entries,
                     self.legacy.as_mut(),
+                    &mut self.checks,
                 )
             })
             .as_ref()?;
@@ -282,6 +290,7 @@ fn resolve_raster(
     assets: Option<&RenderAssets>,
     max_entries: usize,
     mut legacy: Option<&mut LegacyRasters>,
+    checks: &mut RasterChecks,
 ) -> Option<RasterImage> {
     if !source.is_file() {
         return None;
@@ -293,7 +302,9 @@ fn resolve_raster(
         .zip(filename.as_deref())
         .map(|(assets, name)| assets.dir.join(name));
     if let Some(path) = &asset
-        && let Some(file) = open_cached_raster(path).or_else(|| assets?.link_previous(path))
+        && let Some(file) = checks
+            .open(path, false)
+            .or_else(|| assets?.link_previous(path, checks))
     {
         return Some(RasterImage::file(path.clone(), file.width));
     }
@@ -301,7 +312,7 @@ fn resolve_raster(
     let cache = cache_dir
         .zip(filename.as_deref())
         .map(|(dir, name)| dir.join(name));
-    let mut frame = cache.as_deref().and_then(open_cached_raster);
+    let mut frame = cache.as_deref().and_then(|path| checks.open(path, false));
     if frame.is_none() {
         let magick = magick?;
         // Direct stdout into the final directory. Use the private asset if
@@ -312,7 +323,7 @@ fn resolve_raster(
             && fs::create_dir_all(dir).is_ok()
             && let Ok(pending) = PendingRaster::create(path)
         {
-            let (file, published) = pending.convert(render)?;
+            let (file, published) = pending.convert(checks, render)?;
             if published {
                 prune_raster_dir(dir, max_entries);
             }
@@ -320,7 +331,7 @@ fn resolve_raster(
         } else if let Some(path) = asset.as_deref()
             && let Ok(pending) = PendingRaster::create(path)
         {
-            let (file, published) = pending.convert(render)?;
+            let (file, published) = pending.convert(checks, render)?;
             if published {
                 return Some(RasterImage::file(path.to_owned(), file.width));
             }
@@ -616,7 +627,7 @@ fn base64_encode(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::files::{copy_raster, publish_from};
+    use super::files::{copy_raster, open_cached_raster, publish_from};
     use super::*;
     use flate2::write::{GzEncoder, ZlibEncoder};
     use flate2::{Compression, Crc};
@@ -692,6 +703,46 @@ mod tests {
         }
 
         #[test]
+        fn compressed_checks_cover_content_and_recipe_and_expire_with_the_page(
+            width in 1..72u32, height in 1..200u32, byte in any::<u8>(),
+            bad_byte in any::<usize>(), private in any::<bool>(),
+        ) {
+            let dir = temp_dir("session");
+            let path = dir.join("one.png");
+            let other = dir.join("two.png");
+            let mut png = Vec::new();
+            let mut encoder = png::Encoder::new(&mut png, width, height);
+            encoder.set_compression(png::Compression::NoCompression);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&vec![byte; (width * height) as usize]).unwrap();
+            writer.finish().unwrap();
+            fs::write(&path, &png).unwrap();
+            fs::write(&other, &png).unwrap();
+            let mut checks = files::RasterChecks::new("");
+            let first = checks.open(&path, false).unwrap();
+            prop_assert_eq!(first.width, width);
+            drop(first);
+            let approved = checks.finish();
+            prop_assert_eq!(approved.len(), 64);
+            let mut repeated = files::RasterChecks::new(&approved);
+            for _ in 0..2 {
+                prop_assert_eq!(repeated.open(&path, private).unwrap().width, width);
+            }
+            prop_assert_eq!(repeated.finish(), approved.clone());
+            let mut sibling = files::RasterChecks::new(&approved);
+            prop_assert_eq!(sibling.open(&other, true).unwrap().width, width);
+            prop_assert_ne!(sibling.finish(), approved.clone());
+            // Equal length, even the IHDR can match. Never keep a bit flip.
+            let index = bad_byte % png.len();
+            png[index] ^= 1;
+            fs::write(&path, &png).unwrap();
+            let mut damaged = files::RasterChecks::new(&approved);
+            prop_assert!(damaged.open(&path, private).is_none());
+            prop_assert!(damaged.finish().is_empty());
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
         fn only_valid_requested_rasters_follow_the_displayed_revision(
             change in prop::sample::select(vec!["same", "same", "modified", "truncated", "disabled", "escape", "locked"]),
             bytes in prop::collection::vec(any::<u8>(), 1..256),
@@ -730,10 +781,10 @@ mod tests {
                 next.cache_dir = None;
             }
             let leaf = if change == "escape" { "../doc/render-held" } else { "render-held" };
-            next.reuse_previous(leaf);
+            next.reuse_previous(leaf, "");
             if !allowed && change != "disabled" {
                 let mut no_cache = RasterImages::new(None, Some(&fresh));
-                no_cache.reuse_previous(leaf);
+                no_cache.reuse_previous(leaf,"");
                 prop_assert!(no_cache.get(&source, None).is_none());
                 // The normal cache must remain usable, even after a failed link.
                 fs::write(cache.join(&name), PNG_FIXTURE).unwrap();
@@ -819,7 +870,7 @@ mod tests {
             let previous = b"previous";
             fs::write(&path, previous).unwrap();
             let size = if complete { PNG_FIXTURE.len() } else { cut };
-            let result = PendingRaster::create(&path).unwrap().convert(|mut file| {
+            let result = PendingRaster::create(&path).unwrap().convert(&mut RasterChecks::default(), |mut file| {
                 file.write_all(&PNG_FIXTURE[..size])?;
                 file.write_all(&suffix)?;
                 if !successful { return Err(io::Error::other("converter failed")); }

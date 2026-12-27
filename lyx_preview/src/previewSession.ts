@@ -84,6 +84,8 @@ export interface LiveRender {
   /** Read-first mapping tokens (DL134). HTML `id`/`data-ref` equals `token.id`. */
   tokens: LiveTokens;
   warnings?: string[];
+  /** SHA-256 checks of small PNGs fully decoded for this session. */
+  rasterChecks?: string;
 }
 
 export function emptyNavigate(): LiveNavigate {
@@ -262,6 +264,11 @@ export function parseLiveStdout(stdout: string, article?: string): LiveRender {
     }
     obj.html = article;
     delete obj.htmlBytes;
+  }
+  const checks = obj.rasterChecks;
+  if (checks !== undefined && (article === undefined || typeof checks !== "string" ||
+      checks.length > 8192 || checks.length % 64 !== 0 || !/^[a-f0-9]+$/.test(checks))) {
+    contract("Preview returned invalid image checks.");
   }
   for (const field of DEFERRED) {
     if (field in obj) {
