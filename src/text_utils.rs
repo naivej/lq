@@ -916,6 +916,71 @@ mod tests {
                 prop_assert_eq!(reader.deleted(), crate::counters::is_deleted(&editor));
             }
         }
+
+        #[test]
+        fn formula_bytes_keep_their_physical_owner_after_trimming(
+            kind in prop::sample::select(vec!["Formula", "FormulaMacro"]),
+            first in prop::sample::select(vec!["", " \t", "  f_{字}  ", "$x$", "\\begin{align}"]),
+            lines in prop::collection::vec(
+                prop::sample::select(vec![
+                    ("", false),
+                    (" ", false),
+                    ("\t ", false),
+                    ("  λΩ  ", false),
+                    ("\\ref{λ}", false),
+                    ("abc", false),
+                    ("\u{a0}x\u{2003}", false),
+                    ("label", true),
+                    ("ref", true),
+                    ("", true),
+                ]),
+                0..14,
+            ),
+            value in prop::sample::select(vec![None, Some(""), Some("   "), Some("{αβ} ")]),
+        ) {
+            use crate::ast::{alloc_block, alloc_prop, alloc_text};
+            let mut doc = Document::new();
+            let block = alloc_block(&mut doc, "inset", Some(&format!("{kind} {first}")));
+            let mut physical = String::new();
+            let mut owners = Vec::new();
+            for (line, property) in lines {
+                let (node, run) = if property {
+                    let suffix = value.map(|s| format!(" {s}")).unwrap_or_default();
+                    (
+                        alloc_prop(&mut doc, line, value),
+                        format!("\\{line}{suffix}"),
+                    )
+                } else {
+                    (alloc_text(&mut doc, line), line.to_owned())
+                };
+                doc.push_child(block, node);
+                physical.push_str(&run);
+                physical.push('\n');
+                owners.extend(std::iter::repeat_n(Some(node), run.len()));
+                owners.push(None);
+            }
+            let mut expected = first.trim().to_owned();
+            let mut map = vec![Some(block); expected.len()];
+            let body = physical.trim();
+            if !body.is_empty() {
+                if !expected.is_empty() {
+                    expected.push('\n');
+                    map.push(None);
+                }
+                let from = physical.len() - physical.trim_start().len();
+                expected.push_str(body);
+                map.extend_from_slice(&owners[from..from + body.len()]);
+            }
+            let (source, spans) = formula_source_parts(&doc, block, true);
+            prop_assert_eq!(&*source, expected.as_str());
+            prop_assert_eq!(formula_source(&doc, block), expected);
+            let actual: Vec<_> = (0..source.len())
+                .map(|i| tex_source_node_at(&spans, i))
+                .collect();
+            prop_assert_eq!(actual, map);
+            prop_assert_eq!(tex_source_node_at(&spans, source.len()), None);
+        }
+
     }
 
     #[test]
