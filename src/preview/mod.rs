@@ -10,6 +10,7 @@ pub(crate) use graphics::ToolbarImage;
 mod cite;
 mod compare;
 mod definitions;
+pub(crate) use definitions::DefinitionCache;
 mod floats;
 mod flow;
 mod fonts;
@@ -635,7 +636,8 @@ pub fn render_live_html(
 }
 
 #[derive(Default)]
-pub(crate) struct PreviewSourceOptions {
+pub(crate) struct PreviewSourceOptions<'a> {
+    pub definitions: Option<&'a mut DefinitionCache>,
     pub share_icons: bool,
     pub source_lines: bool,
     pub structure_recovered: bool,
@@ -663,12 +665,18 @@ pub(crate) enum PreviewAssetOutput<'a> {
 fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     ast: &Document,
     options: LiveRenderOptions,
-    source: PreviewSourceOptions,
+    source: PreviewSourceOptions<'_>,
     asset_output: PreviewAssetOutput<'_>,
 ) -> Result<LiveHtml<T, C>, PreviewError> {
     let roots = definitions::search(&options);
-    let definitions =
-        definitions::Definitions::load(&extract_document_layout_context(ast), &roots)?;
+    let context = extract_document_layout_context(ast);
+    let fresh;
+    let definitions = if let Some(cache) = source.definitions {
+        cache.load(context, &roots)?
+    } else {
+        fresh = definitions::Definitions::load(&context, &roots, &mut Default::default())?;
+        &fresh
+    };
     let system_ref = Some(roots.system.as_path());
     let mut warnings = Warnings::default();
     for message in &definitions.warnings {
@@ -864,7 +872,7 @@ pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>, C: From<P
     text: &str,
     disk_hash: Option<&str>,
     mut options: LiveRenderOptions,
-    source: PreviewSourceOptions,
+    source: PreviewSourceOptions<'_>,
     asset_output: PreviewAssetOutput<'_>,
 ) -> Result<LiveRenderResult<T, C>, PreviewError> {
     let resolved = resolve_path(file_path);

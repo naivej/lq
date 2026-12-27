@@ -9,7 +9,7 @@ use super::common::{
 };
 use crate::cache::{hash_text, set_max_cache_entries};
 use crate::preview::{
-    COLUMN_FORMAT, DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions,
+    COLUMN_FORMAT, DIAG_PREVIEW_RECOVERED, DefinitionCache, LiveDiagnostic, LiveRenderOptions,
     PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewChanges, PreviewSourceOptions,
     PreviewTokens, ToolbarImage, build_live_response_with_options, with_render_stack,
 };
@@ -79,10 +79,14 @@ pub fn run_preview(file_path: &str) -> Result<(), CliError> {
     {
         return session::run(file_path, &root, output);
     }
-    render(file_path, output)
+    render(file_path, output, None)
 }
 
-fn render(file_path: &str, mut output: Output) -> Result<(), CliError> {
+fn render(
+    file_path: &str,
+    mut output: Output,
+    definitions: Option<&mut DefinitionCache>,
+) -> Result<(), CliError> {
     let state = super::current_state()?;
     let config = load_user_config(&state).config;
     let LoadedLyx {
@@ -133,6 +137,7 @@ fn render(file_path: &str, mut output: Output) -> Result<(), CliError> {
                     ..Default::default()
                 },
                 PreviewSourceOptions {
+                    definitions,
                     share_icons: columns,
                     source_lines: config.source_lines.unwrap_or_default(),
                     structure_recovered,

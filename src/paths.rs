@@ -1,5 +1,7 @@
 //! Local/global `.lq` state paths (Deno `paths.ts`).
 
+pub(crate) mod dependencies;
+
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};

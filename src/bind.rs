@@ -1,10 +1,9 @@
 //! LyX `.bind` loader for Preview Info shortcuts (Deno `bind.ts`).
 
 use crate::inline_inset::unescape_param;
-use crate::paths::{TextReadError, read_text_file};
+use crate::paths::{TextReadError, dependencies::Dependencies};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub type ShortcutMap = std::collections::HashMap<String, Vec<String>>;
@@ -97,7 +96,11 @@ pub(crate) struct Bindings {
 }
 
 impl Bindings {
-    pub fn load(system: Option<&Path>, user: Option<&Path>) -> (Self, Vec<String>) {
+    pub fn load(
+        system: Option<&Path>,
+        user: Option<&Path>,
+        inputs: &mut Dependencies,
+    ) -> (Self, Vec<String>) {
         let mut input = Self::default();
         let mut warnings = Vec::new();
         let mut visited = HashSet::new();
@@ -105,7 +108,7 @@ impl Bindings {
             if personal {
                 input.user_start = input.commands.len();
             }
-            let Some(dir) = dir.filter(|dir| dir.is_dir()) else {
+            let Some(dir) = dir.filter(|dir| inputs.directory(dir)) else {
                 continue;
             };
             for file in ["site.bind", "cua.bind", "user.bind"] {
@@ -115,6 +118,7 @@ impl Bindings {
                     &mut input.commands,
                     &mut visited,
                     &mut warnings,
+                    inputs,
                 );
             }
         }
@@ -184,16 +188,18 @@ fn load_bind_file(
     out: &mut String,
     visited: &mut HashSet<PathBuf>,
     warnings: &mut Vec<String>,
+    inputs: &mut Dependencies,
 ) {
-    let resolved = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
-    if !visited.insert(resolved.clone()) {
+    let resolved = std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    if !visited.insert(resolved) {
+        inputs.discard();
         return;
     }
     let name = file_path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("bind");
-    let text = match read_text_file(&resolved) {
+    let text = match inputs.read(file_path) {
         Ok(text) => text,
         Err(TextReadError::NotUtf8) => {
             warnings.push(format!("Bind file '{name}' exists but is not valid UTF-8."));
@@ -218,7 +224,14 @@ fn load_bind_file(
                     .map_or(rest, |(name, _)| name)
             };
             if !name.is_empty() {
-                load_bind_file(&bind_dir.join(name), bind_dir, out, visited, warnings);
+                load_bind_file(
+                    &bind_dir.join(name),
+                    bind_dir,
+                    out,
+                    visited,
+                    warnings,
+                    inputs,
+                );
             }
             continue;
         }
@@ -317,7 +330,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(user.join("cua.bind"), "\\bind \"C-F12\" \"math-mode\"\n").unwrap();
-        let (bindings, _) = Bindings::load(Some(&system), None);
+        let (bindings, _) = Bindings::load(Some(&system), None, &mut Dependencies::default());
         let map = bindings.shortcuts();
         assert_eq!(
             lookup_shortcut(Some(map), "buffer-new", false).as_deref(),
@@ -329,7 +342,8 @@ mod tests {
         );
         let all = lookup_shortcut(Some(map), "math-mode", true).unwrap();
         assert!(all.contains("Ctrl+M"), "{all}");
-        let (bindings, _) = Bindings::load(Some(&system), Some(&user));
+        let (bindings, _) =
+            Bindings::load(Some(&system), Some(&user), &mut Dependencies::default());
         let merged = bindings.shortcuts();
         assert_eq!(
             lookup_shortcut(Some(merged), "math-mode", false).as_deref(),

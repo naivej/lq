@@ -5,10 +5,10 @@ use super::{
     PreviewError, preview_missing_class_warning,
 };
 use crate::bind::{Bindings, bind_dir_from_layouts};
+use crate::paths::dependencies::Dependencies;
 use crate::schema::{
     DocumentLayoutContext, LayoutRenderMetadata, LayoutSearchOptions, LayoutSearchResolved,
-    find_layout_file, get_layout_render_metadata, get_lyx_user_layouts_dir,
-    resolve_layout_search_paths,
+    get_layout_render_metadata, get_lyx_user_layouts_dir, resolve_layout_search_paths,
 };
 use std::path::PathBuf;
 
@@ -30,6 +30,57 @@ pub(super) fn search(options: &LiveRenderOptions) -> LayoutSearchResolved {
     })
 }
 
+/// One entry for the last saved document. Inputs include absent overlay
+/// files, user bindings and transitive Input and bind_file dependencies.
+#[derive(Default)]
+pub(crate) struct DefinitionCache(Option<Saved>);
+
+struct Saved {
+    context: DocumentLayoutContext,
+    roots: LayoutSearchResolved,
+    inputs: Dependencies,
+    definitions: Definitions,
+}
+
+impl DefinitionCache {
+    pub(super) fn load(
+        &mut self,
+        context: DocumentLayoutContext,
+        roots: &LayoutSearchResolved,
+    ) -> Result<&Definitions, PreviewError> {
+        if !self.0.as_ref().is_some_and(|saved| {
+            saved.context == context && saved.roots == *roots && saved.inputs.unchanged()
+        }) {
+            self.0 = None;
+            let mut inputs = Dependencies::record();
+            let definitions = Definitions::load(&context, roots, &mut inputs)?;
+            self.0 = Some(Saved {
+                context,
+                roots: roots.clone(),
+                inputs,
+                definitions,
+            });
+        }
+        Ok(&self.0.as_ref().unwrap().definitions)
+    }
+
+    pub(crate) fn retire_large(&mut self) {
+        if let Some(saved) = &self.0 {
+            let ctx = &saved.context;
+            if !saved.inputs.reusable()
+                || ctx.modules.len() > 256
+                || ctx.modules.iter().map(String::len).sum::<usize>() > 8192
+                || [&ctx.local.normal, &ctx.local.forced, &ctx.textclass]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| s.len() > 64 * 1024)
+            {
+                self.0 = None;
+            }
+        }
+    }
+}
+
 pub(super) struct Definitions {
     pub layout: LayoutRenderMetadata,
     pub bindings: Bindings,
@@ -41,17 +92,29 @@ impl Definitions {
     pub fn load(
         ctx: &DocumentLayoutContext,
         roots: &LayoutSearchResolved,
+        inputs: &mut Dependencies,
     ) -> Result<Self, PreviewError> {
         let mut warnings = Vec::new();
         let mut diagnostics = Vec::new();
-        let name = class_name(ctx, &roots.search_paths, &mut warnings, &mut diagnostics)?;
+        let path = class_path(
+            ctx,
+            &roots.search_paths,
+            &mut warnings,
+            &mut diagnostics,
+            inputs,
+        )?;
         let modules: Vec<&str> = ctx.modules.iter().map(String::as_str).collect();
-        let layout =
-            get_layout_render_metadata(name, &roots.search_paths, &modules, Some(&ctx.local));
+        let layout = get_layout_render_metadata(
+            path.as_deref(),
+            &roots.search_paths,
+            &modules,
+            Some(&ctx.local),
+            inputs,
+        );
         let system_bind = bind_dir_from_layouts(Some(&roots.system));
         let user_bind = bind_dir_from_layouts(roots.user.as_deref());
         let (bindings, bind_warnings) =
-            Bindings::load(system_bind.as_deref(), user_bind.as_deref());
+            Bindings::load(system_bind.as_deref(), user_bind.as_deref(), inputs);
         warnings.extend(bind_warnings);
         Ok(Self {
             layout,
@@ -62,12 +125,13 @@ impl Definitions {
     }
 }
 
-fn class_name<'a>(
-    ctx: &'a DocumentLayoutContext,
+fn class_path(
+    ctx: &DocumentLayoutContext,
     search_paths: &[PathBuf],
     warnings: &mut Vec<String>,
     diagnostics: &mut Vec<LiveDiagnostic>,
-) -> Result<&'a str, PreviewError> {
+    inputs: &mut Dependencies,
+) -> Result<Option<PathBuf>, PreviewError> {
     let requested = ctx
         .textclass
         .as_deref()
@@ -84,27 +148,20 @@ Install LyX or run 'lq init --layouts-dir <path>'."
         ));
     }
 
-    let load_name = match requested {
-        None => {
-            warnings.push(PREVIEW_NO_TEXTCLASS_WARNING.to_string());
-            diagnostics.push(LiveDiagnostic {
-                code: DIAG_TEXTCLASS_FALLBACK.into(),
-                message: PREVIEW_NO_TEXTCLASS_WARNING.into(),
-            });
-            "article"
+    let message = if let Some(tc) = requested {
+        if let Some(path) = inputs.find(&format!("{tc}.layout"), search_paths) {
+            return Ok(Some(path));
         }
-        Some(tc) if find_layout_file(&format!("{tc}.layout"), search_paths).is_none() => {
-            let msg = preview_missing_class_warning(tc);
-            warnings.push(msg.clone());
-            diagnostics.push(LiveDiagnostic {
-                code: DIAG_TEXTCLASS_FALLBACK.into(),
-                message: msg,
-            });
-            "article"
-        }
-        Some(tc) => tc,
+        preview_missing_class_warning(tc)
+    } else {
+        PREVIEW_NO_TEXTCLASS_WARNING.to_owned()
     };
-    Ok(load_name)
+    warnings.push(message.clone());
+    diagnostics.push(LiveDiagnostic {
+        code: DIAG_TEXTCLASS_FALLBACK.into(),
+        message,
+    });
+    Ok(inputs.find("article.layout", search_paths))
 }
 
 #[cfg(test)]
@@ -120,7 +177,14 @@ mod layout_fallback_tests {
         )
         .unwrap();
         let ctx = crate::schema::extract_document_layout_context(&ast);
-        let err = class_name(&ctx, &[], &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        let err = class_path(
+            &ctx,
+            &[],
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Default::default(),
+        )
+        .unwrap_err();
         assert_eq!(err.code, "LAYOUT_NOT_FOUND");
         assert!(
             err.message.contains("no layout search paths"),

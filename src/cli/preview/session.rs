@@ -3,7 +3,7 @@
 
 use super::{CliError, Offers, Output, render};
 use crate::cli::common::finish_preview_frame;
-use crate::preview::render_generation;
+use crate::preview::{DefinitionCache, render_generation};
 use serde::Deserialize;
 use std::io::{self, BufRead, IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -60,8 +60,10 @@ fn next(input: &mut impl BufRead, root: &Path) -> Result<Option<Output>, CliErro
 
 pub(super) fn run(file_path: &str, root: &Path, mut output: Output) -> Result<(), CliError> {
     let mut input = io::stdin().lock();
+    let mut definitions = DefinitionCache::default();
     loop {
-        render(file_path, output)?;
+        render(file_path, output, Some(&mut definitions))?;
+        definitions.retire_large();
         // The document and its resources are dropped before acknowledging.
         finish_preview_frame();
         let Some(refresh) = next(&mut input, root)? else {

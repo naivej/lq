@@ -1,7 +1,7 @@
 //! `.layout` / `.inc` / `.module` class schema (Deno `schema.ts`).
 
 use crate::ast::{Document, NodeId, Syntax};
-use crate::paths::{TextReadError, read_text_file};
+use crate::paths::{TextReadError, dependencies::Dependencies};
 use crate::registry::{INLINE_PROPERTIES, INSET_CATALOG, InsetKind, InsetMeta};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -284,14 +284,16 @@ fn parse_layout_file(
     search_paths: &[PathBuf],
     active_files: &mut HashSet<PathBuf>,
     parsed: &mut ParsedLayout,
+    inputs: &mut Dependencies,
 ) -> Result<(), SchemaError> {
     let path = file_path
         .canonicalize()
         .unwrap_or_else(|_| file_path.to_path_buf());
     if !active_files.insert(path.clone()) {
+        inputs.discard();
         return Ok(());
     }
-    let text = match read_text_file(file_path) {
+    let text = match inputs.read(file_path) {
         Ok(text) => text,
         Err(TextReadError::NotUtf8) => {
             return Err(SchemaError {
@@ -307,7 +309,7 @@ fn parse_layout_file(
             });
         }
     };
-    let result = parse_layout_text(&text, search_paths, active_files, parsed);
+    let result = parse_layout_text(&text, search_paths, active_files, parsed, inputs);
     active_files.remove(&path);
     result
 }
@@ -317,6 +319,7 @@ fn parse_layout_text(
     search_paths: &[PathBuf],
     active_files: &mut HashSet<PathBuf>,
     parsed: &mut ParsedLayout,
+    inputs: &mut Dependencies,
 ) -> Result<(), SchemaError> {
     let lines = split_layout_lines(text);
     let mut i = 0;
@@ -454,16 +457,8 @@ fn parse_layout_text(
             if !inc_file.ends_with(".inc") && !inc_file.ends_with(".layout") {
                 inc_file.push_str(".inc");
             }
-            let mut found_path: Option<PathBuf> = None;
-            for search_path in search_paths {
-                let full = search_path.join(&inc_file);
-                if full.is_file() {
-                    found_path = Some(full);
-                    break;
-                }
-            }
-            if let Some(found) = found_path {
-                parse_layout_file(&found, search_paths, active_files, parsed)?;
+            if let Some(found) = inputs.find(&inc_file, search_paths) {
+                parse_layout_file(&found, search_paths, active_files, parsed, inputs)?;
             }
         }
 
@@ -749,6 +744,7 @@ fn layout_block_to_text(doc: &Document, block: NodeId) -> String {
     lines.join("\n")
 }
 
+#[derive(PartialEq, Eq)]
 pub struct DocumentLayoutContext {
     pub textclass: Option<String>,
     pub modules: Vec<String>,
@@ -825,7 +821,7 @@ pub struct LayoutSearchOptions {
     pub system_layouts_dir: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutSearchResolved {
     pub system: PathBuf,
     pub user: Option<PathBuf>,
@@ -835,10 +831,6 @@ pub struct LayoutSearchResolved {
 
 fn is_dir(p: &Path) -> bool {
     p.is_dir()
-}
-
-fn is_file(p: &Path) -> bool {
-    p.is_file()
 }
 
 /// LyX user-dir layouts folder aligned with the install that owns `system_layouts_dir`.
@@ -996,45 +988,43 @@ pub fn resolve_layout_search_paths(opts: &LayoutSearchOptions) -> LayoutSearchRe
 
 /// First hit for `file_name` in ordered search paths (overlay → user → system).
 pub fn find_layout_file(file_name: &str, search_paths: &[PathBuf]) -> Option<PathBuf> {
-    for dir in search_paths {
-        let full = dir.join(file_name);
-        if is_file(&full) {
-            return Some(full);
-        }
-    }
-    None
+    Dependencies::default().find(file_name, search_paths)
 }
 
 fn load_parsed_for_class(
-    textclass: &str,
+    main_layout_path: &Path,
     layouts_dir: &[PathBuf],
     modules: &[&str],
     local: Option<&LocalLayoutTexts>,
-) -> Result<Option<ParsedLayout>, SchemaError> {
-    let main_layout_path = match find_layout_file(&format!("{textclass}.layout"), layouts_dir) {
-        Some(path) => path,
-        None => return Ok(None),
-    };
+    inputs: &mut Dependencies,
+) -> Result<ParsedLayout, SchemaError> {
     let mut active_files = HashSet::new();
     let mut parsed = ParsedLayout::default();
     parse_layout_file(
-        &main_layout_path,
+        main_layout_path,
         layouts_dir,
         &mut active_files,
         &mut parsed,
+        inputs,
     )?;
     for name in modules {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let Some(module_path) = find_layout_file(&format!("{trimmed}.module"), layouts_dir) else {
+        let Some(module_path) = inputs.find(&format!("{trimmed}.module"), layouts_dir) else {
             continue;
         };
-        parse_layout_file(&module_path, layouts_dir, &mut active_files, &mut parsed)?;
+        parse_layout_file(
+            &module_path,
+            layouts_dir,
+            &mut active_files,
+            &mut parsed,
+            inputs,
+        )?;
     }
-    merge_local_layouts(&mut parsed, local, layouts_dir, &mut active_files)?;
-    Ok(Some(parsed))
+    merge_local_layouts(&mut parsed, local, layouts_dir, &mut active_files, inputs)?;
+    Ok(parsed)
 }
 
 fn merge_local_layouts(
@@ -1042,6 +1032,7 @@ fn merge_local_layouts(
     local: Option<&LocalLayoutTexts>,
     layouts_dir: &[PathBuf],
     active_files: &mut HashSet<PathBuf>,
+    inputs: &mut Dependencies,
 ) -> Result<(), SchemaError> {
     if let Some(local) = local {
         for text in [local.forced.as_deref(), local.normal.as_deref()]
@@ -1049,7 +1040,7 @@ fn merge_local_layouts(
             .flatten()
         {
             if !text.trim().is_empty() {
-                parse_layout_text(text, layouts_dir, active_files, parsed)?;
+                parse_layout_text(text, layouts_dir, active_files, parsed, inputs)?;
             }
         }
     }
@@ -1063,23 +1054,33 @@ pub fn get_layout_html_for_class(
     modules: &[&str],
     local: Option<&LocalLayoutTexts>,
 ) -> HashMap<String, LayoutHtml> {
-    get_layout_render_metadata(textclass, layouts_dir, modules, local).html
+    get_layout_render_metadata(
+        find_layout_file(&format!("{textclass}.layout"), layouts_dir).as_deref(),
+        layouts_dir,
+        modules,
+        local,
+        &mut Dependencies::default(),
+    )
+    .html
 }
 
 /// Load the existing class/module/local-layout chain once for Preview.
 pub(crate) fn get_layout_render_metadata(
-    textclass: &str,
+    main: Option<&Path>,
     layouts_dir: &[PathBuf],
     modules: &[&str],
     local: Option<&LocalLayoutTexts>,
+    inputs: &mut Dependencies,
 ) -> LayoutRenderMetadata {
-    if let Ok(Some(parsed)) = load_parsed_for_class(textclass, layouts_dir, modules, local) {
+    if let Some(path) = main
+        && let Ok(parsed) = load_parsed_for_class(path, layouts_dir, modules, local, inputs)
+    {
         return render_metadata(parsed, true);
     }
     // An unavailable class still leaves us the document's own layout
     // declarations. Keep the built-in heading and counter fallbacks active.
     let mut parsed = ParsedLayout::default();
-    if merge_local_layouts(&mut parsed, local, layouts_dir, &mut HashSet::new()).is_ok() {
+    if merge_local_layouts(&mut parsed, local, layouts_dir, &mut HashSet::new(), inputs).is_ok() {
         return render_metadata(parsed, false);
     }
     LayoutRenderMetadata::default()
@@ -1091,7 +1092,14 @@ pub(crate) fn get_outline_layout(
     modules: &[&str],
     local: &LocalLayoutTexts,
 ) -> OutlineLayout {
-    get_layout_render_metadata(textclass, layouts_dir, modules, Some(local)).outline
+    get_layout_render_metadata(
+        find_layout_file(&format!("{textclass}.layout"), layouts_dir).as_deref(),
+        layouts_dir,
+        modules,
+        Some(local),
+        &mut Dependencies::default(),
+    )
+    .outline
 }
 
 fn render_metadata(parsed: ParsedLayout, class_loaded: bool) -> LayoutRenderMetadata {
@@ -1169,20 +1177,23 @@ pub fn get_schema_for_class(
     modules: &[&str],
     local: Option<&LocalLayoutTexts>,
 ) -> Result<LyxSchema, SchemaError> {
-    let parsed = match load_parsed_for_class(textclass, layouts_dir, modules, local) {
-        Ok(Some(parsed)) => parsed,
-        Ok(None) => {
-            let hint = layouts_dir
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(SchemaError {
-                message: format!("Layout file not found for textclass '{textclass}' in: {hint}"),
-            });
-        }
-        Err(error) => return Err(error),
+    let Some(main) = find_layout_file(&format!("{textclass}.layout"), layouts_dir) else {
+        let hint = layouts_dir
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(SchemaError {
+            message: format!("Layout file not found for textclass '{textclass}' in: {hint}"),
+        });
     };
+    let parsed = load_parsed_for_class(
+        &main,
+        layouts_dir,
+        modules,
+        local,
+        &mut Dependencies::default(),
+    )?;
 
     let mut all_insets: HashSet<String> =
         INSET_CATALOG.iter().map(|e| e.name.to_string()).collect();
