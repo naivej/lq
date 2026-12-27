@@ -89,8 +89,17 @@ impl Page {
     }
 }
 
+/// Facts about the parsed source only. A writable view can introduce
+/// markers or private content that were absent in the input.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Features {
+    pub change_markers: bool,
+    pub hidden_candidates: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Source {
+    pub(super) features: Features,
     text: Arc<String>,
     rows: Vec<Row>,
     children: Vec<NodeId>,
@@ -267,6 +276,7 @@ impl SourceBuilder {
         doc.lines.push(0);
         let open = vec![(doc.root(), 0)];
         let source = Source {
+            features: Features::default(),
             text,
             rows: vec![Row {
                 kind: Fields::Document,
@@ -287,6 +297,19 @@ impl SourceBuilder {
 
     pub(crate) fn push(&mut self, depth: usize, line: u32, kind: Syntax<'_>) {
         self.close_to(depth + 1);
+        let features = &mut self.source.features;
+        match kind {
+            Syntax::Property { key, .. } if !features.change_markers => {
+                features.change_markers = crate::text_utils::is_change_marker_key(key);
+            }
+            Syntax::Block { .. } if !features.hidden_candidates => {
+                features.hidden_candidates = kind.inset_args().is_some_and(|name| {
+                    name.starts_with("Branch ")
+                        || crate::text_utils::is_invisible_inset("inset", Some(name))
+                });
+            }
+            _ => {}
+        }
         let id = NodeId::from_index(self.source.rows.len());
         self.source.rows.push(Row {
             kind: kind.map(|part| Span::new(&self.source.text, part)),

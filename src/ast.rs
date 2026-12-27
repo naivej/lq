@@ -255,6 +255,13 @@ impl Document {
         true
     }
 
+    pub(crate) fn source_features(&self) -> Option<source::Features> {
+        match &self.arena {
+            Arena::Saved(source) if source.clean() => Some(source.features),
+            _ => None,
+        }
+    }
+
     pub fn root(&self) -> NodeId {
         self.root
     }

@@ -76,7 +76,11 @@ impl<'a> Plan<'a> {
     pub fn edit_states(&self, doc: &Document, changes: bool) -> TraversalIndex {
         if !self.needs.properties.is_empty() {
             TraversalIndex::filtered(doc, &self.needs.properties, true)
-        } else if changes || self.needs.changes {
+        } else if self.needs.changes
+            || (changes && doc.source_features().is_none_or(|f| f.change_markers))
+        {
+            // An explicit :change(current) still needs to distinguish
+            // paragraph prose from text outside the work area.
             TraversalIndex::changes(doc)
         } else {
             TraversalIndex::default()

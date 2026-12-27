@@ -239,7 +239,9 @@ impl NonOutputIndex {
             }
         }
         let mut index = Self::default();
-        walk(doc, root, None, branches, &mut index);
+        if doc.source_features().is_none_or(|f| f.hidden_candidates) {
+            walk(doc, root, None, branches, &mut index);
+        }
         index
     }
 

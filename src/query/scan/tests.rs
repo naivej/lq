@@ -511,4 +511,88 @@ proptest! {
         let node = ast.children(ast.root())[0];
         prop_assert_eq!(ast.line(node), Some((2 + (index - 1) * 3) as u32));
     }
+
+    #[test]
+    fn saved_and_mutable_arenas_agree_on_edit_visibility_and_changes(
+        rows in prop::collection::vec(
+            (
+                0..5usize,
+                0..3usize,
+                0..3usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..7,
+        ),
+        selected in any::<bool>(),
+        plain in any::<bool>(),
+        visible in any::<bool>(),
+        prose in any::<bool>(),
+        selector in prop::sample::select(vec![
+            "layout",
+            "layout[Standard]:last",
+            "layout text",
+            "text:change(current)",
+            "text:change(deleted), layout",
+            "layout:contains(word)",
+            "inset[Note] text",
+            "inset[Branch bar] layout",
+            "layout:property(emph)",
+            "inset:note(Comment)",
+            "text",
+        ]),
+    ) {
+        use crate::query::select_edits;
+        use crate::text_utils::{NonOutputIndex, traversal_region};
+        let mut rows = rows;
+        if visible {
+            for row in &mut rows {
+                row.0 = if row.0 % 2 == 0 { 0 } else { 3 };
+            }
+        }
+        let mut text = source(rows, selected);
+        if plain {
+            text = text
+                .lines()
+                .filter(|s| !s.starts_with("\\change_"))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        let mut library = parse(&text, false).unwrap();
+        let mut saved = crate::parser::parse_saved(std::sync::Arc::new(text), false)
+            .unwrap()
+            .document;
+        // Materializing and then editing nodes can introduce the first
+        // marker or hidden block after parsing. Always revisit that tree.
+        for step in 0..2 {
+            if step == 1 {
+                for doc in [&mut library, &mut saved] {
+                    let inset = query(doc, "inset:first").unwrap()[0];
+                    if let NodeKind::Block { args, .. } = &mut doc.node_mut(inset).kind {
+                        *args = Some("Note Comment".into());
+                    }
+                    let layout = query(doc, "layout:first").unwrap()[0];
+                    let mark = crate::ast::alloc_prop(doc, "change_deleted", Some("3 823"));
+                    doc.children_mut(layout).insert(0, mark);
+                }
+            }
+            let a = select_edits(&library, selector, prose, true).unwrap();
+            let b = select_edits(&saved, selector, prose, true).unwrap();
+            prop_assert_eq!(a.nodes, b.nodes);
+            let left = NonOutputIndex::new(&library, library.root());
+            let right = NonOutputIndex::new(&saved, saved.root());
+            for i in 0..saved.node_count() {
+                let id = crate::ast::NodeId::from_index(i);
+                prop_assert!(left.enclosing(id).eq(right.enclosing(id)));
+                prop_assert_eq!(
+                    a.traversal
+                        .get(&id)
+                        .map_or(TextRegion::Current, traversal_region),
+                    b.traversal
+                        .get(&id)
+                        .map_or(TextRegion::Current, traversal_region)
+                );
+            }
+        }
+    }
 }
