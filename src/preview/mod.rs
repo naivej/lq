@@ -9,6 +9,7 @@ pub(crate) use changes::PreviewChanges;
 pub(crate) use graphics::ToolbarImage;
 mod cite;
 mod compare;
+mod definitions;
 mod floats;
 mod flow;
 mod fonts;
@@ -29,13 +30,9 @@ pub(crate) use tokens::{COLUMN_FORMAT, PreviewTokens};
 
 use crate::ast::{Document, NodeId};
 use crate::bib::Citation;
-use crate::bind::{Bindings, bind_dir_from_layouts, images_dir_from_layouts};
+use crate::bind::{Bindings, images_dir_from_layouts};
 use crate::cache::hash_file;
-use crate::schema::{
-    LayoutAlignment, LayoutHtml, LayoutSearchOptions, extract_document_layout_context,
-    find_layout_file, get_layout_render_metadata, get_lyx_user_layouts_dir,
-    resolve_layout_search_paths,
-};
+use crate::schema::extract_document_layout_context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -669,27 +666,13 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     source: PreviewSourceOptions,
     asset_output: PreviewAssetOutput<'_>,
 ) -> Result<LiveHtml<T, C>, PreviewError> {
-    let (search_paths, system_layouts_dir) = if options.overlay_layouts_dir.is_none()
-        && options.system_layouts_dir.is_none()
-        && let Some(dir) = options.layouts_dir
-    {
-        (vec![dir.clone()], Some(dir))
-    } else {
-        let roots = resolve_layout_search_paths(&LayoutSearchOptions {
-            overlay_layouts_dir: options.overlay_layouts_dir.clone(),
-            system_layouts_dir: options.system_layouts_dir.clone(),
-        });
-        (roots.search_paths, Some(roots.system))
-    };
-    let loaded_layouts = load_layout_html(ast, &search_paths)?;
-    let system_ref = system_layouts_dir.as_deref();
-    let system_bind = bind_dir_from_layouts(system_ref);
-    let user_layouts = get_lyx_user_layouts_dir(system_ref);
-    let user_bind = bind_dir_from_layouts(user_layouts.as_deref());
-    let (bindings, bind_warnings) = Bindings::load(system_bind.as_deref(), user_bind.as_deref());
+    let roots = definitions::search(&options);
+    let definitions =
+        definitions::Definitions::load(&extract_document_layout_context(ast), &roots)?;
+    let system_ref = Some(roots.system.as_path());
     let mut warnings = Warnings::default();
-    for message in loaded_layouts.warnings.into_iter().chain(bind_warnings) {
-        warnings.add(message);
+    for message in &definitions.warnings {
+        warnings.add(message.clone());
     }
     let body = find_body(ast);
     let master_branches = crate::text_utils::document_branches(ast);
@@ -709,7 +692,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     let numbers = crate::counters::number_document(
         ast,
         &body,
-        &loaded_layouts.numbering,
+        &definitions.layout.outline,
         &master_branches,
         options.file_path.as_deref(),
         system_docs.as_deref(),
@@ -761,7 +744,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     let mut ctx = RenderCtx {
         buffers: fragment::Buffers::default(),
         warnings,
-        diagnostics: loaded_layouts.diagnostics,
+        diagnostics: definitions.diagnostics.clone(),
         counters: crate::counters::CounterState::default(),
         in_title: false,
         in_wrap: false,
@@ -769,7 +752,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
         file_path: options.file_path.clone(),
         system_doc_dir: system_docs,
         icons,
-        resources: resources::Resources::new(ast, system_layouts_dir),
+        resources: resources::Resources::new(ast, Some(roots.system)),
         rasters,
         labels: labels::Labels::new(
             source.structure_recovered || crate::counters::requires_master(ast),
@@ -778,11 +761,11 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
         cited_keys: None,
         outline: Vec::new(),
         heading_rows: HashMap::new(),
-        styles: styles::Styles::new(loaded_layouts.map, loaded_layouts.alignments),
-        numbering: loaded_layouts.numbering,
+        styles: styles::Styles::new(&definitions.layout.html, &definitions.layout.alignments),
+        numbering: &definitions.layout.outline,
         numbers,
         justify: mapping::document_justified(ast),
-        bindings,
+        bindings: &definitions.bindings,
         math_cache: Default::default(),
         catalog: catalog::Catalog::default(),
         float_caption: None,
@@ -978,11 +961,11 @@ pub(crate) struct RenderCtx<'a> {
     pub cited_keys: Option<HashSet<&'a str>>,
     pub outline: Vec<LiveOutlineEntry>,
     heading_rows: HashMap<NodeId, usize>,
-    styles: styles::Styles,
-    pub numbering: crate::schema::OutlineLayout,
+    styles: styles::Styles<'a>,
+    pub numbering: &'a crate::schema::OutlineLayout,
     pub numbers: crate::counters::DocumentNumbers,
     pub justify: bool,
-    pub bindings: Bindings,
+    pub bindings: &'a Bindings,
     pub math_cache: crate::latex_math::MathCache,
     catalog: catalog::Catalog,
     /// Prefixes keyed by the actual caption in the innermost float.
@@ -1090,69 +1073,6 @@ fn article_par_attrs(ast: &Document, indent: bool) -> String {
 
 pub(crate) use crate::text_utils::find_body;
 
-#[derive(Debug)]
-struct LoadedLayoutHtml {
-    map: HashMap<String, LayoutHtml>,
-    alignments: HashMap<String, LayoutAlignment>,
-    numbering: crate::schema::OutlineLayout,
-    warnings: Vec<String>,
-    diagnostics: Vec<LiveDiagnostic>,
-}
-
-fn load_layout_html(
-    ast: &Document,
-    search_paths: &[PathBuf],
-) -> Result<LoadedLayoutHtml, PreviewError> {
-    let ctx = extract_document_layout_context(ast);
-    let requested = ctx
-        .textclass
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if search_paths.is_empty() {
-        let name = requested.unwrap_or("article");
-        return Err(PreviewError::new(
-            "LAYOUT_NOT_FOUND",
-            format!(
-                "Layout file not found for textclass '{name}' (no layout search paths). \
-Install LyX or run 'lq init --layouts-dir <path>'."
-            ),
-        ));
-    }
-
-    let mut warnings = Vec::new();
-    let mut diagnostics = Vec::new();
-    let load_name = match requested {
-        None => {
-            warnings.push(PREVIEW_NO_TEXTCLASS_WARNING.to_string());
-            diagnostics.push(LiveDiagnostic {
-                code: DIAG_TEXTCLASS_FALLBACK.into(),
-                message: PREVIEW_NO_TEXTCLASS_WARNING.into(),
-            });
-            "article"
-        }
-        Some(tc) if find_layout_file(&format!("{tc}.layout"), search_paths).is_none() => {
-            let msg = preview_missing_class_warning(tc);
-            warnings.push(msg.clone());
-            diagnostics.push(LiveDiagnostic {
-                code: DIAG_TEXTCLASS_FALLBACK.into(),
-                message: msg,
-            });
-            "article"
-        }
-        Some(tc) => tc,
-    };
-    let modules: Vec<&str> = ctx.modules.iter().map(String::as_str).collect();
-    let metadata = get_layout_render_metadata(load_name, search_paths, &modules, Some(&ctx.local));
-    Ok(LoadedLayoutHtml {
-        map: metadata.html,
-        alignments: metadata.alignments,
-        numbering: metadata.outline,
-        warnings,
-        diagnostics,
-    })
-}
-
 fn resolve_path(file_path: &Path) -> PathBuf {
     std::path::absolute(file_path).unwrap_or_else(|_| file_path.to_path_buf())
 }
@@ -1216,26 +1136,4 @@ fn check_cap(
         )));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod layout_fallback_tests {
-    use super::*;
-    use crate::parser::parse;
-
-    #[test]
-    fn empty_search_paths_is_layout_not_found() {
-        let ast = parse(
-            "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\\begin_layout Standard\nHi\n\\end_layout\n\\end_body\n\\end_document\n",
-            false,
-        )
-        .unwrap();
-        let err = load_layout_html(&ast, &[]).unwrap_err();
-        assert_eq!(err.code, "LAYOUT_NOT_FOUND");
-        assert!(
-            err.message.contains("no layout search paths"),
-            "{}",
-            err.message
-        );
-    }
 }

@@ -8,16 +8,16 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-pub(super) struct Styles {
-    pub html: HashMap<String, LayoutHtml>,
-    alignments: HashMap<String, LayoutAlignment>,
+pub(super) struct Styles<'a> {
+    pub html: &'a HashMap<String, LayoutHtml>,
+    alignments: &'a HashMap<String, LayoutAlignment>,
     resolved: RefCell<HashMap<String, Rc<Style>>>,
 }
 
-impl Styles {
+impl<'a> Styles<'a> {
     pub fn new(
-        html: HashMap<String, LayoutHtml>,
-        alignments: HashMap<String, LayoutAlignment>,
+        html: &'a HashMap<String, LayoutHtml>,
+        alignments: &'a HashMap<String, LayoutAlignment>,
     ) -> Self {
         Self {
             html,
@@ -57,7 +57,7 @@ impl RenderCtx<'_> {
         if let Some(style) = self.styles.resolved.borrow().get(name) {
             return style.clone();
         }
-        let spec = layout_html_spec(name, &self.styles.html);
+        let spec = layout_html_spec(name, self.styles.html);
         let role = role_from_html(name, spec).unwrap_or_else(|| fallback_role(name));
         let label = match spec.and_then(|s| Some((s, s.label_type.as_deref()?))) {
             Some((_, kind)) if kind.eq_ignore_ascii_case("enumerate") => Label::Enumerate,
@@ -84,7 +84,7 @@ impl RenderCtx<'_> {
                 .copied()
                 .or_else(|| (name == "Standard").then_some(LayoutAlignment::Block)),
             defaults: Default::default(),
-            in_title: crate::counters::layout_in_title(&self.numbering, name),
+            in_title: crate::counters::layout_in_title(self.numbering, name),
             label,
         });
         self.styles

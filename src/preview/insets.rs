@@ -2008,7 +2008,7 @@ pub(super) fn with_child_document<R>(
         std::sync::Arc::new(crate::counters::number_document(
             &source.doc,
             &source.body,
-            &ctx.numbering,
+            ctx.numbering,
             &source.branches,
             Some(&child_file),
             ctx.system_doc_dir.as_deref(),
@@ -2887,7 +2887,7 @@ fn render_flex_from_layout(
     parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
 ) -> Option<String> {
-    let spec = flex_layout_spec(kind, name, &ctx.styles.html)?;
+    let spec = flex_layout_spec(kind, name, ctx.styles.html)?;
     let raw_tag = spec
         .html_tag
         .as_deref()

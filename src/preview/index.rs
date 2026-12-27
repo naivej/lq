@@ -134,7 +134,7 @@ fn walk_index(
             }
             child.heading = matches!(role, LayoutRole::Heading { .. });
             if !state.deleted() {
-                let continuation = environment.begin(&ctx.numbering, kind, current);
+                let continuation = environment.begin(ctx.numbering, kind, current);
                 if child.heading || ctx.number_at(id).is_some() {
                     current.counter = Some(id);
                     // The active list counter is enumi/enumii, not the
