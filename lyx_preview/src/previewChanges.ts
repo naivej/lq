@@ -8,6 +8,7 @@ interface Columns {
   ts: string[];
   snippets: string[];
   breaks?: number[];
+  markedDisclosures?: boolean;
 }
 
 function strings(field: unknown): field is string[] {
@@ -48,6 +49,7 @@ export class ChangeIndex {
     }
   }
 
+  get markedDisclosures(): boolean { return this.columns.markedDisclosures === true; }
   get length(): number { return this.columns.by.length; }
 
   author(index: number): string {

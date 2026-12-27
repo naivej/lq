@@ -22,13 +22,16 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     post({type:"changeAuthors", authors:lastChoice});
     lastChoice = undefined;
   }
-  // The CLI initially shows all edits. Only disclosures need a decoration on first paint.
+  // Older CLIs omit the initial decoration. After startup, only a
+  // change in the active author filter needs to update these marks.
   function decorate(chip: HTMLElement) {
     const owner = chip.closest(changeSelector);
     if (owner && !owner.classList.contains("change-unchecked")) chip.dataset.changeKind = owner.localName;
     else delete chip.dataset.changeKind;
   }
-  if (authors.length) document.querySelectorAll<HTMLElement>("details.disclose").forEach(decorate);
+  if (authors.length && !controls.hasAttribute("data-marked-disclosures")) {
+    document.querySelectorAll<HTMLElement>("details.disclose").forEach(decorate);
+  }
 
   function updateControls() {
     const mode = document.body.dataset.mode;

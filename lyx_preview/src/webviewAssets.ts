@@ -11,9 +11,11 @@ export const script = `(function () {
     if (page) msg.page = page;
     vscode.postMessage(msg);
   }
+  var toolbar = document.getElementById("lyx-controls");
   // Column-format pages carry each toolbar image once. Restore it before
   // reporting ready, including icons inside initially collapsed details.
   (function () {
+    if (!toolbar.hasAttribute("data-icons")) return;
     var icons = document.querySelector("template[data-lq-icons]");
     if (!icons) return;
     var images = icons.content.textContent.split("\\n");
@@ -25,7 +27,6 @@ export const script = `(function () {
       }
     }
   })();
-  var toolbar = document.getElementById("lyx-controls");
   if (toolbar && typeof ResizeObserver !== "undefined") {
     new ResizeObserver(function () {
       document.documentElement.style.setProperty("--lyx-toolbar-height", toolbar.offsetHeight + "px");

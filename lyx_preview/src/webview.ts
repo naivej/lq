@@ -63,6 +63,8 @@ export function renderWebviewHtml(options: {
   const mode = options.mode ?? "tracked";
   const selected = options.authors == null ? null : new Set(options.authors);
   const changes = options.render?.changes ?? [];
+  const marked = !Array.isArray(changes) && changes.markedDisclosures;
+  const hasIcons = toolbar || body.includes("<template data-lq-icons>");
   const groups = changesByAuthor(changes);
   const authorRows = Array.from(groups, ([name, entries]) => {
     const anchors = escapeHostText(JSON.stringify(changeAnchors(changes, entries)));
@@ -88,7 +90,7 @@ ${script}
 <style>${style}</style>
 </head>
 <body data-mode="${escapeHostText(mode)}"${options.page === undefined ? "" : ` data-page="${options.page}"`}>
-<div id="lyx-controls">
+<div id="lyx-controls"${hasIcons ? " data-icons" : ""}${marked ? " data-marked-disclosures" : ""}>
   <span id="lyx-change-notice" role="status"></span>
   <label id="lyx-change-label" for="lyx-change-view">Changes:</label>
   <button type="button" id="lyx-change-view" aria-labelledby="lyx-change-label lyx-change-view" aria-controls="lyx-change-menu" aria-expanded="false" aria-describedby="lyx-change-view-help">${mode[0].toUpperCase() + mode.slice(1)}</button>

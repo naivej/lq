@@ -2,6 +2,7 @@ import fc from "fast-check";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { JSDOM } from "jsdom";
+import { ChangeIndex } from "./previewChanges";
 import { pageUpdate } from "./previewUpdate";
 import { escapeHostText, renderWebviewHtml } from "./webview";
 import { parseChangeViewMessage, type AuthorFilter, type ChangeViewMode } from "./changeView";
@@ -32,6 +33,56 @@ describe("Changes menu", () => {
     const receive = (data: unknown) => window.dispatchEvent(new window.MessageEvent("message", { data }));
     return { window, doc, $, tick, receive, messages, scrolled, ready };
   }
+
+  it("uses prepared disclosures without searching the full document and preserves legacy filtering", () => {
+    fc.assert(fc.property(fc.array(fc.constantFrom("ins", "del"), {minLength:1, maxLength:10}),
+      fc.array(fc.integer({min:0,max:1}), {minLength:1, maxLength:6}), (tags, clicks) => {
+        const authors = ["Alice", "Bob"];
+        const by = tags.map((tag,i) => (i%2+1) * (tag === "ins" ? 1 : -1));
+        const columns = {authors, by, ts:tags.map(()=>"1"), snippets:tags.map(()=>"Note")};
+        const index = (prepared: boolean) => new ChangeIndex(
+          prepared ? {...columns, markedDisclosures:true} : columns, message => assert.fail(message),
+        );
+        function boot(prepared: boolean) {
+          let body = "";
+          tags.forEach((tag,i) => {
+            const type = tag === "ins" ? "inserted" : "deleted";
+            const mark = prepared ? ` data-change-kind="${tag}"` : "";
+            body = `<${tag} class="change-${type}" id="change-${i+1}"><details class="disclose"${mark}><summary>Note</summary>` +
+              `<span>${body}</span></details></${tag}>`;
+          });
+          const {window} = new JSDOM(renderPacked("tracked", index(prepared), body), {runScripts:"outside-only"});
+          const doc = window.document;
+          const script = doc.querySelector("script")!.textContent!;
+          window.acquireVsCodeApi = () => ({postMessage() {}});
+          const queries: string[] = [];
+          for (const key of ["querySelector", "querySelectorAll"] as const) {
+            const query: (selector: string) => unknown = doc[key].bind(doc);
+            Object.defineProperty(doc, key, {value: (s: string) => {
+              queries.push(s);
+              return query(s);
+            }});
+          }
+          window.eval(script);
+          return {window, doc, queries};
+        }
+        const current = boot(true), legacy = boot(false);
+        try {
+          assert.deepEqual(current.queries, []);
+          assert.equal(legacy.queries.includes("details.disclose"), true);
+          assert.equal(legacy.queries.some(q=>q.includes("template")), false);
+          for (const i of clicks) {
+            for (const {doc} of [current,legacy]) {
+              doc.querySelector<HTMLInputElement>(`input[value="${authors[i]}"]`)?.click();
+            }
+            assert.equal(current.doc.querySelector("article")!.outerHTML, legacy.doc.querySelector("article")!.outerHTML);
+          }
+        } finally {
+          current.window.close();
+          legacy.window.close();
+        }
+      }), {numRuns:24});
+  });
 
   it("applies text-only saves atomically and keeps open disclosures, filters and the current page", () => {
     const content = fc.array(fc.constantFrom("中", "😀", "<em>literal</em>", "&#39;", "$&", "&", "é", '"', "'"), {maxLength: 8}).map(xs => xs.join(""));
