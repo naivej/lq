@@ -133,9 +133,7 @@ fn collect_bib_paths(file_path: &str) -> Result<Vec<PathBuf>, CliError> {
     let source = read_lyx_source(file_path)?;
     let plan =
         ScanPlan::parse("inset[CommandInset bibtex]", false).expect("a structural inset selector");
-    let selected = plan
-        .select(&source)
-        .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
+    let selected = plan.direct().expect("an inset match is decided on entry");
     let mut found = false;
     let mut databases = Vec::new();
     visit_selected(&source, selected, |doc, node, _| {

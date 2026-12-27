@@ -8,7 +8,7 @@ use super::common::{
 };
 use crate::annotated::Annotated;
 use crate::ast::{Document, NodeId};
-use crate::parser::ParseError;
+use crate::parser::{ParseError, parse_saved};
 use crate::query::{ScanPlan, Tally, query_in_document_order};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::traversal::TraversalIndex;
@@ -67,24 +67,29 @@ pub(super) fn run_read(
     }
     let source = read_lyx_source(file_path)?;
     if count_only {
-        let mut tally = Tally::default();
-        plan.counts(&source, |label, amount| tally.add(label, amount))
-            .map_err(parse_error)?;
-        print_json(Counts {
-            count: tally.finish(),
+        if let Some(tally) = plan.counts(&source).map_err(parse_error)? {
+            print_json(Counts {
+                count: tally.finish(),
+            });
+            return Ok(());
+        }
+    } else if let Some(selected) = plan.select(&source).map_err(parse_error)? {
+        if text_only {
+            return text::read_selected(&source, selected, count, source_lines);
+        }
+        let rows = super::projection::Projection::scan(&source, Some(selected), usize::MAX)?;
+        print_json(Read {
+            count: rows.count(),
+            data: rows.selected(source_lines),
         });
         return Ok(());
     }
-    let selected = plan.select(&source).map_err(parse_error)?;
-    if text_only {
-        return text::read_selected(&source, selected, count, source_lines);
-    }
-    let rows = super::projection::Projection::scan(&source, Some(selected), usize::MAX)?;
-    print_json(Read {
-        count: rows.count(),
-        data: rows.selected(source_lines),
-    });
-    Ok(())
+    // Overlapping paths need their full multiplicity. Reuse the same
+    // bytes, including when the input came from a pipe.
+    let ast = parse_saved(source.into(), false)
+        .map_err(parse_error)?
+        .document;
+    read_tree(&ast, selector, count, text_only, source_lines)
 }
 
 fn read_tree(

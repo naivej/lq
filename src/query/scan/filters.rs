@@ -24,6 +24,7 @@ pub(super) struct Ancestor {
     syntax: SelectorPart,
     bit: u64,
     previous: u64,
+    ordered: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -71,7 +72,7 @@ impl Filter {
             return;
         }
         let selected = Positions::select(count as u128, &self.syntax.pseudos)
-            .expect("a flat arm has at most one hit per source node");
+            .expect("the scan has at most one hit per source node");
         let mut keep = selected.indices(0..count).peekable();
         for (rank, position) in hits.positions().enumerate() {
             if keep.peek().is_none() {
@@ -103,7 +104,7 @@ impl ScanPlan {
             let mut ancestor = 0;
             let mut scope = Vec::new();
             for step in group.parts {
-                if ordered || step.syntax.combinator.is_some() || !step.syntax.pseudos.is_empty() {
+                if step.syntax.combinator.is_some() || !step.syntax.pseudos.is_empty() {
                     return None;
                 }
                 plan.structural = false;
@@ -113,6 +114,7 @@ impl ScanPlan {
                     syntax: step.syntax.into_owned(),
                     previous: ancestor,
                     bit,
+                    ordered,
                 });
                 ancestor = bit;
             }
@@ -195,11 +197,15 @@ impl ScanPlan {
         Some(bit)
     }
 
-    pub(super) fn enter(&self, parent: u64, kind: Syntax<'_>) -> u64 {
+    pub(super) fn enter(&self, parent: u64, kind: Syntax<'_>, overlap: &mut bool) -> u64 {
         let mut path = parent;
         for step in &self.ancestors {
             // Test the inherited path, never a bit set by the same opener.
             if parent & step.previous == step.previous && step.syntax.matches_syntax(kind) {
+                // Repeated anchors can reach a node by multiple paths. Its
+                // position then belongs to the general path matcher, which
+                // preserves duplicates until the last positional filter.
+                *overlap |= step.ordered && parent & step.bit != 0;
                 path |= step.bit;
             }
         }

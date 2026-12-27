@@ -75,7 +75,7 @@ proptest! {
         let full = choices
             .iter()
             .map(|s| format!("{s}:nth-match(n)"))
-            .chain(std::iter::once("absent[Missing] layout".to_string()))
+            .chain(std::iter::once("absent[Missing] ~ layout".to_string()))
             .collect::<Vec<_>>()
             .join(", ");
         let out = env.run(&["read", path_arg(&file), &selector]);
@@ -194,9 +194,9 @@ proptest! {
         let env = MutationSession::with_config(json!({"sourceLines": lines}));
         let file = env.write_file("marked.lyx", &src);
         let full = env.run(&["read", path_arg(&file), &selector]);
-        // The impossible descendant arm keeps an independent reference
+        // The impossible sibling arm keeps an independent reference
         // through the general matcher while preserving text-arm order.
-        let reference = format!("{selector}, absent[Missing] layout");
+        let reference = format!("{selector}, absent[Missing] ~ layout");
         let general = env.run(&["read", path_arg(&file), &reference]);
         prop_assert_eq!(&full, &general, "{}", selector);
         let expected = tally(general["data"].as_array().unwrap());
@@ -411,7 +411,7 @@ proptest! {
             let read = |selector| env.run(&[&["read", file, selector][..], extra].concat());
             prop_assert_eq!(
                 read("text"),
-                read("text:nth-match(n), absent[Missing] layout")
+                read("text:nth-match(n), absent[Missing] ~ layout")
             );
         }
         let full = env.run(&["read", file, "text, property, text:change(deleted)"]);
@@ -479,6 +479,8 @@ proptest! {
         which in prop::sample::select(vec![
             "layout[Section]:first",
             "layout[Section]:last",
+            "body layout[Section]:first",
+            "layout text:change(deleted):last",
             "layout:property(emph):last",
             "text:change(deleted):first",
         ]),
@@ -501,7 +503,7 @@ proptest! {
             saved = saved.replace('\n', "\r\n");
         }
         fs::write(&path, saved).unwrap();
-        let full = format!("{which}, absent[Missing] layout");
+        let full = format!("{which}, absent[Missing] ~ layout");
         let read = |selector| {
             let mut args = vec!["read", path_arg(&path), selector];
             if text_only {
@@ -516,5 +518,58 @@ proptest! {
             prop_assert!(expected.get("code").is_none());
         }
         prop_assert_eq!(read(which), expected);
+    }
+
+    #[test]
+    fn ordinal_descendants_count_paths_before_merging_nested_occurrences(
+        depths in prop::collection::vec(0..4usize, 1..5),
+        target in
+            prop::sample::select(vec!["text", "text:property(emph)", "inset[Foot]", "layout"]),
+        prefix in prop::sample::select(vec!["layout", "body layout", "layout layout", "inset"]),
+        ordinal in prop::sample::select(vec![
+            ":last",
+            ":first",
+            ":nth-match(4)",
+            ":nth-match(2n)",
+            ":nth-match(3n+2):last",
+        ]),
+        pad in prop::sample::select(vec![0usize, 262_015, 262_060, 262_102]),
+        text_only in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines": true}));
+        let mut body = format!("#{}\n", "x".repeat(pad));
+        for (i, depth) in depths.into_iter().enumerate() {
+            for level in 0..=depth {
+                if level > 0 {
+                    body.push_str("\\begin_inset Foot\nstatus open\n");
+                }
+                body.push_str(&format!(
+                    "\\begin_layout Standard\n\\emph on\nbefore {i}.{level}\n"
+                ));
+            }
+            for level in (0..=depth).rev() {
+                body.push_str(&format!("after {i}.{level}\n\\end_layout\n"));
+                if level > 0 {
+                    body.push_str("\\end_inset\n");
+                }
+            }
+        }
+        let path = env.write_lyx("nested.lyx", &body, "");
+        let selector = format!("{prefix} {target}{ordinal}");
+        let full = format!("{selector}, absent[Missing] ~ layout");
+        for opts in [
+            if text_only {
+                &["--text-only"][..]
+            } else {
+                &[][..]
+            },
+            &["--count"],
+        ] {
+            let read =
+                |selector| env.run(&[&["read", path_arg(&path), selector][..], opts].concat());
+            let expected = read(&full);
+            prop_assert!(expected.get("code").is_none(), "{}", expected);
+            prop_assert_eq!(read(&selector), expected, "{}", selector);
+        }
     }
 }

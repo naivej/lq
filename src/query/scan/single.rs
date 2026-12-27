@@ -17,7 +17,7 @@ impl ScanPlan {
             return None;
         }
         let syntax = &self.filters[self.ordered.trailing_zeros() as usize].syntax;
-        // A flat arm has at most one match per source node. Adding more
+        // Each rankable source node contributes one match. Adding more
         // nodes cannot decrease the number retained by positional filters.
         let maximal = Positions::select(usize::MAX as u128, &syntax.pseudos).ok()?;
         let status = match maximal.count {
@@ -90,9 +90,9 @@ impl Single<'_> {
             .skip(1)
             .find(|(kind, _)| self.syntax.matches_syntax(*kind))
             .map_or(scan.next, |(_, frame)| frame.position);
-        if limit < current.first {
-            // A possible match is still open after two windows. Bound
-            // retained data and let the normal reader handle large subtrees.
+        if scan.overlap || limit < current.first {
+            // Replay overlapping paths or any subtree still open after
+            // two windows, keeping the retained source bounded.
             self.status = Status::Replay;
             return Ok(());
         }
@@ -101,7 +101,7 @@ impl Single<'_> {
         let ready = self.pending.partition_point(|&(index, _)| index < limit);
         let total = self.seen + ready;
         let positions = Positions::select(total as u128, &self.syntax.pseudos)
-            .expect("a flat arm has at most one match per source node");
+            .expect("the scan has at most one match per source node");
         if positions.count != 0 && positions.first >= self.seen as u128 {
             let (index, region) = self.pending[positions.first as usize - self.seen];
             self.chosen = Some(Choice {

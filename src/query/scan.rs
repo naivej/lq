@@ -10,7 +10,7 @@ mod phrases;
 mod tests;
 
 use super::{PropertyArg, matches_property};
-use crate::ast::{NodeKind, NodeLabel, Syntax};
+use crate::ast::{NodeKind, Syntax};
 use crate::parser::{ParseError, stream::Window, visit_document};
 use crate::text_utils::{TextRegion, advance_region, branches::HiddenInsets};
 use crate::traversal::collects_text;
@@ -158,64 +158,65 @@ impl Selection<'_> {
 }
 
 impl ScanPlan {
-    fn direct(&self) -> Option<Selection<'_>> {
+    pub(crate) fn direct(&self) -> Option<Selection<'_>> {
         (self.structural && self.ordered == 0).then_some(Selection::Direct(self))
     }
 
-    pub(crate) fn select(&self, text: &str) -> Result<Selection<'_>, ParseError> {
+    pub(crate) fn select(&self, text: &str) -> Result<Option<Selection<'_>>, ParseError> {
         if let Some(selection) = self.direct() {
-            return Ok(selection);
+            return Ok(Some(selection));
         }
-        Ok(Selection::Recorded {
-            matches: self.record(text, |_| {})?,
-            next: 0,
-        })
+        Ok(self
+            .record(text, |_| {})?
+            .map(|matches| Selection::Recorded { matches, next: 0 }))
     }
 
     fn record<'a>(
         &self,
         text: &'a str,
         mut observe: impl FnMut(Syntax<'a>),
-    ) -> Result<Matches, ParseError> {
+    ) -> Result<Option<Matches>, ParseError> {
         let mut ranks = Ranks::new(self);
-        self.scan(text, |index, kind, mask| {
+        let unique = self.scan(text, |index, kind, mask| {
             observe(kind);
             ranks.record(index, mask);
         })?;
-        Ok(ranks.finish())
+        Ok(unique.then(|| ranks.finish()))
     }
 
-    pub(crate) fn counts<'a>(
-        &self,
-        text: &'a str,
-        mut emit: impl FnMut(NodeLabel<'a>, usize),
-    ) -> Result<(), ParseError> {
+    pub(crate) fn counts<'a>(&self, text: &'a str) -> Result<Option<Tally<'a>>, ParseError> {
+        let mut tally = Tally::default();
         if self.ordered == 0 {
-            return self.scan(text, |_, kind, _| emit(kind.label(), 1));
+            self.scan(text, |_, kind, _| tally.add(kind.label(), 1))?;
+            return Ok(Some(tally));
         }
 
         // A selector prefix can match several full labels. If all candidates
         // share one, the size of the union is already the complete answer.
         let mut first = None;
         let mut mixed = false;
-        let matches = self.record(text, |kind| {
+        let Some(matches) = self.record(text, |kind| {
             let label = kind.label();
             mixed |= *first.get_or_insert(label) != label;
-        })?;
+        })?
+        else {
+            return Ok(None);
+        };
         if matches.words.is_empty() {
-            return Ok(());
+            return Ok(Some(tally));
         }
         if let Some(label) = first.filter(|_| !mixed) {
-            emit(label, matches.count());
-            return Ok(());
+            tally.add(label, matches.count());
+            return Ok(Some(tally));
         }
         let mut next = 0;
         visit_document(text, |_, _, kind| {
             if matches.contains(next) {
-                emit(kind.label(), 1);
+                tally.add(kind.label(), 1);
             }
             next += 1;
-        })
+        })?;
+        Ok(Some(tally))
     }
 
     fn active(&self, state: State) -> u64 {
@@ -231,16 +232,17 @@ impl ScanPlan {
         &self,
         text: &'a str,
         mut emit: impl FnMut(usize, Syntax<'a>, u64),
-    ) -> Result<(), ParseError> {
+    ) -> Result<bool, ParseError> {
         let mut next = 0;
         if self.structural {
-            return visit_document(text, |_, _, kind| {
+            visit_document(text, |_, _, kind| {
                 let found = self.structural_hits(kind);
                 if found != 0 {
                     emit(next, kind, found);
                 }
                 next += 1;
-            });
+            })?;
+            return Ok(true);
         }
         let hidden = self
             .needs_visibility
@@ -252,7 +254,7 @@ impl ScanPlan {
             scan.event(depth, line, kind, hidden.as_ref(), &mut matched)
         })?;
         scan.close(0, &mut matched);
-        Ok(())
+        Ok(!scan.overlap)
     }
 }
 
@@ -263,6 +265,7 @@ struct Scan<'p, K> {
     frames: Vec<(K, Frame)>,
     cursors: Vec<[usize; 2]>,
     next: usize,
+    overlap: bool,
 }
 
 impl<'p, K> Scan<'p, K> {
@@ -289,6 +292,7 @@ impl<'p, K> Scan<'p, K> {
             )],
             cursors: vec![[0, 0]; plan.phrases.len()],
             next: 0,
+            overlap: false,
         }
     }
 }
@@ -304,6 +308,7 @@ impl<'p> Scan<'p, NodeKind> {
                 .collect(),
             cursors: std::mem::take(&mut self.cursors),
             next: self.next,
+            overlap: self.overlap,
         }
     }
 }
@@ -319,6 +324,7 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
                 .collect(),
             cursors: self.cursors,
             next: self.next,
+            overlap: self.overlap,
         }
     }
 
@@ -356,7 +362,7 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
         if let Syntax::Block { tag, args, .. } = kind {
             let private = hidden.is_some_and(|index| index.hidden(line, tag, args));
             let visibility = parent.visibility.enter(plan, tag, args, private);
-            let path = plan.enter(parent.path, kind);
+            let path = plan.enter(parent.path, kind, &mut self.overlap);
             let entry = parent.cursor;
             let collect_text = collects_text(tag, parent.collect_text);
             self.frames.push((

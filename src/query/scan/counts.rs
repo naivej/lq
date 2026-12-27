@@ -80,7 +80,7 @@ impl Counter<'_> {
                         overflow = true;
                     }
                 })?;
-                if overflow {
+                if overflow || scan.overlap {
                     self.labels = Labels::Replay;
                 }
             }

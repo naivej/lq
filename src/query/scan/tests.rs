@@ -48,7 +48,7 @@ fn positions(text: &str, selector: &str) -> (Vec<usize>, Vec<usize>) {
     }
     let plan = ScanPlan::parse(selector, true).expect("streamable selector arms");
     let mut actual = Vec::new();
-    let mut selection = plan.select(text).unwrap();
+    let mut selection = plan.select(text).unwrap().unwrap();
     let mut pos = 0;
     visit_document(text, |_, _, kind| {
         if selection.next_matches(kind) {
@@ -58,11 +58,7 @@ fn positions(text: &str, selector: &str) -> (Vec<usize>, Vec<usize>) {
     })
     .unwrap();
 
-    let mut tally = BTreeMap::<String, usize>::new();
-    plan.counts(text, |label, n| {
-        *tally.entry(label.to_string()).or_default() += n;
-    })
-    .unwrap();
+    let tally = plan.counts(text).unwrap().unwrap().finish();
     assert_eq!(tally, counts, "{selector}");
     expected.sort_unstable();
     (expected, actual)
@@ -336,6 +332,10 @@ proptest! {
                     "layout:contains('prefix')",
                     "inset:change(deleted)",
                     "layout:note",
+                    "body layout[Standard] text:change(inserted)",
+                    "inset[Note] text",
+                    "layout[Standard] inset:note",
+                    "body layout[Plain] text:property(emph)",
                 ]),
                 prop::sample::select(vec![
                     ":first",
@@ -363,11 +363,7 @@ proptest! {
         }
         let plan = ScanPlan::parse(&query, true).unwrap();
         let mut counter = plan.counter();
-        let mut expected = BTreeMap::<String, usize>::new();
-        plan.counts(&text, |label, n| {
-            *expected.entry(label.to_string()).or_default() += n
-        })
-        .unwrap();
+        let expected = plan.counts(&text).unwrap().unwrap().finish();
         let complete = crate::parser::stream::windows(
             text.as_bytes(),
             size,
@@ -408,11 +404,7 @@ proptest! {
         prop_assert!(completed);
         let fast = counter.finish();
         prop_assert_eq!(fast.is_some(), distinct <= 256);
-        let actual = fast.unwrap_or_else(|| {
-            let mut counts = super::counts::Tally::default();
-            plan.counts(&text, |label, n| counts.add(label, n)).unwrap();
-            counts.finish()
-        });
+        let actual = fast.unwrap_or_else(|| plan.counts(&text).unwrap().unwrap().finish());
         prop_assert_eq!(actual, expected);
     }
 
@@ -445,6 +437,10 @@ proptest! {
             "layout:change(inserted)",
             "layout:note",
             "layout:not(inset[Note])",
+            "body layout:property(emph)",
+            "layout[Standard] text:change(deleted)",
+            "inset[Foot] layout text",
+            "inset[Note] text",
             "missing",
         ]),
         end in prop::sample::select(vec![
