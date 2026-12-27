@@ -11,28 +11,94 @@ use std::rc::Rc;
 pub(crate) struct PreviewChanges {
     slots: HashMap<i32, HashMap<Rc<str>, u32>>,
     authors: Vec<Rc<str>>,
-    pub(super) rows: Vec<Mark>,
+    rows: Vec<Mark>,
+    // Store each timestamp beside its completed snippet. Marks open in
+    // document order but close inside out when they contain other marks.
+    text: String,
+    scratch: String,
     pub(super) columns: bool,
 }
 
-pub(super) struct Mark {
+struct Mark {
     author: u32,
-    ts: Box<str>,
+    type_: LiveChangeType,
+    stamp: std::ops::Range<usize>,
+    end: usize,
+    paragraph_break: bool,
+}
+
+impl Mark {
+    fn ts<'a>(&self, text: &'a str) -> &'a str {
+        &text[self.stamp.clone()]
+    }
+
+    fn snippet<'a>(&self, text: &'a str) -> &'a str {
+        &text[self.stamp.end..self.end]
+    }
+}
+
+pub(super) struct Run<'a> {
+    index: usize,
+    pub author_id: i32,
     pub type_: LiveChangeType,
-    pub snippet: String,
-    pub paragraph_break: bool,
+    pub slot: u32,
+    stamp: &'a str,
+    snippet: Snippet,
+}
+
+impl Run<'_> {
+    pub fn ordinal(&self) -> u32 {
+        self.index as u32 + 1
+    }
+
+    pub fn push(&mut self, text: &str) {
+        self.snippet.push(text);
+    }
+}
+
+/// Keep the first 80 characters after collapsing whitespace, even when
+/// a single change spans thousands of runs or contains an entire paste.
+#[derive(Default)]
+struct Snippet {
+    text: String,
+    len: usize,
+    space: bool,
+}
+
+impl Snippet {
+    fn push(&mut self, text: &str) {
+        for ch in text.chars() {
+            if self.len == 80 {
+                break;
+            }
+            if ch.is_whitespace() {
+                self.space = self.len != 0;
+                continue;
+            }
+            if self.space {
+                self.text.push(' ');
+                self.len += 1;
+                self.space = false;
+                if self.len == 80 {
+                    break;
+                }
+            }
+            self.text.push(ch);
+            self.len += 1;
+        }
+    }
 }
 
 impl PreviewChanges {
     // Author numbers are local to the file. A child can use the same
     // number for another author, who must get a new color and name.
-    pub(super) fn begin(
+    pub(super) fn begin<'a>(
         &mut self,
         id: i32,
         name: &str,
         type_: LiveChangeType,
-        ts: &str,
-    ) -> (usize, u32) {
+        ts: &'a str,
+    ) -> Run<'a> {
         let names = self.slots.entry(id).or_default();
         let author = match names.get(name) {
             Some(&slot) => slot,
@@ -47,12 +113,34 @@ impl PreviewChanges {
         let index = self.rows.len();
         self.rows.push(Mark {
             author,
-            ts: if ts.is_empty() { "0" } else { ts }.into(),
-            type_,
-            snippet: String::new(),
+            type_: type_.clone(),
+            stamp: 0..0,
+            end: 0,
             paragraph_break: false,
         });
-        (index, author)
+        Run {
+            index,
+            type_,
+            author_id: id,
+            slot: author % super::mapping::AUTHOR_COLOR_COUNT,
+            stamp: ts,
+            snippet: Snippet {
+                text: std::mem::take(&mut self.scratch),
+                ..Snippet::default()
+            },
+        }
+    }
+
+    pub(super) fn complete(&mut self, mut run: Run<'_>, paragraph_break: bool) {
+        let mark = &mut self.rows[run.index];
+        let start = self.text.len();
+        self.text.push_str(run.stamp);
+        mark.stamp = start..self.text.len();
+        self.text.push_str(&run.snippet.text);
+        mark.end = self.text.len();
+        mark.paragraph_break = paragraph_break;
+        run.snippet.text.clear();
+        self.scratch = run.snippet.text;
     }
 
     fn entries(&self) -> impl Iterator<Item = LiveChangeEntry> + '_ {
@@ -62,9 +150,9 @@ impl PreviewChanges {
                 ordinal,
                 type_: mark.type_.clone(),
                 author: self.authors[mark.author as usize].to_string(),
-                ts: mark.ts.to_string(),
+                ts: mark.ts(&self.text).to_owned(),
                 anchor_id: format!("change-{ordinal}"),
-                snippet: mark.snippet.clone(),
+                snippet: mark.snippet(&self.text).to_owned(),
                 paragraph_break: mark.paragraph_break,
             }
         })
@@ -95,8 +183,11 @@ impl Serialize for PreviewChanges {
                 }
             })),
         )?;
-        out.serialize_field("ts", &Column(rows.iter().map(|mark| &mark.ts)))?;
-        out.serialize_field("snippets", &Column(rows.iter().map(|mark| &mark.snippet)))?;
+        out.serialize_field("ts", &Column(rows.iter().map(|mark| mark.ts(&self.text))))?;
+        out.serialize_field(
+            "snippets",
+            &Column(rows.iter().map(|mark| mark.snippet(&self.text))),
+        )?;
         let breaks = rows
             .iter()
             .enumerate()

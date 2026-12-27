@@ -1,10 +1,11 @@
 //! Emit one text paragraph. Font and tracked-change markers describe
 //! independent runs. Child insets start a new local change scope.
 
+use super::changes::Run;
 use super::fonts::Fonts;
 use super::fragment::Fragment;
 use super::insets::render_inset;
-use super::mapping::{self, AUTHOR_COLOR_COUNT, TokenOwner};
+use super::mapping::{self, TokenOwner};
 use super::tokens::OwnerId;
 use super::{LiveChangeType, RenderCtx};
 use crate::ast::{NodeId, Syntax};
@@ -13,51 +14,13 @@ use crate::text_utils::{
     ChangeContext, change_fields, is_change_marker_key, special_char, special_char_spans,
 };
 
-/// Keep the first 80 characters after collapsing whitespace, even when
-/// a single change spans thousands of runs or contains an entire paste.
-#[derive(Default)]
-struct Snippet {
-    text: String,
-    len: usize,
-    space: bool,
-}
-
-impl Snippet {
-    fn push(&mut self, text: &str) {
-        for ch in text.chars() {
-            if self.len == 80 {
-                break;
-            }
-            if ch.is_whitespace() {
-                self.space = self.len != 0;
-                continue;
-            }
-            if self.space {
-                self.text.push(' ');
-                self.len += 1;
-                self.space = false;
-                if self.len == 80 {
-                    break;
-                }
-            }
-            self.text.push(ch);
-            self.len += 1;
-        }
-    }
-}
-
-struct Change {
-    index: usize,
-    author_id: i32,
-    slot: u32,
-    snippet: Snippet,
-}
+use std::fmt::Write;
 
 pub(crate) struct Inline<'a> {
     html: Fragment,
     pub(super) fonts: Fonts<'a>,
     pub(super) changes: ChangeContext,
-    change: Option<Change>,
+    change: Option<Run<'a>>,
 }
 
 // Keep the visibility decision with the writer. A surviving inset can
@@ -170,7 +133,7 @@ fn render(
                     && let Some(Split::Description(term)) = split.take()
                 {
                     out.text(&text[..cut]);
-                    out.split_term(term, ctx);
+                    out.split_term(term);
                     if skip != 0 {
                         out.snippet(" ");
                     }
@@ -206,7 +169,7 @@ fn render(
                     && matches!(split, Some(Split::Description(_)))
                     && let Some(Split::Description(term)) = split.take()
                 {
-                    out.split_term(term, ctx);
+                    out.split_term(term);
                 }
                 out.fonts.open(&mut out.html.tail);
                 let html = render_inset(doc, child, &out, ctx);
@@ -227,9 +190,9 @@ fn render(
                 if tag == "inset"
                     && let Some(run) = &mut out.change
                 {
-                    run.snippet.push("[");
-                    run.snippet.push(args.unwrap_or("").trim());
-                    run.snippet.push("]");
+                    run.push("[");
+                    run.push(args.unwrap_or("").trim());
+                    run.push("]");
                 }
             }
             _ => {}
@@ -266,27 +229,26 @@ fn description_boundary(text: &str) -> Option<(usize, usize)> {
     None
 }
 
-impl Inline<'_> {
-    fn split_term(&mut self, term: &mut String, ctx: &RenderCtx<'_>) {
+impl<'a> Inline<'a> {
+    fn split_term(&mut self, term: &mut String) {
         self.fonts.close(&mut self.html.tail);
         *term = std::mem::take(&mut self.html).finish();
         if let Some(change) = &self.change {
             // Only an accepted insertion can span this boundary. Keep a
             // single token and navigation entry. Both halves share its ref.
-            let entry = &ctx.changes.rows[change.index];
-            debug_assert_eq!(entry.type_, LiveChangeType::Inserted);
+            debug_assert_eq!(change.type_, LiveChangeType::Inserted);
             term.push_str("</ins>");
             self.html.tail = format!(
                 r#"<ins class="change-inserted change-author-{}" data-ref="change-{}">"#,
                 change.slot,
-                change.index + 1
+                change.ordinal()
             );
         }
     }
 
     fn snippet(&mut self, text: &str) {
         if let Some(run) = &mut self.change {
-            run.snippet.push(text);
+            run.push(text);
         }
     }
 
@@ -323,20 +285,18 @@ impl Inline<'_> {
         // draws a pilcrow only between paragraphs (TextMetrics).
         let glyph =
             paragraph_break.is_some_and(|layout| mapping::has_following_paragraph(ctx, layout));
-        let entry = &mut ctx.changes.rows[run.index];
-        entry.snippet = run.snippet.text;
-        entry.paragraph_break = paragraph_break.is_some();
-        let (verb, end) = match entry.type_ {
+        let (verb, end) = match run.type_ {
             LiveChangeType::Inserted => ("Inserted", "</ins>"),
             LiveChangeType::Deleted => ("Deleted", "</del>"),
         };
+        ctx.changes.complete(run, paragraph_break.is_some());
         if glyph {
-            self.html.tail.push_str(&format!(r#"<span class="change-paragraph-break" role="img" aria-label="{verb} paragraph break">¶</span>"#));
+            write!(self.html.tail, r#"<span class="change-paragraph-break" role="img" aria-label="{verb} paragraph break">¶</span>"#).unwrap();
         }
         self.html.tail.push_str(end);
     }
 
-    fn change_marker(&mut self, key: &str, value: Option<&str>, ctx: &mut RenderCtx<'_>) {
+    fn change_marker(&mut self, key: &str, value: Option<&'a str>, ctx: &mut RenderCtx<'_>) {
         self.changes.advance(key);
         let type_ = match key {
             "change_deleted" => LiveChangeType::Deleted,
@@ -347,9 +307,11 @@ impl Inline<'_> {
             }
         };
         let (author_id, ts) = change_fields(value);
-        if self.change.as_ref().is_some_and(|run| {
-            run.author_id == author_id && ctx.changes.rows[run.index].type_ == type_
-        }) {
+        if self
+            .change
+            .as_ref()
+            .is_some_and(|run| run.author_id == author_id && run.type_ == type_)
+        {
             return;
         }
         self.end_change(ctx, None);
@@ -366,18 +328,19 @@ impl Inline<'_> {
             }
         };
         // Reserve the entry before rendering any of its nested insets.
-        let (index, palette) = ctx.changes.begin(author_id, author, type_.clone(), ts);
-        let slot = palette % AUTHOR_COLOR_COUNT;
-        let ordinal = index as u32 + 1;
-        let anchor_id = OwnerId::Change(ordinal);
-        let (tag, class) = match type_ {
+        let run = ctx.changes.begin(author_id, author, type_, ts);
+        let slot = run.slot;
+        let anchor_id = OwnerId::Change(run.ordinal());
+        let (tag, class) = match run.type_ {
             LiveChangeType::Inserted => ("ins", "change-inserted"),
             LiveChangeType::Deleted => ("del", "change-deleted"),
         };
-        self.html.tail.push_str(&format!(
+        write!(
+            self.html.tail,
             r#"<{tag} class="{class} change-author-{slot}"{}>"#,
             anchor_id.attrs()
-        ));
+        )
+        .unwrap();
         let owner = ctx
             .current_layout
             .as_ref()
@@ -385,11 +348,6 @@ impl Inline<'_> {
             .cloned()
             .unwrap_or_else(|| TokenOwner::fallback("layout:nth-match(1)"));
         owner.record(ctx, &anchor_id);
-        self.change = Some(Change {
-            index,
-            author_id,
-            slot,
-            snippet: Snippet::default(),
-        });
+        self.change = Some(run);
     }
 }
