@@ -32,10 +32,6 @@ impl Fragment {
             .chain([self.tail.as_str()])
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.parts.is_empty() && self.tail.is_empty()
-    }
-
     pub fn is_blank(&self) -> bool {
         self.parts().all(|s| s.trim().is_empty())
     }

@@ -52,11 +52,17 @@ impl Run<'_> {
     }
 
     pub fn push(&mut self, text: &str) {
-        self.snippet.push(text);
+        self.snippet.push(text, 80);
     }
 }
 
-/// Keep the first 80 characters after collapsing whitespace, even when
+pub(super) fn snippet(text: &str, limit: usize) -> String {
+    let mut result = Snippet::default();
+    result.push(text, limit);
+    result.text
+}
+
+/// Keep a bounded prefix after collapsing whitespace, even when
 /// a single change spans thousands of runs or contains an entire paste.
 #[derive(Default)]
 struct Snippet {
@@ -66,9 +72,9 @@ struct Snippet {
 }
 
 impl Snippet {
-    fn push(&mut self, text: &str) {
+    fn push(&mut self, text: &str, limit: usize) {
         for ch in text.chars() {
-            if self.len == 80 {
+            if self.len == limit {
                 break;
             }
             if ch.is_whitespace() {
@@ -79,7 +85,7 @@ impl Snippet {
                 self.text.push(' ');
                 self.len += 1;
                 self.space = false;
-                if self.len == 80 {
+                if self.len == limit {
                     break;
                 }
             }

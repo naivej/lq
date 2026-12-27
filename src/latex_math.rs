@@ -888,34 +888,24 @@ fn write_math_html(
     out.push_str("</annotation></semantics></math>");
 }
 
-fn line_eqno_html(line: &FormulaLine<'_>, no: Option<&str>) -> String {
-    if let Some(tag) = &line.tag {
-        return if tag.star {
-            format!(
-                "<span class=\"eqno\">{}</span>",
-                escape_live_html(&tag.text)
-            )
-        } else {
-            format!(
-                "<span class=\"eqno\">({})</span>",
-                escape_live_html(&tag.text)
-            )
-        };
-    }
-    if line.consumes_number
-        && let Some(no) = no
-    {
-        return format!("<span class=\"eqno\">({no})</span>");
-    }
-    String::new()
-}
-
 pub fn render_formula_html(
     source: &str,
     equation_no: &[Option<&str>],
     macros: Option<&MathMacroMap>,
 ) -> String {
-    plan_formula_lines(source).render(equation_no, &[], macros, None)
+    let plan = plan_formula_lines(source);
+    let mut out = String::new();
+    plan.write_rows(&mut out, |i, line, out| {
+        out.push('>');
+        plan.write_content(
+            out,
+            line,
+            equation_no.get(i).copied().flatten(),
+            macros,
+            None,
+        );
+    });
+    out
 }
 
 /// Per Preview, and therefore per preamble. Repeated notation reuses only
@@ -959,15 +949,14 @@ impl MathCache {
 }
 
 impl FormulaLinePlan<'_> {
-    pub(crate) fn render(
+    /// The caller supplies each row's attributes and content together.
+    /// This keeps the ID, aliases and number with the row that owns them.
+    pub(crate) fn write_rows(
         &self,
-        equation_no: &[Option<&str>],
-        decorations: &[(String, String)],
-        macros: Option<&MathMacroMap>,
-        mut cache: Option<&mut MathCache>,
-    ) -> String {
+        out: &mut String,
+        mut row: impl FnMut(usize, &FormulaLine<'_>, &mut String),
+    ) {
         let multiline = self.lines().len() > 1;
-        let mut out = String::new();
         if multiline {
             out.push_str(r#"<span class="formula">"#);
         }
@@ -977,25 +966,43 @@ impl FormulaLinePlan<'_> {
             } else {
                 r#"<span class="formula""#
             });
-            if let Some((attrs, anchors)) = decorations.get(i) {
-                out.push_str(attrs);
-                out.push('>');
-                out.push_str(anchors);
-            } else {
-                out.push('>');
-            }
-            if !multiline && let Some(cache) = cache.as_deref_mut() {
-                cache.append(&mut out, line.body(), self.display, macros);
-            } else {
-                write_math_html(&mut out, line.body(), self.display, multiline, macros);
-            }
-            out.push_str(&line_eqno_html(line, equation_no.get(i).copied().flatten()));
+            row(i, line, out);
             out.push_str("</span>");
         }
         if multiline {
             out.push_str("</span>");
         }
-        out
+    }
+
+    pub(crate) fn write_content(
+        &self,
+        out: &mut String,
+        line: &FormulaLine<'_>,
+        no: Option<&str>,
+        macros: Option<&MathMacroMap>,
+        cache: Option<&mut MathCache>,
+    ) {
+        let multiline = self.lines().len() > 1;
+        if !multiline && let Some(cache) = cache {
+            cache.append(out, line.body(), self.display, macros);
+        } else {
+            write_math_html(out, line.body(), self.display, multiline, macros);
+        }
+        if let Some(tag) = &line.tag {
+            out.push_str(r#"<span class="eqno">"#);
+            if !tag.star {
+                out.push('(');
+            }
+            push_escaped(out, &tag.text);
+            if !tag.star {
+                out.push(')');
+            }
+            out.push_str("</span>");
+        } else if line.consumes_number
+            && let Some(no) = no
+        {
+            write!(out, r#"<span class="eqno">({no})</span>"#).unwrap();
+        }
     }
 }
 

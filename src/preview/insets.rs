@@ -20,11 +20,12 @@ use crate::ast::{Document, NodeId, Syntax};
 use crate::bib::{author_surnames, format_bibliography_entry};
 use crate::bind::lookup_shortcut;
 use crate::counters::{ChildSource, IncludeMode, NumberedInclude};
-use crate::latex_math::{FormulaLinePlan, plan_formula_lines};
+use crate::latex_math::{FormulaLine, FormulaLinePlan, plan_formula_lines};
 use crate::paths::{TextReadError, read_text_file};
 use crate::schema::LayoutHtml;
 use crate::text_utils::{ChangeContext, create_traversal_state, is_non_output_inset};
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn render_layout_inline(
@@ -56,24 +57,33 @@ pub(crate) fn render_initial(node: NodeId, ctx: &mut RenderCtx<'_>, attrs: &str)
 pub(super) fn render_inset(
     doc: &Document,
     block: NodeId,
-    parent_state: &Inline<'_>,
+    parent_state: &mut Inline<'_>,
     ctx: &mut RenderCtx<'_>,
-) -> Fragment {
+) {
     let Some(kind) = crate::text_utils::inset_args(doc, block) else {
-        return render_children(block, Some(parent_state), ctx).into();
+        let html = render_children(block, Some(parent_state), ctx);
+        parent_state.html.tail.push_str(&html);
+        return;
     };
+    if kind.starts_with("FormulaMacro") {
+        return;
+    }
     let owner = token_owner(ctx, block);
     let previous = ctx.current_inset.replace(owner);
-    let previous_node = previous.as_ref().and_then(|owner| owner.node);
-    let html = if kind.starts_with("FormulaMacro") {
-        Fragment::default()
-    } else if kind.starts_with("Formula") {
-        render_formula_navigate(doc, block, ctx, parent_state.changes.locally_deleted()).into()
+    if kind.starts_with("Formula") {
+        write_formula(
+            &mut parent_state.html.tail,
+            doc,
+            block,
+            ctx,
+            parent_state.changes.locally_deleted(),
+        );
     } else {
-        render_inset_body(block, kind, parent_state, ctx, previous_node)
-    };
+        let previous_node = previous.as_ref().and_then(|owner| owner.node);
+        let body = render_inset_body(block, kind, parent_state, ctx, previous_node);
+        parent_state.html.append(body);
+    }
     ctx.current_inset = previous;
-    html
 }
 
 fn is_caption_owner_inset(kind: &str) -> bool {
@@ -607,27 +617,25 @@ fn layout_fragments(block: NodeId, parent_state: &Inline<'_>, ctx: &mut RenderCt
 
 pub(crate) use crate::text_utils::formula_source;
 
-fn formula_numbers(
+fn formula_number(
     block: NodeId,
-    plan: &FormulaLinePlan<'_>,
+    line: &FormulaLine<'_>,
+    index: usize,
     ctx: &mut RenderCtx<'_>,
     deleted: bool,
-) -> Vec<Option<String>> {
+) -> Option<String> {
     if !deleted && let Some(numbers) = ctx.document_numbers().formula(block) {
-        numbers.to_vec()
+        numbers.get(index).cloned().flatten()
     } else {
-        plan.lines()
-            .iter()
-            .map(|line| line.consumes_number.then(|| ctx.counters.equation(deleted)))
-            .collect()
+        line.consumes_number.then(|| ctx.counters.equation(deleted))
     }
 }
 
 pub(super) fn index_formula(block: NodeId, plan: &FormulaLinePlan<'_>, ctx: &mut RenderCtx<'_>) {
-    let numbers = formula_numbers(block, plan, ctx, false);
-    for (line, number) in plan.lines().iter().zip(&numbers) {
+    for (index, line) in plan.lines().iter().enumerate() {
+        let number = formula_number(block, line, index, ctx, false);
         for label in &line.labels {
-            if let Some(number) = number {
+            if let Some(number) = &number {
                 ctx.labels.define(
                     block,
                     label.clone(),
@@ -686,79 +694,69 @@ pub(crate) fn walk_subequation_labels(
     }
 }
 
-fn render_formula_navigate(
+fn write_formula(
+    out: &mut String,
     doc: &Document,
     block: NodeId,
     ctx: &mut RenderCtx<'_>,
     deleted: bool,
-) -> String {
+) {
     let source = formula_source(doc, block);
     let plan = plan_formula_lines(&source);
-    let nos = formula_numbers(block, &plan, ctx, deleted);
     let navigable = !deleted && ctx.document_numbers().formula(block).is_some();
-    let no_refs: Vec<Option<&str>> = nos.iter().map(|n| n.as_deref()).collect();
-    // Keep one slot per rendered row. An unnumbered row can still be the
-    // destination of a page reference, without becoming an Outline equation.
-    let mut rows = Vec::new();
-    for (i, line) in plan.lines().iter().enumerate() {
-        let number = no_refs
-            .get(i)
-            .copied()
-            .flatten()
-            .filter(|n| navigable && !n.is_empty());
+    plan.write_rows(out, |i, line, out| {
+        let display = formula_number(block, line, i, ctx, deleted);
+        let number = display.as_deref().filter(|n| navigable && !n.is_empty());
         let lab = line.labels.first().filter(|_| !deleted);
         let preferred = lab
             .and_then(|key| ctx.labels.at(block, key, ctx.foreign.as_ref()))
             .or_else(|| number.map(|no| format!("eq-{}", no.replace('.', "-"))));
-        let (id, attrs) = if i == 0
+        // Only the first row is a selectable owner. An unnumbered row
+        // can still be a page-reference target without an Outline entry.
+        let id = if i == 0
             && let Some(owner) = ctx.current_inset.clone()
         {
             let id = owner.claim(ctx, preferred.as_deref());
-            (id.to_string(), id.attrs().to_string())
+            write!(out, "{}", id.attrs()).unwrap();
+            Some(id)
         } else if let Some(id) = preferred {
-            let id = take_owner_id(ctx, Some(&id)).to_string();
-            let attrs = format!(r#" id="{}""#, escape_live_html(&id));
-            (id, attrs)
+            let id = take_owner_id(ctx, Some(&id));
+            write!(out, r#" id="{}""#, escape_live_html(&id.to_string())).unwrap();
+            Some(id)
         } else {
-            (String::new(), String::new())
+            None
         };
-        if let Some(no) = number {
-            let snippet: String = line
-                .body()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(60)
-                .collect();
-            ctx.nav_equations.push(LiveNavEntry {
-                kind: "equation".into(),
-                number: no.to_owned(),
-                text: snippet,
-                id,
-                name: lab.cloned(),
-                line: ctx.master_line(block),
-                children: None,
-            });
-        }
-        let mut anchors = String::new();
+        out.push('>');
         if !deleted {
             for alias in line.labels.iter().skip(1) {
                 if let Some(id) = ctx.labels.at(block, alias, ctx.foreign.as_ref())
                     && ctx.named_ids.insert(id.clone())
                 {
-                    anchors.push_str(&format!(r#"<span id="{}"></span>"#, escape_live_html(&id)));
+                    out.push_str(r#"<span id=""#);
+                    crate::html_escape::push_escaped(out, &id);
+                    out.push_str(r#""></span>"#);
                 }
             }
         }
-        rows.push((attrs, anchors));
-    }
-    plan.render(
-        &no_refs,
-        &rows,
-        ctx.resources.math_macros(),
-        Some(&mut ctx.math_cache),
-    )
+        plan.write_content(
+            out,
+            line,
+            display.as_deref(),
+            ctx.resources.math_macros(),
+            Some(&mut ctx.math_cache),
+        );
+        if number.is_some() {
+            ctx.nav_equations.push(LiveNavEntry {
+                kind: "equation".into(),
+                number: display.unwrap(),
+                text: super::changes::snippet(line.body(), 60),
+                id: id.expect("numbered rows have an anchor").to_string(),
+                name: lab.cloned(),
+                line: ctx.master_line(block),
+                children: None,
+            });
+        }
+    });
 }
 
 fn wrap_disclosure(

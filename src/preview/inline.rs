@@ -17,7 +17,7 @@ use crate::text_utils::{
 use std::fmt::Write;
 
 pub(crate) struct Inline<'a> {
-    html: Fragment,
+    pub(super) html: Fragment,
     pub(super) fonts: Fonts<'a>,
     pub(super) changes: ChangeContext,
     change: Option<Run<'a>>,
@@ -172,19 +172,19 @@ fn render(
                     out.split_term(term);
                 }
                 out.fonts.open(&mut out.html.tail);
-                let html = render_inset(doc, child, &out, ctx);
+                let wrap = tag == "inset"
+                    && args.is_some_and(|a| a.trim().starts_with("Wrap "))
+                    && out.html.is_blank();
+                let before = out.html.end();
+                render_inset(doc, child, &mut out, ctx);
+                let visible = before != out.html.end();
                 // A label occupies a destination, but draws no content.
                 has_content |= !out.changes.locally_deleted()
-                    && !html.is_empty()
+                    && visible
                     && args.map(str::trim) != Some("CommandInset label");
                 // A standalone Wrap floats beside the next paragraph. The
                 // contents of other insets never determine that placement.
-                let wrap = tag == "inset"
-                    && args.is_some_and(|a| a.trim().starts_with("Wrap "))
-                    && out.html.is_blank()
-                    && !html.is_empty();
-                out.html.append(html);
-                if wrap {
+                if wrap && visible {
                     wrap_end = Some(out.html.end());
                 }
                 if tag == "inset"
