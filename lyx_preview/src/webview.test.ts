@@ -84,6 +84,75 @@ describe("Changes menu", () => {
       }), {numRuns:24});
   });
 
+  it("preserves compact paragraph owners through text edits, review, selection and splits", async () => {
+    await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom("justify","left","center","right",""), {minLength:5,maxLength:16}),
+      fc.boolean(), fc.boolean(), fc.boolean(), async (alignments, reverse, hide, damage) => {
+        const page = (split: boolean, word:string) => {
+          const rows: string[] = [];
+          const changes: LiveChangeEntry[] = [];
+          function row(align:string, content:string, deleted = false) {
+            const cls = "standard" + (deleted ? " change-deleted" : "") + (align ? " lq-"+align : "");
+            rows.push(`<div class="${cls}" id="tok-${rows.length+1}">${content}</div>`);
+          }
+          function mark(text:string, deleted = false) {
+            const type = deleted ? "deleted" : "inserted";
+            const tag = deleted ? "del" : "ins";
+            const ordinal = changes.length+1, anchorId = "change-"+ordinal;
+            changes.push({ordinal,anchorId,type,snippet:text,author:"Alice",ts:"1"});
+            return `<${tag} class="change-${type} change-author-0" id="${anchorId}">${text}</${tag}>`;
+          }
+          row(alignments[0],"Heading");
+          row(alignments[1],split ? "Accepted" : mark("Old",true) + mark("New"));
+          if (split) row("center","More");
+          row(alignments[2],mark(word));
+          row(alignments[3],mark("Gone",true),true);
+          for (let i=4; i<alignments.length; i++) row(alignments[i],"Tail "+i);
+          const html = '<article data-lq-dom="owners-1" class="lyx-live">'+rows.join("")+"</article>";
+          return {html,changes,diagnostics:[]} as unknown as LiveRender & {changes:LiveChangeEntry[]};
+        };
+        const old = page(reverse,"First"), typed = page(reverse,"Next"), next = page(!reverse,"Next");
+        const selected = hide ? [] : null;
+        const ui = controls(old.html,old.changes,selected,"tracked",1);
+        const expected = controls(next.html,next.changes,selected,"tracked",3);
+        try {
+          const edit = pageUpdate(old,typed);
+          assert.ok(edit && edit.edits.length === 1);
+          ui.receive({type:"refreshText",base:"1",page:"2",...edit});
+          assert.deepEqual(ui.messages.at(-1), {type:"ready",page:"2"});
+          const update = pageUpdate(typed,next);
+          assert.ok(update?.paragraphs);
+          const request = {type:"refreshText",base:"2",page:"3",...update,selected};
+          const tail = ui.$("article > div:last-child");
+          if (damage) {
+            tail.dataset.ref = "wrong";
+            const html = ui.$("article").outerHTML;
+            ui.receive(request);
+            assert.deepEqual(ui.messages.at(-1), {type:"repaint",page:"3"});
+            assert.equal(ui.$("article").outerHTML,html);
+            delete tail.dataset.ref;
+          }
+          ui.receive(request);
+          assert.deepEqual(ui.messages.at(-1), {type:"ready",page:"3"});
+          assert.equal(ui.$("article").outerHTML,expected.$("article").outerHTML);
+          assert.equal(ui.$("article > div:last-child"),tail);
+          assert.equal(tail.hasAttribute("data-ref"),false);
+          if (alignments.at(-1)) assert.equal(ui.window.getComputedStyle(tail).textAlign,alignments.at(-1));
+          ui.window.getSelection()!.selectAllChildren(tail);
+          ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+          assert.ok(ui.messages.some(m=>m.type==="select" && m.id===tail.id && m.selectedText===tail.textContent));
+          if (hide) {
+            ui.tick("Alice");
+            await Promise.resolve();
+            ui.$('input[value="Alice"]').blur();
+          }
+          const change = ui.$("article > div:nth-child(" + (reverse ? 3 : 4) + ") > ins");
+          ui.window.getSelection()!.selectAllChildren(change);
+          ui.doc.dispatchEvent(new ui.window.Event("selectionchange"));
+          assert.ok(ui.messages.some(m=>m.type==="select" && m.id===change.id && m.selectedText==="Next"));
+        } finally { ui.window.close(); expected.window.close(); }
+      }), {numRuns:30});
+  });
+
   it("applies text-only saves atomically and keeps open disclosures, filters and the current page", () => {
     const content = fc.array(fc.constantFrom("中", "😀", "<em>literal</em>", "&#39;", "$&", "&", "é", '"', "'"), {maxLength: 8}).map(xs => xs.join(""));
     fc.assert(fc.property(content, content, fc.boolean(), (first, second, hide) => {

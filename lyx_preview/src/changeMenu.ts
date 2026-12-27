@@ -262,7 +262,8 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     }
     if (!hiddenBy.size) return el;
     notice.textContent = `Select ${Array.from(hiddenBy).join(", ")} in Changes → Tracked to see this change.`;
-    const blockSelector = "[data-ref]:is(div, details, li, p, blockquote, figure, h1, h2, h3, h4, h5, h6)";
+    let blockSelector = "[data-ref]:is(div, details, li, p, blockquote, figure, h1, h2, h3, h4, h5, h6)";
+    if (controls.hasAttribute("data-compact")) blockSelector += ", div.standard[id^=tok-]";
     // Search outward in document order. A nearby match needs only a few
     // siblings, even for a hidden edit at the end of a long document.
     const root = el.closest("article.lyx-live");

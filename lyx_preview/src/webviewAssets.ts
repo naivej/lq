@@ -12,6 +12,17 @@ export const script = `(function () {
     vscode.postMessage(msg);
   }
   var toolbar = document.getElementById("lyx-controls");
+  var compact = toolbar.hasAttribute("data-compact");
+  var implicitOwners = "div.standard[id^=tok-], ins.change-inserted[id^=change-], del.change-deleted[id^=change-]";
+  function closestOwner(el) {
+    if (!el || !el.closest) return null;
+    return compact ? el.closest("[data-ref], " + implicitOwners) : el.closest("[data-ref]");
+  }
+  function isOwner(el, id) {
+    var ref = el.getAttribute("data-ref");
+    if (ref !== null) return ref === id;
+    return compact && el.id === id && el.matches(implicitOwners);
+  }
   // Column-format pages carry each toolbar image once. Restore it before
   // reporting ready, including icons inside initially collapsed details.
   (function () {
@@ -91,7 +102,7 @@ export const script = `(function () {
       if (Array.isArray(edits)) {
         for (var edit of edits) {
           var target = edit && document.getElementById(edit.id);
-          if (!target || target.dataset.ref !== edit.id || !target.closest("article.lyx-live") ||
+          if (!target || !isOwner(target, edit.id) || !target.closest("article.lyx-live") ||
               typeof edit.after !== "string") break;
           if (edit.image) {
             if (target.tagName !== "IMG" || target.dataset.filepath !== edit.before ||
@@ -111,7 +122,7 @@ export const script = `(function () {
           targets.push(target);
         }
       }
-      var splice = msg.paragraphs && (${stageParagraphs.toString()})(msg.paragraphs);
+      var splice = msg.paragraphs && (${stageParagraphs.toString()})(msg.paragraphs, compact, isOwner);
       var reviewers = msg.reviewerEdit ? changeMenu.revisedRows(msg.reviewerEdit) : msg.reviewers;
       if (!Array.isArray(edits) || targets.length !== edits.length ||
           (msg.paragraphs && !splice) || (msg.reviewerEdit && (!splice || !reviewers))) {
@@ -205,7 +216,7 @@ export const script = `(function () {
     var node = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
     var changeEl = node && node.closest ? node.closest("ins.change-inserted, del.change-deleted") : null;
     postChangeFocus(markedChange(changeEl) ? changeEl.id || changeEl.dataset.ref : null);
-    var owner = node && node.closest ? node.closest("[data-ref]") : null;
+    var owner = closestOwner(node);
     // Empty selectionchange is focus-collapse and paint(); do not dismiss (DL146 J4 C).
     if (!owner) return;
     var id = owner.getAttribute("data-ref") || owner.id;
@@ -213,7 +224,7 @@ export const script = `(function () {
     var multi = false;
     if (!sel.isCollapsed && sel.focusNode) {
       var focus = sel.focusNode.nodeType === 1 ? sel.focusNode : sel.focusNode.parentElement;
-      var other = focus && focus.closest ? focus.closest("[data-ref]") : null;
+      var other = closestOwner(focus);
       multi = !!(other && other !== owner);
     }
     var text = selectionLqText(sel, owner, multi);
@@ -253,7 +264,7 @@ export const script = `(function () {
         }
       }
     }
-    var mapped = el.closest("[data-ref]");
+    var mapped = closestOwner(el);
     var chrome = false;
     for (var n = el; n && n.nodeType === 1 && n !== document.body; n = n.parentElement) {
       if (window.getComputedStyle(n).userSelect === "none") {
@@ -324,6 +335,10 @@ div.abstract { margin: 1.5em 2.5em 2em; }
 .abstract_label { display: block; font-weight: bold; text-align: center; margin-bottom: 0.6em; }
 .abstract_item { font-size: 0.95em; margin: 0.4em 0; }
 div.standard { margin: 0 0 0.8em; }
+div.standard.lq-justify { text-align: justify; }
+div.standard.lq-left { text-align: left; }
+div.standard.lq-center { text-align: center; }
+div.standard.lq-right { text-align: right; }
 article.lyx-live[data-par-sep="indent"] div.standard {
   text-indent: var(--par-indent, 1.5em);
   margin-bottom: 0.35em;

@@ -72,6 +72,7 @@ export async function runLivePreview(
           LQ_PREVIEW_RASTER_CHECKS: offers.checks,
           LQ_PREVIEW_FORMAT: COLUMN_FORMAT,
           LQ_PREVIEW_HTML: "raw-1",
+          LQ_PREVIEW_DOM: "owners-1",
           LQ_PREVIEW_INDEXES: offers.indexes,
           LQ_PREVIEW_ICONS: offers.icons,
           LQ_PREVIEW_SESSION: key ? "frames-1" : "",

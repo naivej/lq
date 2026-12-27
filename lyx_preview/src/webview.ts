@@ -1,6 +1,7 @@
 import type { LiveRender } from "./previewSession";
 import type { AuthorFilter, ChangeViewMode } from "./changeView";
 import { changeAnchors, changesByAuthor } from "./previewChanges";
+import { compactOwners } from "./paragraphUpdate";
 import { script, style } from "./webviewAssets";
 
 export function liveWebviewCsp(imgSrc = "'none'", scriptSrc = "'none'"): string {
@@ -90,7 +91,7 @@ ${script}
 <style>${style}</style>
 </head>
 <body data-mode="${escapeHostText(mode)}"${options.page === undefined ? "" : ` data-page="${options.page}"`}>
-<div id="lyx-controls"${hasIcons ? " data-icons" : ""}${marked ? " data-marked-disclosures" : ""}>
+<div id="lyx-controls"${compactOwners(body) ? " data-compact" : ""}${hasIcons ? " data-icons" : ""}${marked ? " data-marked-disclosures" : ""}>
   <span id="lyx-change-notice" role="status"></span>
   <label id="lyx-change-label" for="lyx-change-view">Changes:</label>
   <button type="button" id="lyx-change-view" aria-labelledby="lyx-change-label lyx-change-view" aria-controls="lyx-change-menu" aria-expanded="false" aria-describedby="lyx-change-view-help">${mode[0].toUpperCase() + mode.slice(1)}</button>

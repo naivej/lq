@@ -248,7 +248,9 @@ async function run() {
     assert.equal(webview.html === first,true,"replaced the page after a paragraph split");
     assert.equal(last.isConnected,true);
     assert.notEqual(last.id,oldId);
-    assert.equal(last.dataset.ref,last.id);
+    const compact = last.closest("article").dataset.lqDom === "owners-1";
+    if (!process.argv.includes("--legacy")) assert.ok(compact,"the bundle did not request compact owners");
+    assert.equal(last.dataset.ref,compact ? undefined : last.id);
     await until(() => !saved().stale && saved().diskHash !== prior.diskHash, () => "Stale selection after split.");
     const fresh = saved();
     assert.notEqual(fresh.selector,prior.selector);

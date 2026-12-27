@@ -197,7 +197,7 @@ describe("resolveSelection / store", () => {
 
   it("moves a retained mark or its paragraph only within the confirmed review suffix", () => {
     fc.assert(fc.property(fc.integer({min:1,max:8}),fc.integer({min:2,max:25}),fc.boolean(),fc.boolean(),
-      fc.boolean(),fc.boolean(), (count,rows,accept,split,selectChange,otherFile) => {
+      fc.boolean(),fc.boolean(),fc.boolean(), (count,rows,accept,split,selectChange,otherFile,compact) => {
         const store = new LiveSelectionStore();
         const saved = (pending:boolean, wrong:boolean) => {
           const changes: LiveChangeEntry[] = [], tokens: LiveToken[] = [];
@@ -220,10 +220,15 @@ describe("resolveSelection / store", () => {
             tokens.push({id,bundle:bundle()});
             return `<div class="standard" id="${id}" data-ref="${id}">${body()}</div>`;
           }
-          const html = div(()=>mark("First")) +
+          const content = div(()=>mark("First")) +
             div(()=>pending ? Array.from({length:count},()=>mark("Pending")).join("") : "Accepted") +
             (split && !pending ? div(()=>"Second") : "") +
             Array.from({length:rows},(_,i)=>div(()=>mark("Word "+i))).join("");
+          const html = compact
+            ? '<article data-lq-dom="owners-1" class="lyx-live">' +
+              content.replace(/ data-ref="(?:tok|change)-\d+"/g,"").replaceAll('class="standard"','class="standard lq-left"') +
+              "</article>"
+            : content;
           const id = selectChange ? changeId() : paragraphId();
           return {id, html,tokens,changes,diagnostics:[],source:{diskHash:"new"}} as unknown as LiveRender & {id:string};
         };

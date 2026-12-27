@@ -16,7 +16,7 @@ export function render(mode?: ChangeViewMode, changes: LiveChanges = [], body = 
     render: {
       contract: "lyx-preview/live-1",
       projection: "live",
-      html: `<article class="lyx-live">${body}</article>`,
+      html: body.startsWith("<article ") ? body : `<article class="lyx-live">${body}</article>`,
       source: {
         path: "C:/tmp/a.lyx",
         hashAlgorithm: "sha256",

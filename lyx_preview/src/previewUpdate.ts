@@ -1,4 +1,4 @@
-import { localMarks, matchingEdge, paragraphUpdate, type ParagraphUpdate } from "./paragraphUpdate";
+import { compactOwners, expandedOwner, localMarks, matchingEdge, paragraphUpdate, type ParagraphUpdate } from "./paragraphUpdate";
 import { changeAnchors, changesByAuthor, reviewerEdit, sameChangeOwners, type AuthorRow, type ReviewerEdit } from "./previewChanges";
 import type { LiveRender } from "./previewSession";
 
@@ -31,13 +31,17 @@ function plain(html: string): boolean {
   return !/[<>\r\0]|&(?!(?:amp|lt|gt|quot|#39);)/.test(html);
 }
 
+function ownerStart(html: string, id: string) {
+  const attr = ' id="' + id + '"';
+  return html.indexOf(compactOwners(html) ? attr : attr + ' data-ref="' + id + '"');
+}
+
 // Compare the mapped element, including nested changes. IDs and selectors
 // alone can both survive a swap. Stop at the matching close, even for a
 // paragraph with nested divs, and leave unknown markup for reselection.
 function ownerMarkup(html: string, id: string): string | undefined {
   if (!/^[\w-]+$/.test(id)) return;
-  const marker = ' id="' + id + '" data-ref="' + id + '"';
-  const at = html.indexOf(marker);
+  const at = ownerStart(html, id);
   if (at < 0) return;
   const start = html.lastIndexOf("<", at);
   if (start < 0) return;
@@ -68,11 +72,13 @@ export function unchangedOwner(previous: string, html: string, id: string, updat
   if (update?.paragraphs?.changes) {
     // An unchanged paragraph can contain shifted change IDs.
     const {first, count, by} = update.paragraphs.changes;
-    body = body.replace(/ id="change-([1-9]\d*)" data-ref="change-\1"/g, (attr,n) => {
+    const compact = compactOwners(previous);
+    const owner = compact ? / id="change-([1-9]\d*)"/g : / id="change-([1-9]\d*)" data-ref="change-\1"/g;
+    body = body.replace(owner, (attr,n) => {
       const ordinal = Number(n);
       if (ordinal < first || ordinal >= first+count) return attr;
       const mark = "change-"+(ordinal+by);
-      return ' id="'+mark+'" data-ref="'+mark+'"';
+      return compact ? ' id="'+mark+'"' : ' id="'+mark+'" data-ref="'+mark+'"';
     });
   }
   return body === ownerMarkup(html, id);
@@ -83,10 +89,12 @@ export function unchangedOwner(previous: string, html: string, id: string, updat
 // uniquely in both revisions. Shared words alone cannot confirm a match.
 function uniqueBody(html: string, id: string) {
   if (!/^tok-[1-9]\d*$/.test(id)) return;
-  const marker = ' id="' + id + '" data-ref="' + id + '"';
-  const at = html.indexOf(marker);
-  if (at < 0 || !html.startsWith('<div class="standard"', html.lastIndexOf("<", at))) return;
+  const at = ownerStart(html, id);
+  if (at < 0) return;
   const start = html.indexOf(">", at);
+  const opening = html.slice(html.lastIndexOf("<", at), start+1);
+  const tag = compactOwners(html) ? expandedOwner(opening) : opening;
+  if (!tag.startsWith('<div class="standard"')) return;
   const end = html.indexOf("</div>", start);
   if (start < 0 || end <= start || end - start > 65536) return;
   const body = html.slice(start, end + 6);
@@ -131,7 +139,7 @@ function textOwner(html: string, start: number) {
       if (skip.pop() !== name) return;
       if (!skip.length) path[0]++;
     } else {
-      const owner = mapped.exec(tag);
+      const owner = mapped.exec(compactOwners(html) ? expandedOwner(tag) : tag);
       if (owner) return {name, id:owner[2], path, content:cursor};
       if (path.length > 32 || !font.test(tag)) return;
       path.unshift(0);
@@ -161,6 +169,7 @@ function fileImages(html: string) {
  * replace a bounded group of adjacent Standard paragraphs. */
 export function pageUpdate(previous: LiveRender, next: LiveRender): PageUpdate | undefined {
   let a = previous.html, b = next.html;
+  if (compactOwners(a) !== compactOwners(b)) return;
   if (previous.icons?.length !== next.icons?.length ||
       previous.icons?.some((icon, i) => icon.src !== next.icons?.[i].src)) return;
   if (previous.diagnostics.length !== next.diagnostics.length ||

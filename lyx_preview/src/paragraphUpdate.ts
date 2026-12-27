@@ -19,16 +19,34 @@ export interface ParagraphUpdate {
   changes?: Shift;
 }
 
+// Only owners-1 articles omit a duplicate data-ref on ordinary Standard
+// paragraphs and numbered reviewer marks. Expand the individual opening
+// tag when inspecting an edit, keeping the rest of the page compact.
+export function compactOwners(html: string): boolean {
+  return html.startsWith('<article data-lq-dom="owners-1" ');
+}
+
+export function expandedOwner(tag: string): string {
+  const p = /^<div class="standard( change-deleted)?(?: lq-(left|center|right|justify))?" id="(tok-[1-9]\d*)"( style="[^"<>]*")?>$/.exec(tag);
+  if (p) {
+    const [, deleted, align, id, style] = p;
+    if (style && align) return tag;
+    const attrs = align ? ` style="text-align: ${align}"` : style ?? "";
+    return `<div class="standard${deleted ?? ""}" id="${id}" data-ref="${id}"${attrs}>`;
+  }
+  return tag.replace(/^(<(?:ins|del) class="change-(?:inserted|deleted) change-author-[0-7]" id="(change-[1-9]\d*)")>$/, '$1 data-ref="$2">');
+}
+
 const opening = /^<div class="standard( change-deleted)?" id="(tok-[1-9]\d*)" data-ref="\2"(?: style="text-align: (left|center|right|justify)")?>$/;
 
-function readParagraphs(html: string, text: (value: string) => string | undefined): Paragraph[] | undefined {
+function readParagraphs(html: string, compact: boolean, text: (value: string) => string | undefined): Paragraph[] | undefined {
   const result: Paragraph[] = [];
   const stack: Tag[] = [];
   const seen = new Set<string>();
   const parts = html.split(/(<[^<>]*>)/);
   if (parts.length > 1025) return;
   for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
+    const part = compact && i%2 ? expandedOwner(parts[i]) : parts[i];
     if (!part) continue;
     const parent = stack.at(-1);
     if (!parent) {
@@ -93,7 +111,9 @@ export function matchingEdge(a: string, b: string, left: number, right: number, 
 interface Shift { first: number; count: number; by: number }
 
 function suffix(a: string, b: string, start: number) {
-  const pair = / id="(tok|change)-([1-9]\d*)" data-ref="\1-\2"/y;
+  const pair = compactOwners(a)
+    ? / id="(tok|change)-([1-9]\d*)"(?: data-ref="\1-\2")?/y
+    : / id="(tok|change)-([1-9]\d*)" data-ref="\1-\2"/y;
   function owner(html: string, cursor: number) {
     const at = html.lastIndexOf(' id="',cursor-1);
     if (at < start) return;
@@ -165,8 +185,9 @@ export function paragraphUpdate(
   if (start < 0 || first - start > budget) return;
   const {left, right, tokens, changes} = suffix(a,b,start);
   if (left + right - 2 * start > budget) return;
-  const before = readParagraphs(a.slice(start, left), text);
-  const after = readParagraphs(b.slice(start, right), text);
+  const compact = compactOwners(a);
+  const before = readParagraphs(a.slice(start, left), compact, text);
+  const after = readParagraphs(b.slice(start, right), compact, text);
   if (!before || !after || before[0].id !== after[0].id) return;
   const update: ParagraphUpdate = {before, after};
   if (tokens) {
@@ -187,7 +208,9 @@ export function paragraphUpdate(
 
 /** Runs in the webview. Validate every existing node before the caller
  * commits this splice alongside text and graphic updates. */
-export function stageParagraphs(update: ParagraphUpdate): (() => ReadonlyMap<string,HTMLElement>) | undefined {
+export function stageParagraphs(
+  update: ParagraphUpdate, compact: boolean, isOwner: (node: HTMLElement, id: string) => boolean,
+): (() => ReadonlyMap<string,HTMLElement>) | undefined {
   function fill(parent: HTMLElement, runs: Run[]): boolean {
     for (const run of runs) {
       if (typeof run === "string") {
@@ -201,7 +224,7 @@ export function stageParagraphs(update: ParagraphUpdate): (() => ReadonlyMap<str
           const type = run.tag === "ins" ? "inserted" : "deleted";
           child.className = "change-" + type + " change-author-" + run.mark.slot;
           child.id = run.mark.id;
-          child.dataset.ref = child.id;
+          if (!compact) child.dataset.ref = child.id;
         }
         if (!fill(child, run.children)) return false;
         parent.append(child);
@@ -214,10 +237,11 @@ export function stageParagraphs(update: ParagraphUpdate): (() => ReadonlyMap<str
     const el = document.createElement("div");
     el.className = p.deleted ? "standard change-deleted" : "standard";
     el.id = p.id;
-    el.dataset.ref = p.id;
+    if (!compact) el.dataset.ref = p.id;
     if (p.align) {
       if (!/^(left|right|center|justify)$/.test(p.align)) return;
-      el.setAttribute("style", "text-align: " + p.align);
+      if (compact) el.className += " lq-" + p.align;
+      else el.setAttribute("style", "text-align: " + p.align);
     }
     if (!fill(el, p.children)) return;
     return el;
@@ -254,7 +278,7 @@ export function stageParagraphs(update: ParagraphUpdate): (() => ReadonlyMap<str
       for (let i=0; i<count; i++) {
         const id = prefix+(from+i);
         const node = document.getElementById(id);
-        if (!node || node.dataset.ref !== id || !article.contains(node) || old.has(node.closest("div")!)) return;
+        if (!node || !isOwner(node,id) || !article.contains(node) || old.has(node.closest("div")!)) return;
         nodes.push(node);
       }
       const start = by > 0 ? from+count : from+by;
@@ -266,7 +290,7 @@ export function stageParagraphs(update: ParagraphUpdate): (() => ReadonlyMap<str
     function rename(i: number) {
       const node = nodes[i];
       node.id = prefix+(from+by+i);
-      node.dataset.ref = node.id;
+      if (!compact || node.hasAttribute("data-ref")) node.dataset.ref = node.id;
     }
     return {
       available(id: string) {

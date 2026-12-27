@@ -106,6 +106,7 @@ describe("runLivePreview", () => {
         assert.equal(options.env?.LQ_PREVIEW_ASSET_DIR, dir);
         assert.equal(options.env?.LQ_PREVIEW_FORMAT, "lyx-preview/columns-1");
         assert.equal(options.env?.LQ_PREVIEW_HTML, "raw-1");
+        assert.equal(options.env?.LQ_PREVIEW_DOM, "owners-1");
         assert.equal(options.env?.LQ_PREVIEW_PREVIOUS_ASSETS, "");
         assert.equal(options.env?.LQ_PREVIEW_RASTER_CHECKS, "");
         const child = base(command, args, options);

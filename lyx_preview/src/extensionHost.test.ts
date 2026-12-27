@@ -625,10 +625,16 @@ describe("native Preview provider and commands", () => {
     }), {numRuns: 12});
   });
 
+  function reviewPage(body:string, compact:boolean) {
+    return compact ? '<article data-lq-dom="owners-1" class="lyx-live">' +
+      body.replace(/ data-ref="(?:tok|change)-\d+"/g,"").replaceAll('class="standard"','class="standard lq-justify"') +
+      "</article>" : '<article class="lyx-live">'+body+"</article>";
+  }
+
   it("never publishes a recycled paragraph selector as fresh on a full repaint", async () => {
     await fc.assert(fc.asyncProperty(fc.integer({min:2,max:9}),
-      fc.constantFrom("before","after","reordered","duplicate"), fc.boolean(), fc.boolean(),
-      async (at, where, caret, partial) => {
+      fc.constantFrom("before","after","reordered","duplicate"), fc.boolean(), fc.boolean(), fc.boolean(),
+      async (at, where, caret, partial, compact) => {
         const doc = document(A), view = panel(true);
         let changed = false;
         const selector = (i:number) => "layout[Standard]:nth-match(" + i + ")";
@@ -640,7 +646,7 @@ describe("native Preview provider and commands", () => {
           }
           const page = rows.map((text,i) => `<div class="standard" id="tok-${i+1}" data-ref="tok-${i+1}"><em>${text}</em></div>`).join("");
           return {...render(path),
-            html:`<article class="lyx-live"><h1>${changed?"After":"Before"}</h1>${page}</article>`,
+            html:reviewPage(`<h1>${changed?"After":"Before"}</h1>${page}`,compact),
             tokens:rows.map((_,i) => ({id:"tok-"+(i+1),bundle:{selector:selector(i+1),line:3*i+11}}))};
         };
         try {
@@ -663,8 +669,8 @@ describe("native Preview provider and commands", () => {
 
   it("keeps changed selection owners stale through swaps, replacements and reversions", async () => {
     await fc.assert(fc.asyncProperty(fc.integer({min:2,max:8}), fc.boolean(), fc.boolean(),
-      fc.constantFrom("plain","styled","change","parent","nested","format"), fc.constantFrom("all","word","caret"),
-      async (at, swap, neighbor, kind, capture) => {
+      fc.constantFrom("plain","styled","change","parent","nested","format"), fc.constantFrom("all","word","caret"), fc.boolean(),
+      async (at, swap, neighbor, kind, capture, compact) => {
         const doc = document(A), view = panel(true);
         let edited = false;
         const position = neighbor ? at-1 : at;
@@ -690,7 +696,7 @@ describe("native Preview provider and commands", () => {
             }
             return `<div class="standard" id="tok-${i}" data-ref="tok-${i}">${content}</div>`;
           });
-          return {...render(file), tokens, html:'<article class="lyx-live">'+rows.join("")+'</article>'};
+          return {...render(file), tokens, html:reviewPage(rows.join(""),compact)};
         };
         try {
           await resolve(doc,view);
@@ -721,7 +727,7 @@ describe("native Preview provider and commands", () => {
   it("moves saved selections with the unchanged tail and leaves a cut owner stale until reselected", async () => {
     const tick = () => new Promise<void>(done => setImmediate(done));
     await fc.assert(fc.asyncProperty(fc.integer({min:2,max:9}), fc.integer({min:1,max:6}),
-      fc.integer({min:2,max:13}), fc.boolean(), fc.boolean(), async (splitBy, start, suffix, merging, hide) => {
+      fc.integer({min:2,max:13}), fc.boolean(), fc.boolean(), fc.boolean(), async (splitBy, start, suffix, merging, hide, compact) => {
         const doc = document(A), view = panel(true);
         let split = merging;
         const selector = (n:number) => "layout[Standard]:nth-match("+n+")";
@@ -731,7 +737,7 @@ describe("native Preview provider and commands", () => {
             .concat(split ? Array.from({length:splitBy+1}, (_,i) => "part "+i) : ["joined"])
             .concat(Array.from({length:suffix+1}, (_,i) => "last "+i));
           const html = text.map((t,i) => `<div class="standard" id="tok-${i+1}" data-ref="tok-${i+1}">${t}</div>`).join("");
-          return {...render(file), html:'<article class="lyx-live">'+html+'</article>',
+          return {...render(file), html:reviewPage(html, compact),
             tokens:text.map((_,i) => ({id:"tok-"+(i+1),bundle:{selector:selector(i+1),line:(i+1)*3}}))};
         };
         try {
