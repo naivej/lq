@@ -35,11 +35,6 @@ LyX's Windows LyXServer has a response-delivery race that can lose a command's *
 While the upstream fix is pending, a patched LyX build is provided in [`lyx_patch/`](lyx_patch/) with one-click swap scripts for reliable response confirmations and fast refresh.  
 Without the patch, `lq` works around the race: a command counts as dispatched once written to the pipe, so warnings mean "unconfirmed", not "failed" — the command was almost certainly executed.
 
-## Development
-
-- [Regression properties and how to run them](tests/REGRESSIONS.md)
-- [Performance measurements, workloads and package checks](tools/README.md)
-
 ## License
 
 MIT
