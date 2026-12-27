@@ -6,6 +6,7 @@ use super::common::{
     CliError, ParsedArgs, print_json, read_lyx_source, scoped_nodes, visit_lyx_windows,
 };
 use crate::address::{QueryIndex, build_query_index, node_selector};
+use crate::annotated::Sequence;
 use crate::ast::{Document, NodeId, Syntax};
 use crate::prose::{ErtLines, Prose, search_text};
 use crate::query::{ScanPlan, ScopedNodes};
@@ -59,7 +60,11 @@ impl<'a> Pattern<'a> {
             })
     }
 
-    fn matches<'b>(&'b self, text: &'b str, word: bool) -> impl Iterator<Item = Range<usize>> + 'b {
+    fn matches<'b>(
+        &'b self,
+        text: &'b str,
+        word: bool,
+    ) -> impl Iterator<Item = Range<usize>> + Clone + 'b {
         let mut cursor = Some(0);
         std::iter::from_fn(move || {
             while let Some(from) = cursor {
@@ -218,7 +223,7 @@ fn owners<'a>(
     })
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Hit<'a> {
     #[serde(rename = "match")]
     text: &'a str,
@@ -235,27 +240,26 @@ struct Query<'a> {
 }
 
 impl Query<'_> {
-    fn add_hits<'a>(
-        &self,
-        matches: &mut Vec<Hit<'a>>,
+    fn hits<'a>(
+        &'a self,
         text: &'a str,
         mut cursor_char: usize,
-        line: impl Fn(usize) -> Option<u32>,
-    ) {
+        line: impl Fn(usize) -> Option<u32> + Clone + 'a,
+    ) -> impl Iterator<Item = Hit<'a>> + Clone + 'a {
         let mut cursor_byte = 0;
-        for span in self.pattern.matches(text, self.word) {
+        self.pattern.matches(text, self.word).map(move |span| {
             let found = &text[span.clone()];
             let start = cursor_char + text[cursor_byte..span.start].chars().count();
             let end = start + found.chars().count();
-            matches.push(Hit {
+            cursor_byte = span.end;
+            cursor_char = end;
+            Hit {
                 text: found,
                 start,
                 end,
                 line: if self.source_lines { line(start) } else { None },
-            });
-            cursor_byte = span.end;
-            cursor_char = end;
-        }
+            }
+        })
     }
 
     fn plain<S: SerializeSeq>(
@@ -266,12 +270,10 @@ impl Query<'_> {
         owner: u32,
         line: u32,
     ) -> Result<(), S::Error> {
-        let mut matches = Vec::new();
-        self.add_hits(&mut matches, text, 0, |_| Some(line));
         paragraphs.serialize_element(&Paragraph {
             at,
             text,
-            matches,
+            matches: Sequence(|| self.hits(text, 0, |_| Some(line))),
             line: self.source_lines.then_some(owner),
         })
     }
@@ -285,25 +287,29 @@ impl Query<'_> {
         address: impl FnOnce() -> String,
     ) -> Result<(), S::Error> {
         let projection = prose.accepted(node);
-        let mut matches = Vec::new();
-        for run in &projection.runs {
-            self.add_hits(
-                &mut matches,
-                &projection.text[run.bytes.clone()],
-                run.chars.start,
-                |start| {
-                    let slice = run
-                        .sources
-                        .partition_point(|slice| slice.chars.end <= start);
-                    doc.line(run.sources.get(slice)?.node)
-                },
-            );
-        }
-        if !matches.is_empty() {
+        // A pasted paragraph can have millions of hits. Keep one lookahead
+        // to omit nonmatching owners, then write the rest directly to JSON.
+        let mut matches = projection
+            .runs
+            .iter()
+            .flat_map(|run| {
+                self.hits(
+                    &projection.text[run.bytes.clone()],
+                    run.chars.start,
+                    move |start| {
+                        let slice = run
+                            .sources
+                            .partition_point(|slice| slice.chars.end <= start);
+                        doc.line(run.sources.get(slice)?.node)
+                    },
+                )
+            })
+            .peekable();
+        if matches.peek().is_some() {
             paragraphs.serialize_element(&Paragraph {
                 at: address(),
                 text: &projection.text,
-                matches,
+                matches: Sequence(|| matches.clone()),
                 line: self.source_lines.then(|| doc.line(node)).flatten(),
             })?;
         }
@@ -312,10 +318,10 @@ impl Query<'_> {
 }
 
 #[derive(Serialize)]
-struct Paragraph<'a> {
+struct Paragraph<'a, M> {
     at: String,
     text: &'a str,
-    matches: Vec<Hit<'a>>,
+    matches: M,
     #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<u32>,
 }
