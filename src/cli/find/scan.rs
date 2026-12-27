@@ -196,7 +196,22 @@ impl<'p> WindowSearch<'p> {
             }
         }
         while let Some(page) = self.walk.scope.as_mut().and_then(BlockScope::next_page) {
-            page.replay(|window| self.read(window))?;
+            if self.walk.scope.as_ref().unwrap().needed(&page) {
+                page.source().replay(|window| self.read(window))?;
+            } else {
+                debug_assert!(self.frames.iter().all(|f| f.search.is_none()));
+                let mut openings = self.windows.as_mut().map(|w| w.skip(page.first_line()));
+                let mut frames: Vec<Frame<'_>> = std::mem::take(&mut self.frames);
+                let depth = page.structure(|depth, line, kind| {
+                    if let Some(log) = &mut openings {
+                        log.record(depth, line, kind);
+                    }
+                    self.walk.event(&mut frames, depth, line, kind);
+                });
+                self.walk.close(&mut frames, depth.saturating_sub(1));
+                self.save(frames);
+                self.walk.scope.as_mut().unwrap().resume_after(&page);
+            }
         }
         Ok(())
     }
@@ -216,6 +231,11 @@ impl<'p> WindowSearch<'p> {
         if let (Some(windows), Some(hits)) = (&mut self.windows, &self.walk.hits) {
             windows.close(&hits[before..], &frames);
         }
+        self.save(frames);
+        Ok(())
+    }
+
+    fn save(&mut self, frames: Vec<Frame<'_>>) {
         self.frames = frames
             .into_iter()
             .map(|frame| Frame {
@@ -224,7 +244,6 @@ impl<'p> WindowSearch<'p> {
                 search: frame.search.map(Search::save),
             })
             .collect();
-        Ok(())
     }
 
     pub(super) fn finish(mut self) -> Option<usize> {

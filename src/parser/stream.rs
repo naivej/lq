@@ -47,6 +47,10 @@ pub(crate) struct SavedWindow {
 }
 
 impl SavedWindow {
+    pub(crate) fn syntax(&self, kind: crate::ast::SavedSyntax) -> Syntax<'_> {
+        kind.read(&self.text)
+    }
+
     /// A pipe, a small document or a file with an unusually long line.
     pub(crate) fn document(
         text: String,
@@ -110,6 +114,10 @@ impl SavedWindow {
 }
 
 impl<'a> Window<'a> {
+    pub(crate) fn text(&self) -> &'a str {
+        self.text
+    }
+
     /// Copy the backing bytes only if an event will be needed again.
     pub(crate) fn retain(
         self,

@@ -512,4 +512,57 @@ proptest! {
         );
         prop_assert_eq!(find(&actual_scope), expected, "{}", actual_scope);
     }
+
+    #[test]
+    fn a_sparse_scope_keeps_the_changes_and_occurrences_before_a_late_owner(
+        padding in 260_100..266_000usize,
+        dense in any::<bool>(),
+        deleted in any::<bool>(),
+        scope in prop::sample::select(vec![
+            "layout:contains(needle):last",
+            "inset[Foot] layout:contains(needle)",
+            "inset[Note] layout:contains(needle),inset[Foot]:last",
+            "body:contains(needle)",
+        ]),
+        notes in any::<bool>(),
+    ) {
+        let session = MutationSession::with_config(json!({"sourceLines":true}));
+        let flag = if deleted {
+            "\\change_deleted 2 7\n"
+        } else {
+            "\\change_inserted 2 7\n"
+        };
+        let kind = if notes { "Note Note" } else { "Foot" };
+        let owner = |name: &str| {
+            format!(
+                "\\begin_inset {kind}\nstatus open\n\\begin_layout Plain Layout\n{name}\n\\end_layout\n\\end_inset\n"
+            )
+        };
+        let gaps = if dense {
+            "\\change_unchanged\n".repeat(7200)
+        } else {
+            String::new()
+        };
+        let gap = "a long paragraph line\n".repeat(padding / 22);
+        let target = owner("needle");
+        let previous = owner("earlier");
+        let body = format!(
+            "\\begin_layout Standard\n{gap}{previous}{gaps}{flag}{gap}{target}\\change_unchanged\n{gap}end\n\\end_layout\n"
+        );
+        let file = session.write_lyx("long.lyx", &body, "");
+        let find = |s| session.run(&["find", path_arg(&file), "needle", "--scope", s]);
+        let reference = format!("{scope}, absent[Missing] ~ layout");
+        let expected = find(&reference);
+        let n = expected["paragraphs"].as_array().unwrap().len();
+        prop_assert_eq!(find(scope), expected);
+        let count = session.run(&[
+            "find",
+            path_arg(&file),
+            "needle",
+            "--scope",
+            scope,
+            "--count",
+        ]);
+        prop_assert_eq!(&count["count"], &json!(n));
+    }
 }

@@ -320,9 +320,20 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
         window: Window<'a>,
         mut emit: impl FnMut(usize, Syntax<'a>, u64, TextRegion),
     ) -> Result<(), ParseError> {
+        self.observe_window(window, |_, _, _| {}, &mut emit)
+    }
+
+    fn observe_window(
+        &mut self,
+        window: Window<'a>,
+        mut observe: impl FnMut(usize, u32, Syntax<'a>),
+        mut emit: impl FnMut(usize, Syntax<'a>, u64, TextRegion),
+    ) -> Result<(), ParseError> {
         let hidden = self.plan.needs_visibility.then(HiddenInsets::default);
-        let depth = window
-            .scan(|depth, line, kind| self.event(depth, line, kind, hidden.as_ref(), &mut emit))?;
+        let depth = window.scan(|depth, line, kind| {
+            observe(depth, line, kind);
+            self.event(depth, line, kind, hidden.as_ref(), &mut emit)
+        })?;
         if self.frames.len() > depth + 1 {
             self.cursors.fill([0, 0]);
             self.close(depth, &mut emit);

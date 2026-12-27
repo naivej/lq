@@ -41,6 +41,17 @@ impl Windows {
         &mut self.batches.last_mut().unwrap().openings
     }
 
+    pub(super) fn skip(&mut self, first: usize) -> &mut Openings {
+        self.batches.push(Batch {
+            first,
+            text: None,
+            openings: Openings::default(),
+            keep: false,
+        });
+        self.pending = self.batches.len();
+        &mut self.batches.last_mut().unwrap().openings
+    }
+
     pub(super) fn discard_hits(&mut self) {
         for batch in &mut self.batches[self.since..] {
             batch.text = None;

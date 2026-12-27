@@ -33,6 +33,22 @@ impl Span {
     }
 }
 
+/// A scanner event that can outlive the input buffer. Replay against
+/// a saved copy of exactly the same bytes, as for the document arena.
+#[derive(Clone, Copy)]
+pub(crate) struct SavedSyntax(Fields<Span>);
+
+impl SavedSyntax {
+    pub(crate) fn new(source: &str, kind: Syntax<'_>) -> Self {
+        debug_assert!(u32::try_from(source.len()).is_ok());
+        Self(kind.map(|part| Span::new(source, part)))
+    }
+
+    pub(crate) fn read(self, source: &str) -> Syntax<'_> {
+        self.0.map(|part| part.read(source))
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Row {
     Text(Span),

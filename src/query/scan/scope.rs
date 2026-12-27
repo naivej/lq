@@ -2,12 +2,12 @@
 //! Keep the source of an undecided page so its paragraphs can still
 //! be searched without reopening a file that may have changed.
 use super::{Matches, Ranks, ScanPlan, Visibility, reader::Filtered};
-use crate::ast::Syntax;
+use crate::ast::{SavedSyntax, Syntax};
 use crate::parser::{
     ParseError,
     stream::{SavedWindow, Window},
 };
-use crate::text_utils::branches::HiddenInsets;
+use crate::text_utils::{branches::HiddenInsets, is_change_marker_key};
 use std::collections::VecDeque;
 
 /// A search owner is in scope if it or an ancestor matched, and the
@@ -79,8 +79,33 @@ impl ScanPlan {
 
 struct Pending<'p> {
     filter: Filtered<'p>,
-    pages: VecDeque<(usize, SavedWindow)>,
+    pages: VecDeque<ScopePage>,
     ready: usize,
+}
+
+pub(crate) struct ScopePage {
+    first: usize,
+    end: usize,
+    source: SavedWindow,
+    depth: usize,
+    trail: Option<Vec<(u32, u16, SavedSyntax)>>,
+}
+
+impl ScopePage {
+    pub(crate) fn source(self) -> SavedWindow {
+        self.source
+    }
+
+    pub(crate) fn first_line(&self) -> usize {
+        self.source.first_line()
+    }
+
+    pub(crate) fn structure<'a>(&'a self, mut visit: impl FnMut(usize, u32, Syntax<'a>)) -> usize {
+        for &(line, depth, kind) in self.trail.as_ref().expect("sparse replay") {
+            visit(depth.into(), line, self.source.syntax(kind));
+        }
+        self.depth
+    }
 }
 
 impl BlockScope<'_> {
@@ -97,31 +122,58 @@ impl BlockScope<'_> {
             window.visit(|_, _, _| {})?;
             return Ok(None);
         }
-        pending
-            .pages
-            .push_back((pending.filter.next(), window.save()));
+        let text = window.text();
+        let mut page = ScopePage {
+            first: pending.filter.next(),
+            end: 0,
+            source: window.save(),
+            depth: 0,
+            // Only keep shortcuts for two adjacent windows. A scope
+            // such as body:contains(...) can stay open until EOF.
+            trail: (pending.pages.len() < 2).then(Vec::new),
+        };
         let last = pending.filter.takes_last();
         let previous = self.latest;
-        let open = pending.filter.visit(window, |pos, mut mask| {
-            if last {
-                self.latest = Some(pos);
-                return;
-            }
-            while mask != 0 {
-                self.roots[mask.trailing_zeros() as usize].insert(pos);
-                mask &= mask - 1;
-            }
-        })?;
+        // A rejected page still affects addresses, document boundaries
+        // and the change state inherited by the next selected owner.
+        let open = pending.filter.visit(
+            window,
+            |depth, line, kind| {
+                if let Some(trail) = &mut page.trail
+                    && (depth <= 1
+                    || matches!(kind, Syntax::Block { .. })
+                    || matches!(kind, Syntax::Property { key, .. } if is_change_marker_key(key)))
+                {
+                    // A page of short directives may cost more to index
+                    // than to scan normally. Its original source is intact.
+                    if trail.len() >= 4096 {
+                        page.trail=None;
+                    } else {
+                        trail.push((line, depth as u16, SavedSyntax::new(text, kind)));
+                    }
+                }
+            },
+            |pos, mut mask| {
+                if last {
+                    self.latest = Some(pos);
+                    return;
+                }
+                while mask != 0 {
+                    self.roots[mask.trailing_zeros() as usize].insert(pos);
+                    mask &= mask - 1;
+                }
+            },
+        )?;
+        page.end = pending.filter.next();
+        page.depth = pending.filter.depth();
+        pending.pages.push_back(page);
         if previous != self.latest {
             for frame in &mut self.open {
                 frame.selected = 0;
             }
         }
         pending.ready = open.map_or(pending.pages.len(), |position| {
-            pending
-                .pages
-                .partition_point(|(first, _)| *first <= position)
-                - 1
+            pending.pages.partition_point(|page| page.first <= position) - 1
         });
         Ok(None)
     }
@@ -131,10 +183,29 @@ impl BlockScope<'_> {
         self.latest
     }
 
-    pub(crate) fn next_page(&mut self) -> Option<SavedWindow> {
+    pub(crate) fn next_page(&mut self) -> Option<ScopePage> {
         let pending = self.pending.as_mut()?;
         pending.ready = pending.ready.checked_sub(1)?;
-        pending.pages.pop_front().map(|(_, page)| page)
+        pending.pages.pop_front()
+    }
+
+    pub(crate) fn needed(&self, page: &ScopePage) -> bool {
+        debug_assert_eq!(self.next, page.first);
+        let range = page.first..page.end;
+        page.trail.is_none()
+            || self.open.iter().any(|f| f.selected != 0)
+            || if let Some(winner) = self.latest {
+                range.contains(&winner)
+            } else {
+                self.roots
+                    .iter()
+                    .any(|set| set.positions_in(range.clone()).next().is_some())
+            }
+    }
+
+    pub(crate) fn resume_after(&mut self, page: &ScopePage) {
+        self.next = page.end;
+        self.open.truncate(page.depth);
     }
 
     pub(crate) fn complete(&self) -> bool {

@@ -1,7 +1,7 @@
 //! CST types (Deno `ast.ts`). Arena of nodes; identity is [`NodeId`].
 
 mod source;
-pub(crate) use source::SourceBuilder;
+pub(crate) use source::{SavedSyntax, SourceBuilder};
 
 /// Stable index within a document, including any nodes appended by edits.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

@@ -188,6 +188,10 @@ impl Filtered<'_> {
         self.scan.next
     }
 
+    pub(super) fn depth(&self) -> usize {
+        self.scan.frames.len() - 1
+    }
+
     pub(super) fn overlap(&self) -> bool {
         self.scan.overlap
     }
@@ -195,11 +199,12 @@ impl Filtered<'_> {
     pub(super) fn visit(
         &mut self,
         window: Window<'_>,
+        observe: impl FnMut(usize, u32, Syntax<'_>),
         mut emit: impl FnMut(usize, u64),
     ) -> Result<Option<usize>, ParseError> {
         let mut scan = self.scan.resume();
         let plain = scan.plan.results & !scan.plan.ordered;
-        scan.filter_window(window, |index, _, mask, _| {
+        scan.observe_window(window, observe, |index, _, mask, _| {
             self.ranks.record(index, mask);
             if mask & plain != 0 {
                 emit(index, mask & plain);
@@ -282,7 +287,11 @@ impl Reader<'_> {
         };
         self.pending.push_back((input, false));
         let mut earliest = usize::MAX;
-        let open = filter.visit(window, |index, _| earliest = earliest.min(index))?;
+        let open = filter.visit(
+            window,
+            |_, _, _| {},
+            |index, _| earliest = earliest.min(index),
+        )?;
         if earliest != usize::MAX {
             // A match ends on this page, possibly after several nested
             // matches. Keep every page back to its opening event.
