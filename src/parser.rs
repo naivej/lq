@@ -1,5 +1,7 @@
 //! Line CST parser (Deno `parser.ts`).
 
+pub(crate) mod stream;
+
 use crate::ast::{Document, NodeId, SourceBuilder, Syntax};
 use std::fmt;
 use std::sync::Arc;
@@ -236,6 +238,12 @@ pub(crate) fn visit_document<'a>(
     scan(text, Mode::Document, &mut visit).map(|_| ())
 }
 
+fn missing_header() -> ParseError {
+    ParseError {
+        message: "Invalid LyX file format. Expected '#' comment header.".into(),
+    }
+}
+
 fn scan<'a>(
     text: &'a str,
     mode: Mode,
@@ -243,11 +251,7 @@ fn scan<'a>(
 ) -> Result<Vec<String>, ParseError> {
     if !text.trim_start().starts_with('#') {
         match mode {
-            Mode::Document => {
-                return Err(ParseError {
-                    message: "Invalid LyX file format. Expected '#' comment header.".into(),
-                });
-            }
+            Mode::Document => return Err(missing_header()),
             Mode::Recover if !first_real_token_is_lyxformat(text) => {
                 return Err(ParseError {
                     message: "This file is not a readable LyX document (missing \\lyxformat)."
@@ -285,12 +289,12 @@ struct Scanner<'a> {
 
 impl<'a> Scanner<'a> {
     /// True only at the explicit end of a recovered Preview document.
-    fn feed(
+    fn feed<'s: 'a>(
         &mut self,
-        text: &'a str,
+        text: &'s str,
         recover: bool,
         notes: &mut Vec<String>,
-        visit: &mut dyn FnMut(usize, u32, Syntax<'a>),
+        visit: &mut dyn FnMut(usize, u32, Syntax<'s>),
     ) -> Result<bool, ParseError> {
         let stack = &mut self.stack;
         for line in text.split('\n') {

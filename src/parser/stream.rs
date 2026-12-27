@@ -1,0 +1,208 @@
+//! Feed the strict line scanner complete UTF-8 lines. Borrow fields in place
+//! within each window and retain only unclosed blocks across reads.
+
+use super::{ParseError, Scanner, Syntax, missing_header};
+use crate::paths::TextReadError;
+use std::io::{ErrorKind, Read};
+
+pub(crate) const WINDOW_BYTES: usize = 256 * 1024;
+
+#[derive(Debug)]
+pub(crate) enum ScanError {
+    Read(TextReadError),
+    Parse(ParseError),
+}
+
+#[derive(Default)]
+struct Progress {
+    open: Vec<(String, u32)>,
+    opaque_end: Option<&'static str>,
+    lines: usize,
+}
+
+impl Progress {
+    fn resume(&self) -> Scanner<'_> {
+        Scanner {
+            stack: self
+                .open
+                .iter()
+                .map(|(tag, line)| (tag.as_str(), *line))
+                .collect(),
+            opaque_end: self.opaque_end,
+            lines: self.lines,
+        }
+    }
+}
+
+pub(crate) struct Window<'a> {
+    progress: &'a mut Progress,
+    text: &'a str,
+}
+
+impl<'a> Window<'a> {
+    pub(crate) fn visit(
+        self,
+        mut visit: impl FnMut(usize, u32, Syntax<'a>),
+    ) -> Result<(), ParseError> {
+        let mut scan = self.progress.resume();
+        scan.feed(self.text, false, &mut Vec::new(), &mut visit)?;
+        *self.progress = Progress {
+            open: scan
+                .stack
+                .into_iter()
+                .map(|(tag, line)| (tag.to_owned(), line))
+                .collect(),
+            opaque_end: scan.opaque_end,
+            lines: scan.lines,
+        };
+        Ok(())
+    }
+}
+
+/// Validate the entire file before publishing any result. A later read or
+/// encoding error takes precedence over a syntax error, as with read_text_file.
+pub(crate) fn windows(
+    mut reader: impl Read,
+    capacity: usize,
+    mut accept: impl FnMut(Window<'_>) -> Result<(), ParseError>,
+) -> Result<(), ScanError> {
+    let mut bytes = vec![0; capacity.max(1)];
+    let mut pending = 0;
+    let mut failure = None;
+    let mut header = false;
+    let mut progress = Progress::default();
+    loop {
+        // A single physical line may be longer than a window.
+        if pending == bytes.len() {
+            bytes.resize(pending * 2, 0);
+        }
+        let read = match reader.read(&mut bytes[pending..]) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(ScanError::Read(TextReadError::Io(e))),
+            Ok(n) => n,
+        };
+        let end = pending + read;
+        // The scanner splits on LF, including a trailing empty line. Omit
+        // the separator between windows and submit the final line even at EOF.
+        let cut = if read == 0 {
+            end
+        } else if let Some(offset) = bytes[pending..end].iter().rposition(|&x| x == b'\n') {
+            pending + offset
+        } else {
+            pending = end;
+            continue;
+        };
+        let text = std::str::from_utf8(&bytes[..cut])
+            .map_err(|_| ScanError::Read(TextReadError::NotUtf8))?;
+        if !header && failure.is_none() {
+            let first = text.trim_start();
+            if !first.is_empty() {
+                header = first.starts_with('#');
+                if !header {
+                    failure = Some(missing_header());
+                }
+            }
+        }
+        if failure.is_none() {
+            failure = accept(Window {
+                progress: &mut progress,
+                text,
+            })
+            .err();
+        }
+        if read == 0 {
+            break;
+        }
+        bytes.copy_within(cut + 1..end, 0);
+        pending = end - cut - 1;
+    }
+    if let Some(error) = failure {
+        return Err(ScanError::Parse(error));
+    }
+    if !header {
+        return Err(ScanError::Parse(missing_header()));
+    }
+    progress.resume().finish().map_err(ScanError::Parse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::visit_document;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn chunk_size_never_changes_syntax_coordinates_or_the_first_parse_error(
+            block in prop::sample::select(vec![
+                "inset Formula",
+                "inset ERT",
+                "preamble",
+                "layout Plain Layout",
+            ]),
+            pieces in prop::collection::vec(
+                prop::sample::select(vec![
+                    "",
+                    "   ",
+                    "字😄",
+                    "\r",
+                    "\\emph on",
+                    "\\backslash",
+                    "\\begin_inset Foot",
+                    "\\end_inset",
+                    "\\end_preamble",
+                    "\\end_layout",
+                    "\\branch hidden",
+                    "\\end_branch",
+                    "\\change_inserted 1 2",
+                ]),
+                1..28,
+            ),
+            padding in 0..30usize,
+            valid_header in any::<bool>(),
+            newline in prop::sample::select(vec!["\n", "\r\n"]),
+            tail in 0..5usize,
+            size in 1..112usize,
+        ) {
+            let mut text = "\n ".repeat(padding);
+            if valid_header {
+                text.push_str("#LyX\n");
+            }
+            text.push_str(&format!(
+                "\\begin_document\n\\begin_body\n\\begin_{block}\n"
+            ));
+            text.push_str(&pieces.join("\n"));
+            let tag = block.split_whitespace().next().unwrap();
+            text.push_str(&format!("\n\\end_{tag}\n\\end_body\n\\end_document"));
+            text.push_str(&"\n".repeat(tail));
+            let text = text.replace('\n', newline);
+            let mut expected = Vec::new();
+            let result = visit_document(&text, |d, l, k| expected.push((d, l, k.into_owned())));
+            let mut actual = Vec::new();
+            let streamed = windows(text.as_bytes(), size, |window| {
+                window.visit(|d, l, k| actual.push((d, l, k.into_owned())))
+            });
+            match (result, streamed) {
+                (Ok(()), Ok(())) => prop_assert_eq!(actual, expected),
+                (Err(a), Err(ScanError::Parse(b))) => prop_assert_eq!(a, b),
+                pair => panic!("stream and document disagree: {pair:?}"),
+            }
+        }
+
+        #[test]
+        fn invalid_utf8_has_priority_even_after_an_unexpected_close(
+            size in 1..127usize,
+            padding in 0..513usize,
+            invalid in 0x80..=0xffu8,
+        ) {
+            let mut source = b"#LyX\n\\end_inset\n".to_vec();
+            source.extend("x\n".repeat(padding).bytes());
+            source.push(invalid);
+            let result = windows(source.as_slice(), size, |window| window.visit(|_, _, _| {}));
+            prop_assert!(matches!(
+                result,
+                Err(ScanError::Read(TextReadError::NotUtf8))
+            ));
+        }
+    }
+}

@@ -4,6 +4,7 @@ mod text;
 
 use super::common::{
     CliError, Sequence, assert_no_selector_mistakes, load_lyx_full, print_json, read_lyx_source,
+    visit_lyx_windows,
 };
 use crate::annotated::Annotated;
 use crate::ast::{Document, NodeLabel};
@@ -19,6 +20,11 @@ struct Read<T> {
     data: T,
 }
 
+#[derive(Default, serde::Serialize)]
+struct Counts {
+    count: BTreeMap<String, usize>,
+}
+
 #[derive(Default)]
 struct Tally<'a>(HashMap<NodeLabel<'a>, usize>);
 
@@ -27,17 +33,17 @@ impl<'a> Tally<'a> {
         *self.0.entry(label).or_default() += amount;
     }
 
-    fn print(self) {
-        // Format each distinct label once, in the same key order as JSON.
-        #[derive(serde::Serialize)]
-        struct Counts {
-            count: BTreeMap<String, usize>,
-        }
-        let mut count = BTreeMap::new();
+    fn merge(self, total: &mut Counts) {
+        // Format each distinct label once per batch, in the same key order as JSON.
         for (label, amount) in self.0 {
-            *count.entry(label.to_string()).or_default() += amount;
+            *total.count.entry(label.to_string()).or_default() += amount;
         }
-        print_json(Counts { count });
+    }
+
+    fn print(self) {
+        let mut total = Counts::default();
+        self.merge(&mut total);
+        print_json(total);
     }
 }
 
@@ -53,6 +59,21 @@ pub(super) fn run_read(
         let ast = load_lyx_full(file_path, false)?.ast;
         return read_tree(&ast, selector, count, text_only, source_lines);
     };
+    if count_only && let Some(mut selected) = plan.direct() {
+        let mut total = Counts::default();
+        visit_lyx_windows(file_path, |window| {
+            let mut batch = Tally::default();
+            window.visit(|_, _, kind| {
+                if selected.next_matches(kind) {
+                    batch.add(kind.label(), 1);
+                }
+            })?;
+            batch.merge(&mut total);
+            Ok(())
+        })?;
+        print_json(total);
+        return Ok(());
+    }
     let source = read_lyx_source(file_path)?;
     let parse_error = |e: ParseError| CliError::new("PARSE_ERROR", e.message);
     if count_only {

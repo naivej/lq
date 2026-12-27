@@ -1,7 +1,8 @@
 //! Typed flags, JSON envelope, selector guards.
 
 use crate::ast::{Document, NodeId};
-use crate::parser::parse_saved;
+use crate::parser::stream::{self, ScanError, Window};
+use crate::parser::{ParseError, parse_saved};
 use crate::paths::{StatePaths, TextReadError, read_text_file};
 use crate::query::{Combinator, PseudoName, group_non_output_scope, parse_selector, query_groups};
 use crate::schema::{LayoutSearchOptions, LayoutSearchResolved, resolve_layout_search_paths};
@@ -716,14 +717,35 @@ pub struct LoadedLyx {
 /// not UTF-8 → `PARSE_ERROR` (intended deviation #3). Deno `readTextFile` is
 /// lossy and then fails at the `#` header.
 pub fn read_utf8_file(file_path: &str, missing_message: &str) -> Result<String, CliError> {
-    match read_text_file(Path::new(file_path)) {
-        Ok(text) => Ok(text),
-        Err(TextReadError::Io(_)) => Err(CliError::new("FILE_NOT_FOUND", missing_message)),
-        Err(TextReadError::NotUtf8) => Err(CliError::new(
+    read_text_file(Path::new(file_path)).map_err(|e| text_error(file_path, missing_message, e))
+}
+
+fn text_error(file_path: &str, missing_message: &str, error: TextReadError) -> CliError {
+    match error {
+        TextReadError::Io(_) => CliError::new("FILE_NOT_FOUND", missing_message),
+        TextReadError::NotUtf8 => CliError::new(
             "PARSE_ERROR",
             format!("File exists but is not valid UTF-8: {file_path}"),
-        )),
+        ),
     }
+}
+
+pub(super) fn visit_lyx_windows(
+    file_path: &str,
+    accept: impl FnMut(Window<'_>) -> Result<(), ParseError>,
+) -> Result<(), CliError> {
+    let read_error = |error| {
+        text_error(
+            file_path,
+            &format!("Could not read file: {file_path}"),
+            error,
+        )
+    };
+    let input = fs::File::open(file_path).map_err(|error| read_error(TextReadError::Io(error)))?;
+    stream::windows(input, stream::WINDOW_BYTES, accept).map_err(|error| match error {
+        ScanError::Read(e) => read_error(e),
+        ScanError::Parse(e) => CliError::new("PARSE_ERROR", e.message),
+    })
 }
 
 pub(super) fn read_payload<'a>(

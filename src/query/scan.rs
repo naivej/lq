@@ -113,9 +113,13 @@ impl Selection<'_> {
 }
 
 impl FlatSelector {
+    pub(crate) fn direct(&self) -> Option<Selection<'_>> {
+        (self.structural && self.ordered == 0).then_some(Selection::Direct(self))
+    }
+
     pub(crate) fn select(&self, text: &str) -> Result<Selection<'_>, ParseError> {
-        if self.structural && self.ordered == 0 {
-            return Ok(Selection::Direct(self));
+        if let Some(selection) = self.direct() {
+            return Ok(selection);
         }
         Ok(Selection::Recorded {
             matches: self.record(text, |_| {})?,

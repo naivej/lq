@@ -26,7 +26,7 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 | Choose the nearest project or the right native home, validate cache limits in full, and keep configuration and undo in that scope. | [state][s-state] | D36, D93, D95, D97, D127<br>`1bc9e1e` `751f87d` `a15d60e` `4bbde6d` `9cf7ed8` `c1bf4d3` `f380b24` |
 | A first edit enables tracking even before init. Invalid names fail before registration or configuration changes. | [state][s-state], [authors][s-authors] | D6, D35, D54, D124, D127<br>`cd997e4` `0d1c35b` `e7749bc` `a7be804` `9cf7ed8` |
 | Resolve saved authors uniquely, reserve orphaned IDs and retain child author tables. Ambiguity cannot displace a good snapshot. | [authors][s-authors], [locations][s-locations] | D54, D64, D89, D124, R067<br>`1430912` `9434df5` `e5a8f98` `ea2e069` `5607b76` `c746b5f` |
-| Keep unknown content, physical lines and saved-byte identity. Only Preview recovers damaged boundaries. Invalid UTF-8 and partial documents cannot yield partial edits. | [format][s-format], [document][s-document], [diagnostics][s-diagnostics] | D6–11, D19, D36, R002, R021, R051<br>`a55c68a` `97a0fa1` `f4a74da` |
+| Keep unknown content, physical lines and saved-byte identity. Only Preview recovers damaged boundaries. Invalid UTF-8 and partial documents cannot yield partial edits. | [format][s-format], [windows][s-windows], [document][s-document], [diagnostics][s-diagnostics] | D6–11, D19, D36, R002, R021, R051<br>`a55c68a` `97a0fa1` `f4a74da` |
 | Load classes, inputs, modules and local overrides in declaration order. Honor negative levels, removals, copies and quoted counters. Fall back without inventing a missing class. | [layouts][s-layouts], [counters][s-counters] | D16, D56, R008<br>`1b12a78` `7ce4af4` `507fa87` `fb32f50` `7a368a5` `5d341d4` `08b6841` `f39ef25` `df5e586` |
 | Resolve relative and direct databases consistently. Unicode searches use the last cleaned record, never an absent field or text inside another field. | [bibliography][s-bibliography] | D14, D21, D109, R052<br>`7139ef6` `e2cd126` `3eb9f5d` `97a0fa1` `813bc38` |
 | Preserve Windows drives, spaces and client IDs on the wire. Ignore unrelated replies and bound the wait. | [refresh][s-refresh], [win_refresh][s-win_refresh] | D28, D75, D82, D87, D128, R014<br>`27fabaf` `32df306` `cefb6d9` `fd08313` `a49a8fd` `2bb4b28` `ed824c6` `a97f285` |
@@ -200,3 +200,4 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 [s-webview]: ../lyx_preview/src/webview.test.ts
 [s-webviewLayout]: ../lyx_preview/src/webviewLayout.test.ts
 [s-win_refresh]: properties/win_refresh.rs
+[s-windows]: ../src/parser/stream.rs
