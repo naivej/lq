@@ -556,6 +556,13 @@ pub(super) fn write_preview_chunk(bytes: &[u8]) {
     check_output(io::stdout().lock().write_all(bytes));
 }
 
+/// No byte in UTF-8 HTML or its JSON metadata can equal 0xff. Flush the
+/// marker separately so the host can use the result before stdin closes.
+pub(super) fn finish_preview_frame() {
+    let mut out = io::stdout().lock();
+    check_output(out.write_all(&[0xff]).and_then(|()| out.flush()));
+}
+
 fn check_output(result: io::Result<()>) {
     if let Err(error) = result {
         if error.kind() != io::ErrorKind::BrokenPipe {

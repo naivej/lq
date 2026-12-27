@@ -644,6 +644,12 @@ pub(crate) struct PreviewSourceOptions {
     pub structure_recovered: bool,
 }
 
+/// Temporary render generations are siblings inside a single Preview root.
+pub(crate) fn render_generation(name: &str) -> bool {
+    name.strip_prefix("render-")
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 pub(crate) enum PreviewAssetOutput<'a> {
     Embedded,
     Directory(&'a Path),

@@ -697,3 +697,6 @@ fn preview_lines_follow_the_saved_files_across_nested_includes_and_recovery() {
 
 #[path = "properties/locations.rs"]
 mod generated;
+
+#[path = "properties/preview_process.rs"]
+mod preview_process;

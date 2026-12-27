@@ -1,6 +1,7 @@
 //! `lq preview` (Deno `cli.ts` preview branch).
 
 mod indexes;
+mod session;
 
 use super::common::{
     CliError, LoadedLyx, load_lyx_full, load_user_config, print_compact_json, print_json,
@@ -32,8 +33,10 @@ struct Trailer<T> {
     icons: Vec<ToolbarImage>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Offers {
-    previous: String,
+    previous: Option<String>,
     checks: String,
     icons: String,
     indexes: String,
@@ -60,7 +63,7 @@ impl Output {
         Self::Stream {
             dir,
             offers: Offers {
-                previous: env::var("LQ_PREVIEW_PREVIOUS_ASSETS").unwrap_or_default(),
+                previous: env::var("LQ_PREVIEW_PREVIOUS_ASSETS").ok(),
                 checks: env::var("LQ_PREVIEW_RASTER_CHECKS").unwrap_or_default(),
                 icons: env::var("LQ_PREVIEW_ICONS").unwrap_or_default(),
                 indexes: env::var("LQ_PREVIEW_INDEXES").unwrap_or_default(),
@@ -70,7 +73,13 @@ impl Output {
 }
 
 pub fn run_preview(file_path: &str) -> Result<(), CliError> {
-    render(file_path, Output::requested())
+    let output = Output::requested();
+    if let Output::Stream { dir, .. } = &output
+        && let Some(root) = session::requested(dir)
+    {
+        return session::run(file_path, &root, output);
+    }
+    render(file_path, output)
 }
 
 fn render(file_path: &str, mut output: Output) -> Result<(), CliError> {
@@ -101,7 +110,7 @@ fn render(file_path: &str, mut output: Output) -> Result<(), CliError> {
         let assets = match &mut output {
             Output::Stream { dir, offers } => PreviewAssetOutput::Stream {
                 dir,
-                previous: Some(&offers.previous),
+                previous: offers.previous.as_deref(),
                 checks: &mut offers.checks,
                 toolbar: offers
                     .icons

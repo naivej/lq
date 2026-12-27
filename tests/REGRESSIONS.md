@@ -113,7 +113,7 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 | Jump to the correct heading, equation, label or caption in the saved master. Fall back to source scanning for older results. | [outlineProvider][s-outlineProvider], [extensionHost][s-extensionHost] | D131, D140, D145, R072<br>`8276f0c` `0152eb3` `6203094` `b858225` `1e480ad` |
 | Map included occurrences to the correct saved file and digest. Publish a complete sidecar through replacements, file moves, stale events and dismissals. | [liveSelection][s-liveSelection], [previewSession][s-previewSession] | D136, D145–146, R059<br>`ae14160` `2dcc0be` `6203094` `9b0ea21` `b4dc823` |
 | Keep the focused document, panel and outline together. Share and cancel renders by file, coalesce saves and ignore messages from obsolete pages. | [extensionHost][s-extensionHost], [previewRoster][s-previewRoster], [fsPath][s-fsPath] | D132, R042<br>`22ed32f` `a79ebcb` `b2b59f0` `b858225` `0c2cb20` `5d8fb6b` `a2c13a8` |
-| Bound byte streams and reject malformed results before publishing. Retain the previous page and navigation after cancellation, errors or stale completion. | [previewSession][s-previewSession], [lqRunner][s-lqRunner], [webview][s-webview] | D132, R051<br>`22ed32f` `b858225` `b12d6d4` `97a0fa1` |
+| Bound byte streams and reject malformed results before publishing. Retain the previous page and navigation after cancellation, errors or stale completion. | [previewSession][s-previewSession], [lqRunner][s-lqRunner], [Preview process][s-preview-process], [webview][s-webview] | D132, R051<br>`22ed32f` `b858225` `b12d6d4` `97a0fa1` |
 | Bound outline retention, canonicalize aliases and refresh stale tree rows on demand. | [outlineProvider][s-outlineProvider], [fsPath][s-fsPath], [extensionHost][s-extensionHost] | D132, R042<br>`22ed32f` `0152eb3` `b858225` |
 | Selections respect visible source spans and generated content, including drags in either direction. Dismissals cannot revive a stale selection. | [webview][s-webview], [liveSelection][s-liveSelection] | D133–146<br>`09069a2` `6203094` `9b0ea21` `7cc96a4` `0081413` |
 | Group changes by author, recompute visibility on repeated toggles and reveal a surviving paragraph for a hidden change. | [webview][s-webview], [extensionHost][s-extensionHost] | R073<br>`06b84de` `7951b28` `c746b5f` `b12d6d4` |
@@ -167,6 +167,7 @@ The links go to the executable suites. Some Rust suites share helpers with the i
 [s-liveSelection]: ../lyx_preview/src/liveSelection.test.ts
 [s-locations]: properties/locations.rs
 [s-lqEnsure]: ../lyx_preview/src/lqEnsure.test.ts
+[s-preview-process]: properties/preview_process.rs
 [s-lqRunner]: ../lyx_preview/src/lqRunner.test.ts
 [s-lyxOpen]: ../lyx_preview/src/lyxOpen.test.ts
 [s-mapping]: properties/mapping.rs

@@ -263,11 +263,16 @@ impl MutationSession {
         self.pipe_input(args, |mut pipe| pipe.write_all(input.as_bytes()).unwrap())
     }
 
-    pub fn pipe_input(&self, args: &[&str], feed: impl FnOnce(std::process::ChildStdin)) -> Value {
+    pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(lq_bin());
         command.args(args).current_dir(self.work.path());
         self.home.apply_env(&mut command);
-        let mut child = command
+        command
+    }
+
+    pub fn pipe_input(&self, args: &[&str], feed: impl FnOnce(std::process::ChildStdin)) -> Value {
+        let mut child = self
+            .command(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -42,13 +42,11 @@ impl RenderAssets {
     }
 
     pub fn reuse_previous(&mut self, leaf: &str) {
-        fn generation(name: &str) -> bool {
-            name.strip_prefix("render-")
-                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-        }
-        if generation(leaf)
+        use crate::preview::render_generation;
+
+        if render_generation(leaf)
             && let Some(current) = self.dir.file_name().and_then(|s| s.to_str())
-            && generation(current)
+            && render_generation(current)
             && !current.eq_ignore_ascii_case(leaf)
         {
             self.previous = Some(self.dir.with_file_name(leaf));
