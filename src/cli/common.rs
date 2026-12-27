@@ -1,17 +1,17 @@
 //! Typed flags, JSON envelope, selector guards.
 
 pub(super) use crate::annotated::Sequence;
-use crate::ast::{Document, NodeId};
+use crate::ast::Document;
 use crate::parser::stream::{self, ScanError, Window};
 use crate::parser::{ParseError, parse_saved};
 use crate::paths::{StatePaths, TextReadError, read_text_file};
-use crate::query::{Combinator, PseudoName, group_non_output_scope, parse_selector, query_groups};
+use crate::query::{Combinator, PseudoName, ScopedNodes, parse_selector};
 use crate::schema::{LayoutSearchOptions, LayoutSearchResolved, resolve_layout_search_paths};
-use crate::text_utils::{NonOutputIndex, NonOutputScope};
+use crate::text_utils::NonOutputIndex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -585,36 +585,10 @@ pub(super) fn scoped_nodes(
     doc: &Document,
     selector: &str,
     visibility: &NonOutputIndex,
-) -> Result<HashSet<NodeId>, CliError> {
-    fn collect(
-        doc: &Document,
-        node: NodeId,
-        visibility: &NonOutputIndex,
-        scope: &NonOutputScope<'_>,
-        visited: &mut HashSet<NodeId>,
-    ) {
-        if scope.permits(doc, visibility, node) && visited.insert(node) {
-            for &child in doc.children(node) {
-                collect(doc, child, visibility, scope, visited);
-            }
-        }
-    }
-
+) -> Result<ScopedNodes, CliError> {
     assert_no_selector_mistakes(Some(selector))?;
-    let invalid_selector =
-        |e: crate::query::QueryError| CliError::new("INVALID_SELECTOR", e.message);
-    let groups = parse_selector(selector).map_err(invalid_selector)?;
-    let roots = query_groups(doc, &groups, visibility).map_err(invalid_selector)?;
-    let mut selected = HashSet::new();
-    for (group, roots) in groups.iter().zip(roots) {
-        let scope = group_non_output_scope(group);
-        let mut visited = HashSet::new();
-        for root in roots {
-            collect(doc, root, visibility, &scope, &mut visited);
-        }
-        selected.extend(visited);
-    }
-    Ok(selected)
+    crate::query::scoped_nodes(doc, selector, visibility)
+        .map_err(|error| CliError::new("INVALID_SELECTOR", error.message))
 }
 
 pub fn assert_no_selector_mistakes(selector: Option<&str>) -> Result<(), CliError> {

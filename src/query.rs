@@ -1,12 +1,14 @@
 //! Selector parse + match (Deno `query.ts`).
 
 mod contains;
+mod matches;
 mod paths;
 mod plan;
 mod positions;
 mod relations;
 mod scan;
 
+pub(crate) use self::matches::{ScopedNodes, scoped_nodes};
 use self::plan::{Part, Plan, Test};
 use self::positions::Positions;
 use self::relations::{is_ordinal, is_relation};

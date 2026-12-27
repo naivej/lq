@@ -416,4 +416,87 @@ proptest! {
         prop_assert_eq!(search(size, false), expected.clone());
         prop_assert_eq!(search(size, true), expected);
     }
+
+    #[test]
+    fn each_scope_arm_opens_only_its_own_note_and_branch_boundaries(
+        rows in prop::collection::vec((0..3usize, any::<bool>(), any::<bool>()), 2..9),
+        arms in prop::collection::vec(
+            prop::sample::select(vec![
+                "layout",
+                "body",
+                "document",
+                "inset[Note] layout",
+                "inset[Branch Draft]",
+                "inset[Note Comment] inset[Branch]",
+                "inset[Note Note] inset[Branch] layout",
+                "inset[Note] inset[Branch] inset[Foot]",
+                "layout:note",
+                "inset[ERT]",
+                "inset[Branch] layout:note(Comment)",
+                "inset[Note] inset[Branch] inset[ERT]",
+                "body layout[Standard] inset[Foot]",
+                "inset[Foot] layout[Plain]",
+            ]),
+            1..6,
+        ),
+        pad in prop::sample::select(vec![0usize, 260_100, 262_078]),
+        lines in any::<bool>(),
+        selected in any::<bool>(),
+        crlf in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":lines}));
+        let mut body = format!("#{}\n", " ".repeat(pad));
+        for (i, (choice, deleted, inverted)) in rows.into_iter().enumerate() {
+            let kind = ["Note Note", "Note Comment", "Foot"][choice];
+            let marker = if deleted {
+                "\\change_deleted 2 4\n"
+            } else {
+                ""
+            };
+            let mut content = format!("hit inner {i}\n");
+            for wrapper in ["ERT", "Foot", "Branch Draft", kind] {
+                let flag = if wrapper == "Branch Draft" && inverted {
+                    "inverted true\n"
+                } else {
+                    ""
+                };
+                content = format!(
+                    "\\begin_inset {wrapper}\n{flag}status open\n\\begin_layout Plain Layout\n\
+                     hit {wrapper} {i}\n{content}\\end_layout\n\\end_inset\n"
+                );
+            }
+            body.push_str(&format!(
+                "\\begin_layout Standard\nhit outer {i}\n{marker}{content}\\change_unchanged\nend\n\\end_layout\n"
+            ));
+        }
+        let header = format!(
+            "\\branch Draft\n\\selected {}\n\\end_branch\n",
+            u8::from(selected)
+        );
+        let file = env.write_lyx("notes.lyx", &body, &header);
+        if crlf {
+            let saved = fs::read_to_string(&file).unwrap();
+            fs::write(&file, saved.replace('\n', "\r\n")).unwrap();
+        }
+        let actual_scope = arms.join(", ");
+        let reference = format!("{actual_scope}, absent[Missing] ~ layout");
+        let find = |scope| env.run(&["find", path_arg(&file), "hit", "--scope", scope]);
+        let expected = find(&reference);
+        let paragraphs = expected["paragraphs"].as_array().unwrap();
+        let count = env.run(&[
+            "find",
+            path_arg(&file),
+            "hit",
+            "--scope",
+            &actual_scope,
+            "--count",
+        ]);
+        prop_assert_eq!(
+            &count["count"],
+            &json!(paragraphs.len()),
+            "{}",
+            actual_scope
+        );
+        prop_assert_eq!(find(&actual_scope), expected, "{}", actual_scope);
+    }
 }

@@ -371,7 +371,7 @@ fn select_grid<'a>(
     let eligible = |node| {
         scope.as_ref().map_or_else(
             || addresses.visibility.is_visible(node),
-            |scope| scope.contains(&node),
+            |scope| scope.contains(node),
         )
     };
 
@@ -445,7 +445,7 @@ fn select_grid<'a>(
                 let eligible = |node| {
                     scope.as_ref().map_or_else(
                         || non_output.permits(doc, &addresses.visibility, node),
-                        |scope| scope.contains(&node),
+                        |scope| scope.contains(node),
                     )
                 };
                 let mut expanded = HashSet::new();

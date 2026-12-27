@@ -143,7 +143,7 @@ pub(super) fn run_outline(
         .transpose()?;
     let eligible = |key: &str, node| {
         if let Some(nodes) = &scope {
-            nodes.contains(&node)
+            nodes.contains(node)
         } else if key == "branch" {
             source
                 .addresses

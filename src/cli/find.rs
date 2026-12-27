@@ -8,12 +8,12 @@ use super::common::{
 use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, Syntax};
 use crate::prose::{ErtLines, Prose, search_text};
+use crate::query::ScopedNodes;
 use crate::text_utils::{ChangeContext, NonOutputIndex, find_body, inset_args};
 use regex::{Regex, RegexBuilder};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 use serde_json::json;
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::ops::Range;
 
 enum Pattern<'a> {
@@ -195,7 +195,7 @@ fn owners<'a>(
     doc: &'a Document,
     body: &'a [NodeId],
     visibility: &'a NonOutputIndex,
-    selected: Option<&'a HashSet<NodeId>>,
+    selected: Option<&'a ScopedNodes>,
 ) -> impl Iterator<Item = NodeId> + 'a {
     let mut pending = vec![(body.iter(), ChangeContext::CURRENT)];
     std::iter::from_fn(move || {
@@ -213,7 +213,7 @@ fn owners<'a>(
                     let ert = inset_args(doc, node) == Some("ERT");
                     let eligible = (tag == "layout" || ert)
                         && selected
-                            .map_or_else(|| visibility.is_visible(node), |set| set.contains(&node));
+                            .map_or_else(|| visibility.is_visible(node), |set| set.contains(node));
                     if !ert {
                         let child_state = state.enter();
                         pending.push((doc.children(node).iter(), child_state));
@@ -338,7 +338,7 @@ struct Output<T> {
 struct Paragraphs<'a> {
     doc: &'a Document,
     index: &'a QueryIndex,
-    selected: Option<&'a HashSet<NodeId>>,
+    selected: Option<&'a ScopedNodes>,
     query: Query<'a>,
 }
 

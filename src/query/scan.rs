@@ -9,7 +9,7 @@ mod phrases;
 #[cfg(test)]
 mod tests;
 
-use super::{PropertyArg, matches_property};
+use super::{PropertyArg, matches::Matches, matches_property};
 use crate::ast::{NodeKind, Syntax};
 use crate::parser::{ParseError, stream::Window, visit_document};
 use crate::text_utils::{TextRegion, advance_region, branches::HiddenInsets};
@@ -50,50 +50,6 @@ struct Frame {
     descendants: u64,
     visibility: Visibility,
     hits: Hits,
-}
-
-/// A bit marks the opening event of a match. Descendant predicates decide
-/// matches in closing order, but ordinals and output both use opening order.
-#[derive(Default)]
-pub(crate) struct Matches {
-    words: Vec<u64>,
-}
-
-impl Matches {
-    fn insert(&mut self, position: usize) {
-        let word = position / 64;
-        if word >= self.words.len() {
-            self.words.resize(word + 1, 0);
-        }
-        self.words[word] |= 1 << (position % 64);
-    }
-
-    fn contains(&self, position: usize) -> bool {
-        self.words
-            .get(position / 64)
-            .is_some_and(|bits| bits & (1 << (position % 64)) != 0)
-    }
-
-    fn count(&self) -> usize {
-        self.words.iter().map(|w| w.count_ones() as usize).sum()
-    }
-
-    fn positions(&self) -> impl Iterator<Item = usize> {
-        self.words
-            .iter()
-            .copied()
-            .enumerate()
-            .flat_map(|(word, mut bits)| {
-                std::iter::from_fn(move || {
-                    if bits == 0 {
-                        return None;
-                    }
-                    let index = word * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    Some(index)
-                })
-            })
-    }
 }
 
 /// Only positional arms need independent ranks. Other arms contribute
@@ -202,7 +158,7 @@ impl ScanPlan {
         else {
             return Ok(None);
         };
-        if matches.words.is_empty() {
+        if matches.is_empty() {
             return Ok(Some(tally));
         }
         if let Some(label) = first.filter(|_| !mixed) {
