@@ -41,16 +41,23 @@ impl Openings {
         });
     }
 
-    pub(crate) fn replay<'a>(&'a self, addresses: &mut SourceAddresses<'a>, hidden: &HiddenInsets) {
+    pub(crate) fn replay<'a>(
+        &'a self,
+        addresses: &mut SourceAddresses<'a>,
+        hidden: &HiddenInsets,
+        mut hit: impl FnMut(u32, BlockId),
+    ) {
         let mut start = 0;
         for event in &self.events {
             let args = &self.names[start..event.end as usize];
-            addresses.open(
+            if let Some(block) = addresses.open(
                 event.depth.into(),
                 event.line,
                 event.tag.map(|tag| (tag, args)),
                 hidden,
-            );
+            ) {
+                hit(event.line, block);
+            }
             start = event.end as usize;
         }
     }

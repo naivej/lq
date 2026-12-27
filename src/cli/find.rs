@@ -357,6 +357,22 @@ impl Serialize for Paragraphs<'_> {
     }
 }
 
+fn print_hits<T: Serialize>(
+    count: bool,
+    total: usize,
+    excerpts: impl FnOnce() -> Result<T, crate::parser::ParseError>,
+) -> Result<(), CliError> {
+    if count {
+        print_json(json!({ "count": total }));
+    } else if total == 0 {
+        print_json(json!({ "paragraphs": [] }));
+    } else {
+        let paragraphs = excerpts().map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
+        print_json(Output { paragraphs });
+    }
+    Ok(())
+}
+
 pub(super) fn run_find(
     file_path: &str,
     flags: &ParsedArgs,
@@ -370,25 +386,22 @@ pub(super) fn run_find(
     let streamable = scope.is_none() || blocks.is_some();
     let pattern = Pattern::from_flags(flags);
     if streamable && let Ok(pattern) = &pattern {
-        let mut capture = (!count).then(scan::Capture::default);
-        let mut search = scan::WindowSearch::new(pattern, word, blocks.as_mut(), capture.as_mut());
+        let mut capture = scan::Capture::default();
+        let mut search = scan::WindowSearch::new(
+            pattern,
+            word,
+            blocks.as_mut(),
+            (!count).then_some(&mut capture),
+        );
         if visit_lyx_windows(file_path, true, |window| search.visit(window))?
             && let Some(total) = search.finish()
         {
-            match capture {
-                None => print_json(json!({ "count": total })),
-                Some(_) if total == 0 => print_json(json!({ "paragraphs": [] })),
-                Some(mut capture) => {
-                    let query = Query {
-                        pattern,
-                        word,
-                        source_lines,
-                    };
-                    let paragraphs = capture.excerpts(query).map_err(error)?;
-                    print_json(Output { paragraphs });
-                }
-            }
-            return Ok(());
+            let query = Query {
+                pattern,
+                word,
+                source_lines,
+            };
+            return print_hits(count, total, || capture.excerpts(query));
         }
     }
     let source = read_lyx_source(file_path)?;
@@ -404,22 +417,14 @@ pub(super) fn run_find(
         )
         .map_err(error)?
     {
-        if count {
-            print_json(json!({ "count": total }));
-            return Ok(());
-        }
-        if total == 0 {
-            print_json(json!({ "paragraphs": [] }));
-        } else {
-            let query = Query {
-                pattern,
-                word,
-                source_lines,
-            };
-            let paragraphs = scan::excerpts(&source, &mut hits, query, hidden).map_err(error)?;
-            print_json(Output { paragraphs });
-        }
-        return Ok(());
+        let query = Query {
+            pattern,
+            word,
+            source_lines,
+        };
+        return print_hits(count, total, || {
+            scan::excerpts(&source, &mut hits, query, hidden)
+        });
     }
     // Arbitrary scopes and fragments require the general query engine.
     // Keep parse errors ahead of invalid patterns for broken documents.

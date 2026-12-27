@@ -1,8 +1,12 @@
 //! Retain source windows only for matching owners. Discarding other prose
 //! is safe after every candidate spanning that window has closed. A brief
 //! record of block openings preserves global and nested selector ranks.
-use super::{Collector, Excerpts, Frame, HiddenInsets, ParseError, Query};
-use crate::address::Openings;
+use super::{
+    Frame, HiddenInsets, ParseError, Query,
+    excerpts::{Excerpts, Source},
+};
+use crate::address::{BlockId, Openings, SourceAddresses};
+use crate::ast::Syntax;
 use crate::parser::stream::{SavedWindow, Window};
 
 #[derive(Default)]
@@ -49,7 +53,6 @@ impl Windows {
             let start = self.containing(first);
             for batch in &mut self.batches[start..] {
                 batch.keep = true;
-                batch.openings = Openings::default();
             }
         }
 
@@ -64,6 +67,31 @@ impl Windows {
         }
         self.pending = end;
     }
+
+    pub(super) fn index<'a>(
+        &'a self,
+        addresses: &mut SourceAddresses<'a>,
+        hidden: &HiddenInsets,
+        mut hit: impl FnMut(u32, BlockId),
+    ) {
+        for batch in &self.batches {
+            batch.openings.replay(addresses, hidden, &mut hit);
+        }
+    }
+
+    pub(super) fn visit<'a>(
+        &'a self,
+        mut send: impl FnMut(Option<(usize, u32, Syntax<'a>)>),
+    ) -> Result<(), ParseError> {
+        for batch in &self.batches {
+            if let Some(text) = &batch.text {
+                text.visit(|d, l, k| send(Some((d, l, k))))?;
+            } else {
+                send(None);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Capture {
@@ -72,17 +100,6 @@ impl Capture {
         query: Query<'a>,
     ) -> Result<Excerpts<'a>, ParseError> {
         // Branches requiring a header index use the whole-file reader.
-        let mut out = Collector::new(&mut self.hits, query, HiddenInsets::default());
-        for batch in &self.windows.batches {
-            if let Some(text) = &batch.text {
-                text.visit(|depth, line, kind| out.push(depth, line, kind))?;
-            } else {
-                out.outer = None;
-                batch
-                    .openings
-                    .replay(&mut out.result.addresses, &out.result.hidden);
-            }
-        }
-        Ok(out.finish())
+        Source::Windows(&self.windows).index(&mut self.hits, query, HiddenInsets::default())
     }
 }
