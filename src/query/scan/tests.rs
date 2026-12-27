@@ -50,8 +50,8 @@ fn positions(text: &str, selector: &str) -> (Vec<usize>, Vec<usize>) {
     let mut actual = Vec::new();
     let selection = plan.select(text).unwrap().unwrap();
     let mut pos = 0;
-    visit_document(text, |_, _, kind| {
-        if selection.matches(pos, kind) {
+    visit_document(text, |_, _, _| {
+        if selection.contains(pos) {
             actual.push(pos);
         }
         pos += 1;

@@ -93,38 +93,22 @@ impl<'p> Ranks<'p> {
     }
 }
 
-/// Structural tests can decide on entry. A block's style predicates may
-/// first be satisfied by its last descendant. In that case replay the
-/// same scanner events using the matches recorded on the first pass.
-pub(crate) enum Selection<'a> {
-    Direct(&'a ScanPlan),
-    Recorded(Matches),
-}
+/// A checked selection refers to positions in one strict parser pass.
+pub(crate) struct Selection(Matches);
 
-impl Selection<'_> {
-    pub(crate) fn matches(&self, index: usize, kind: Syntax<'_>) -> bool {
-        match self {
-            Self::Direct(plan) => plan.structural_match(kind),
-            Self::Recorded(matches) => matches.contains(index),
-        }
+impl Selection {
+    pub(crate) fn contains(&self, index: usize) -> bool {
+        self.0.contains(index)
     }
 
-    pub(crate) fn count(&self) -> Option<usize> {
-        match self {
-            Self::Direct(_) => None,
-            Self::Recorded(matches) => Some(matches.count()),
-        }
+    pub(crate) fn count(&self) -> usize {
+        self.0.count()
     }
 }
 
 impl ScanPlan {
-    pub(crate) fn direct(&self) -> Option<Selection<'_>> {
-        (self.structural && self.ordered == 0).then_some(Selection::Direct(self))
-    }
-
-    pub(crate) fn select(&self, text: &str) -> Result<Option<Selection<'_>>, ParseError> {
-        // The output writer can start only after checking the last delimiter.
-        Ok(self.record(text, |_| {})?.map(Selection::Recorded))
+    pub(crate) fn select(&self, text: &str) -> Result<Option<Selection>, ParseError> {
+        Ok(self.record(text, |_| {})?.map(Selection))
     }
 
     fn record<'a>(

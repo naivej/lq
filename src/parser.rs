@@ -280,7 +280,7 @@ fn scan<'a>(
 
 /// The end of a batch of complete physical lines is not necessarily EOF.
 /// Strict files and Preview recovery use the same stack and opaque rules.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scanner<'a> {
     stack: Vec<(&'a str, u32)>,
     opaque_end: Option<&'static str>,

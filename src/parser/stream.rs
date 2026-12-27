@@ -53,15 +53,20 @@ impl SavedWindow {
         visit: impl FnMut(usize, u32, Syntax<'_>),
     ) -> Result<Self, ParseError> {
         super::visit_document(&text, visit)?;
-        Ok(Self {
+        Ok(Self::validated(text))
+    }
+
+    /// Wrap a complete file already checked by the strict query scanner.
+    pub(crate) fn validated(text: String) -> Self {
+        Self {
             before: Progress::default(),
             text,
-        })
+        }
     }
 
     /// Replay a successfully checked batch on demand. The bytes and the
     /// parser stack are identical to those of the validation pass.
-    pub(crate) fn events(&self) -> impl Iterator<Item = (usize, u32, Syntax<'_>)> {
+    pub(crate) fn events(&self) -> impl Iterator<Item = (usize, u32, Syntax<'_>)> + Clone {
         let mut scanner = self.before.resume();
         let mut notes = Vec::new();
         self.text.split('\n').filter_map(move |line| {

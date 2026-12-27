@@ -2,10 +2,9 @@
 //! same excerpt formatter, count semantics and UTF-16 output warning.
 use crate::ast::{Document, NodeId, Syntax};
 use crate::cli::common::{print_json, push_warning};
-use crate::cli::projection::visit_selected;
+use crate::cli::projection::Projection;
 use crate::excerpt::extract_all_text;
-use crate::parser::visit_document;
-use crate::query::{Selection, Tally};
+use crate::query::Tally;
 use crate::text_utils::{
     TextRegion, advance_region, is_change_marker_key, is_paragraph_block, separate_paragraph,
 };
@@ -99,37 +98,22 @@ pub(super) fn read_nodes(
     });
 }
 
-pub(super) fn read_selected(
-    source: &str,
-    selector: Selection<'_>,
-    count: bool,
-    source_lines: bool,
-) {
-    // Metadata precedes the text in the JSON envelope. Most reads need
-    // neither a label tally nor an individual source location.
-    let locate = source_lines && selector.count() == Some(1);
+pub(super) fn read_selected(rows: &Projection, count: bool, source_lines: bool) {
+    let locate = source_lines && rows.count() == 1;
     let mut tally = count.then(Tally::default);
     let mut line = None;
     if count || locate {
-        let mut index = 0;
-        visit_document(source, |_, number, kind| {
-            if selector.matches(index, kind) {
-                if let Some(tally) = &mut tally {
-                    tally.add(kind.label(), 1);
-                }
-                if locate {
-                    line = Some(number);
-                }
+        for row in rows.rows().filter(|row| row.selected.is_some()) {
+            if let Some(tally) = &mut tally {
+                tally.add(row.kind.label(), 1);
             }
-            index += 1;
-        })
-        .expect("validated read selection");
+            if locate {
+                line = Some(row.line);
+                break;
+            }
+        }
     }
-    print(tally.map(Tally::finish), line, |emit| {
-        visit_selected(source, &selector, emit)
-            .map_err(|e| e.message)
-            .expect("validated read selection");
-    });
+    print(tally.map(Tally::finish), line, |emit| rows.visit(emit));
 }
 
 fn block_prefix(doc: &Document, id: NodeId) -> String {

@@ -73,15 +73,12 @@ pub(super) fn run_read(
             });
             return Ok(());
         }
-    } else if let Some(selected) = match plan.direct() {
-        Some(direct) if !text_only => Some(direct),
-        _ => plan.select(&source).map_err(parse_error)?,
-    } {
+    } else if let Some(selected) = plan.select(&source).map_err(parse_error)? {
+        let rows = super::projection::Projection::new(source, selected);
         if text_only {
-            text::read_selected(&source, selected, count, source_lines);
+            text::read_selected(&rows, count, source_lines);
             return Ok(());
         }
-        let rows = super::projection::Projection::scan(&source, selected)?;
         print_json(Read {
             count: rows.count(),
             data: rows.selected(source_lines),

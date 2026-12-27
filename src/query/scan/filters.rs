@@ -220,12 +220,6 @@ impl ScanPlan {
             .fold(0, |mask, filter| mask | filter.bit)
     }
 
-    pub(super) fn structural_match(&self, kind: Syntax<'_>) -> bool {
-        self.filters
-            .iter()
-            .any(|filter| filter.syntax.matches_syntax(kind))
-    }
-
     pub(super) fn matches(
         &self,
         kind: Syntax<'_>,
