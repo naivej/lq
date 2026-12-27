@@ -18,7 +18,7 @@ import {
 } from "./outlineProvider";
 import { PreviewRoster } from "./previewRoster";
 import { PreviewPanels } from "./previewPanels";
-import { parseAuthorFilterMessage, parseChangeViewMessage, retainAuthors, type AuthorFilter, type ChangeViewMode } from "./changeView";
+import { isChangeViewMode, parseAuthorFilterMessage, parseChangeViewMessage, retainAuthors, type AuthorFilter, type ChangeViewMode } from "./changeView";
 import { LyxOpener } from "./lyxOpen";
 import {
   locateOutline,
@@ -135,6 +135,8 @@ class LivePreviewPanel {
         return;
       }
       if (msg.type === "ready") {
+        // A mode change can cross the save that invalidated the old page.
+        if (this.textTimer && "mode" in msg && isChangeViewMode(msg.mode)) this.mode = msg.mode;
         this.stopTextUpdate();
         this.webviewReady = true;
         if (this.pendingScroll && this.session.lastValid) {
@@ -371,7 +373,7 @@ class LivePreviewPanel {
     };
     this.textTimer = setTimeout(fallback, 1500);
     void this.panel.webview.postMessage({
-      type: "refreshText", base, page: String(page),
+      type: "refreshText", base, page: String(page), mode: this.mode,
       ...update,
       selected: (update.reviewers || update.reviewerEdit) && this.authors,
       edits: update.edits.map(edit => edit.image ? {

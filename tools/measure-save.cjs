@@ -118,7 +118,7 @@ async function measure() {
             edit.image ? {...edit, src: require("node:url").pathToFileURL(edit.after).href} : edit);
           if (guide) assert.equal(edits.filter(edit => !edit.image).length,1);
           else assert.equal(edits.length, Number(!review && !restyle && !split) + Number(graphic));
-          const data = {type:"refreshText", base: String(page-1), page: String(page), ...update, edits,
+          const data = {type:"refreshText", base: String(page-1), page: String(page), mode:"tracked", ...update, edits,
             selected:(update.reviewers || update.reviewerEdit) && authors, stale:false};
           bytes = Buffer.byteLength(JSON.stringify(data));
           const {window} = current;

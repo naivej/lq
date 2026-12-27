@@ -783,6 +783,7 @@ describe("native Preview provider and commands", () => {
   });
 
   it("shares a tracked paragraph revision but keeps the surviving authors of each split", async () => {
+    const modes = ["tracked","original","clean"];
     const choice = fc.option(fc.subarray(["Alice","Bob","Renée"]),{nil:null});
     await fc.assert(fc.asyncProperty(fc.array(choice,{minLength:2,maxLength:5}), async filters => {
       const doc = document(A);
@@ -801,6 +802,7 @@ describe("native Preview provider and commands", () => {
         for (const [i,view] of views.entries()) {
           await resolve(doc,view);
           view.message.fire({type:"ready"});
+          view.message.fire({type:"changeView", mode:modes[i%3]});
           view.message.fire({type:"changeAuthors", authors:filters[i]});
         }
         names = ["Renée","Vic","Alice","Vic"];
@@ -815,7 +817,16 @@ describe("native Preview provider and commands", () => {
           const update = view.webview.messages.at(-1);
           assert.equal(update.paragraphs, first.paragraphs);
           assert.equal(update.reviewers, first.reviewers);
+          assert.equal(update.mode, modes[i%3]);
           assert.deepEqual(update.selected, filters[i]?.filter(n => names.includes(n)) ?? null);
+          view.message.fire({type:"ready",page:update.page,mode:modes[(i+1)%3]});
+          view.message.fire({type:"ready",page:"stale",mode:"original"});
+        }
+        await doc.save();
+        await new Promise<void>(done => setImmediate(done));
+        for (const [i,view] of views.entries()) {
+          const update = view.webview.messages.at(-1);
+          assert.equal(update.mode,modes[(i+1)%3]);
           view.message.fire({type:"ready",page:update.page});
         }
       } finally { views.forEach(view => view.dispose()); }

@@ -416,6 +416,23 @@ describe("Changes menu", () => {
       }), {numRuns:24});
   });
 
+  it("confirms the visible mode when a click crosses an in-place save", () => {
+    const modes = ["tracked","original","clean"] as const;
+    fc.assert(fc.property(fc.constantFrom(...modes), fc.integer({min:1,max:2}), (sent, delta) => {
+      const ui = controls(cart,changes,null,sent,15);
+      try {
+        const clicked = modes[(modes.indexOf(sent)+delta)%3];
+        ui.$<HTMLButtonElement>(`button[data-mode="${clicked}"]`).click();
+        assert.deepEqual(ui.messages.at(-1), {type:"changeView",page:"15",mode:clicked});
+        ui.receive({type:"refreshText",base:"15",page:"16",edits:[],mode:sent});
+        assert.equal(ui.doc.body.dataset.mode,clicked);
+        assert.deepEqual(ui.messages.at(-1),{type:"ready",page:"16",mode:clicked});
+        ui.receive({type:"refreshText",base:"16",page:"17",edits:[],mode:clicked});
+        assert.deepEqual(ui.messages.at(-1),{type:"ready",page:"17"});
+      } finally { ui.window.close(); }
+    }), {numRuns:12});
+  });
+
   it("keeps author clicks made while the next checklist is in flight", async () => {
     const author = fc.constantFrom("Alice", "Bob");
     await fc.assert(fc.asyncProperty(fc.array(author,{minLength:1,maxLength:8}),fc.boolean(), fc.boolean(),

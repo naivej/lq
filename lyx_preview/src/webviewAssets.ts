@@ -134,7 +134,8 @@ export const script = `(function () {
       else if (msg.warning) setBanner("warning", msg.warning);
       else document.getElementById("lyx-banner")?.remove();
       changeMenu.confirmAuthors();
-      post({ type: "ready" });
+      var mode = document.body.dataset.mode;
+      post(msg.mode && msg.mode !== mode ? { type: "ready", mode: mode } : { type: "ready" });
       return;
     }
     if (msg.type === "error" && typeof msg.message === "string") {
