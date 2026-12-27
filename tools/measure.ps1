@@ -732,6 +732,10 @@ if ($LargeReads) {
         $cases['64MiB bibliography path'] = 'bib', $bookWithBib
     }
     $cases['64MiB all body'] = 'read', $proseFile, 'body'
+    $cases['1M mixed order'] = 'read', $million, 'layout, text:property(emph)'
+    $cases['1M overlapping text'] = 'read', $million, 'text:property(emph), text, property[emph]'
+    $cases['1M mixed excerpts'] = 'read', $million, 'text:property(emph), layout, text:property(emph)', '--text-only'
+    $cases['64MiB sparse union'] = 'read', $proseFile, 'layout:contains(distinct), text:nth-match(120000n+1)'
     $cases['1M nested matches'] = 'read', $million, 'layout, property[emph]'
     $cases['64MiB shallow dump'] = 'dump', $proseFile, '--depth', '2'
     $cases['64MiB full dump'] = 'dump', $proseFile
