@@ -2,7 +2,7 @@
 
 use super::{collect_visible_text, is_zero_length, render_layout_inline, width_to_css};
 use crate::ast::{Document, NodeId, Syntax};
-use crate::preview::flow::inset_flow;
+use crate::preview::flow::flatten_into;
 use crate::preview::inline::{Inline, render_children};
 use crate::preview::mapping::{self, TokenOwner, token_owner, with_layout};
 use crate::preview::{FlowItem, RenderCtx, escape_live_html};
@@ -267,15 +267,15 @@ fn lyx_paint_color(name: &str) -> Option<String> {
     Some(mapping::css_lyx_color(n))
 }
 
-fn row_space_css(value: Option<&str>) -> Option<String> {
+fn row_space_css(value: Option<&str>) -> Option<&str> {
     let v = value.map(str::trim).filter(|s| !s.is_empty())?;
     if v.eq_ignore_ascii_case("default") {
-        return Some("10px".into());
+        return Some("10px");
     }
     if is_zero_length(v) {
         return None;
     }
-    Some(v.to_string())
+    Some(v)
 }
 
 struct TableStyle<'a> {
@@ -431,7 +431,7 @@ impl Grid<'_> {
         let full = |boundary| self.double_rules.get(boundary).copied().unwrap_or(false);
         let color = &table.line_color;
         css.edge(
-            "top",
+            "border-top",
             trim(cell.top, true),
             above.is_some_and(|a| a.bottom.on),
             heavy_top,
@@ -439,7 +439,7 @@ impl Grid<'_> {
             color,
         );
         css.edge(
-            "bottom",
+            "border-bottom",
             trim(cell.bottom, false),
             below.is_some_and(|a| a.top.on),
             heavy_bottom,
@@ -453,7 +453,7 @@ impl Grid<'_> {
             ..Rule::default()
         };
         css.edge(
-            "left",
+            "border-left",
             vertical(cell.left),
             !table.booktabs && left.is_some_and(|a| a.right),
             false,
@@ -461,7 +461,7 @@ impl Grid<'_> {
             color,
         );
         css.edge(
-            "right",
+            "border-right",
             vertical(cell.right),
             !table.booktabs && right.is_some_and(|a| a.left),
             false,
@@ -471,55 +471,90 @@ impl Grid<'_> {
     }
 }
 
+// Cells own their HTML in document order. Reuse the two attribute
+// buffers and the layout list across the table, including empty cells.
+#[derive(Default)]
+struct CellWriter {
+    html: String,
+    css: CellCss,
+    layouts: Vec<FlowItem>,
+}
+
 #[derive(Default)]
 struct CellCss {
-    styles: Vec<String>,
-    classes: Vec<&'static str>,
+    styles: String,
+    classes: String,
 }
 
 impl CellCss {
+    fn property(&mut self, name: &str, value: &str) {
+        if !self.styles.is_empty() {
+            self.styles.push_str("; ");
+        }
+        self.styles.push_str(name);
+        self.styles.push_str(": ");
+        self.styles.push_str(value);
+    }
+
+    fn class(&mut self, name: &str) {
+        if !self.classes.is_empty() {
+            self.classes.push(' ');
+        }
+        self.classes.push_str(name);
+    }
+
     fn edge(
         &mut self,
-        side: &str,
+        name: &str,
         rule: Rule,
         neighbor: bool,
         heavy: bool,
         allow_double: bool,
         color: &str,
     ) {
-        let thickness = if heavy { 2 } else { 1 };
-        let css = if rule.on && (rule.trim_left || rule.trim_right) {
-            self.classes.push(if side == "top" {
+        if !rule.on {
+            self.property(
+                name,
+                if neighbor {
+                    "none"
+                } else {
+                    "1px dashed #b0c4de"
+                },
+            );
+            return;
+        }
+        let trimmed = rule.trim_left || rule.trim_right;
+        if trimmed {
+            self.class(if name == "border-top" {
                 "lyx-trim-top"
             } else {
                 "lyx-trim-bottom"
             });
             if rule.trim_left {
-                self.classes.push("lyx-trim-l");
+                self.class("lyx-trim-l");
             }
             if rule.trim_right {
-                self.classes.push("lyx-trim-r");
+                self.class("lyx-trim-r");
             }
-            format!("border-{side}: {thickness}px solid {color}")
-        } else if rule.on && neighbor && allow_double {
-            format!("border-{side}: 3px double {color}")
-        } else if rule.on {
-            format!("border-{side}: {thickness}px solid {color}")
-        } else if neighbor {
-            format!("border-{side}: none")
+        }
+        let stroke = if !trimmed && neighbor && allow_double {
+            "3px double "
+        } else if heavy {
+            "2px solid "
         } else {
-            format!("border-{side}: 1px dashed #b0c4de")
+            "1px solid "
         };
-        self.styles.push(css);
+        self.property(name, stroke);
+        self.styles.push_str(color);
     }
 
-    fn write(&self, html: &mut String) {
+    fn write(&mut self, html: &mut String) {
         if !self.classes.is_empty() {
-            write!(html, r#" class="{}""#, self.classes.join(" ")).unwrap();
+            write!(html, r#" class="{}""#, self.classes).unwrap();
+            self.classes.clear();
         }
-        if !self.styles.is_empty() {
-            write!(html, r#" style="{}""#, self.styles.join("; ")).unwrap();
-        }
+        write!(html, r#" style="{}""#, self.styles).unwrap();
+        self.styles.clear();
     }
 }
 
@@ -530,40 +565,38 @@ impl Grid<'_> {
         cell: &Cell<'_>,
         table: &TableStyle<'_>,
         has_decimal: bool,
-    ) -> CellCss {
+        css: &mut CellCss,
+    ) {
         let col = &self.columns[p.col];
         let row = self.rows.get(p.row);
-        let mut css = CellCss::default();
-        let styles = &mut css.styles;
         if !has_decimal {
             let align = cell.style.align.or(col.style.align);
             if let Some(a) = align.filter(|a| *a != "decimal") {
-                styles.push(format!("text-align: {a}"));
+                css.property("text-align", a);
             } else if col.decimal.is_some() {
-                styles.push("text-align: center".into());
+                css.property("text-align", "center");
             }
         }
         if let Some(v) = cell.style.valign.or(col.style.valign) {
-            styles.push(format!("vertical-align: {v}"));
+            css.property("vertical-align", v);
         }
         let width = width_to_css(cell.style.width.or(col.style.width));
         if !width.is_empty() {
             let w = escape_live_html(&width);
-            styles.push(format!("width: {w}"));
-            styles.push(format!("max-width: {w}"));
-            styles.push("overflow-wrap: anywhere".into());
+            css.property("width", &w);
+            css.property("max-width", &w);
+            css.property("overflow-wrap", "anywhere");
         }
         if let Some(pad) = row_space_css(row.and_then(|r| r.top)) {
-            styles.push(format!("padding-top: {pad}"));
+            css.property("padding-top", pad);
         }
         if let Some(pad) = row_space_css(row.and_then(|r| r.bottom)) {
-            styles.push(format!("padding-bottom: {pad}"));
+            css.property("padding-bottom", pad);
         }
         if let Some(bg) = table.background(p.row, row, col, cell) {
-            styles.push(format!("background-color: {}", escape_live_html(&bg)));
+            css.property("background-color", &escape_live_html(&bg));
         }
-        self.borders(p, cell, table, &mut css);
-        css
+        self.borders(p, cell, table, css);
     }
 
     fn write_cell(
@@ -573,17 +606,21 @@ impl Grid<'_> {
         table: &TableStyle<'_>,
         parent_state: &Inline<'_>,
         ctx: &mut RenderCtx<'_>,
-        html: &mut String,
+        writer: &mut CellWriter,
     ) {
+        let CellWriter { html, css, layouts } = writer;
         let col = &self.columns[p.col];
         let decimal = col.decimal.zip(cell.node).and_then(|(point, node)| {
             let plain = collect_visible_text(ctx, node);
             let pos = plain.find(point)?;
             Some((plain, pos))
         });
-        let css = self.cell_css(&p, cell, table, decimal.is_some());
-        let nested = cell.node.map(|id| inset_flow(ctx, id)).unwrap_or_default();
-        let owner = if let Some(node) = nested.first().map(|item| item.node).or(cell.node) {
+        self.cell_css(&p, cell, table, decimal.is_some(), css);
+        layouts.clear();
+        if let Some(node) = cell.node {
+            flatten_into(ctx, ctx.doc().children(node), 0, layouts);
+        }
+        let owner = if let Some(node) = layouts.first().map(|item| item.node).or(cell.node) {
             token_owner(ctx, node)
         } else {
             ctx.current_inset
@@ -601,17 +638,19 @@ impl Grid<'_> {
         css.write(html);
         write!(html, "{}>", id.attrs()).unwrap();
         if let Some(node) = cell.node {
-            let inner = render_cell(node, &nested, parent_state, ctx);
+            let start = html.len();
+            write_cell_contents(node, layouts, parent_state, ctx, html);
             if let Some((plain, pos)) = decimal
-                && let Some(at) = inner.find(&plain)
+                && let Some(offset) = html[start..].find(&plain)
             {
                 let (left_ch, right_ch) = col.decimal_widths;
-                write!(html,
-                    r#"{}<span class="decimal-int" style="min-width: {left_ch}ch">{}</span><span class="decimal-frac" style="min-width: {right_ch}ch">{}</span>{}"#,
-                    &inner[..at],escape_live_html(&plain[..pos]),escape_live_html(&plain[pos..]), &inner[at+plain.len()..]
-                ).unwrap();
-            } else {
-                html.push_str(&inner);
+                let at = start + offset;
+                let pair = format!(
+                    r#"<span class="decimal-int" style="min-width: {left_ch}ch">{}</span><span class="decimal-frac" style="min-width: {right_ch}ch">{}</span>"#,
+                    escape_live_html(&plain[..pos]),
+                    escape_live_html(&plain[pos..])
+                );
+                html.replace_range(at..at + plain.len(), &pair);
             }
         }
         html.push_str("</td>");
@@ -658,17 +697,22 @@ pub(super) fn render_tabular(
     grid.measure_decimals(ctx);
     grid.write_columns(&mut html);
     html.push_str("<tbody>");
+    let mut writer = CellWriter {
+        html,
+        ..CellWriter::default()
+    };
     for (row, cells) in grid.cells.chunks(grid.width).enumerate() {
-        html.push_str("<tr>");
+        writer.html.push_str("<tr>");
         for (col, cell) in cells.iter().enumerate() {
             if cell.across == Span::Covered || cell.down == Span::Covered {
                 continue;
             }
             let p = grid.position(row, col, cell);
-            grid.write_cell(p, cell, &style, parent_state, ctx, &mut html);
+            grid.write_cell(p, cell, &style, parent_state, ctx, &mut writer);
         }
-        html.push_str("</tr>");
+        writer.html.push_str("</tr>");
     }
+    let mut html = writer.html;
     html.push_str("</tbody></table>");
     if !style.long {
         html.push_str("</span>");
@@ -677,30 +721,29 @@ pub(super) fn render_tabular(
     html
 }
 
-fn render_cell(
+fn write_cell_contents(
     block: NodeId,
     nested: &[FlowItem],
     parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
-) -> String {
+    html: &mut String,
+) {
     if nested.is_empty() {
-        return render_children(block, Some(parent_state), ctx);
+        html.push_str(&render_children(block, Some(parent_state), ctx));
+        return;
     }
-    // Several layouts in one cell stack as in the LyX window, not as inline spans.
-    let stack = nested.len() > 1;
-    nested
-        .iter()
-        .map(|item| {
-            with_layout(ctx, item, |ctx, owner| {
-                let id = owner.claim(ctx, None);
-                let inner = render_layout_inline(item.node, ctx, Some(parent_state));
-                let extra = if stack {
-                    r#" style="display:block""#
-                } else {
-                    ""
-                };
-                format!("<span{extra}{}>{inner}</span>", id.attrs())
-            })
-        })
-        .collect()
+    // Several layouts in one cell stack in the LyX work area.
+    let extra = if nested.len() > 1 {
+        r#" style="display:block""#
+    } else {
+        ""
+    };
+    for item in nested {
+        with_layout(ctx, item, |ctx, owner| {
+            let id = owner.claim(ctx, None);
+            write!(html, "<span{extra}{}>", id.attrs()).unwrap();
+            html.push_str(&render_layout_inline(item.node, ctx, Some(parent_state)));
+            html.push_str("</span>");
+        });
+    }
 }

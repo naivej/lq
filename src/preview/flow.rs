@@ -54,7 +54,12 @@ pub(super) fn flatten_flow(ctx: &RenderCtx<'_>, nodes: &[NodeId]) -> Vec<FlowIte
     out
 }
 
-fn flatten_into(ctx: &RenderCtx<'_>, nodes: &[NodeId], depth: i32, out: &mut Vec<FlowItem>) {
+pub(super) fn flatten_into(
+    ctx: &RenderCtx<'_>,
+    nodes: &[NodeId],
+    depth: i32,
+    out: &mut Vec<FlowItem>,
+) {
     let ast = ctx.doc();
     for &id in nodes {
         let Syntax::Block { tag, args, .. } = ast.kind(id) else {
