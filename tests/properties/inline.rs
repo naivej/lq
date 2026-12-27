@@ -516,4 +516,68 @@ proptest! {
             prop_assert_eq!(change.type_ == lq::LiveChangeType::Deleted, *deleted);
         }
     }
+
+    #[test]
+    fn inherited_attributes_keep_resolved_names_escaped_once_through_nested_changes(
+        tint in prop::sample::select(vec![
+            ("blue", "blue"),
+            ("Dvips:Grey", "gray"),
+            ("svg:DarkGreen", "#008000"),
+            ("DarkBlue", "#00008b"),
+            ("#0AaBcD", "#0aabcd"),
+            ("Teal&\"'<>字", "teal&amp;&quot;&#39;&lt;&gt;字"),
+        ]),
+        language_pair in prop::sample::select(vec![
+            ("english", "en"),
+            ("British", "en-GB"),
+            ("naustrian", "de-AT"),
+            ("norsk", "no"),
+            ("ZH-Hant", "zh-hant"),
+            ("Test&A\"<字", "test&amp;a&quot;&lt;字"),
+        ]),
+        font_size in prop::sample::select(vec![
+            ("small", "small"),
+            ("tiny", "x-small"),
+            ("Larger", "x-large"),
+            ("decrease", "smaller"),
+        ]),
+        reset in prop::sample::select(vec!["default", "Inherit", "NONE", "ignore"]),
+        reverse in any::<bool>(),
+    ) {
+        let (color, css) = tint;
+        let (language, code) = language_pair;
+        let (size, unit) = font_size;
+        let first = format!("\\color {color}\n\\lang {language}\n\\size {size}\n");
+        let kind = if reverse { "deleted" } else { "inserted" };
+        let inside = format!(
+            "\\change_{kind} 1 198\nChildWord\n\\change_unchanged\n\\color {reset}\n\\lang german\n\\size default\nPlainWord"
+        );
+        let note = plain_inset("Note Note", &inside);
+        let body = format!("{first}OuterWord\n{note}FinalWord");
+        let (_, result) = render("\\author 1 \"Alice\"\n", &layout("Standard", &body));
+        let outer = inline_stack(&result.html, "OuterWord");
+        prop_assert_eq!(&outer, &inline_stack(&result.html, "FinalWord"));
+        let attr = [
+            format!("span lang=\"{code}\""),
+            format!("span style=\"color: {css}\""),
+            format!("span style=\"font-size: {unit}\""),
+        ];
+        let expected = attr.each_ref().map(String::as_str);
+        prop_assert!(
+            outer.ends_with(&[expected[1], expected[0], expected[2]]),
+            "{}",
+            result.html
+        );
+        let nested = inline_stack(&result.html, "ChildWord");
+        prop_assert!(nested.ends_with(&expected), "{}", result.html);
+        let plain = inline_stack(&result.html, "PlainWord");
+        prop_assert_eq!(plain.last(), Some(&"span lang=\"de\""));
+        prop_assert_eq!(
+            plain
+                .iter()
+                .filter(|s| s.starts_with("span style=\"color:"))
+                .count(),
+            1
+        );
+    }
 }
