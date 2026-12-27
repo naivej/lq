@@ -492,3 +492,134 @@ proptest! {
         prop_assert!(html.contains("Following") && html.contains("<mi>Z</mi>"));
     }
 }
+
+proptest! {
+    #![proptest_config(crate::common::property_cases(140))]
+
+    #[test]
+    fn scripts_stay_on_their_atom_and_rows_never_cross_a_matrix_cell(
+        atoms in prop::collection::vec(
+            (
+                prop::sample::select(vec![
+                    ("x", "<mi>x</mi>"),
+                    ("0123", "<mn>0123</mn>"),
+                    ("Ω", "<mi>Ω</mi>"),
+                    ("<", "<mo>&lt;</mo>"),
+                    (">", "<mo>&gt;</mo>"),
+                    ("...", "<mo>…</mo>"),
+                    ("{}", "<mrow/>"),
+                    ("\\&", "<mo>&amp;</mo>"),
+                    ("\\beta", "<mi>β</mi>"),
+                    ("\\sum", "<mo largeop=\"true\">∑</mo>"),
+                    ("{x+y}", "<mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow>"),
+                    ("\\text{z}", "<mtext>z</mtext>"),
+                ]),
+                any::<bool>(),
+                any::<bool>(),
+                any::<bool>(),
+                0..5usize,
+            ),
+            1..27,
+        ),
+        width in 1..8usize,
+        matrix in any::<bool>(),
+    ) {
+        let mut cells = Vec::new();
+        let mut expected = Vec::new();
+        for chunk in atoms.chunks(if matrix { width } else { atoms.len() }) {
+            let mut tex = Vec::new();
+            let mut rendered = Vec::new();
+            for &((input, base), lower, upper, reverse, n) in chunk {
+                let sub = if lower { "_{3}" } else { "" };
+                let sup = if upper { "^a" } else { "" };
+                let marks = "'".repeat(n);
+                tex.push(if reverse {
+                    format!("{input}{sup}{marks}{sub}")
+                } else {
+                    format!("{input}{sub}{sup}{marks}")
+                });
+                let mut superscript = if upper {
+                    "<mi>a</mi>".to_owned()
+                } else {
+                    String::new()
+                };
+                for _ in 0..n {
+                    let prime = "<mo>′</mo>";
+                    superscript = if superscript.is_empty() {
+                        prime.into()
+                    } else {
+                        format!("<mrow>{superscript}{prime}</mrow>")
+                    };
+                }
+                let tag = match (input == "\\sum", lower, upper || n > 0) {
+                    (_, false, false) => {
+                        rendered.push(base.to_owned());
+                        continue;
+                    }
+                    (false, true, false) => "msub",
+                    (false, false, true) => "msup",
+                    (false, true, true) => "msubsup",
+                    (true, true, false) => "munder",
+                    (true, false, true) => "mover",
+                    (true, true, true) => "munderover",
+                };
+                let subscript = if lower { "<mn>3</mn>" } else { "" };
+                rendered.push(format!("<{tag}>{base}{subscript}{superscript}</{tag}>"));
+            }
+            cells.push(tex.join(" "));
+            let body = rendered.concat();
+            let row = if rendered.len() > 1 {
+                format!("<mrow>{body}</mrow>")
+            } else {
+                body
+            };
+            expected.push(if matrix {
+                format!("<mtd>{row}</mtd>")
+            } else {
+                row
+            });
+        }
+        let mut source = cells.join("&");
+        let mut html = expected.concat();
+        if matrix {
+            source = format!("\\begin{{matrix}}{source}\\end{{matrix}}");
+            html = format!("<mtable><mtr>{html}</mtr></mtable>");
+        }
+        prop_assert_eq!(latex_to_mathml(&source, None, 0), html, "{}", source);
+    }
+
+    #[test]
+    fn infix_fractions_take_the_preceding_atom_without_grouping_its_neighbors(
+        pairs in prop::collection::vec((any::<bool>(), 0..5usize, any::<bool>()), 1..9),
+    ) {
+        let mut tex = Vec::new();
+        let mut atoms = Vec::new();
+        for (bracket, run, marked) in pairs {
+            for _ in 0..run {
+                atoms.push("<mi>Z</mi>".to_owned());
+                tex.push("Z".to_owned());
+            }
+            let (open, command, close) = if bracket {
+                ("[", "brack", "]")
+            } else {
+                ("{", "brace", "}")
+            };
+            let left = if marked {
+                "<msup><mi>x</mi><mn>2</mn></msup>"
+            } else {
+                "<mi>x</mi>"
+            };
+            let script = if marked { "^2" } else { "" };
+            tex.push(format!("x{script}\\{command} y"));
+            atoms.push(format!("<mrow><mo>{open}</mo><mfrac linethickness=\"0\">{left}<mi>y</mi></mfrac><mo>{close}</mo></mrow>"));
+        }
+        let source = tex.join(" ");
+        let html = atoms.concat();
+        let expected = if atoms.len() == 1 {
+            html
+        } else {
+            format!("<mrow>{html}</mrow>")
+        };
+        prop_assert_eq!(latex_to_mathml(&source, None, 0), expected, "{}", source);
+    }
+}
