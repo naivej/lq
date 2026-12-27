@@ -691,27 +691,19 @@ if ($DeepPreview) {
 if ($LargeReads -or $LargeEdits) {
     $million = Join-Path $dir 'million.lyx'
     $proseFile = Join-Path $dir 'book.lyx'
-    if ($LargeEdits -or $Filter -eq '.' -or '64MiB layout count' -match $Filter -or '64MiB styled count' -match $Filter -or
-        '64MiB layout last' -match $Filter -or '64MiB search count' -match $Filter -or '64MiB phrase count' -match $Filter -or
-        '64MiB early layout' -match $Filter -or '64MiB middle text' -match $Filter -or '64MiB last odd layout' -match $Filter -or
-        '64MiB descendant count' -match $Filter -or '64MiB descendant last' -match $Filter -or
-        '64MiB scoped count' -match $Filter -or '64MiB scoped miss' -match $Filter -or
-        '64MiB scoped hits' -match $Filter -or '64MiB sparse search' -match $Filter -or
-        '64MiB dense search' -match $Filter) {
-        # Long paragraphs are split across physical lines by the LyX writer.
-        $line = ("A paragraph with ordinary prose. " * 2) + "`n"
-        $section = "\begin_layout Standard`n\emph on`n" + ($line * 15) + "\emph default`n\end_layout`n"
-        $stream = [IO.StreamWriter]::new($proseFile,$false,[Text.UTF8Encoding]::new($false))
-        try {
-            $stream.Write($sample.Substring(0,$sample.IndexOf($body)))
-            $batch = $section * 1024
-            $withHit = $batch.Remove(0, $section.Length).Insert(0, $section.Replace('ordinary', 'distinct'))
-            for ($i=0; $i -lt 64; $i++) {
-                if ($i % 8 -eq 4) { $stream.Write($withHit) } else { $stream.Write($batch) }
-            }
-            $stream.Write($sample.Substring($sample.IndexOf($body)+$body.Length))
-        } finally { $stream.Dispose() }
-    }
+    # Long paragraphs are split across physical lines by the LyX writer.
+    $line = ("A paragraph with ordinary prose. " * 2) + "`n"
+    $section = "\begin_layout Standard`n\emph on`n" + ($line * 15) + "\emph default`n\end_layout`n"
+    $stream = [IO.StreamWriter]::new($proseFile,$false,[Text.UTF8Encoding]::new($false))
+    try {
+        $stream.Write($sample.Substring(0,$sample.IndexOf($body)))
+        $batch = $section * 1024
+        $withHit = $batch.Remove(0, $section.Length).Insert(0, $section.Replace('ordinary', 'distinct'))
+        for ($i=0; $i -lt 64; $i++) {
+            if ($i % 8 -eq 4) { $stream.Write($withHit) } else { $stream.Write($batch) }
+        }
+        $stream.Write($sample.Substring($sample.IndexOf($body)+$body.Length))
+    } finally { $stream.Dispose() }
     $millionParagraph = "\begin_layout Standard`nA`n\emph on`nstyled`n\emph default`ndone`n\series bold`nend`n\end_layout`n"
     Set-Content -LiteralPath $million -Encoding utf8NoBOM -Value $sample.Replace($body, $millionParagraph * 125000)
 }
@@ -728,6 +720,16 @@ if ($LargeEdits) {
     $cases['1M descendant set'] = 'set', $edit, 'layout text:property(emph):last', 'Revised'
 }
 if ($LargeReads) {
+    $cases['64MiB shallow dump'] = 'dump', $proseFile, '--depth', '2'
+    $cases['64MiB full dump'] = 'dump', $proseFile
+    $cases['64MiB all paragraphs'] = 'read', $proseFile, 'layout[Standard]'
+    $cases['64MiB all prose'] = 'read', $proseFile, 'layout[Standard]', '--text-only'
+    $cases['64MiB rare paragraphs'] = 'read', $proseFile, 'layout:contains(distinct)'
+    $cases['64MiB rare prose'] = 'read', $proseFile, 'layout:contains(distinct)', '--text-only'
+    $cases['64MiB sparse stride'] = 'read', $proseFile, 'layout:nth-match(8192n+3)'
+    $cases['1M raw text'] = 'read', $million, 'text'
+    $cases['1M all paragraphs'] = 'read', $million, 'layout'
+    $cases['1M styled prose'] = 'read', $million, 'layout:property(emph)', '--count', '--text-only'
     $cases['64MiB layout count'] = 'read', $proseFile, 'layout[Standard]', '--count'
     $cases['64MiB styled count'] = 'read', $proseFile, 'text:property(emph)', '--count'
     $cases['64MiB layout last'] = 'read', $proseFile, 'layout:last'
