@@ -13,6 +13,15 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
   const authors = Array.from(menu.querySelectorAll<HTMLInputElement>("input[name=author]"));
   const changeSelector = "ins.change-inserted, del.change-deleted";
   const hidden = new Set<HTMLInputElement>();
+  // A click can cross a save notification. The host ignores events
+  // carrying the old page number, so confirm the latest choice once
+  // under the new page number, even after a text-only save.
+  let lastChoice: AuthorFilter | undefined;
+  function confirmAuthors() {
+    if (lastChoice === undefined) return;
+    post({type:"changeAuthors", authors:lastChoice});
+    lastChoice = undefined;
+  }
   // The CLI initially shows all edits. Only disclosures need a decoration on first paint.
   function decorate(chip: HTMLElement) {
     const owner = chip.closest(changeSelector);
@@ -132,6 +141,13 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
       if (hidden.size && replaced.size) applyFilter(true, replaced);
       return;
     }
+    if (lastChoice !== undefined) {
+      if (lastChoice !== null) {
+        const available = new Set(rows.map(row => row.name));
+        lastChoice = lastChoice.filter(name => available.has(name));
+      }
+      selected = lastChoice;
+    }
     function addBox(label: string, checked: boolean) {
       const item = document.createElement("label");
       const box = document.createElement("input");
@@ -201,7 +217,8 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
       for (const box of authors) box.checked = all.checked;
     }
     applyFilter();
-    post({ type: "changeAuthors", authors: all?.checked ? null : authors.filter(box => box.checked).map(box => box.value) });
+    lastChoice = all?.checked ? null : authors.filter(box => box.checked).map(box => box.value);
+    post({ type: "changeAuthors", authors: lastChoice });
   });
   controls.addEventListener("keydown", event => {
     if (event.key === "Escape" && !menu.hidden) {
@@ -264,5 +281,5 @@ export function bindChangeMenu(post: (message: unknown) => void, updateFocus: ()
     }
   }
   applyFilter();
-  return { setMode, revealTarget, refresh, revisedRows };
+  return { setMode, revealTarget, refresh, revisedRows, confirmAuthors };
 }

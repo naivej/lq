@@ -416,6 +416,48 @@ describe("Changes menu", () => {
       }), {numRuns:24});
   });
 
+  it("keeps author clicks made while the next checklist is in flight", async () => {
+    const author = fc.constantFrom("Alice", "Bob");
+    await fc.assert(fc.asyncProperty(fc.array(author,{minLength:1,maxLength:8}),fc.boolean(), fc.boolean(),
+      async (clicks, accepting, initiallyAll) => {
+        function page(pending: boolean) {
+          const changes:LiveChangeEntry[] = [];
+          const rows = ["Alice", pending ? "Carol" : "", "Bob", "Alice"].map((name,i) => {
+            const id = "tok-"+(i+1);
+            const open = `<div class="standard" id="${id}" data-ref="${id}">`;
+            if (!name) return open+"accepted</div>";
+            const ordinal = changes.length+1;
+            const anchorId = "change-"+ordinal;
+            changes.push({type:"inserted",ordinal,anchorId,ts:"1",author:name,snippet:"edit"});
+            return open+`<ins class="change-inserted change-author-1" id="${anchorId}" data-ref="${anchorId}">edit</ins></div>`;
+          });
+          return {html:rows.join(""),changes,diagnostics:[]} as unknown as LiveRender & {changes:LiveChangeEntry[]};
+        }
+        const a = page(accepting), b = page(!accepting);
+        const update = pageUpdate(a,b);
+        assert.ok(update?.reviewerEdit);
+        const selected = initiallyAll ? null : [];
+        const ui = controls(a.html,a.changes,selected,"tracked",3);
+        try {
+          // Simulate the host committing page 4 before the page 3 clicks arrive.
+          for (const name of clicks) ui.tick(name);
+          const pending = ui.messages.at(-1);
+          assert.equal(pending.type,"changeAuthors");
+          const expected = pending.authors?.filter((name:string) => b.changes.some(c=>c.author === name)) ?? null;
+          ui.receive({type:"refreshText",base:"3",page:"4",...update,selected});
+          const fresh = controls(b.html,b.changes,expected,"tracked",4);
+          try {
+            const state = (view: typeof ui) => [...view.doc.querySelectorAll<HTMLInputElement>("input[name=author]")].map(box=>[box.value,box.checked]);
+            assert.deepEqual(state(ui),state(fresh));
+            assert.equal(ui.$("article").innerHTML,fresh.$("article").innerHTML);
+            assert.deepEqual(ui.messages.at(-2),{type:"changeAuthors",authors:expected,page:"4"});
+            assert.deepEqual(ui.messages.at(-1),{type:"ready",page:"4"});
+          } finally { fresh.window.close(); }
+          await Promise.resolve();
+        } finally { ui.window.close(); }
+      }), {numRuns:22});
+  });
+
   it("keeps reviewer decorations outside a restyled paragraph untouched", () => {
     fc.assert(fc.property(fc.array(fc.boolean(), {minLength:6, maxLength:40}), fc.boolean(),
       fc.constantFrom("tracked", "original", "clean") as fc.Arbitrary<ChangeViewMode>, (deleted, reverse, mode) => {

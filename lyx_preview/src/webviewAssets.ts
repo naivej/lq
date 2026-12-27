@@ -133,6 +133,7 @@ export const script = `(function () {
       if (msg.stale) setBanner("stale", "Unsaved edits — save to refresh the preview.");
       else if (msg.warning) setBanner("warning", msg.warning);
       else document.getElementById("lyx-banner")?.remove();
+      changeMenu.confirmAuthors();
       post({ type: "ready" });
       return;
     }
