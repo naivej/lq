@@ -487,8 +487,15 @@ pub fn push_warning(message: impl Into<String>) {
     warnings_lock().push(message.into());
 }
 
-fn take_warnings() -> Vec<String> {
-    std::mem::take(&mut *warnings_lock())
+/// A streamed result can discover a warning while formatting its last
+/// element. Drain after serializing the data, in the usual response order.
+struct Warnings;
+
+impl Serialize for Warnings {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let warnings = std::mem::take(&mut *warnings_lock());
+        warnings.serialize(serializer)
+    }
 }
 
 fn clear_warnings() {
@@ -506,7 +513,7 @@ pub(super) fn with_line(mut object: Value, line: Option<u32>) -> Value {
 struct Response<T> {
     #[serde(flatten)]
     data: T,
-    warnings: Vec<String>,
+    warnings: Warnings,
 }
 
 pub fn print_json(data: impl Serialize) {
@@ -515,7 +522,7 @@ pub fn print_json(data: impl Serialize) {
             out,
             &Response {
                 data,
-                warnings: take_warnings(),
+                warnings: Warnings,
             },
         )
     })
@@ -528,7 +535,7 @@ pub fn print_compact_json(data: impl Serialize) {
             out,
             &Response {
                 data,
-                warnings: take_warnings(),
+                warnings: Warnings,
             },
         )
     })

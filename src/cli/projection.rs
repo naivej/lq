@@ -14,13 +14,13 @@ use serde::ser::{Serialize, SerializeSeq, Serializer};
 /// share it and are emitted in preorder, before the next sibling.
 pub(super) fn visit_selected(
     source: &str,
-    mut selector: Selection<'_>,
+    selector: &Selection<'_>,
     mut visit: impl FnMut(&Document, NodeId, TextRegion),
 ) -> Result<(), CliError> {
     let mut tree = TreeBuilder::new();
     let mut selected_nodes = Vec::new();
     let mut root = None;
-    visit_regions(source, |depth, line, kind, region| {
+    visit_regions(source, |index, depth, line, kind, region| {
         if root.is_some_and(|start| depth <= start) {
             for (id, region) in selected_nodes.drain(..) {
                 visit(&tree.doc, id, region);
@@ -28,7 +28,7 @@ pub(super) fn visit_selected(
             tree.clear();
             root = None;
         }
-        let selected = selector.next_matches(kind);
+        let selected = selector.matches(index, kind);
         if selected || root.is_some() {
             let start = *root.get_or_insert(depth);
             let id = tree.push(depth - start, line, kind);
@@ -63,8 +63,9 @@ pub(super) struct ReadRegion {
 /// excerpts. Closing a region restores the enclosing block's marker.
 pub(super) fn visit_regions<'a>(
     text: &'a str,
-    mut visit: impl FnMut(usize, u32, Syntax<'a>, ReadRegion),
+    mut visit: impl FnMut(usize, usize, u32, Syntax<'a>, ReadRegion),
 ) -> Result<(), CliError> {
+    let mut index = 0;
     let mut regions = vec![(TextRegion::Current, TextRegion::Current, false)];
     visit_document(text, |depth, line, kind| {
         regions.truncate(depth + 1);
@@ -75,6 +76,7 @@ pub(super) fn visit_regions<'a>(
             current
         };
         visit(
+            index,
             depth,
             line,
             kind,
@@ -83,6 +85,7 @@ pub(super) fn visit_regions<'a>(
                 selected,
             },
         );
+        index += 1;
         match kind {
             Syntax::Block { tag, .. } => {
                 regions.push((current, current, collects_text(tag, in_layout)))
@@ -102,16 +105,16 @@ pub(super) struct Projection<'a> {
 }
 
 impl<'a> Projection<'a> {
-    pub fn scan(text: &'a str, mut selector: Selection<'_>) -> Result<Self, CliError> {
+    pub fn scan(text: &'a str, selector: Selection<'_>) -> Result<Self, CliError> {
         let mut data = Self {
             rows: Vec::new(),
             matches: Vec::new(),
         };
         let mut stack = vec![None];
-        visit_regions(text, |depth, line, kind, region| {
+        visit_regions(text, |index, depth, line, kind, region| {
             data.close(&mut stack, depth + 1);
             let parent = stack[depth];
-            let selected = selector.next_matches(kind);
+            let selected = selector.matches(index, kind);
             let row = (selected || parent.is_some()).then(|| {
                 let index = data.rows.len();
                 data.rows.push(Row {

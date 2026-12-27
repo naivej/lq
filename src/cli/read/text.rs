@@ -1,73 +1,102 @@
 //! The selector engine and the streaming structural reader share the
 //! same excerpt formatter, count semantics and UTF-16 output warning.
 use crate::ast::{Document, NodeId, Syntax};
-use crate::cli::common::{CliError, print_json, push_warning};
+use crate::cli::common::{print_json, push_warning};
 use crate::cli::projection::visit_selected;
 use crate::excerpt::extract_all_text;
-use crate::query::Selection;
+use crate::parser::visit_document;
+use crate::query::{Selection, Tally};
 use crate::text_utils::{
     TextRegion, advance_region, is_change_marker_key, is_paragraph_block, separate_paragraph,
 };
-use serde_json::{Map, Value, json};
+use serde::{Serialize, Serializer};
+use std::collections::BTreeMap;
+use std::fmt;
 
-pub(super) struct TextOutput {
-    text: String,
-    count: Option<Map<String, Value>>,
-    matches: usize,
+#[derive(Serialize)]
+struct Output<T> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<BTreeMap<String, usize>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<u32>,
+    text: T,
 }
 
-impl TextOutput {
-    pub(super) fn new(count: bool) -> Self {
-        Self {
-            text: String::new(),
-            count: count.then(Map::new),
-            matches: 0,
-            line: None,
-        }
-    }
+type Emit<'a> = dyn FnMut(&Document, NodeId, TextRegion) + 'a;
 
-    pub(super) fn add(&mut self, doc: &Document, id: NodeId, region: TextRegion) {
-        if let Some(tally) = &mut self.count {
-            // Each selected subtree is discarded after formatting.
-            let key = doc.kind(id).label().to_string();
-            let entry = tally.entry(key).or_insert(Value::Null);
-            *entry = json!(entry.as_u64().unwrap_or_default() + 1);
-        }
-        self.matches += 1;
-        self.line = doc.line(id);
-        let text = text_of_node(doc, id, region);
-        if !text.is_empty() {
-            if !self.text.is_empty() {
-                self.text.push_str("\n\n");
+struct Excerpts<F>(F);
+
+impl<F: Fn(&mut Emit<'_>)> Serialize for Excerpts<F> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // serde_json escapes each fragment directly into the output buffer.
+        serializer.collect_str(self)
+    }
+}
+
+impl<F: Fn(&mut Emit<'_>)> fmt::Display for Excerpts<F> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut units = 0;
+        let mut matches = 0;
+        let mut result = Ok(());
+        (self.0)(&mut |doc, id, region| {
+            if result.is_err() {
+                return;
             }
-            self.text.push_str(&text);
-        }
-    }
-
-    pub(super) fn print(mut self, source_lines: bool) {
-        self.text.push('\n');
-        let units = self.text.encode_utf16().count();
+            matches += 1;
+            let text = text_of_node(doc, id, region);
+            if !text.is_empty() {
+                if units != 0 {
+                    units += 2;
+                    result = out.write_str("\n\n");
+                }
+                units += text.encode_utf16().count();
+                result = result.and_then(|()| out.write_str(&text));
+            }
+        });
+        result?;
+        out.write_str("\n")?;
+        units += 1;
         if units > 10 * 1024 {
             let size_kb = (units + 512) / 1024;
             push_warning(format!(
-                "--text-only output is {size_kb}KB across {} nodes. Consider a more specific selector to reduce noise.",
-                self.matches
+                "--text-only output is {size_kb}KB across {matches} nodes. Consider a more specific selector to reduce noise."
             ));
         }
-        let mut result = Map::new();
-        result.insert("text".into(), Value::String(self.text));
-        if let Some(count) = self.count {
-            result.insert("count".into(), Value::Object(count));
-        }
-        if source_lines
-            && self.matches == 1
-            && let Some(line) = self.line
-        {
-            result.insert("line".into(), json!(line));
-        }
-        print_json(Value::Object(result));
+        Ok(())
     }
+}
+
+fn print(count: Option<BTreeMap<String, usize>>, line: Option<u32>, visit: impl Fn(&mut Emit<'_>)) {
+    print_json(Output {
+        count,
+        line,
+        text: Excerpts(visit),
+    });
+}
+
+pub(super) fn read_nodes(
+    doc: &Document,
+    nodes: &[NodeId],
+    region: &dyn Fn(NodeId) -> TextRegion,
+    count: bool,
+    source_lines: bool,
+) {
+    let count = count.then(|| {
+        let mut tally = Tally::default();
+        for &id in nodes {
+            tally.add(doc.kind(id).label(), 1);
+        }
+        tally.finish()
+    });
+    let line = match nodes {
+        &[id] if source_lines => doc.line(id),
+        _ => None,
+    };
+    print(count, line, |emit| {
+        for &id in nodes {
+            emit(doc, id, region(id));
+        }
+    });
 }
 
 pub(super) fn read_selected(
@@ -75,14 +104,32 @@ pub(super) fn read_selected(
     selector: Selection<'_>,
     count: bool,
     source_lines: bool,
-) -> Result<(), CliError> {
-    let mut output = TextOutput::new(count);
-    visit_selected(source, selector, |doc, id, region| {
-        output.add(doc, id, region)
-    })?;
-    // Do not publish a prefix when a trailing delimiter was malformed.
-    output.print(source_lines);
-    Ok(())
+) {
+    // Metadata precedes the text in the JSON envelope. Most reads need
+    // neither a label tally nor an individual source location.
+    let locate = source_lines && selector.count() == Some(1);
+    let mut tally = count.then(Tally::default);
+    let mut line = None;
+    if count || locate {
+        let mut index = 0;
+        visit_document(source, |_, number, kind| {
+            if selector.matches(index, kind) {
+                if let Some(tally) = &mut tally {
+                    tally.add(kind.label(), 1);
+                }
+                if locate {
+                    line = Some(number);
+                }
+            }
+            index += 1;
+        })
+        .expect("validated read selection");
+    }
+    print(tally.map(Tally::finish), line, |emit| {
+        visit_selected(source, &selector, emit)
+            .map_err(|e| e.message)
+            .expect("validated read selection");
+    });
 }
 
 fn block_prefix(doc: &Document, id: NodeId) -> String {

@@ -73,9 +73,13 @@ pub(super) fn run_read(
             });
             return Ok(());
         }
-    } else if let Some(selected) = plan.select(&source).map_err(parse_error)? {
+    } else if let Some(selected) = match plan.direct() {
+        Some(direct) if !text_only => Some(direct),
+        _ => plan.select(&source).map_err(parse_error)?,
+    } {
         if text_only {
-            return text::read_selected(&source, selected, count, source_lines);
+            text::read_selected(&source, selected, count, source_lines);
+            return Ok(());
         }
         let rows = super::projection::Projection::scan(&source, selected)?;
         print_json(Read {
@@ -141,11 +145,7 @@ fn print_nodes(
     source_lines: bool,
 ) {
     if text_only {
-        let mut output = text::TextOutput::new(count);
-        for &node in nodes {
-            output.add(ast, node, region(node));
-        }
-        output.print(source_lines);
+        text::read_nodes(ast, nodes, region, count, source_lines);
     } else {
         let data = Sequence(|| {
             nodes.iter().map(|&node| {

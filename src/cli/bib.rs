@@ -136,7 +136,7 @@ fn collect_bib_paths(file_path: &str) -> Result<Vec<PathBuf>, CliError> {
     let selected = plan.direct().expect("an inset match is decided on entry");
     let mut found = false;
     let mut databases = Vec::new();
-    visit_selected(&source, selected, |doc, node, _| {
+    visit_selected(&source, &selected, |doc, node, _| {
         found = true;
         if let Some(value) = inset_param(doc, node, "bibfiles") {
             databases.push(value.to_owned());

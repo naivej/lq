@@ -98,18 +98,21 @@ impl<'p> Ranks<'p> {
 /// same scanner events using the matches recorded on the first pass.
 pub(crate) enum Selection<'a> {
     Direct(&'a ScanPlan),
-    Recorded { matches: Matches, next: usize },
+    Recorded(Matches),
 }
 
 impl Selection<'_> {
-    pub(crate) fn next_matches(&mut self, kind: Syntax<'_>) -> bool {
+    pub(crate) fn matches(&self, index: usize, kind: Syntax<'_>) -> bool {
         match self {
             Self::Direct(plan) => plan.structural_match(kind),
-            Self::Recorded { matches, next } => {
-                let found = matches.contains(*next);
-                *next += 1;
-                found
-            }
+            Self::Recorded(matches) => matches.contains(index),
+        }
+    }
+
+    pub(crate) fn count(&self) -> Option<usize> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Recorded(matches) => Some(matches.count()),
         }
     }
 }
@@ -120,12 +123,8 @@ impl ScanPlan {
     }
 
     pub(crate) fn select(&self, text: &str) -> Result<Option<Selection<'_>>, ParseError> {
-        if let Some(selection) = self.direct() {
-            return Ok(Some(selection));
-        }
-        Ok(self
-            .record(text, |_| {})?
-            .map(|matches| Selection::Recorded { matches, next: 0 }))
+        // The output writer can start only after checking the last delimiter.
+        Ok(self.record(text, |_| {})?.map(Selection::Recorded))
     }
 
     fn record<'a>(

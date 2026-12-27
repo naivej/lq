@@ -48,10 +48,10 @@ fn positions(text: &str, selector: &str) -> (Vec<usize>, Vec<usize>) {
     }
     let plan = ScanPlan::parse(selector, true).expect("streamable selector arms");
     let mut actual = Vec::new();
-    let mut selection = plan.select(text).unwrap().unwrap();
+    let selection = plan.select(text).unwrap().unwrap();
     let mut pos = 0;
     visit_document(text, |_, _, kind| {
-        if selection.next_matches(kind) {
+        if selection.matches(pos, kind) {
             actual.push(pos);
         }
         pos += 1;

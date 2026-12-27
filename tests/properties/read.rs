@@ -572,4 +572,48 @@ proptest! {
             prop_assert_eq!(read(&selector), expected, "{}", selector);
         }
     }
+
+    #[test]
+    fn streamed_text_has_one_escaped_value_and_counts_empty_matches(
+        parts in prop::collection::vec(
+            prop::sample::select(vec!["", "  ", "ž", "\u{1}♥", "x\"y", "日🔎", "a\tb"]),
+            1..14,
+        ),
+        pad in prop::sample::select(vec![0usize, 2_000, 261_999, 410_000]),
+        count in any::<bool>(),
+        source_lines in any::<bool>(),
+        crlf in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":source_lines}));
+        let mut file = format!(
+            "#LyX\n\\begin_document\n\\begin_body\n#{}\n",
+            "x".repeat(pad)
+        );
+        let mut fragments = Vec::new();
+        for text in &parts {
+            file.push_str(&format!("\\begin_layout Standard\n{text}\n\\end_layout\n"));
+            if !text.trim().is_empty() {
+                fragments.push(text.trim());
+            }
+        }
+        file.push_str("\\end_body\n\\end_document\n");
+        let path = env.write_file(
+            "pieces.lyx",
+            &if crlf {
+                file.replace('\n', "\r\n")
+            } else {
+                file
+            },
+        );
+        let mut args = vec!["read", path_arg(&path), "layout text", "--text-only"];
+        let mut expected = json!({"text":format!("{}\n", fragments.join("\n\n")), "warnings":[]});
+        if count {
+            args.push("--count");
+            expected["count"] = json!({"text": parts.len()});
+        }
+        if source_lines && parts.len() == 1 {
+            expected["line"] = json!(6);
+        }
+        prop_assert_eq!(env.run(&args), expected);
+    }
 }
