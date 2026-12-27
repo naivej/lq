@@ -1,7 +1,7 @@
 //! Read one selected subtree. A block can satisfy its predicates at close,
 //! but its ordinal is the position of its opener. Do not assign ranks to
 //! later nodes until all earlier possible matches have been decided.
-use super::{FlatSelector, Scan};
+use super::{Scan, ScanPlan};
 use crate::ast::{Document, NodeKind};
 use crate::parser::{
     ParseError, TreeBuilder,
@@ -11,7 +11,7 @@ use crate::query::{Positions, SelectorPart};
 use crate::text_utils::TextRegion;
 use std::rc::Rc;
 
-impl FlatSelector {
+impl ScanPlan {
     pub(crate) fn single(&self) -> Option<Single<'_>> {
         if self.results != self.ordered || self.ordered.count_ones() != 1 {
             return None;

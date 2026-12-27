@@ -4,7 +4,7 @@ use super::common::{CliError, ParsedArgs, Sequence, print_json, read_lyx_source}
 use super::projection::visit_selected;
 use crate::bib::{bibliography_filenames, for_each_record};
 use crate::paths::resolve_document_asset;
-use crate::query::FlatSelector;
+use crate::query::ScanPlan;
 use crate::text_utils::inset_param;
 use regex::RegexSetBuilder;
 use serde::Serialize;
@@ -131,8 +131,8 @@ fn lyx_dir(file_path: &str) -> PathBuf {
 
 fn collect_bib_paths(file_path: &str) -> Result<Vec<PathBuf>, CliError> {
     let source = read_lyx_source(file_path)?;
-    let plan = FlatSelector::parse("inset[CommandInset bibtex]", false)
-        .expect("a structural inset selector");
+    let plan =
+        ScanPlan::parse("inset[CommandInset bibtex]", false).expect("a structural inset selector");
     let selected = plan
         .select(&source)
         .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;

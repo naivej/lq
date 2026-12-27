@@ -1,4 +1,4 @@
-//! Read flat unions of structural, style and change tests without a tree.
+//! Read unions of structural, style and change tests without a tree.
 //! Track which tests hold at the current cursor. At block close combine
 //! the state on entry with the tests witnessed on actual descendant prose.
 mod counts;
@@ -14,12 +14,13 @@ use crate::ast::{NodeKind, NodeLabel, Syntax};
 use crate::parser::{ParseError, stream::Window, visit_document};
 use crate::text_utils::{TextRegion, advance_region, branches::HiddenInsets};
 use crate::traversal::collects_text;
-use filters::{Filter, Visibility};
+use filters::{Ancestor, Filter, Visibility};
 use phrases::{Hits, Phrase};
 
 #[derive(Default)]
-pub(crate) struct FlatSelector {
+pub(crate) struct ScanPlan {
     filters: Vec<Filter>,
+    ancestors: Vec<Ancestor>,
     results: u64,
     structural: bool,
     ordered: u64,
@@ -41,6 +42,7 @@ struct State {
 #[derive(Clone, Copy)]
 struct Frame {
     position: usize,
+    path: u64,
     entry: State,
     cursor: State,
     prose: u64,
@@ -97,13 +99,13 @@ impl Matches {
 /// Only positional arms need independent ranks. Other arms contribute
 /// directly to the final set, even when the same node satisfies both.
 struct Ranks<'p> {
-    plan: &'p FlatSelector,
+    plan: &'p ScanPlan,
     union: Matches,
     candidates: Vec<Matches>,
 }
 
 impl<'p> Ranks<'p> {
-    fn new(plan: &'p FlatSelector) -> Self {
+    fn new(plan: &'p ScanPlan) -> Self {
         let mut candidates = Vec::new();
         if plan.ordered != 0 {
             candidates.resize_with(plan.filters.len(), Matches::default);
@@ -138,7 +140,7 @@ impl<'p> Ranks<'p> {
 /// first be satisfied by its last descendant. In that case replay the
 /// same scanner events using the matches recorded on the first pass.
 pub(crate) enum Selection<'a> {
-    Direct(&'a FlatSelector),
+    Direct(&'a ScanPlan),
     Recorded { matches: Matches, next: usize },
 }
 
@@ -155,7 +157,7 @@ impl Selection<'_> {
     }
 }
 
-impl FlatSelector {
+impl ScanPlan {
     fn direct(&self) -> Option<Selection<'_>> {
         (self.structural && self.ordered == 0).then_some(Selection::Direct(self))
     }
@@ -257,14 +259,14 @@ impl FlatSelector {
 /// The current block and all ancestor state survive a physical read.
 /// Syntax borrows the input for the whole pass except at window boundaries.
 struct Scan<'p, K> {
-    plan: &'p FlatSelector,
+    plan: &'p ScanPlan,
     frames: Vec<(K, Frame)>,
     cursors: Vec<[usize; 2]>,
     next: usize,
 }
 
 impl<'p, K> Scan<'p, K> {
-    fn new(plan: &'p FlatSelector, root: K) -> Self {
+    fn new(plan: &'p ScanPlan, root: K) -> Self {
         let start = State {
             region: TextRegion::Current,
             styles: 0,
@@ -275,6 +277,7 @@ impl<'p, K> Scan<'p, K> {
                 root,
                 Frame {
                     position: 0,
+                    path: 0,
                     entry: start,
                     cursor: start,
                     prose: 0,
@@ -353,12 +356,14 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
         if let Syntax::Block { tag, args, .. } = kind {
             let private = hidden.is_some_and(|index| index.hidden(line, tag, args));
             let visibility = parent.visibility.enter(plan, tag, args, private);
+            let path = plan.enter(parent.path, kind);
             let entry = parent.cursor;
             let collect_text = collects_text(tag, parent.collect_text);
             self.frames.push((
                 kind,
                 Frame {
                     position,
+                    path,
                     entry,
                     cursor: entry,
                     prose: 0,
@@ -386,7 +391,7 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
         } else {
             0
         };
-        let found = plan.matches(kind, direct, 0, parent.visibility);
+        let found = plan.matches(kind, direct, 0, parent.visibility, parent.path);
         parent.descendants |= found;
         if found & plan.results != 0 {
             let region = if !parent.collect_text && matches!(kind, Syntax::Text(_)) {
@@ -414,19 +419,20 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
     fn close(&mut self, depth: usize, emit: &mut impl FnMut(usize, Syntax<'a>, u64, TextRegion)) {
         while self.frames.len() > depth + 1 {
             let (kind, mut frame) = self.frames.pop().unwrap();
+            let parent = &mut self.frames.last_mut().unwrap().1;
             let contains = frame.hits.finish(frame.entry.region);
             let found = self.plan.matches(
                 kind,
                 self.plan.active(frame.entry) | frame.prose | contains,
                 frame.descendants,
                 frame.visibility,
+                parent.path,
             );
             if found & self.plan.results != 0 {
                 emit(frame.position, kind, found, frame.entry.region);
             }
             // Only prose propagates. An empty styled inset matches its own
             // property filter but supplies no matching text to its parent.
-            let parent = &mut self.frames.last_mut().unwrap().1;
             parent.hits.include(frame.hits);
             parent.prose |= frame.prose;
             parent.descendants |= frame.descendants | found;

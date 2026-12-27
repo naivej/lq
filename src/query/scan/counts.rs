@@ -1,10 +1,10 @@
 //! Reduce matches to displayed labels without retaining the source.
-use super::{FlatSelector, NodeKind, Ranks, Scan};
+use super::{NodeKind, Ranks, Scan, ScanPlan};
 use crate::ast::{NodeLabel, Syntax};
 use crate::parser::{ParseError, stream::Window};
 use std::collections::{BTreeMap, HashMap};
 
-impl FlatSelector {
+impl ScanPlan {
     pub(crate) fn counter(&self) -> Counter<'_> {
         Counter {
             scan: Scan::new(self, NodeKind::Document),

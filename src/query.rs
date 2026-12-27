@@ -10,7 +10,7 @@ mod scan;
 use self::plan::{Part, Plan, Test};
 use self::positions::Positions;
 use self::relations::{is_ordinal, is_relation};
-pub(crate) use self::scan::{FlatSelector, Selection, Tally};
+pub(crate) use self::scan::{ScanPlan, Selection, Tally};
 use crate::ast::{Document, NodeId, Syntax};
 use crate::registry::{INLINE_PROPERTIES, is_inline_style_key};
 use crate::text_utils::direct::TextRun;

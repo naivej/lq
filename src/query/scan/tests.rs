@@ -46,7 +46,7 @@ fn positions(text: &str, selector: &str) -> (Vec<usize>, Vec<usize>) {
         expected.push(id.index() - 1);
         *counts.entry(doc.kind(id).label().to_string()).or_default() += 1;
     }
-    let plan = FlatSelector::parse(selector, true).expect("single-part arms");
+    let plan = ScanPlan::parse(selector, true).expect("streamable selector arms");
     let mut actual = Vec::new();
     let mut selection = plan.select(text).unwrap();
     let mut pos = 0;
@@ -275,6 +275,10 @@ proptest! {
                 "text:change(inserted)",
                 "layout[Standard]",
                 "inset[Foot]",
+                "layout text",
+                "document body layout:property(emph)",
+                "inset[Note] layout text",
+                "layout[Standard] inset[Foot] layout:contains('word')",
             ]),
             1..6,
         ),
@@ -291,7 +295,7 @@ proptest! {
                 .entry(doc.kind(id).label().to_string())
                 .or_default() += 1;
         }
-        let plan = FlatSelector::parse(&selector, true).unwrap();
+        let plan = ScanPlan::parse(&selector, true).unwrap();
         let mut counts = plan.counter();
         let indexed = plan.needs_visibility && text.contains("Branch ");
         let completed = crate::parser::stream::windows(
@@ -357,7 +361,7 @@ proptest! {
         if overlap {
             query.push_str(", text:property(emph), inset[Note]");
         }
-        let plan = FlatSelector::parse(&query, true).unwrap();
+        let plan = ScanPlan::parse(&query, true).unwrap();
         let mut counter = plan.counter();
         let mut expected = BTreeMap::<String, usize>::new();
         plan.counts(&text, |label, n| {
@@ -392,7 +396,7 @@ proptest! {
             }
         }
         let query = format!("layout:nth-match({stride}n+1), layout:last");
-        let plan = FlatSelector::parse(&query, true).unwrap();
+        let plan = ScanPlan::parse(&query, true).unwrap();
         let mut counter = plan.counter();
         let completed = crate::parser::stream::windows(
             text.as_bytes(),
@@ -455,7 +459,7 @@ proptest! {
         let ast = parse(&text, false).unwrap();
         let nodes = query(&ast, &selector).unwrap();
         let index = crate::traversal::TraversalIndex::regions(&ast);
-        let plan = FlatSelector::parse(&selector, false).unwrap();
+        let plan = ScanPlan::parse(&selector, false).unwrap();
         let mut single = plan.single().expect("single result");
         let complete = crate::parser::stream::windows(
             text.as_bytes(),
@@ -501,7 +505,7 @@ proptest! {
         text.push_str("\\begin_layout Standard\n");
         text.push_str(&"word\n".repeat(bytes * n));
         text.push_str("\\end_layout\n");
-        let plan = FlatSelector::parse(&format!("layout:nth-match({index})"), false).unwrap();
+        let plan = ScanPlan::parse(&format!("layout:nth-match({index})"), false).unwrap();
         let mut single = plan.single().unwrap();
         let complete =
             crate::parser::stream::windows(text.as_bytes(), bytes, |_| false, |w| single.visit(w))
@@ -663,5 +667,62 @@ proptest! {
             "{}",
             selector
         );
+    }
+
+    #[test]
+    fn ancestor_chains_follow_strict_paths_and_share_visibility_only_within_an_arm(
+        rows in prop::collection::vec(
+            (
+                0..5usize,
+                0..3usize,
+                0..3usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..7,
+        ),
+        selected in any::<bool>(),
+        arms in prop::collection::vec(
+            (
+                prop::sample::select(vec![
+                    "body",
+                    "document body",
+                    "layout",
+                    "layout layout",
+                    "layout[Plain]",
+                    "inset[Note]",
+                    "body inset[Note Comment]",
+                    "inset[Branch bar]",
+                    "layout[Standard] inset",
+                    "layout inset[Foot] layout",
+                    "body body",
+                    "text",
+                    "property[emph]",
+                    "unknown",
+                ]),
+                prop::sample::select(vec![
+                    "text",
+                    "layout",
+                    "inset",
+                    "text:change(inserted)",
+                    "text:note",
+                    "layout:contains('word')",
+                    "inset:not(layout:contains('suffix'))",
+                    "text:property(emph)",
+                    "layout:not(text)",
+                    "property[emph]",
+                ]),
+            ),
+            1..7,
+        ),
+    ) {
+        let text = source(rows, selected);
+        let selector = arms
+            .into_iter()
+            .map(|(prefix, target)| format!("{prefix} {target}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (expected, actual) = positions(&text, &selector);
+        prop_assert_eq!(actual, expected, "{}", selector);
     }
 }

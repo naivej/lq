@@ -9,7 +9,7 @@ use super::common::{
 use crate::annotated::Annotated;
 use crate::ast::{Document, NodeId};
 use crate::parser::ParseError;
-use crate::query::{FlatSelector, Tally, query_in_document_order};
+use crate::query::{ScanPlan, Tally, query_in_document_order};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::traversal::TraversalIndex;
 use std::collections::BTreeMap;
@@ -33,7 +33,7 @@ pub(super) fn run_read(
     source_lines: bool,
 ) -> Result<(), CliError> {
     let count_only = count && !text_only;
-    let Some(plan) = selector.and_then(|raw| FlatSelector::parse(raw, count_only)) else {
+    let Some(plan) = selector.and_then(|raw| ScanPlan::parse(raw, count_only)) else {
         let ast = load_lyx_full(file_path, false)?.ast;
         return read_tree(&ast, selector, count, text_only, source_lines);
     };

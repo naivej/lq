@@ -1,7 +1,6 @@
-//! Compile each single-part selector and its exclusions into tests at
-//! block close. A bit records whether any descendant satisfied that test.
-//! The general matcher handles relations and larger expressions.
-use super::{FlatSelector, Matches, phrases::Phrase};
+//! Test ancestors on entry and the target with its exclusions on exit.
+//! The general matcher handles sibling relations and larger expressions.
+use super::{Matches, ScanPlan, phrases::Phrase};
 use crate::ast::Syntax;
 use crate::query::{
     Part, Plan, Positions, SelectorPart, Test, is_ordinal, parse_selector, part_non_output_insets,
@@ -11,11 +10,20 @@ use crate::text_utils::{TextRegion, args_match_selector, invisible_inset_type};
 pub(super) struct Filter {
     pub(super) syntax: SelectorPart,
     bit: u64,
+    ancestor: u64,
     required: u64,
     excluded: u64,
     notes: Vec<Option<String>>,
     bare_text: bool,
     scope: Vec<String>,
+}
+
+/// One bit per step of a strict descendant chain. Siblings receive the
+/// same parent path, so a closed block cannot enable a later sibling.
+pub(super) struct Ancestor {
+    syntax: SelectorPart,
+    bit: u64,
+    previous: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -34,7 +42,7 @@ impl Visibility {
         self.permitted & filter != 0
     }
 
-    pub fn enter(self, plan: &FlatSelector, tag: &str, args: Option<&str>, hidden: bool) -> Self {
+    pub fn enter(self, plan: &ScanPlan, tag: &str, args: Option<&str>, hidden: bool) -> Self {
         let mut permitted = self.permitted;
         if hidden {
             // An explicit Note or Branch in one arm never exposes its
@@ -76,7 +84,7 @@ impl Filter {
     }
 }
 
-impl FlatSelector {
+impl ScanPlan {
     pub(crate) fn parse(raw: &str, count_only: bool) -> Option<Self> {
         let groups = parse_selector(raw).ok()?;
         let compiled = Plan::new(&groups).ok()?;
@@ -85,18 +93,30 @@ impl FlatSelector {
             ..Self::default()
         };
         let mut next_test = 0;
-        for group in compiled.groups {
-            let mut parts = group.parts.into_iter();
-            let part = parts.next()?;
-            if parts.next().is_some() {
-                return None;
-            }
+        for mut group in compiled.groups {
+            let part = group.parts.pop()?;
             // Text unions retain arm order except for counts.
             if !count_only && groups.len() > 1 && part.syntax.tag.as_deref() == Some("text") {
                 return None;
             }
             let ordered = part.syntax.pseudos.iter().any(is_ordinal);
-            let bit = plan.add_filter(part, &[], &mut next_test)?;
+            let mut ancestor = 0;
+            let mut scope = Vec::new();
+            for step in group.parts {
+                if ordered || step.syntax.combinator.is_some() || !step.syntax.pseudos.is_empty() {
+                    return None;
+                }
+                plan.structural = false;
+                scope.extend(part_non_output_insets(&step.syntax).map(str::to_owned));
+                let bit = 1u64.checked_shl(plan.ancestors.len() as u32)?;
+                plan.ancestors.push(Ancestor {
+                    syntax: step.syntax.into_owned(),
+                    previous: ancestor,
+                    bit,
+                });
+                ancestor = bit;
+            }
+            let bit = plan.add_filter(part, &scope, ancestor, &mut next_test)?;
             plan.results |= bit;
             if ordered {
                 plan.ordered |= bit;
@@ -109,6 +129,7 @@ impl FlatSelector {
         &mut self,
         part: Part<'_>,
         enclosing: &[String],
+        ancestor: u64,
         next_test: &mut u32,
     ) -> Option<u64> {
         if part.syntax.combinator.is_some() || !part.relations.is_empty() {
@@ -136,7 +157,7 @@ impl FlatSelector {
 
         for test in part.tests {
             match test {
-                Test::Not(inner) => excluded |= self.add_filter(*inner, &scope, next_test)?,
+                Test::Not(inner) => excluded |= self.add_filter(*inner, &scope, 0, next_test)?,
                 Test::Note(note) => notes.push(note),
                 Test::Contains(search) => {
                     phrases.push((search.into_needle(), require(next_test, &mut required)?))
@@ -164,6 +185,7 @@ impl FlatSelector {
         self.filters.push(Filter {
             syntax: part.syntax.into_owned(),
             bit,
+            ancestor,
             required,
             excluded,
             notes,
@@ -171,6 +193,17 @@ impl FlatSelector {
             scope,
         });
         Some(bit)
+    }
+
+    pub(super) fn enter(&self, parent: u64, kind: Syntax<'_>) -> u64 {
+        let mut path = parent;
+        for step in &self.ancestors {
+            // Test the inherited path, never a bit set by the same opener.
+            if parent & step.previous == step.previous && step.syntax.matches_syntax(kind) {
+                path |= step.bit;
+            }
+        }
+        path
     }
 
     pub(super) fn structural_hits(&self, kind: Syntax<'_>) -> u64 {
@@ -192,10 +225,12 @@ impl FlatSelector {
         active: u64,
         descendants: u64,
         visibility: Visibility,
+        path: u64,
     ) -> u64 {
         let mut found = 0;
         for filter in &self.filters {
-            if active & filter.required == filter.required
+            if path & filter.ancestor == filter.ancestor
+                && active & filter.required == filter.required
                 // An exclusion containing a phrase can also reject the
                 // current block. Its inner filter was compiled first.
                 && (descendants | (found & self.with_contains)) & filter.excluded == 0
