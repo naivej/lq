@@ -476,4 +476,43 @@ proptest! {
         }
         prop_assert!(figures.next().is_none() && tables.next().is_none());
     }
+
+    // LyX 2.5.1's text export of Modules/Multilingual_Captions.lyx lists
+    // “Figure 1 (bilingual): German Title”. The three argument fields are
+    // editable in the caption without becoming part of the outliner text.
+    #[test]
+    fn bilingual_caption_arguments_remain_separate_from_the_figure_list(
+        short in any::<bool>(),
+        second_short in any::<bool>(),
+        titles in prop::collection::vec(("[a-zé]{3,12}", "[A-ZÄ字]{3,12}"), 1..6),
+    ) {
+        let header = "\\begin_local_layout\nInsetLayout Caption:Bicaption\n LabelString bilingual\n\
+             Argument 1\n LabelString \"Main Language Short Title\"\n EndArgument\n\
+             Argument 2\n LabelString \"Main Language Text\"\n Mandatory 1\n EndArgument\n\
+             Argument 3\n LabelString \"Second Language Short Title\"\n EndArgument\n\
+             End\n\\end_local_layout\n";
+        let mut body = String::new();
+        for (main, second) in &titles {
+            let mut contents = String::new();
+            if short {
+                contents.push_str(&plain_inset("Argument 1", &format!("Short {main}")));
+            }
+            contents.push_str(&plain_inset("Argument 2", &format!("Main {main}")));
+            if second_short {
+                contents.push_str(&plain_inset("Argument 3", &format!("Kurz {second}")));
+            }
+            contents.push_str(second);
+            let cap = inset("Caption Bicaption", &layout("Plain Layout", &contents));
+            let float = figure("Float figure", &layout("Plain Layout", &cap));
+            body.push_str(&layout("Standard", &float));
+        }
+        let (_, r) = render(header, &body);
+        prop_assert_eq!(r.navigate.figures.len(), titles.len());
+        for ((main, second), row) in titles.iter().zip(&r.navigate.figures) {
+            prop_assert_eq!(&row.text, second);
+            prop_assert!(r.html.contains(&format!(">Main {main}<")), "{}", r.html);
+            prop_assert_eq!(r.html.contains(&format!(">Short {main}<")), short);
+            prop_assert_eq!(r.html.contains(&format!(">Kurz {second}<")), second_short);
+        }
+    }
 }
