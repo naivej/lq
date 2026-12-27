@@ -26,7 +26,7 @@ use crate::tracked_changes::{
     paragraph_break_change, parse_change_marker, restore_paragraph_break, wrap_in_change_markers,
     wrap_with_tracking,
 };
-use crate::undo::{SnapshotMode, begin_snapshots};
+use crate::undo::{Checkpoint, SnapshotMode};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
@@ -132,6 +132,8 @@ pub fn run_insert(
         let modules: Vec<_> = layout_ctx.modules.iter().map(String::as_str).collect();
         get_schema_for_class(tc, &roots.search_paths, &modules, Some(&layout_ctx.local)).ok()
     });
+    // Templates are new nodes. Keep them outside the input checkpoint.
+    let before = Checkpoint::begin(doc);
     let mut templates: Vec<NodeId> = Vec::new();
     if let Some(raw_path) = flags.str("raw-file") {
         let raw = read_utf8_file(raw_path, &format!("Could not read --raw-file '{raw_path}'"))?;
@@ -257,7 +259,7 @@ pub fn run_insert(
     } else {
         SnapshotMode::OnNode
     };
-    let pre = begin_snapshots(doc, nodes, snap_mode);
+    let pre = before.snapshots(doc, nodes, snap_mode);
     let tracking = env.content_tracking(doc, &templates)?;
     if tracking.is_some() {
         ensure_tracking_changes_in_header(doc);

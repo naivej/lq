@@ -1,13 +1,16 @@
 //! Pre-mutation snapshots (Deno `undo.ts`). CLI `undo` command is S10.
 
+mod plan;
+mod storage;
+#[cfg(test)]
+mod tests;
+
 use crate::ast::{Document, NodeId, Syntax};
 use crate::cache::hash_text;
 use crate::paths::StatePaths;
 use crate::serializer::{Save, SavedLines};
 use crate::tracked_changes::get_header;
-mod storage;
-#[cfg(test)]
-mod tests;
+use plan::{Coverage, snapshot_entries};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -143,97 +146,6 @@ impl Checkpoint {
     ) -> Vec<SnapshotEntry> {
         snapshot_entries(doc, targets, mode, Coverage::Outermost, self.nodes)
     }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Coverage {
-    All,
-    Outermost,
-}
-
-/// A serialized parent already contains every descendant. During a CLI
-/// edit keep only the outermost paths. Library callers can also request
-/// individual children and restore their snapshots independently.
-struct Plan {
-    mode: SnapshotMode,
-    coverage: Coverage,
-    header: Option<NodeId>,
-    targets: Vec<usize>,
-    entries: Vec<(usize, SnapshotEntry)>,
-}
-
-impl Plan {
-    fn collect(&mut self, doc: &Document, parent: NodeId, path: &mut Vec<usize>, mut rank: usize) {
-        let children = match self.coverage {
-            Coverage::All => doc.children(parent),
-            Coverage::Outermost => doc.before_edit(parent).children,
-        };
-        let start = self.entries.len();
-        for (pos, &id) in children.iter().enumerate() {
-            // A library document can share children. Only the first
-            // occurrence of a target participates, as in find_node_path.
-            let first = std::mem::replace(&mut self.targets[id.index()], usize::MAX);
-            let block = match self.coverage {
-                Coverage::All => is_block(doc, id),
-                Coverage::Outermost => matches!(doc.before_edit(id).kind, Syntax::Block { .. }),
-            };
-            let mut own = if self.mode == SnapshotMode::OnParent || !block {
-                rank = rank.min(first);
-                usize::MAX
-            } else {
-                first
-            };
-            if self.header == Some(id) {
-                self.header = None;
-                // The implicit header follows all explicit targets.
-                own = own.min(usize::MAX - 1);
-            }
-            if block && (self.coverage == Coverage::All || rank == usize::MAX) {
-                path.push(pos);
-                self.collect(doc, id, path, own);
-                path.pop();
-            }
-        }
-        if rank != usize::MAX {
-            if self.coverage == Coverage::Outermost {
-                // A later sibling may have selected this container after
-                // some of its descendants were already collected.
-                self.entries.truncate(start);
-            }
-            self.entries.push((
-                rank,
-                SnapshotEntry {
-                    path: path.clone(),
-                    children: children.to_vec(),
-                },
-            ));
-        }
-    }
-}
-
-fn snapshot_entries(
-    doc: &Document,
-    nodes: &[NodeId],
-    mode: SnapshotMode,
-    coverage: Coverage,
-    count: usize,
-) -> Vec<SnapshotEntry> {
-    let mut targets = vec![usize::MAX; count];
-    for (order, &id) in nodes.iter().enumerate().rev() {
-        if let Some(rank) = targets.get_mut(id.index()) {
-            *rank = order;
-        }
-    }
-    let mut plan = Plan {
-        mode,
-        coverage,
-        header: get_header(doc),
-        targets,
-        entries: Vec::new(),
-    };
-    plan.collect(doc, doc.root(), &mut Vec::new(), usize::MAX);
-    plan.entries.sort_unstable_by_key(|(rank, _)| *rank);
-    plan.entries.into_iter().map(|(_, entry)| entry).collect()
 }
 
 fn resolve_file_path(file_path: &Path) -> String {

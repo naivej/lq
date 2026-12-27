@@ -320,6 +320,12 @@ impl Document {
         }
     }
 
+    /// A pristine source assigns IDs in preorder. Only the original
+    /// child lists retain that order after insertion or removal.
+    pub(crate) fn checkpoint_in_preorder(&self) -> bool {
+        self.originals.saved_input
+    }
+
     pub(crate) fn has_checkpoint(&self) -> bool {
         self.originals.saved_input || !self.originals.slots.is_empty()
     }
