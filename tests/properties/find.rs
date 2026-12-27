@@ -270,7 +270,8 @@ proptest! {
         args.push("--count");
         prop_assert_eq!(env.run(&args)["count"].as_u64(), Some(n as u64));
         args.pop();
-        args.extend(["--scope", "layout"]);
+        // Force a full-tree reference through the empty sibling range.
+        args.extend(["--scope", "layout, absent[Missing] ~ layout"]);
         let scoped = env.run(&args);
         prop_assert_eq!(scoped, result);
         args.push("--count");
@@ -357,7 +358,13 @@ proptest! {
         let file = env.write_lyx("nested.lyx", &body, &header);
         let path = path_arg(&file);
         let actual = env.run(&["find", path, "hit"]);
-        let expected = env.run(&["find", path, "hit", "--scope", "layout, inset[ERT]"]);
+        let expected = env.run(&[
+            "find",
+            path,
+            "hit",
+            "--scope",
+            "layout, inset[ERT], absent[Missing] ~ layout",
+        ]);
         prop_assert_eq!(&actual, &expected);
         let doc = parse(&fs::read_to_string(&file).unwrap(), false).unwrap();
         let mut previous = 0;

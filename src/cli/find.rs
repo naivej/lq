@@ -8,7 +8,7 @@ use super::common::{
 use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, Syntax};
 use crate::prose::{ErtLines, Prose, search_text};
-use crate::query::ScopedNodes;
+use crate::query::{BlockScope, ScopedNodes};
 use crate::text_utils::{ChangeContext, NonOutputIndex, find_body, inset_args};
 use regex::{Regex, RegexBuilder};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
@@ -366,12 +366,14 @@ pub(super) fn run_find(
     let count = flags.bool("count");
     let word = flags.bool("word");
     let scope = flags.str("scope");
+    let mut blocks = scope.and_then(BlockScope::parse);
+    let streamable = scope.is_none() || blocks.is_some();
     let pattern = Pattern::from_flags(flags);
     if count
-        && scope.is_none()
+        && streamable
         && let Ok(pattern) = &pattern
     {
-        let mut counter = scan::Counter::new(pattern, word);
+        let mut counter = scan::Counter::new(pattern, word, blocks.as_mut());
         if visit_lyx_windows(file_path, true, |window| counter.visit(window))?
             && let Some(total) = counter.finish()
         {
@@ -381,10 +383,16 @@ pub(super) fn run_find(
     }
     let source = read_lyx_source(file_path)?;
     let mut hits = Vec::new();
-    if scope.is_none()
+    if streamable
         && let Ok(pattern) = &pattern
-        && let Some((total, hidden)) =
-            scan::search(&source, pattern, word, (!count).then_some(&mut hits)).map_err(error)?
+        && let Some((total, hidden)) = scan::search(
+            &source,
+            pattern,
+            word,
+            blocks.as_mut(),
+            (!count).then_some(&mut hits),
+        )
+        .map_err(error)?
     {
         if count {
             print_json(json!({ "count": total }));

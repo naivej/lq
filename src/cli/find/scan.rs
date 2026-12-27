@@ -9,6 +9,7 @@ use crate::ast::Syntax;
 use crate::parser::stream::Window;
 use crate::parser::{DocumentSection, ParseError, TreeBuilder, visit_document};
 use crate::prose::Prose;
+use crate::query::BlockScope;
 use crate::text_utils::{ChangeContext, branches::HiddenInsets};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 
@@ -24,6 +25,7 @@ struct Walker<'p> {
     pattern: &'p Pattern<'p>,
     word: bool,
     hidden: HiddenInsets,
+    scope: Option<&'p mut BlockScope>,
     hits: Option<&'p mut Vec<u32>>,
     section: DocumentSection,
     body: bool,
@@ -35,12 +37,14 @@ impl<'p> Walker<'p> {
         pattern: &'p Pattern<'p>,
         word: bool,
         hidden: HiddenInsets,
+        scope: Option<&'p mut BlockScope>,
         hits: Option<&'p mut Vec<u32>>,
     ) -> Self {
         Self {
             pattern,
             word,
             hidden,
+            scope,
             hits,
             section: DocumentSection::default(),
             body: false,
@@ -69,6 +73,14 @@ impl<'p> Walker<'p> {
         line: u32,
         kind: Syntax<'a>,
     ) {
+        // An enclosing document or body can be the selected root. An
+        // explicit arm may also start inside a private branch or note.
+        let selected = match (self.scope.as_mut(), kind) {
+            (Some(scope), Syntax::Block { tag, args, .. }) => {
+                scope.enter(depth, kind, self.hidden.hidden(line, tag, args))
+            }
+            _ => true,
+        };
         if !self.section.visit(depth, kind, "body") {
             return;
         }
@@ -82,7 +94,7 @@ impl<'p> Walker<'p> {
             return;
         }
         self.close(frames, depth - 1);
-        // No frame inside a deleted or non-output inset, or outside the body.
+        // No frame inside a deleted inset or an implicitly hidden one.
         let Some(parent) = frames.get_mut(depth - 2) else {
             return;
         };
@@ -95,14 +107,14 @@ impl<'p> Walker<'p> {
             Syntax::Block { tag, args, .. }
                 if accepted
                     && !matches!(tag, "header" | "preamble")
-                    && !self.hidden.hidden(line, tag, args) =>
+                    && (self.scope.is_some() || !self.hidden.hidden(line, tag, args)) =>
             {
                 let ert = tag == "inset" && args.is_some_and(|arg| arg.trim() == "ERT");
                 let changes = parent.changes.enter();
                 frames.push(Frame {
                     line,
                     changes,
-                    search: (tag == "layout" || ert).then(|| Search::new(ert)),
+                    search: (selected && (tag == "layout" || ert)).then(|| Search::new(ert)),
                 });
             }
             _ => {}
@@ -116,9 +128,10 @@ pub(super) fn search(
     source: &str,
     pattern: &Pattern<'_>,
     word: bool,
+    scope: Option<&mut BlockScope>,
     hits: Option<&mut Vec<u32>>,
 ) -> Result<Option<(usize, HiddenInsets)>, ParseError> {
-    let mut walk = Walker::new(pattern, word, HiddenInsets::scan(source)?, hits);
+    let mut walk = Walker::new(pattern, word, HiddenInsets::scan(source)?, scope, hits);
     let mut frames = Vec::new();
     visit_document(source, |depth, line, kind| {
         walk.event(&mut frames, depth, line, kind)
@@ -133,9 +146,13 @@ pub(super) struct Counter<'p> {
 }
 
 impl<'p> Counter<'p> {
-    pub(super) fn new(pattern: &'p Pattern<'p>, word: bool) -> Self {
+    pub(super) fn new(
+        pattern: &'p Pattern<'p>,
+        word: bool,
+        scope: Option<&'p mut BlockScope>,
+    ) -> Self {
         Self {
-            walk: Walker::new(pattern, word, HiddenInsets::default(), None),
+            walk: Walker::new(pattern, word, HiddenInsets::default(), scope, None),
             frames: Vec::new(),
         }
     }

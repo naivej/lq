@@ -5,6 +5,7 @@ mod counts;
 mod single;
 pub(crate) use counts::Tally;
 mod filters;
+pub(crate) use filters::BlockScope;
 mod phrases;
 #[cfg(test)]
 mod tests;
@@ -318,7 +319,8 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
         if let Syntax::Block { tag, args, .. } = kind {
             let private = hidden.is_some_and(|index| index.hidden(line, tag, args));
             let visibility = parent.visibility.enter(plan, tag, args, private);
-            let path = plan.enter(parent.path, kind, &mut self.overlap);
+            let (path, overlap) = plan.enter(parent.path, kind);
+            self.overlap |= overlap;
             let entry = parent.cursor;
             let collect_text = collects_text(tag, parent.collect_text);
             self.frames.push((

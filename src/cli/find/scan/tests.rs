@@ -37,6 +37,16 @@ proptest! {
         regex in any::<bool>(),
         ignore in any::<bool>(),
         crlf in any::<bool>(),
+        scope in prop::sample::select(vec![
+            None,
+            Some("layout"),
+            Some("inset[Foot] layout"),
+            Some("inset[ERT]"),
+            Some("layout:note"),
+            Some("inset[Note Note], layout[Plain]"),
+            Some("document body"),
+            Some("inset[Foot], inset[Note Note] layout, inset[ERT]"),
+        ]),
     ) {
         let mut source = String::from("#LyX\n\\begin_document\n\\begin_body\n");
         for (kind, deleted, prefix) in rows {
@@ -65,13 +75,19 @@ proptest! {
         };
         let doc = parse(&source, false).unwrap();
         let visibility = NonOutputIndex::new(&doc, doc.root());
-        let expected = owners(&doc, &find_body(&doc), &visibility, None)
+        let selected = scope.map(|raw| crate::query::scoped_nodes(&doc, raw, &visibility).unwrap());
+        let expected = owners(&doc, &find_body(&doc), &visibility, selected.as_ref())
             .filter(|&node| matches_owner(&doc, node, &pattern, word))
             .count();
-        let mut counter = Counter::new(&pattern, word);
-        let complete = windows(source.as_bytes(), capacity, HiddenInsets::needs_index, |w| {
-            counter.visit(w)
-        }).unwrap();
+        let mut blocks = scope.map(|raw| BlockScope::parse(raw).unwrap());
+        let mut counter = Counter::new(&pattern, word, blocks.as_mut());
+        let complete = windows(
+            source.as_bytes(),
+            capacity,
+            HiddenInsets::needs_index,
+            |w| counter.visit(w),
+        )
+        .unwrap();
         prop_assert!(complete);
         prop_assert_eq!(counter.finish(), Some(expected));
     }

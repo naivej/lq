@@ -721,4 +721,64 @@ proptest! {
         let (expected, actual) = positions(&text, &selector);
         prop_assert_eq!(actual, expected, "{}", selector);
     }
+
+    #[test]
+    fn streaming_scopes_visit_the_same_blocks_as_subtree_unions(
+        rows in prop::collection::vec(
+            (
+                0..5usize,
+                0..3usize,
+                0..3usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..7,
+        ),
+        selected in any::<bool>(),
+        arms in prop::collection::vec(
+            prop::sample::select(vec![
+                "document",
+                "body",
+                "layout",
+                "inset",
+                "inset[Note]",
+                "inset[Note Comment] layout",
+                "inset[Note Note]",
+                "inset[Branch] layout",
+                "inset[Branch bar]",
+                "layout:note",
+                "body layout:note(Comment)",
+                "layout[Plain]",
+                "layout layout",
+                "inset[Foot]",
+                "body inset layout",
+                "property[emph]",
+                "layout text",
+                "text:note",
+                "inset:note(Note)",
+            ]),
+            1..7,
+        ),
+    ) {
+        use crate::query::{BlockScope, scoped_nodes};
+        let text = source(rows, selected);
+        let selector = arms.join(", ");
+        let doc = parse(&text, false).unwrap();
+        let visibility = crate::text_utils::NonOutputIndex::new(&doc, doc.root());
+        let expected = scoped_nodes(&doc, &selector, &visibility).unwrap();
+        let mut scope = BlockScope::parse(&selector).unwrap();
+        let hidden = HiddenInsets::scan(&text).unwrap();
+        for _ in 0..2 {
+            let mut index = 0;
+            visit_document(&text, |depth, line, kind| {
+                index += 1;
+                if let Syntax::Block { tag, args, .. } = kind {
+                    let id = crate::ast::NodeId::from_index(index);
+                    let selected = scope.enter(depth, kind, hidden.hidden(line, tag, args));
+                    assert_eq!(selected, expected.contains(id), "{selector} at line {line}");
+                }
+            })
+            .unwrap();
+        }
+    }
 }

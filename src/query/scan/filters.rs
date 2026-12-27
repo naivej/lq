@@ -197,19 +197,20 @@ impl ScanPlan {
         Some(bit)
     }
 
-    pub(super) fn enter(&self, parent: u64, kind: Syntax<'_>, overlap: &mut bool) -> u64 {
+    pub(super) fn enter(&self, parent: u64, kind: Syntax<'_>) -> (u64, bool) {
         let mut path = parent;
+        let mut overlap = false;
         for step in &self.ancestors {
             // Test the inherited path, never a bit set by the same opener.
             if parent & step.previous == step.previous && step.syntax.matches_syntax(kind) {
                 // Repeated anchors can reach a node by multiple paths. Its
                 // position then belongs to the general path matcher, which
                 // preserves duplicates until the last positional filter.
-                *overlap |= step.ordered && parent & step.bit != 0;
+                overlap |= step.ordered && parent & step.bit != 0;
                 path |= step.bit;
             }
         }
-        path
+        (path, overlap)
     }
 
     pub(super) fn structural_hits(&self, kind: Syntax<'_>) -> u64 {
@@ -254,5 +255,62 @@ impl ScanPlan {
             }
         }
         found
+    }
+}
+
+/// A search owner is in scope if it or an ancestor matched, and the
+/// matching arm permits every intervening hidden inset. Keep one mask
+/// per open block, including blocks outside the main body.
+pub(crate) struct BlockScope {
+    plan: ScanPlan,
+    open: Vec<ScopeFrame>,
+}
+
+#[derive(Clone, Copy)]
+struct ScopeFrame {
+    path: u64,
+    visibility: Visibility,
+    selected: u64,
+}
+
+impl BlockScope {
+    pub(crate) fn parse(selector: &str) -> Option<Self> {
+        let plan = ScanPlan::parse(selector, true)?;
+        // Ordinals, exclusions and tests on descendant prose are decided
+        // too late to know whether to search a paragraph on entry.
+        if plan.ordered != 0
+            || plan
+                .filters
+                .iter()
+                .any(|f| f.required != 0 || f.excluded != 0)
+        {
+            return None;
+        }
+        Some(Self {
+            plan,
+            open: Vec::new(),
+        })
+    }
+
+    pub(crate) fn enter(&mut self, depth: usize, kind: Syntax<'_>, hidden: bool) -> bool {
+        let Syntax::Block { tag, args, .. } = kind else {
+            return false;
+        };
+        self.open.truncate(depth);
+        let parent = self.open.last().copied().unwrap_or(ScopeFrame {
+            path: 0,
+            visibility: Visibility::ROOT,
+            selected: 0,
+        });
+        let visibility = parent.visibility.enter(&self.plan, tag, args, hidden);
+        let matches = self.plan.matches(kind, 0, 0, visibility, parent.path);
+        let selected = (parent.selected | matches) & visibility.permitted;
+        let (path, _) = self.plan.enter(parent.path, kind);
+        self.open.push(ScopeFrame {
+            path,
+            visibility,
+            selected,
+        });
+        selected != 0
     }
 }
