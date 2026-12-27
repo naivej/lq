@@ -7,9 +7,26 @@ use crate::paths::{TextReadError, read_text_file};
 use flate2::read::GzDecoder;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+#[derive(serde::Serialize)]
+pub(crate) struct ToolbarImage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+}
+
+impl ToolbarImage {
+    fn inline(src: String) -> Self {
+        Self {
+            key: None,
+            src: Some(src),
+        }
+    }
+}
 
 pub(crate) struct Icon {
     pub file: String,
@@ -24,7 +41,8 @@ pub(crate) struct Icons {
     aliases: Option<Vec<(String, String)>>,
     ipa: HashSet<String>,
     requests: HashMap<String, Icon>,
-    shared: Option<Vec<String>>,
+    shared: Option<Vec<ToolbarImage>>,
+    known: Option<HashSet<String>>,
     images: HashMap<String, Option<Rc<str>>>,
 }
 
@@ -37,21 +55,38 @@ impl Icons {
         }
     }
 
-    /// Only the VS Code pipe opts in. All bytes in the table come from
-    /// the two data URI encoders, so no document text can close a template.
-    pub fn finish(self, html: &mut String) {
-        if let Some(images) = self.shared
-            && !images.is_empty()
-        {
+    /// The extension retains only its preceding complete page. It can
+    /// offer at most 128 SHA-256 keys for already decoded toolbar images.
+    pub fn offer(&mut self, keys: &str) {
+        self.known = Some(
+            keys.as_bytes()
+                .as_chunks::<64>()
+                .0
+                .iter()
+                .take(128)
+                .filter_map(|chunk| std::str::from_utf8(chunk).ok().map(String::from))
+                .collect(),
+        );
+    }
+
+    /// A streaming client accepts images separately from the article.
+    /// Older column clients expand the template embedded in the page.
+    pub fn finish(self, html: &mut String) -> Vec<ToolbarImage> {
+        let images = self.shared.unwrap_or_default();
+        if self.known.is_some() {
+            return images;
+        }
+        if !images.is_empty() {
             html.push_str("<template data-lq-icons>");
             for (i, image) in images.iter().enumerate() {
                 if i != 0 {
                     html.push('\n');
                 }
-                html.push_str(image);
+                html.push_str(image.src.as_deref().expect("template images are complete"));
             }
             html.push_str("</template>");
         }
+        Vec::new()
     }
 
     pub fn lookup(
@@ -88,14 +123,14 @@ impl Icons {
                 .map(|name| format!("ipa/{name}"));
             for base in ipa.chain(candidates.iter().cloned()) {
                 let attr = self.images.entry(base.clone()).or_insert_with(|| {
-                    let src = load_icon(dir, &base, magick)?;
+                    let image = load_icon(dir, &base, magick, self.known.as_ref())?;
                     let attr = match self.shared.as_mut() {
                         Some(images) => {
                             let index = images.len();
-                            images.push(src);
+                            images.push(image);
                             format!(r#"data-lq-icon="{index}""#)
                         }
-                        None => format!(r#"src="{src}""#),
+                        None => format!(r#"src="{}""#, image.src?),
                     };
                     Some(Rc::from(attr))
                 });
@@ -113,7 +148,12 @@ impl Icons {
     }
 }
 
-fn load_icon(images: &Path, base: &str, magick: Option<&Path>) -> Option<String> {
+fn load_icon(
+    images: &Path,
+    base: &str,
+    magick: Option<&Path>,
+    known: Option<&HashSet<String>>,
+) -> Option<ToolbarImage> {
     // Info arguments are document text, never arbitrary paths.
     if base.contains(['\\', ':']) || base.split('/').any(|part| matches!(part, "" | "." | "..")) {
         return None;
@@ -124,10 +164,11 @@ fn load_icon(images: &Path, base: &str, magick: Option<&Path>) -> Option<String>
         // A successful open is the lookup. Decode that exact handle so a
         // replacement cannot change the icon between checking and reading.
         if let Ok(source) = fs::File::open(&file)
-            && source.metadata().is_ok_and(|info| info.is_file())
+            && let Ok(info) = source.metadata()
+            && info.is_file()
         {
-            if let Some(uri) = svgz_to_svg_data_uri(source) {
-                return Some(uri);
+            if let Some(image) = checked_svg(source, info.len(), known) {
+                return Some(image);
             }
             compressed.get_or_insert(file);
         }
@@ -137,10 +178,40 @@ fn load_icon(images: &Path, base: &str, magick: Option<&Path>) -> Option<String>
         if let Ok(bytes) = fs::read(path)
             && !bytes.is_empty()
         {
-            return Some(png_data_uri(&bytes));
+            return Some(ToolbarImage::inline(png_data_uri(&bytes)));
         }
     }
-    magick_png_bytes(&compressed?, magick).map(|png| png_data_uri(&png))
+    magick_png_bytes(&compressed?, magick).map(|png| ToolbarImage::inline(png_data_uri(&png)))
+}
+
+fn checked_svg(
+    mut file: fs::File,
+    size: u64,
+    known: Option<&HashSet<String>>,
+) -> Option<ToolbarImage> {
+    // The digest covers exactly the compressed bytes we decode. Large
+    // files and non-streaming clients can go straight to the inflater.
+    const LIMIT: u64 = 256 * 1024;
+    if let Some(known) = known
+        && size <= LIMIT
+    {
+        let mut bytes = Vec::with_capacity(size as usize);
+        (&mut file).take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 <= LIMIT {
+            let key = crate::cache::hash_bytes(&bytes);
+            let src = if known.contains(&key) {
+                None
+            } else {
+                Some(svgz_to_svg_data_uri(&bytes[..])?)
+            };
+            return Some(ToolbarImage {
+                key: Some(key),
+                src,
+            });
+        }
+        file.rewind().ok()?;
+    }
+    svgz_to_svg_data_uri(file).map(ToolbarImage::inline)
 }
 
 fn svgz_to_svg_data_uri(file: impl Read) -> Option<String> {

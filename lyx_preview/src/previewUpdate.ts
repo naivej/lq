@@ -161,6 +161,8 @@ function fileImages(html: string) {
  * replace a bounded group of adjacent Standard paragraphs. */
 export function pageUpdate(previous: LiveRender, next: LiveRender): PageUpdate | undefined {
   let a = previous.html, b = next.html;
+  if (previous.icons?.length !== next.icons?.length ||
+      previous.icons?.some((icon, i) => icon.src !== next.icons?.[i].src)) return;
   if (previous.diagnostics.length !== next.diagnostics.length ||
       previous.diagnostics.some(({code, message}, i) =>
         code !== next.diagnostics[i].code || message !== next.diagnostics[i].message)) {

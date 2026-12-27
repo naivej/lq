@@ -1,10 +1,10 @@
 import { packed } from "./bundle";
 import { script, style } from "./webviewAssets";
 import type { AuthorFilter, ChangeViewMode } from "./changeView";
-import type { LiveChangeEntry } from "./previewSession";
+import type { LiveChangeEntry, ToolbarImage } from "./previewSession";
 import { renderWebviewHtml } from "./webview";
 
-export function render(mode?: ChangeViewMode, changes: LiveChangeEntry[] = [], body = "x", authors: AuthorFilter = null, page?: number): string {
+export function render(mode?: ChangeViewMode, changes: LiveChangeEntry[] = [], body = "x", authors: AuthorFilter = null, page?: number, icons?: ToolbarImage[]): string {
   return renderWebviewHtml({
     title: "LyX Preview: a.lyx",
     stale: false,
@@ -43,6 +43,7 @@ export function render(mode?: ChangeViewMode, changes: LiveChangeEntry[] = [], b
         algorithms: [],
       },
       changes,
+      icons,
       tokens: [],
     },
     imgCsp: "'none'",

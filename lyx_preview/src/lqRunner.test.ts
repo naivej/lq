@@ -272,6 +272,51 @@ describe("Preview transport properties", () => {
       }), {numRuns:250});
   });
 
+  it("reuses only offered toolbar bytes with the same limit as a fresh response", async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({min:1,max:140}), fc.boolean(),
+      fc.constantFrom("same","new","lost","oversized","broken","markup","conflict"),
+      async (n, reverse, kind) => {
+        const png = "data:image/png;base64,aWNvbg==";
+        const previous = Array.from({length:n}, (_,i) => ({
+          key:i.toString(16).padStart(64,"0"),
+          src:"data:image/svg+xml;base64," + Buffer.from("<svg>"+i+"</svg>").toString("base64"),
+        }));
+        if (reverse) previous.reverse();
+        const offer = previous.slice(0,128);
+        const first = previous[0];
+        const icons = offer.map(({key}) => ({key} as {key?:string;src?:string})).reverse();
+        if (kind === "new") icons.push({src:png});
+        if (kind === "lost") icons.push({key:previous[128]?.key ?? "f".repeat(64)});
+        if (kind === "broken") icons.push({key:"0xz",src:png});
+        if (kind === "markup") icons.push({src:png+"</template><script>"});
+        if (kind === "conflict") icons.push({key:first.key,src:png});
+        const html = '<article class="lyx-live"></article>';
+        const wire = html + "\0" + JSON.stringify({
+          ...JSON.parse(VALID_PAYLOAD), contract:"lyx-preview/columns-1",
+          tokens:{ids:[],selectors:[],includes:[]}, html:"", htmlBytes:html.length, icons,
+        });
+        const total = Buffer.byteLength(wire) + offer.reduce((sum,row)=> sum+row.src.length,0);
+        const p = pipe();
+        let sent: string | undefined;
+        const result = runLivePreview("lq","sample.lyx",5000,{
+          maxStdoutBytes:total - Number(kind==="oversized"), assetDir:"current", previousIcons:previous,
+          spawnFn(cmd,args,options) {
+            sent = options.env?.LQ_PREVIEW_ICONS;
+            return p.spawn(cmd,args,options);
+          },
+        });
+        p.stdout.write(wire);
+        p.close();
+        if (kind === "oversized") await assert.rejects(result,isAdapterError("OUTPUT_LIMIT"));
+        else if (kind === "same" || kind === "new") {
+          const expected: {key?:string;src:string}[] = [...offer].reverse();
+          if (kind === "new") expected.push({src:png});
+          assert.deepEqual((await result).icons,expected);
+        } else await assert.rejects(result,isAdapterError("CONTRACT"));
+        assert.equal(sent, "keys-1:" + offer.map(row => row.key).join(""));
+      }), {numRuns:160});
+  });
+
   it("carries only bounded image checks between two complete streamed pages", async () => {
     await fc.assert(fc.asyncProperty(fc.constantFrom(0,1,2,63,64,127,128,129),
       fc.constantFrom("valid","broken","partial"), async (count, variant) => {

@@ -4,6 +4,7 @@
 const { resolve, join } = require("node:path");
 const { copyFileSync, cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
 const { JSDOM } = require("../lyx_preview/node_modules/jsdom");
 const { renderWebviewHtml } = require("../lyx_preview/out/webview");
 const { runLivePreview } = require("../lyx_preview/out/lqRunner");
@@ -21,6 +22,7 @@ if (pending) assert.ok(review, "Use --pending with --review.");
 const styled = process.argv.includes("--styled");
 const graphic = process.argv.includes("--graphic");
 const guide = process.argv.includes("--guide");
+const freshIcons = process.argv.includes("--fresh-icons");
 if (guide) assert.ok(!(review || split || styled || graphic), "Use --guide on its own.");
 const median = xs => +xs.sort((a,b) => a-b)[xs.length >> 1].toFixed(2);
 function open(render, page) {
@@ -70,7 +72,16 @@ async function measure() {
         (split && n%2 ? paragraph("Revised") + paragraph(edit) : paragraph("Revised\n" + edit)) +
         unchanged.repeat(paragraphs/2-2) + paragraph("End") + "\\end_body\n\\end_document\n");
     }
-    const read = () => runLivePreview(binary, file, 30000, {assetDir: dir});
+    let cliBytes = 0;
+    const read = previous => runLivePreview(binary, file, 30000, {
+      assetDir: dir, previousIcons: freshIcons ? undefined : previous?.icons,
+      spawnFn(...args) {
+        cliBytes = 0;
+        const child = spawn(...args);
+        child.stdout.on("data", part => { cliBytes += Buffer.byteLength(part); });
+        return child;
+      },
+    });
     write(0);
     let previous = await read();
     current = open(previous, 0);
@@ -84,7 +95,7 @@ async function measure() {
         await new Promise(setImmediate);
         global.gc?.();
         const start = performance.now();
-        const next = await read();
+        const next = await read(previous);
         const rendered = performance.now();
         let bytes;
         if (full) {
@@ -135,14 +146,14 @@ async function measure() {
           assert.equal(anchors.at(-1), last);
         }
         if (graphic) assert.equal(current.window.document.querySelector("img").dataset.filepath, image);
-        if (round) rows.push({full, bytes, host:rendered-start, dom:end-rendered, total:end-start});
+        if (round) rows.push({full, bytes, cliBytes, host:rendered-start, dom:end-rendered, total:end-start});
         previous = next;
       }
     }
     console.table([true,false].map(full => {
       const samples = rows.filter(row => row.full === full);
       const mid = k => median(samples.map(row=>row[k]));
-      return {input:guide?"UserGuide":paragraphs, split, review, pending, styled, graphic, method:full?"full":"update", pageBytes:mid("bytes"),
+      return {input:guide?"UserGuide":paragraphs, split, review, pending, styled, graphic, method:full?"full":"update", cliBytes:mid("cliBytes"), pageBytes:mid("bytes"),
         cliAndParseMs:mid("host"), pageMs:mid("dom"), combinedMs:mid("total")};
     }));
   } finally {

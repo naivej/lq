@@ -56,6 +56,10 @@ export function renderWebviewHtml(options: {
     : "";
   const body = options.render?.html
     ?? (options.pending ? "" : "<p class=\"empty\">No preview yet.</p>");
+  const icons = options.render?.icons;
+  const toolbar = icons?.length
+    ? `<template data-lq-icons>${icons.map(image => image.src).join("\n")}</template>`
+    : "";
   const mode = options.mode ?? "tracked";
   const selected = options.authors == null ? null : new Set(options.authors);
   const changes = options.render?.changes ?? [];
@@ -99,7 +103,7 @@ ${script}
 </div>
 ${status}
 ${diagBlock}
-${body}
+${body}${toolbar}
 ${scrollScript}
 </body>
 </html>`;

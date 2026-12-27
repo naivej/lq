@@ -58,11 +58,12 @@ for (const binary of process.argv.slice(2)) {
     fs.mkdirSync(path.join(cwd, ".lq"));
     fs.writeFileSync(path.join(cwd, ".lq/config.json"), JSON.stringify({ sourceLines: true }));
     const env = { ...process.env, HOME: cwd, USERPROFILE: cwd, LQ_PREVIEW_ASSET_DIR: assets };
-    let rendered = 0, errors = 0, scanned = 0, indexed = 0, streamed = 0;
+    delete env.LQ_PREVIEW_ICONS;
+    let rendered = 0, errors = 0, scanned = 0, indexed = 0, streamed = 0, reusedIcons = 0;
     for (const fixture of inputs) {
       const file = path.join(root, fixture);
-      const run = (format, html = "") => spawnSync(path.resolve(binary), ["preview", file], {
-        cwd, env: { ...env, LQ_PREVIEW_FORMAT: format, LQ_PREVIEW_HTML: html }, encoding: "utf8",
+      const run = (format, html = "", icons = {}) => spawnSync(path.resolve(binary), ["preview", file], {
+        cwd, env: { ...env, LQ_PREVIEW_FORMAT: format, LQ_PREVIEW_HTML: html, ...icons }, encoding: "utf8",
         maxBuffer: 64 << 20, windowsHide: true, timeout: 60000,
       });
       const result = run(COLUMN_FORMAT);
@@ -105,6 +106,30 @@ for (const binary of process.argv.slice(2)) {
           });
           if (render.html.includes("data-lq-icon")) {
             assert.ok(inlineIcons(render.html) === legacy.html, "icon expansion changed the page");
+            const keys = new Map();
+            for (let pass = 0; pass < 2; pass++) {
+              const frame = run(COLUMN_FORMAT, "raw-1", {LQ_PREVIEW_ICONS:"keys-1:" + [...keys.keys()].join("")});
+              assert.equal(frame.status,0);
+              const at = frame.stdout.lastIndexOf("\0");
+              if (at < 0) break; // Older CLI
+              const metadata = frame.stdout.slice(at+1);
+              const page = parseLiveStdout(metadata, frame.stdout.slice(0,at), {sources:keys, remaining:64<<20});
+              if (!page.icons) break;
+              const images = page.icons.map(row=>row.src).join("\n");
+              const expanded = page.html.replace("</article>", () => "<template data-lq-icons>"+images+"</template></article>");
+              assert.ok(expanded === render.html, "the streamed toolbar changed the page");
+              const rows = JSON.parse(metadata).icons;
+              assert.equal(rows.length,page.icons.length);
+              for (const row of rows) {
+                if (row.key && keys.has(row.key)) {
+                  assert.equal(row.src,undefined);
+                  reusedIcons++;
+                }
+              }
+              for (const row of page.icons) {
+                if (row.key && keys.size < 128) keys.set(row.key,row.src);
+              }
+            }
           }
           checkDestinations(render);
           indexed++;
@@ -119,7 +144,7 @@ for (const binary of process.argv.slice(2)) {
         throw new Error("Preview rejected " + file, {cause: error});
       }
     }
-    console.log({binary, rendered, errors, scanned, indexed, streamed});
+    console.log({binary, rendered, errors, scanned, indexed, streamed, reusedIcons});
     assert.ok(rendered > 0);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });

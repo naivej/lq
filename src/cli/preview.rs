@@ -9,7 +9,7 @@ use crate::paths::StatePaths;
 use crate::preview::{
     COLUMN_FORMAT, DIAG_PREVIEW_RECOVERED, LiveDiagnostic, LiveRenderOptions,
     PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewChanges, PreviewSourceOptions,
-    PreviewTokens, build_live_response_with_options, with_render_stack,
+    PreviewTokens, ToolbarImage, build_live_response_with_options, with_render_stack,
 };
 use serde::Serialize;
 use std::env;
@@ -26,6 +26,8 @@ struct Trailer<T> {
     html_bytes: usize,
     #[serde(skip_serializing_if = "String::is_empty")]
     raster_checks: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    icons: Vec<ToolbarImage>,
 }
 
 pub fn run_preview(
@@ -49,6 +51,8 @@ pub fn run_preview(
     let previous = env::var("LQ_PREVIEW_PREVIOUS_ASSETS").ok();
     let rendered = with_render_stack(&ast, || {
         let mut html_bytes = 0;
+        let mut icons = Vec::new();
+        let offer = env::var("LQ_PREVIEW_ICONS").ok();
         let mut raster_checks = env::var("LQ_PREVIEW_RASTER_CHECKS").unwrap_or_default();
         let mut send = |html: &str| {
             write_preview_chunk(html.as_bytes());
@@ -59,6 +63,10 @@ pub fn run_preview(
                 dir,
                 previous: previous.as_deref(),
                 checks: &mut raster_checks,
+                toolbar: offer
+                    .as_deref()
+                    .and_then(|s| s.strip_prefix("keys-1:"))
+                    .map(|keys| (keys, &mut icons)),
                 send: &mut send,
             },
             Some(dir) => PreviewAssetOutput::Directory(dir),
@@ -111,6 +119,7 @@ pub fn run_preview(
                     metadata: result.response,
                     html_bytes,
                     raster_checks,
+                    icons,
                 });
             } else {
                 print_compact_json(result.response);

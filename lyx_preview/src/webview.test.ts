@@ -16,9 +16,9 @@ describe("Changes menu", () => {
   ];
   const cart = '<div class="standard" data-ref="p"><ins class="change-inserted" id="change-1">ca</ins><del class="change-deleted" id="change-2">r</del><ins class="change-inserted" id="change-3">t</ins></div>';
 
-  function controls(body = cart, entries = changes, filter: AuthorFilter = null, mode: ChangeViewMode = "tracked", page?: number) {
+  function controls(body = cart, entries = changes, filter: AuthorFilter = null, mode: ChangeViewMode = "tracked", page?: number, icons?: LiveRender["icons"]) {
     const messages: any[] = [], scrolled: string[] = [];
-    const dom = new JSDOM(renderPacked(mode, entries, body, filter, page), { runScripts: "outside-only" });
+    const dom = new JSDOM(renderPacked(mode, entries, body, filter, page, icons), { runScripts: "outside-only" });
     const { window } = dom;
     const doc = window.document;
     window.acquireVsCodeApi = () => ({ postMessage: (message: unknown) => messages.push(structuredClone(message)) });
@@ -519,6 +519,23 @@ describe("Changes menu", () => {
         }
       } finally { ui.window.close(); }
     }), { numRuns: 12 });
+  });
+
+  it("keeps unchanged toolbar buttons and repaints for changed image sources", () => {
+    fc.assert(fc.property(fc.array(fc.boolean(), {minLength:1,maxLength:45}), fc.nat(), (ids, pick) => {
+      const icons = ["data:image/png;base64,aWNvbg==","data:image/svg+xml;base64,PHN2Zy8+"].map(src=>({src}));
+      const body = ids.map(which => `<img class="info-icon" data-lq-icon="${Number(which)}"/>`).join("");
+      const previous = {html:body, icons, changes:[], diagnostics:[]} as unknown as LiveRender;
+      assert.deepEqual(pageUpdate(previous,{...previous, icons:structuredClone(icons)}),{edits:[]});
+      assert.equal(pageUpdate(previous,{...previous,icons:icons.slice(1)}),undefined);
+      const next = icons.map((icon,n)=>n===pick%2 ? {src:"data:image/png;base64,bmV3"} : icon);
+      assert.equal(pageUpdate(previous,{...previous,icons:next}),undefined);
+      const ui = controls(body, [], null, "tracked", 1, icons);
+      try {
+        assert.equal(ui.doc.querySelector("template"), null);
+        assert.deepEqual(Array.from(ui.doc.images, img => img.getAttribute("src")),ids.map(id=>icons[Number(id)].src));
+      } finally { ui.window.close(); }
+    }), {numRuns:14});
   });
 
   it("restores each toolbar icon from the compact page without changing inline icons", () => {

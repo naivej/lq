@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { basename, dirname } from "node:path";
 import { COLUMN_FORMAT } from "./previewTokens";
-import { AdapterError, parseLiveStdout, type LiveRender } from "./previewSession";
+import { AdapterError, parseLiveStdout, type LiveRender, type ToolbarImage } from "./previewSession";
 
 export const DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_MAX_STDERR_BYTES = 1024 * 1024;
@@ -22,6 +22,7 @@ export interface RunOptions {
   signal?: AbortSignal;
   assetDir?: string;
   previousAssets?: string;
+  previousIcons?: readonly ToolbarImage[];
   rasterChecks?: string;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
@@ -58,6 +59,11 @@ export function runLivePreview(
     let stderrBytes = 0;
     let settled = false;
     let child: PreviewChild;
+    const icons = new Map<string, string>();
+    for (const {key, src} of options.previousIcons ?? []) {
+      if (key) icons.set(key, src);
+      if (icons.size === 128) break;
+    }
     try {
       child = spawnFn(lqPath, ["preview", filePath], {
         cwd: dirname(filePath),
@@ -70,6 +76,7 @@ export function runLivePreview(
           LQ_PREVIEW_RASTER_CHECKS: previousAssets && rasterChecks || "",
           LQ_PREVIEW_FORMAT: COLUMN_FORMAT,
           LQ_PREVIEW_HTML: "raw-1",
+          LQ_PREVIEW_ICONS: "keys-1:" + [...icons.keys()].join(""),
         } } : {}),
       });
     } catch (error) {
@@ -159,7 +166,7 @@ export function runLivePreview(
       stdout = stderr = "";
       html = undefined;
       try {
-        resolve(parseLiveStdout(payload, article));
+        resolve(parseLiveStdout(payload, article, { sources: icons, remaining: maxStdoutBytes - stdoutBytes }));
       } catch (error) {
         reject(error instanceof Error ? error : new AdapterError("PROCESS_ERROR", String(error)));
       }

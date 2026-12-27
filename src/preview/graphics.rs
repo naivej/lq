@@ -3,7 +3,7 @@
 mod files;
 mod icons;
 use files::{PendingRaster, RasterChecks, RenderAssets, publish_raster, validated_png_width};
-pub(crate) use icons::Icons;
+pub(crate) use icons::{Icons, ToolbarImage};
 
 use super::insets::{graphic_file_attrs, graphic_inline_attrs};
 use crate::cache::{hash_bytes, hash_file, max_cache_entries, prune_raster_dir};
@@ -720,6 +720,86 @@ mod tests {
             fs::remove_dir_all(dir).unwrap();
             let attr = expected.map(|uri| format!(r#"src="{uri}""#));
             prop_assert_eq!(actual.as_deref(), attr.as_deref());
+        }
+
+        #[test]
+        fn toolbar_saves_reuse_only_verified_bytes_after_switching_themes_and_order(
+            suffix in "[a-z字]{2,8}",
+            edit in 0..5usize,
+            reverse in any::<bool>(),
+            offer in any::<bool>(),
+        ) {
+            let dir = temp_dir("icon-reuse");
+            let path = dir.join("tool.svgz");
+            let other = dir.join("pin.svgz");
+            let image = |text: &str| {
+                let mut enc = GzEncoder::new(Vec::new(), Compression::none());
+                enc.write_all(format!("<svg>{text}</svg>").as_bytes())
+                    .unwrap();
+                enc.finish().unwrap()
+            };
+            let original = image(&format!("a{suffix}"));
+            let companion = image("unchanged");
+            fs::write(&path, &original).unwrap();
+            fs::write(&other, &companion).unwrap();
+            let load = |known: &str, reverse| {
+                let mut icons = Icons::new(Some(dir.clone()), true);
+                icons.offer(known);
+                let mut warnings = crate::preview::Warnings::default();
+                for name in if reverse {
+                    ["pin", "tool"]
+                } else {
+                    ["tool", "pin"]
+                } {
+                    icons.lookup(name, None, &mut warnings);
+                }
+                let mut html = String::new();
+                let mut rows = icons.finish(&mut html);
+                assert!(html.is_empty());
+                if reverse {
+                    rows.reverse();
+                }
+                rows
+            };
+            let cold = load("", false);
+            let keys = if offer {
+                format!("{}{}", hash_bytes(&original), hash_bytes(&companion))
+            } else {
+                String::new()
+            };
+            let revised = image(&format!("b{suffix}"));
+            prop_assert_eq!(original.len(), revised.len());
+            match edit {
+                0 => {}
+                1 => fs::write(&path, &revised).unwrap(),
+                2 => fs::write(&path, &companion).unwrap(),
+                3 => {
+                    fs::create_dir(dir.join("oxygen")).unwrap();
+                    fs::write(dir.join("oxygen/tool.svgz"), &original).unwrap();
+                    fs::write(&path, &original[..original.len() - 2]).unwrap();
+                }
+                _ => {
+                    fs::write(&path, b"not compressed").unwrap();
+                    fs::write(dir.join("tool.png"), PNG_FIXTURE).unwrap();
+                }
+            }
+            let warm = load(&keys, reverse);
+            let expected = load("", reverse);
+            fs::remove_dir_all(dir).unwrap();
+            prop_assert_eq!(warm.len(), 2);
+            prop_assert_eq!(cold[0].key.as_deref(), Some(&*hash_bytes(&original)));
+            for (row, fresh) in warm.iter().zip(&expected) {
+                prop_assert_eq!(&row.key, &fresh.key);
+                let existing = cold
+                    .iter()
+                    .find(|image| image.key.is_some() && image.key == row.key);
+                prop_assert_eq!(row.src.is_none(), offer && existing.is_some());
+                let resolved = row
+                    .src
+                    .as_deref()
+                    .or_else(|| existing.and_then(|image| image.src.as_deref()));
+                prop_assert_eq!(resolved, fresh.src.as_deref());
+            }
         }
 
         #[test]

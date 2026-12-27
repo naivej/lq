@@ -6,6 +6,7 @@
 mod catalog;
 mod changes;
 pub(crate) use changes::PreviewChanges;
+pub(crate) use graphics::ToolbarImage;
 mod cite;
 mod compare;
 mod floats;
@@ -650,6 +651,7 @@ pub(crate) enum PreviewAssetOutput<'a> {
         dir: &'a Path,
         previous: Option<&'a str>,
         checks: &'a mut String,
+        toolbar: Option<(&'a str, &'a mut Vec<ToolbarImage>)>,
         send: &'a mut dyn FnMut(&str),
     },
     LegacyCache(&'a Path),
@@ -715,13 +717,20 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
             .unwrap_or_else(|| Path::new("."));
         crate::paths::resolve_state_paths(cwd, None).map(|s| s.cache.join("raster"))
     });
+    let mut icons = graphics::Icons::new(images_dir_from_layouts(system_ref), source.share_icons);
+    let mut table = None;
     let (rasters, send, checks) = match asset_output {
         PreviewAssetOutput::Stream {
             dir,
             previous,
             checks,
+            toolbar,
             send,
         } => {
+            if let Some((keys, out)) = toolbar {
+                icons.offer(keys);
+                table = Some(out);
+            }
             let mut rasters = graphics::RasterImages::new(raster_dir, Some(dir));
             if let Some(leaf) = previous {
                 rasters.reuse_previous(leaf, checks);
@@ -752,7 +761,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
         in_nomencl: false,
         file_path: options.file_path.clone(),
         system_doc_dir: system_docs,
-        icons: graphics::Icons::new(images_dir_from_layouts(system_ref), source.share_icons),
+        icons,
         resources: resources::Resources::new(ast, system_layouts_dir),
         rasters,
         labels: labels::Labels::new(
@@ -812,7 +821,10 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     if let Some(checks) = checks {
         *checks = ctx.rasters.take_checks();
     }
-    ctx.icons.finish(&mut html);
+    let images = ctx.icons.finish(&mut html);
+    if let Some(out) = table {
+        *out = images;
+    }
     html.push_str("</article>");
     if let Some(send) = page.send {
         send(&html);

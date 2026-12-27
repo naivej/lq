@@ -71,6 +71,11 @@ export interface LiveNavigate {
   algorithms: LiveNavEntry[];
 }
 
+export interface ToolbarImage {
+  key?: string;
+  src: string;
+}
+
 export interface LiveRender {
   contract: typeof LIVE_CONTRACT;
   projection: "live";
@@ -86,6 +91,8 @@ export interface LiveRender {
   warnings?: string[];
   /** SHA-256 checks of small PNGs fully decoded for this session. */
   rasterChecks?: string;
+  /** Validated toolbar images shared across all buttons on this page. */
+  icons?: ToolbarImage[];
 }
 
 export function emptyNavigate(): LiveNavigate {
@@ -238,7 +245,46 @@ function indexColumns(tokens: unknown): TokenIndex {
   return new TokenIndex(tokens as unknown as TokenColumns, contract);
 }
 
-export function parseLiveStdout(stdout: string, article?: string): LiveRender {
+interface IconOffer {
+  sources: ReadonlyMap<string, string>;
+  remaining: number;
+}
+
+// Only accept references we offered to this exact process. Count reused
+// bytes too, so a tiny response cannot expand into an unbounded page.
+function toolbarImages(value: unknown, offer?: IconOffer): ToolbarImage[] {
+  if (!Array.isArray(value)) contract("Invalid Preview toolbar table.");
+  let remaining = offer?.remaining ?? 0;
+  const seen = new Map<string, string>();
+  return value.map(row => {
+    if (!object(row)) contract("Invalid Preview toolbar image.");
+    const {key, src} = row;
+    if (key !== undefined && (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key))) {
+      contract("Invalid Preview toolbar key.");
+    }
+    const prior = key && offer?.sources.get(key);
+    if (src === undefined) {
+      if (!key || !prior) contract("Preview referred to an unavailable toolbar image.");
+      remaining -= prior.length;
+      if (remaining < 0) {
+        throw new AdapterError("OUTPUT_LIMIT", "The preview and its toolbar images exceed the output limit. Try a smaller document.");
+      }
+      return {key,src:prior};
+    }
+    if (typeof src !== "string" || !/^data:image\/(?:png|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/.test(src)) {
+      contract("Invalid Preview toolbar image source.");
+    }
+    if (key) {
+      const known = prior ?? seen.get(key);
+      if (known !== undefined && known !== src) contract("Conflicting Preview toolbar images.");
+      seen.set(key,src);
+      return {key,src};
+    }
+    return {src};
+  });
+}
+
+export function parseLiveStdout(stdout: string, article?: string, offer?: IconOffer): LiveRender {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
@@ -264,6 +310,10 @@ export function parseLiveStdout(stdout: string, article?: string): LiveRender {
     }
     obj.html = article;
     delete obj.htmlBytes;
+  }
+  if (obj.icons !== undefined) {
+    if (!article) contract("Preview toolbar images require a streamed page.");
+    obj.icons = toolbarImages(obj.icons, offer);
   }
   const checks = obj.rasterChecks;
   if (checks !== undefined && (article === undefined || typeof checks !== "string" ||
