@@ -1,6 +1,7 @@
 //! Selector parse + match (Deno `query.ts`).
 
 mod contains;
+mod descendants;
 mod matches;
 mod paths;
 mod plan;
@@ -984,7 +985,13 @@ impl Matcher<'_> {
 
         // Edited trees may reorder nodes, or share a child in several places.
         let mut nodes = Vec::new();
-        self.collect(self.doc.children(self.doc.root()), part, scope, &mut nodes);
+        self.collect(
+            self.doc.root(),
+            std::slice::from_ref(part),
+            scope,
+            false,
+            &mut nodes,
+        );
         if filters.iter().any(is_ordinal) {
             let positions = Positions::select(nodes.len() as u128, filters)?;
             nodes = positions
@@ -993,23 +1000,6 @@ impl Matcher<'_> {
                 .collect();
         }
         Ok(nodes)
-    }
-
-    fn collect(
-        &self,
-        nodes: &[NodeId],
-        part: &Part<'_>,
-        scope: &NonOutputScope<'_>,
-        results: &mut Vec<NodeId>,
-    ) {
-        for &node in nodes {
-            if self.eligible(node, part) && self.matches(node, part, scope) {
-                results.push(node);
-            }
-            if is_block(self.doc, node) {
-                self.collect(self.doc.children(node), part, scope, results);
-            }
-        }
     }
 }
 
@@ -1145,6 +1135,8 @@ fn match_groups(
             && part.relations.is_empty()
         {
             matcher.single_part(part, scope)?
+        } else if let Some(results) = matcher.descendants(&group.parts, scope) {
+            results
         } else {
             paths::select(&matcher, &group.parts, scope)?
         };
