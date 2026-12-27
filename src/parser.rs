@@ -257,107 +257,137 @@ fn scan<'a>(
             _ => {}
         }
     }
-    let recover = mode == Mode::Recover;
-    let mut stack: Vec<(&str, u32)> = Vec::new();
-    let mut opaque_end = None;
+    let mut scanner = Scanner::default();
     let mut notes = Vec::new();
-
-    for (i, line) in text.split('\n').enumerate() {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let line_number = i + 1;
-        let source_line = u32::try_from(line_number).unwrap_or_default();
-        let depth = stack.len();
-        if let Some(closer) = opaque_end {
-            if line == closer {
-                opaque_end = None;
-                stack.pop();
-            } else {
-                visit(depth, source_line, Syntax::Text(line));
-            }
-            continue;
-        }
-
-        if let Some((tag, args)) = parse_begin(line) {
-            check_opener(depth, line_number)?;
-            opaque_end = match (tag, args.map(str::trim)) {
-                ("preamble", _) => Some(r"\end_preamble"),
-                ("inset", Some("Formula" | "ERT")) => Some(r"\end_inset"),
-                _ => None,
-            };
-            visit(
-                depth,
-                source_line,
-                Syntax::Block {
-                    tag,
-                    args,
-                    is_begin_variant: true,
-                },
-            );
-            stack.push((tag, source_line));
-            continue;
-        }
-
-        if let Some(tag) = parse_end(line) {
-            let expected = stack.last().map(|&(tag, _)| tag);
-            if expected == Some(tag) {
-                stack.pop();
-            } else if recover {
-                // A document terminator also ends a Preview with no open document.
-                let ancestor = stack.iter().rposition(|&(name, _)| name == tag);
-                if ancestor.is_some() || tag == "document" {
-                    let keep = ancestor.map_or(0, |index| index + 1);
-                    for (name, opened) in stack.drain(keep..).rev() {
-                        notes.push(format!("unclosed {name} (opened at line {opened})"));
-                    }
-                    stack.pop();
-                } else if tag != "inset" {
-                    notes.push(format!("skipped extra \\end_{tag} at line {line_number}"));
-                } else {
-                    return Err(mismatched_end(expected, tag, line_number));
-                }
-            } else {
-                return Err(mismatched_end(expected, tag, line_number));
-            }
-            if recover && tag == "document" {
-                return Ok(notes);
-            }
-            continue;
-        }
-
-        if let Some((key, value)) = parse_prop(line) {
-            if key == "index" || key == "branch" || key == "modules" {
-                check_opener(depth, line_number)?;
-                visit(
-                    depth,
-                    source_line,
-                    Syntax::Block {
-                        tag: key,
-                        args: value,
-                        is_begin_variant: false,
-                    },
-                );
-                stack.push((key, source_line));
-            } else {
-                visit(depth, source_line, Syntax::Property { key, value });
-            }
-        } else {
-            visit(depth, source_line, Syntax::Text(line));
-        }
+    let recover = mode == Mode::Recover;
+    let complete = scanner.feed(text, recover, &mut notes, visit)?;
+    if complete {
+        return Ok(notes);
     }
-
     if recover {
         return Err(ParseError {
             message: "Document ended unexpectedly, which means it is probably corrupted."
                 .to_string(),
         });
     }
-
-    if let Some(&(tag, opened)) = stack.last() {
-        return Err(ParseError {
-            message: format!("Unclosed tag: {tag} (opened at line {opened})"),
-        });
-    }
+    scanner.finish()?;
     Ok(notes)
+}
+
+/// The end of a batch of complete physical lines is not necessarily EOF.
+/// Strict files and Preview recovery use the same stack and opaque rules.
+#[derive(Default)]
+struct Scanner<'a> {
+    stack: Vec<(&'a str, u32)>,
+    opaque_end: Option<&'static str>,
+    lines: usize,
+}
+
+impl<'a> Scanner<'a> {
+    /// True only at the explicit end of a recovered Preview document.
+    fn feed(
+        &mut self,
+        text: &'a str,
+        recover: bool,
+        notes: &mut Vec<String>,
+        visit: &mut dyn FnMut(usize, u32, Syntax<'a>),
+    ) -> Result<bool, ParseError> {
+        let stack = &mut self.stack;
+        for line in text.split('\n') {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            self.lines += 1;
+            let line_number = self.lines;
+            let source_line = u32::try_from(line_number).unwrap_or_default();
+            let depth = stack.len();
+            if let Some(closer) = self.opaque_end {
+                if line == closer {
+                    self.opaque_end = None;
+                    stack.pop();
+                } else {
+                    visit(depth, source_line, Syntax::Text(line));
+                }
+                continue;
+            }
+
+            if let Some((tag, args)) = parse_begin(line) {
+                check_opener(depth, line_number)?;
+                self.opaque_end = match (tag, args.map(str::trim)) {
+                    ("preamble", _) => Some(r"\end_preamble"),
+                    ("inset", Some("Formula" | "ERT")) => Some(r"\end_inset"),
+                    _ => None,
+                };
+                visit(
+                    depth,
+                    source_line,
+                    Syntax::Block {
+                        tag,
+                        args,
+                        is_begin_variant: true,
+                    },
+                );
+                stack.push((tag, source_line));
+                continue;
+            }
+
+            if let Some(tag) = parse_end(line) {
+                let expected = stack.last().map(|&(tag, _)| tag);
+                if expected == Some(tag) {
+                    stack.pop();
+                } else if recover {
+                    // A document terminator also ends a Preview with no open document.
+                    let ancestor = stack.iter().rposition(|&(name, _)| name == tag);
+                    if ancestor.is_some() || tag == "document" {
+                        let keep = ancestor.map_or(0, |index| index + 1);
+                        for (name, opened) in stack.drain(keep..).rev() {
+                            notes.push(format!("unclosed {name} (opened at line {opened})"));
+                        }
+                        stack.pop();
+                    } else if tag != "inset" {
+                        notes.push(format!("skipped extra \\end_{tag} at line {line_number}"));
+                    } else {
+                        return Err(mismatched_end(expected, tag, line_number));
+                    }
+                } else {
+                    return Err(mismatched_end(expected, tag, line_number));
+                }
+                if recover && tag == "document" {
+                    return Ok(true);
+                }
+                continue;
+            }
+
+            if let Some((key, value)) = parse_prop(line) {
+                if key == "index" || key == "branch" || key == "modules" {
+                    check_opener(depth, line_number)?;
+                    visit(
+                        depth,
+                        source_line,
+                        Syntax::Block {
+                            tag: key,
+                            args: value,
+                            is_begin_variant: false,
+                        },
+                    );
+                    stack.push((key, source_line));
+                } else {
+                    visit(depth, source_line, Syntax::Property { key, value });
+                }
+            } else {
+                visit(depth, source_line, Syntax::Text(line));
+            }
+        }
+
+        Ok(false)
+    }
+
+    fn finish(self) -> Result<(), ParseError> {
+        if let Some(&(tag, opened)) = self.stack.last() {
+            return Err(ParseError {
+                message: format!("Unclosed tag: {tag} (opened at line {opened})"),
+            });
+        }
+        Ok(())
+    }
 }
 
 fn mismatched_end(expected: Option<&str>, tag: &str, line: usize) -> ParseError {

@@ -677,6 +677,25 @@ if ($DeepPreview) {
 # full document and traversal state even when asked for just one match.
 if ($LargeReads) {
     $million = Join-Path $dir 'million.lyx'
+    $proseFile = Join-Path $dir 'book.lyx'
+    if ($Filter -eq '.' -or '64MiB layout count' -match $Filter -or '64MiB styled count' -match $Filter -or
+        '64MiB layout last' -match $Filter -or '64MiB search count' -match $Filter -or '64MiB phrase count' -match $Filter) {
+        # Long paragraphs are split across physical lines by the LyX writer.
+        $line = ("A paragraph with ordinary prose. " * 2) + "`n"
+        $section = "\begin_layout Standard`n\emph on`n" + ($line * 15) + "\emph default`n\end_layout`n"
+        $stream = [IO.StreamWriter]::new($proseFile,$false,[Text.UTF8Encoding]::new($false))
+        try {
+            $stream.Write($sample.Substring(0,$sample.IndexOf($body)))
+            $batch = $section * 1024
+            for ($i=0; $i -lt 64; $i++) { $stream.Write($batch) }
+            $stream.Write($sample.Substring($sample.IndexOf($body)+$body.Length))
+        } finally { $stream.Dispose() }
+    }
+    $cases['64MiB layout count'] = 'read', $proseFile, 'layout[Standard]', '--count'
+    $cases['64MiB styled count'] = 'read', $proseFile, 'text:property(emph)', '--count'
+    $cases['64MiB layout last'] = 'read', $proseFile, 'layout:last'
+    $cases['64MiB search count'] = 'find', $proseFile, 'missing', '--count'
+    $cases['64MiB phrase count'] = 'read', $proseFile, 'layout:contains("prose. A")', '--count'
     $styled = "\begin_layout Standard`nA`n\emph on`nstyled`n\emph default`ndone`n\series bold`nend`n\end_layout`n"
     Set-Content -LiteralPath $million -Encoding utf8NoBOM -Value $sample.Replace($body, $styled * 125000)
     $cases['1M styled count'] = 'read', $million, 'layout:property(emph)', '--count'
