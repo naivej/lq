@@ -700,8 +700,8 @@ if ($LargeReads -or $LargeEdits) {
             $stream.Write($sample.Substring($sample.IndexOf($body)+$body.Length))
         } finally { $stream.Dispose() }
     }
-    $styled = "\begin_layout Standard`nA`n\emph on`nstyled`n\emph default`ndone`n\series bold`nend`n\end_layout`n"
-    Set-Content -LiteralPath $million -Encoding utf8NoBOM -Value $sample.Replace($body, $styled * 125000)
+    $millionParagraph = "\begin_layout Standard`nA`n\emph on`nstyled`n\emph default`ndone`n\series bold`nend`n\end_layout`n"
+    Set-Content -LiteralPath $million -Encoding utf8NoBOM -Value $sample.Replace($body, $millionParagraph * 125000)
 }
 if ($LargeEdits) {
     $cases['64MiB set paragraph'] = 'set', $edit, 'layout[Standard]:nth-match(32768)', 'Revised'
