@@ -1,4 +1,6 @@
-use super::{BROKEN_REFS, LABEL, OutlineList, Selection, Source};
+mod labels;
+
+use super::{BROKEN_REFS, OutlineList, Selection, Source};
 use crate::ast::{NodeId, Syntax};
 use crate::bib::{bibliography_filenames, scan_bib_keys};
 use crate::cli::common::{Sequence, with_line};
@@ -14,6 +16,7 @@ use crate::text_utils::{
     listing_param, split_keys, tex_source_node_at,
 };
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -732,139 +735,6 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         }
     }
 
-    pub(super) fn labels(
-        &self,
-        selector: Option<&str>,
-        pick: &Selection<'_>,
-        eligible: &impl Fn(NodeId) -> bool,
-    ) -> impl serde::Serialize {
-        #[derive(serde::Serialize)]
-        struct Labels<'a> {
-            list: &'a str,
-            name: std::borrow::Cow<'a, str>,
-            labels: Vec<Value>,
-            references: Vec<Value>,
-            duplicates: Vec<Value>,
-            missing: Vec<Value>,
-            unverified: Vec<Value>,
-            unused: Vec<&'a str>,
-            coverage: Value,
-        }
-        let mut labels = Vec::new();
-        let mut shown = HashMap::new();
-        let mut visible_keys = Vec::new();
-        let mut unused_keys = HashSet::new();
-        let unused: Vec<_> = self
-            .definitions
-            .iter()
-            .filter_map(|definition| {
-                let unused = definition.nth.is_some()
-                    && definition.active
-                    && definition.origin != Origin::Ert
-                    && self.use_count(&definition.key) == 0
-                    && unused_keys.insert(definition.key.as_str());
-                unused.then_some(definition.key.as_str())
-            })
-            .collect();
-        for (index, definition) in self.definitions.iter().enumerate() {
-            let Some(nth) = definition.nth else { continue };
-            if !pick.wants_ordinal(nth) || !definition.site.eligible(eligible) {
-                continue;
-            }
-            let chosen = self.resolved(&definition.key) == Some(index);
-            let count = chosen.then(|| self.use_count(&definition.key));
-            let mut value = definition.value(count);
-            value
-                .as_object_mut()
-                .expect("label definition")
-                .remove("file");
-            value["nth"] = json!(nth);
-            value["key"] = json!(definition.key);
-            value["active"] = json!(definition.active);
-            if pick.matches_value(nth, &value) {
-                visible_keys.push(definition.key.as_str());
-                value["references"] = json!([]);
-                shown.insert(index, labels.len());
-                labels.push(value);
-            }
-        }
-
-        let mut excerpts = Excerpts::new(self.source);
-        let mut references = Vec::new();
-        let mut missing = Vec::new();
-        let mut unverified = Vec::new();
-        for reference in self
-            .references
-            .iter()
-            .filter(|r| !r.citation && r.site.eligible(eligible))
-        {
-            let target = if reference.external_file.is_some() {
-                None
-            } else {
-                self.resolved(&reference.key)
-            };
-            let group = target.and_then(|index| shown.get(&index).copied());
-            // A picked label includes all its visible references. A picked
-            // reference stands on its own, with the resolved target attached.
-            if group.is_none() && !pick.wants_ordinal(reference.nth) {
-                continue;
-            }
-            let mut value = excerpts.reference(reference, reference.nth);
-            if let Some(group) = group {
-                value.as_object_mut().expect("reference").remove("key");
-                labels[group]["references"]
-                    .as_array_mut()
-                    .expect("references array")
-                    .push(value);
-                continue;
-            }
-            if let Some(index) = target {
-                value["target"] =
-                    self.definitions[index].value(Some(self.use_count(&reference.key)));
-            }
-            if !pick.matches_value(reference.nth, &value) {
-                continue;
-            }
-            visible_keys.push(reference.key.as_str());
-            match self.issue(reference) {
-                Some(status) => {
-                    self.attach_evidence(reference, &mut value);
-                    match status {
-                        Status::Missing => missing.push(value),
-                        Status::Unverified => unverified.push(value),
-                    }
-                }
-                None => references.push(value),
-            }
-        }
-
-        let mut duplicates = Vec::new();
-        let mut seen = HashSet::new();
-        for key in visible_keys.into_iter().filter(|&key| seen.insert(key)) {
-            if let Some(choices) = self.keys.get(key)
-                && choices.active.len() > 1
-            {
-                let definitions: Vec<_> = choices
-                    .active
-                    .iter()
-                    .map(|&index| self.definitions[index].location())
-                    .collect();
-                duplicates.push(json!({"key": key, "definitions": definitions}));
-            }
-        }
-        Labels {
-            list: LABEL,
-            name: self.source.list_name(LABEL),
-            labels,
-            references,
-            duplicates,
-            missing,
-            unverified,
-            unused,
-            coverage: self.coverage(selector),
-        }
-    }
-
     pub(super) fn broken_refs(
         &self,
         selector: Option<&str>,
@@ -872,16 +742,14 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         eligible: &impl Fn(NodeId) -> bool,
     ) -> impl serde::Serialize {
         let items = Sequence(move || {
-            let mut excerpts = Excerpts::new(self.source);
+            let excerpts = Excerpts::new(self.source);
             self.references
                 .iter()
                 .filter_map(|reference| self.issue(reference).map(|status| (reference, status)))
                 .enumerate()
                 .filter_map(move |(index, (reference, status))| {
                     let nth = index + 1;
-                    if !pick.wants_ordinal(nth)
-                        || !reference.site.eligible(eligible)
-                    {
+                    if !pick.wants_ordinal(nth) || !reference.site.eligible(eligible) {
                         return None;
                     }
                     let mut value = excerpts.reference(reference, nth);
@@ -1007,7 +875,7 @@ fn name_target(target: &mut Value, name: &str) {
 struct Excerpts<'a, 'doc> {
     source: &'a Source<'doc>,
     prose: Prose<'doc>,
-    paragraphs: HashMap<NodeId, MarkerExcerpts>,
+    paragraphs: RefCell<HashMap<NodeId, MarkerExcerpts>>,
 }
 
 impl<'a, 'doc> Excerpts<'a, 'doc> {
@@ -1015,11 +883,11 @@ impl<'a, 'doc> Excerpts<'a, 'doc> {
         Self {
             source,
             prose: Prose::new(source.doc),
-            paragraphs: HashMap::new(),
+            paragraphs: RefCell::default(),
         }
     }
 
-    fn reference(&mut self, reference: &Reference, nth: usize) -> Value {
+    fn reference(&self, reference: &Reference, nth: usize) -> Value {
         let node = reference.site.inset;
         let mut value = with_line(
             json!({
@@ -1047,8 +915,8 @@ impl<'a, 'doc> Excerpts<'a, 'doc> {
         let Some(state) = self.source.traversal.get(&host) else {
             return value;
         };
-        let paragraph = self
-            .paragraphs
+        let mut paragraphs = self.paragraphs.borrow_mut();
+        let paragraph = paragraphs
             .entry(host)
             .or_insert_with(|| MarkerExcerpts::new(self.prose.project(host, state)));
         if let Some(excerpt) = paragraph.excerpt(node, 200) {

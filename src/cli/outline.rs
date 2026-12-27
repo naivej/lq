@@ -165,7 +165,7 @@ pub(super) fn run_outline(
         if list == BROKEN_REFS {
             print_json(inventory.broken_refs(selector, &pick, &in_scope));
         } else {
-            print_json(inventory.labels(selector, &pick, &in_scope));
+            inventory.print_labels(selector, &pick, &in_scope);
         }
         return Ok(());
     }
@@ -214,6 +214,31 @@ struct OutlineList<'a, Items> {
     items: Items,
     #[serde(skip_serializing_if = "Option::is_none")]
     coverage: Option<Value>,
+}
+
+/// Insert a streamed child sequence in the same alphabetical position
+/// as a normal serde_json object field. The other fields stay small.
+struct WithItems<T> {
+    fields: Value,
+    name: &'static str,
+    items: T,
+}
+
+impl<T: serde::Serialize> serde::Serialize for WithItems<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let fields = self.fields.as_object().expect("outline row");
+        let mut map = serializer.serialize_map(Some(fields.len() + 1))?;
+        let mut rest = fields.iter().peekable();
+        while let Some((name, value)) = rest.next_if(|(name, _)| name.as_str() < self.name) {
+            map.serialize_entry(name, value)?;
+        }
+        map.serialize_entry(self.name, &self.items)?;
+        for (name, value) in rest {
+            map.serialize_entry(name, value)?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Default)]
