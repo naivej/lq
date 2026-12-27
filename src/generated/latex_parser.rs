@@ -283,8 +283,13 @@ impl<'a> Parser<'a> {
     }
 
     fn write_scripted(&mut self, out: &mut String) {
+        // The base stays open until all its scripts have been parsed.
+        // A chain of braced superscripts can recurse without nesting bases.
+        if !self.enter_atom() {
+            return;
+        }
         let start = out.len();
-        self.write_nucleus(out);
+        self.write_atom(out);
         let mut sub = None;
         let mut sup = None;
         let mut primes = 0usize;
@@ -307,6 +312,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             }
         }
+        self.work.depth -= 1;
         if sub.is_none() && sup.is_none() && primes == 0 {
             return;
         }
@@ -343,8 +349,9 @@ impl<'a> Parser<'a> {
         self.skip_space();
         if self.peek() == Some('{') {
             self.write_group(&mut out);
-        } else {
-            self.write_nucleus(&mut out);
+        } else if self.enter_atom() {
+            self.write_atom(&mut out);
+            self.work.depth -= 1;
         }
         out
     }
@@ -361,15 +368,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn write_nucleus(&mut self, out: &mut String) {
+    fn enter_atom(&mut self) -> bool {
         if self.work.too_deep || self.work.depth > MAX_MATH_NESTING {
             self.work.too_deep = true;
             self.i = self.s.len();
-            return;
+            return false;
         }
         self.work.depth += 1;
-        self.write_atom(out);
-        self.work.depth -= 1;
+        true
     }
 
     fn write_atom(&mut self, out: &mut String) {

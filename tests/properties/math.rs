@@ -472,7 +472,11 @@ proptest! {
         let mut short = shallow.iter().map(|t| t.0).collect::<String>();
         short.push('x');
         short.extend(shallow.iter().rev().map(|t| t.1));
-        prop_assert!(latex_to_mathml(&short, None, 0).contains("<mi>x</mi>"), "{}", short);
+        prop_assert!(
+            latex_to_mathml(&short, None, 0).contains("<mi>x</mi>"),
+            "{}",
+            short
+        );
         let mut source = terms.iter().map(|t| t.0).collect::<String>();
         source.push_str("x<y");
         source.extend(terms.iter().rev().map(|t| t.1));
@@ -488,6 +492,40 @@ proptest! {
         let literal = format!("<mtext>{escaped}</mtext>");
         let annotation = format!("application/x-tex\">{escaped}</annotation>");
         prop_assert!(html.contains(&literal), "{} bytes of source", source.len());
+        prop_assert!(html.contains(&annotation));
+        prop_assert!(html.contains("Following") && html.contains("<mi>Z</mi>"));
+    }
+
+    #[test]
+    fn deeply_nested_scripts_share_the_formula_limit_and_leave_the_next_paragraph_visible(
+        depth in prop_oneof![Just(63usize), Just(64usize), Just(65usize), 700..3_000usize],
+        terms in prop::collection::vec(
+            prop::sample::select(vec!["x^{", "x_{", "\\sum^{", "\\sum_{"]),
+            1..8,
+        ),
+    ) {
+        use crate::common::{MutationSession, path_arg};
+        let mut src = terms
+            .iter()
+            .cycle()
+            .take(depth)
+            .copied()
+            .collect::<String>();
+        src.push_str("x<y");
+        src.push_str(&"}".repeat(depth));
+        let body = format!(
+            "\\begin_layout Standard\n\\begin_inset Formula ${src}$\n\\end_inset\n\\end_layout\n\
+             \\begin_layout Standard\nFollowing\n\\begin_inset Formula $Z$\n\\end_inset\n\\end_layout\n"
+        );
+        let env = MutationSession::new();
+        let path = env.write_lyx("scripts.lyx", &body, "\\textclass article\n");
+        let page = env.run(&["preview", path_arg(&path)]);
+        let html = page["html"].as_str().unwrap();
+        let escaped = src.replace('<', "&lt;");
+        let shown = format!("<mtext>{escaped}</mtext>");
+        let annotation = format!("application/x-tex\">{escaped}</annotation>");
+        prop_assert_eq!(html.contains(&shown), depth > 64, "{}", depth);
+        prop_assert_eq!(html.contains("<mo>&lt;</mo>"), depth <= 64, "{}", depth);
         prop_assert!(html.contains(&annotation));
         prop_assert!(html.contains("Following") && html.contains("<mi>Z</mi>"));
     }

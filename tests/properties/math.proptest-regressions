@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 2e3d982b9c3563aec662edf8820b2add4f84cfe0bca44e792926e13527c7d208 # shrinks to ch = "字", prefix = "", depth = 1
 cc f4c0063825f932441e28e2655f1560aae1347c4ceb0b7be9442d32029a409265 # shrinks to env = "pmatrix", count = 2, letter = "a", align = "", bracket = true
+cc fbca2545615a019ca7cd124b45f541b40ca9777eebb6d7848c6f5e3edc24ad67 # shrinks to depth = 65, terms = ["x^{"]
