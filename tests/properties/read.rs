@@ -777,4 +777,89 @@ proptest! {
         prop_assert!(expected.get("code").is_none(), "{}", expected);
         prop_assert_eq!(read(selector), expected, "{}", selector);
     }
+
+    #[test]
+    fn whole_body_text_keeps_line_breaks_only_between_nonempty_paragraphs(
+        paragraphs in prop::collection::vec(
+            (
+                0..4usize,
+                any::<bool>(),
+                any::<bool>(),
+                prop::collection::vec(
+                    prop::sample::select(vec![
+                        "",
+                        " ",
+                        "\t  ",
+                        " 字 ",
+                        "\u{2003}",
+                        "a ",
+                        " b",
+                        "\\backslash",
+                        "\\emph on",
+                        "\\change_inserted 1 90",
+                        "\\change_deleted 2 78",
+                        "\\change_unchanged",
+                        "\\begin_inset Formula $a + b$\n\\end_inset",
+                        "\\begin_inset Foot\nstatus open\n\\begin_layout Plain Layout\nnote\n\\end_layout\n\\end_inset",
+                        "\\begin_inset CommandInset ref\nreference \"sec:λ\"\n\\end_inset",
+                    ]),
+                    0..13,
+                ),
+            ),
+            1..14,
+        ),
+        selector in prop::sample::select(vec![
+            "body",
+            "document",
+            "deeper",
+            "layout, body, inset",
+            "layout, property",
+            "layout[Standard]:nth-match(2n), body",
+            "body, text:change(inserted)",
+            "document, body, layout, text",
+            "body, inset[Foot] layout, property[emph]",
+        ]),
+        pad in prop::sample::select(vec![0usize, 261_919, 262_048, 262_138]),
+        crlf in any::<bool>(),
+        count in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let mut doc = format!(
+            "#{}\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n",
+            "x".repeat(pad)
+        );
+        for (depth, inside, marker, contents) in paragraphs {
+            if marker {
+                doc.push_str("\\change_inserted 1 71\n");
+            }
+            doc.push_str(&"\\begin_deeper\n".repeat(depth));
+            doc.push_str(if inside {
+                "\\begin_layout Standard\n"
+            } else {
+                "\\begin_layout Section\n"
+            });
+            doc.push_str(&contents.join("\n"));
+            doc.push_str("\n\\end_layout\n   \n");
+            doc.push_str(&"\\end_deeper\n".repeat(depth));
+            if marker {
+                doc.push_str("\\change_unchanged\n");
+            }
+        }
+        doc.push_str("\\end_body\n\\end_document\n");
+        let path = env.write_file(
+            "body.lyx",
+            &if crlf { doc.replace('\n', "\r\n") } else { doc },
+        );
+        let full = format!("{selector}, absent[Missing] ~ layout");
+        let read = |selector| {
+            let mut args = vec!["read", path_arg(&path), selector, "--text-only"];
+            if count {
+                args.push("--count");
+            }
+            env.run(&args)
+        };
+        let expected = read(&full);
+        prop_assert!(expected.get("code").is_none(), "{}", expected);
+        prop_assert_eq!(read(selector), expected, "{}", selector);
+    }
 }
