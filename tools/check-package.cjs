@@ -35,7 +35,7 @@ const commands = new Map();
 let editor, tree;
 const settings = { unmanagedLqPath: resolve(binary), lqPath: "" };
 const errors = [];
-const savedEvent = event();
+const savedEvent = event(), configuration = event();
 const host = {
   EventEmitter: class { event = event().listen; fire() {} },
   TreeItem: class { constructor(label) { this.label = label; } }, ThemeIcon: class {},
@@ -52,7 +52,7 @@ const host = {
   },
   workspace: {
     workspaceFolders: [], textDocuments: [],
-    onDidChangeConfiguration: event().listen, onDidSaveTextDocument: savedEvent.listen,
+    onDidChangeConfiguration: configuration.listen, onDidSaveTextDocument: savedEvent.listen,
     onDidChangeTextDocument: event().listen,
     getConfiguration: () => ({ get: key => settings[key] }),
     createFileSystemWatcher: () => ({ ...stub, onDidChange() {}, onDidCreate() {}, onDidDelete() {} }),
@@ -213,6 +213,19 @@ async function run() {
     reviewers[1].click();
     assert.equal(doc.querySelector("del.change-unchecked"),null);
     assert.ok(doc.querySelector("ins.change-unchecked"));
+    if (!process.argv.includes("--legacy")) {
+      assert.deepEqual(launched,["","frames-1"],"the saves should share one CLI");
+      assert.equal(live.size,1);
+      const prior = [...live][0];
+      configuration.fire({affectsConfiguration: name => name === "lyx-preview.lyxPath"});
+      assert.equal(prior.killed,false);
+      const alternate = join(root,process.platform === "win32" ? "another.exe" : "another");
+      copyFileSync(binary,alternate);
+      settings.unmanagedLqPath = alternate;
+      configuration.fire({affectsConfiguration: name => name === "lyx-preview.unmanagedLqPath"});
+      assert.equal(prior.killed,true,"left the old executable running after a settings change");
+      await until(() => !live.size, () => "Failed to retire the old lq process.");
+    }
     // The same visible paragraph and the selection sidecar must follow
     // the suffix even though both the HTML ID and selector have shifted.
     const last = doc.querySelector("article .standard:last-child");
@@ -257,8 +270,9 @@ async function run() {
       console.log("Verified managed install of",asset,"from a local compressed release.");
     }
     if (!process.argv.includes("--legacy")) {
-      assert.deepEqual(launched,["","frames-1"],"the saves should share one CLI");
+      assert.deepEqual(launched,["","frames-1","frames-1"]);
       assert.equal(live.size,1);
+      assert.equal([...live][0].spawnfile,settings.unmanagedLqPath);
     }
     closed.fire();
     await until(() => !live.size, () => "lq outlived the closed panel.");

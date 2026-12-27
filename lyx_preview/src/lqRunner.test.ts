@@ -534,6 +534,36 @@ describe("Reusing lq between saved revisions", () => {
     }
   });
 
+  it("keeps one CLI across any mix of edits, path changes and executable replacements", async () => {
+    const page = frame('<article class="lyx-live">current</article>');
+    const seq = fc.array(fc.constantFrom("edit", "move", "switch", "replace", "close", "unrelated"), {minLength:2, maxLength:16});
+    await fc.assert(fc.asyncProperty(seq, async events => {
+      const dir = tempDir();
+      const paths = [join(dir,"a"),join(dir,"b")];
+      const root = join(tmpdir(),"root");
+      const pool = fakePool(Array(events.length).fill(page), 100);
+      try {
+        paths.forEach(path => writeFileSync(path,"lq"));
+        let file = "a.lyx", bin = 0, launches = 0;
+        for (const [i, kind] of events.entries()) {
+          if (kind === "move") file = file === "a.lyx" ? "b.lyx" : "a.lyx";
+          if (kind === "switch") bin = 1 - bin;
+          if (kind === "replace") writeFileSync(paths[bin], "lq" + "*".repeat(i+1));
+          if (kind === "close") pool.processes.close(root);
+          if (kind === "unrelated") pool.processes.close(dir);
+          if (!i || (kind !== "edit" && kind !== "unrelated")) launches++;
+          await pool.run(i+1,{},file,paths[bin]);
+          assert.equal(pool.children.length,launches);
+        }
+        await new Promise<void>(done => setImmediate(done));
+        assert.equal(pool.children.length - pool.closed.size,1);
+      } finally {
+        pool.processes.dispose();
+        rmSync(dir,{recursive:true,force:true});
+      }
+    }), {numRuns:50});
+  });
+
   it("retires an idle process when the executable changes or the save burst ends",async () => {
     const dir = tempDir(), exe = join(dir,"test-lq");
     const first = frame('<article class="lyx-live">changed</article>');

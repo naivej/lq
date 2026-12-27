@@ -619,9 +619,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }, { webviewOptions: { retainContextWhenHidden: true, enableFindWidget: true } }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("lyx-preview.lyxPath")) lyxOpener.invalidate();
-      if (e.affectsConfiguration("lyx-preview.lqPath")) {
-        void ensureCompanionLq().catch(() => {});
-      }
+      const managed = e.affectsConfiguration("lyx-preview.lqPath");
+      if (managed || e.affectsConfiguration("lyx-preview.unmanagedLqPath")) previewProcesses.close();
+      if (managed) void ensureCompanionLq().catch(() => {});
     }),
     vscode.commands.registerCommand("lyx-preview.open", async (uri?: vscode.Uri) => {
       const target = commandDocumentUri(uri);
