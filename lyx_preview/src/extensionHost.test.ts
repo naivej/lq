@@ -438,9 +438,10 @@ describe("native Preview provider and commands", () => {
       const doc = document(A);
       doc.getText = () => { scans++; return "Other heading"; };
       const current = async (path: string) => ({
-        ...render(path), html: "<article>Revision " + revision + "</article>",
+        ...render(path),
+        html: '<article>Revision '+revision+'<div class="standard" id="tok-1" data-ref="tok-1">chosen old page</div></article>',
         outline:[{number:"1", level:1, text:"Selected", id:"chosen", line:17}],
-        tokens:[{id:"tok-1", bundle:{selector:"layout", line:18}}],
+        tokens:[{id:"tok-1", bundle:{selector:"layout[Standard]:nth-match(1)", line:18}}],
       });
       pending = current;
       const views = Array.from({length:splits}, (_, i) => panel(!i));
@@ -650,6 +651,63 @@ describe("native Preview provider and commands", () => {
           assert.equal(record?.line,ambiguous ? undefined : 3*(at-1)+11);
         } finally { view.dispose(); }
       }), {numRuns:48});
+  });
+
+  it("keeps changed selection owners stale through swaps, replacements and reversions", async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({min:2,max:8}), fc.boolean(), fc.boolean(),
+      fc.constantFrom("plain","styled","change","parent","nested","format"), fc.constantFrom("all","word","caret"),
+      async (at, swap, neighbor, kind, capture) => {
+        const doc = document(A), view = panel(true);
+        let edited = false;
+        const position = neighbor ? at-1 : at;
+        const selector = (i:number) => "layout[Standard]:nth-match("+i+")";
+        const owner = (kind === "change" ? "change-" : "tok-") + position;
+        const marked = kind === "change" || kind === "parent";
+        pending = async file => {
+          const tokens: LiveRender["tokens"] = [];
+          const rows = Array.from({length:10}, (_,j) => {
+            const i = j+1;
+            const value = edited && i === at ? (swap ? at+1 : 11) : edited && swap && i === at+1 ? at : i;
+            const text = "Paragraph " + value + " &amp; Ω";
+            const bundle = {selector:selector(i),line:5*i};
+            tokens.push({id:"tok-"+i,bundle});
+            let content = text;
+            if (marked) {
+              tokens.push({id:"change-"+i,bundle});
+              content = `<ins class="change-inserted change-author-0" id="change-${i}" data-ref="change-${i}">${text}</ins>`;
+            } else if (kind === "styled" || (kind === "format" && edited && i === at)) {
+              content = `<em>${text}</em>`;
+            } else if (kind === "nested") {
+              content = `<div>fixed</div>${text}`;
+            }
+            return `<div class="standard" id="tok-${i}" data-ref="tok-${i}">${content}</div>`;
+          });
+          return {...render(file), tokens, html:'<article class="lyx-live">'+rows.join("")+'</article>'};
+        };
+        try {
+          await resolve(doc,view);
+          let page = view.page();
+          view.message.fire({type:"ready",page});
+          const selectedText = capture === "caret" ? "" : capture === "word" ? "Paragraph" : "Paragraph "+position+" & Ω";
+          view.message.fire({type:"select",page,id:owner,selectedText});
+          assert.equal(selectionWrites.at(-1)?.record?.stale,false);
+          for (const changed of [true,false]) {
+            edited = changed;
+            await doc.save();
+            await new Promise<void>(done => setImmediate(done));
+            const update = view.webview.messages.at(-1);
+            assert.equal(update.type,"refreshText");
+            page = update.page;
+            view.message.fire({type:"ready",page});
+            const record = selectionWrites.at(-1)?.record;
+            assert.equal(record?.stale,!neighbor);
+            assert.equal(record?.line,neighbor ? 5*position : undefined);
+            assert.equal(record?.selectedText,selectedText);
+          }
+          view.message.fire({type:"select",page,id:owner,selectedText});
+          assert.equal(selectionWrites.at(-1)?.record?.stale,false);
+        } finally { view.dispose(); }
+      }), {numRuns:60});
   });
 
   it("moves saved selections with the unchanged tail and leaves a cut owner stale until reselected", async () => {

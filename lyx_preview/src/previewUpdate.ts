@@ -30,6 +30,42 @@ function plain(html: string): boolean {
   return !/[<>\r\0]|&(?!(?:amp|lt|gt|quot|#39);)/.test(html);
 }
 
+// Compare the mapped element, including nested changes. IDs and selectors
+// alone can both survive a swap. Stop at the matching close, even for a
+// paragraph with nested divs, and leave unknown markup for reselection.
+function ownerMarkup(html: string, id: string): string | undefined {
+  if (!/^[\w-]+$/.test(id)) return;
+  const marker = ' id="' + id + '" data-ref="' + id + '"';
+  const at = html.indexOf(marker);
+  if (at < 0) return;
+  const start = html.lastIndexOf("<", at);
+  if (start < 0) return;
+  const tags = /<(\/?)([\w-]+)\b[^<>]*>/g;
+  tags.lastIndex = start;
+  const opening = tags.exec(html);
+  if (!opening || opening.index !== start || opening[1] || tags.lastIndex <= at) return;
+  const name = opening[2];
+  if (opening[0].endsWith("/>") || /^(br|img|hr|wbr)$/.test(name)) return opening[0];
+  let depth = 1;
+  while (tags.lastIndex - start <= 65536) {
+    const tag = tags.exec(html);
+    if (!tag || tags.lastIndex - start > 65536) return;
+    if (tag[2] !== name || tag[0].endsWith("/>")) continue;
+    depth += tag[1] ? -1 : 1;
+    if (!depth) return html.slice(start, tags.lastIndex);
+  }
+  return;
+}
+
+export function unchangedOwner(previous: string, html: string, id: string, update?: PageUpdate): boolean {
+  // Each render has a fresh asset directory. The image comparison has
+  // already verified the rest of the element, including its dimensions.
+  const image = update?.edits.find(edit => edit.image && edit.id === id);
+  if (image) return image.before === image.after;
+  const body = ownerMarkup(previous, id);
+  return body !== undefined && body === ownerMarkup(html, id);
+}
+
 // When structural changes force a repaint an old ordinal may name a
 // different paragraph. Require the entire formatted paragraph to survive
 // uniquely in both revisions. Shared words alone cannot confirm a match.

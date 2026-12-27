@@ -132,7 +132,9 @@ async function run() {
     assert.match(messages.at(-1)?.selectedText, /Sample words/);
     const path = join(root, "lqsel.json");
     await until(() => existsSync(path), () => "Missing selection file.");
-    assert.match(JSON.parse(readFileSync(path, "utf8")).selectedText, /Edited/);
+    const saved = () => JSON.parse(readFileSync(path, "utf8"));
+    const captured = saved();
+    assert.match(captured.selectedText, /Edited/);
     doc.querySelector('input[name="author"]').click();
     assert.ok(doc.querySelector("ins.change-unchecked"));
     const first = webview.html;
@@ -156,6 +158,10 @@ async function run() {
     assert.equal(edited.childElementCount, 0);
     assert.equal(doc.querySelector("ins.change-unchecked"), edited);
     assert.equal(doc.getElementById("lyx-banner")?.classList.contains("pending") ?? false, false);
+    await until(() => saved().stale && !Object.hasOwn(saved(),"line"),
+      () => "Edited selection owner still resolves as current.");
+    assert.equal(saved().diskHash,captured.diskHash);
+    assert.equal(saved().selectedText,captured.selectedText);
     // Add a second reviewer to the same paragraph. The panel's explicit
     // author selection stays in force and the new checkbox must work.
     const previous = doc.body.dataset.page;
@@ -174,7 +180,6 @@ async function run() {
     assert.ok(doc.querySelector("ins.change-unchecked"));
     // The same visible paragraph and the selection sidecar must follow
     // the suffix even though both the HTML ID and selector have shifted.
-    const saved = () => JSON.parse(readFileSync(path, "utf8"));
     const last = doc.querySelector("article .standard:last-child");
     assert.equal(last.textContent,"Last paragraph");
     // Simulate clicking back into the document. Programmatic selection

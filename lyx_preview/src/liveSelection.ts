@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { confirmsParagraph, type PageUpdate } from "./previewUpdate";
+import { confirmsParagraph, unchangedOwner, type PageUpdate } from "./previewUpdate";
 import type { ParagraphUpdate } from "./paragraphUpdate";
 import { sameFsPath } from "./fsPath";
 import { tokenById, type LiveTokens } from "./previewTokens";
@@ -228,10 +228,11 @@ export class LiveSelectionStore {
     let token: LiveToken | undefined;
     if (moved === undefined) {
       token = matchToken(record, tokens, file, id);
-      if (!update && id && previous.html !== html &&
-          /layout\[Standard\]:nth-match\(\d+\)$/.test(record.selector) &&
-          (!token || !confirmsParagraph(previous.html, id, html, token.id, record.selectedText))) {
-        token = undefined;
+      if (id && token && previous.html !== html) {
+        const confirmed = !update && /layout\[Standard\]:nth-match\(\d+\)$/.test(record.selector)
+          ? confirmsParagraph(previous.html, id, html, token.id, record.selectedText)
+          : id === token.id && unchangedOwner(previous.html, html, id, update);
+        if (!confirmed) token = undefined;
       }
     } else if (moved) {
       const candidate = tokenById(tokens, moved);
