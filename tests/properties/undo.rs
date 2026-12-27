@@ -540,6 +540,90 @@ proptest! {
         prop_assert_eq!(doc, baseline);
     }
 
+    #[test]
+    fn saved_fields_in_any_order_restore_each_sibling_or_reject_the_whole_tree(
+        levels in prop::collection::vec((any::<bool>(), any::<bool>(), 0..6usize), 1..123),
+        word in "[a-zé字🙂\\\"\\\\]{1,15}",
+        damage in 0..11usize,
+    ) {
+        let env = MutationSession::new();
+        let root = env.work.path().join(".lq");
+        fs::create_dir_all(root.join("undo")).unwrap();
+        let state = lq::resolve_state_paths(env.work.path(), None).unwrap();
+        let sample = json!(word).to_string();
+        let leaf = format!(r#"{{"text":{sample},"type":"text"}}"#);
+        let first = match damage {
+            0 => format!(r#"{{"text":{sample},"type":"text","text":null}}"#),
+            1 => r#"{"type":"property","value":null,"key":"color","value":"red"}"#.to_owned(),
+            2 => r#"{"type":"block","tag":"layout","children":[],"children":[],"isBeginVariant":true}"#.to_owned(),
+            3 => r#"{"type":"document","children":{}}"#.to_owned(),
+            4 => r#"{"type":"text","text":"truncated","type":"block"}"#.to_owned(),
+            _ => leaf.clone(),
+        };
+        let mut source = String::new();
+        let mut suffix = Vec::new();
+        for &(before, escape, count) in &levels {
+            let tag = if escape {
+                r#""t\u0061g":"lay\u006fut""#
+            } else {
+                r#""tag":"layout""#
+            };
+            let keys = format!(r#""isBeginVariant":true,"type":"block",{tag},"args":"Standard""#);
+            source.push_str(r#"{"unknown":{"field":["}",false,"\""]},"#);
+            if before {
+                source.push_str(&keys);
+                source.push(',');
+            }
+            source.push_str(r#""children":["#);
+            source.push_str(&format!("{leaf},").repeat(count));
+            let after = if before {
+                "".to_owned()
+            } else {
+                format!(",{keys}")
+            };
+            suffix.push(format!(
+                r#",{{"key":"emph","value":"on","type":"property"}}]{after}}}"#
+            ));
+        }
+        source.push_str(&first);
+        for end in suffix.into_iter().rev() {
+            source.push_str(&end);
+        }
+        let snapshot =
+            format!(r#"{{"entries":[{{"path":[],"children":[{source}]}}],"filePath":"sample"}}"#);
+        fs::write(state.undo.join("nested.json"), snapshot).unwrap();
+        let mut doc = parse("#LyX\n\\begin_document\n\\end_document\n", false).unwrap();
+        let original = doc.clone();
+        let result = lq::load_snapshot(&mut doc, "nested", &state);
+        if damage < 5 {
+            prop_assert!(result.is_none());
+            prop_assert_eq!(doc, original);
+        } else {
+            let snapshot = result.unwrap();
+            let mut node = snapshot.entries[0].children[0];
+            for &(_, _, count) in &levels {
+                let parent = doc.node(node);
+                prop_assert_eq!(parent.children.len(), count + 2);
+                for &child in &parent.children[..count] {
+                    prop_assert_eq!(
+                        &doc.node(child).kind,
+                        &lq::NodeKind::Text { text: word.clone() }
+                    );
+                }
+                let last = *parent.children.last().unwrap();
+                prop_assert_eq!(
+                    &doc.node(last).kind,
+                    &lq::NodeKind::Property {
+                        key: "emph".into(),
+                        value: Some("on".into())
+                    }
+                );
+                node = parent.children[count];
+            }
+            prop_assert_eq!(&doc.node(node).kind, &lq::NodeKind::Text { text: word });
+        }
+    }
+
     // A box and its paragraph add four levels of JSON. At 31 boxes
     // snapshots used to exceed the JSON reader's recursion limit.
     #[test]

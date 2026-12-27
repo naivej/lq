@@ -686,6 +686,8 @@ if ('1k toolbar icons' -match $Filter -and $InstalledLyX) {
 if ($DeepPreview) {
     $cases['80 boxes preview'] = 'preview', $boxedText
     $cases['80 boxes preview pipe'] = 'preview', $boxedText
+    # The innermost prose should not be decoded once per ancestor on undo.
+    $cases['80 untracked boxes undo'] = 'undo', $edit
     # Isolate script handling from general expression length. Consecutive
     # scripts expose repeated copying of a growing MathML subtree.
     $expressions = [ordered]@{
@@ -938,6 +940,9 @@ function Measure-Workload($exe, $name) {
         if ($name -eq '40k dated undo') { $null = Measure-LqProcess $exe $cases['40k dated edit'] }
     } elseif ($name -like '800 *') {
         Copy-Item -LiteralPath $review -Destination $edit
+    } elseif ($name -eq '80 untracked boxes undo') {
+        Copy-Item -LiteralPath $boxedText -Destination $edit
+        $null = Measure-LqProcess $exe $cases['20 untracked boxes']
     } elseif ($name -like '20 untracked boxes*') {
         Copy-Item -LiteralPath $deepDelete -Destination $edit
         if ($name -eq '20 untracked boxes undo') { $null = Measure-LqProcess $exe $cases['20 untracked boxes'] }
