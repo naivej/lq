@@ -10,7 +10,7 @@ import {
   type LiveRender,
 } from "./previewSession";
 import { ensureCompanionLq } from "./lqClient";
-import { PreviewDocument } from "./previewDocument";
+import { PreviewDocument, previewProcesses } from "./previewDocument";
 import {
   forgetOutline,
   getCachedNavigation,
@@ -701,6 +701,7 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): Promise<void> | undefined {
+  previewProcesses.dispose();
   const files = selectionFiles;
   selectionFiles = undefined;
   return files?.dispose();

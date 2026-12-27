@@ -69,6 +69,17 @@ async function run() {
   const root = mkdtempSync(join(tmpdir(), "lyx-package-"));
   const closed = event(), received = event();
   const fetch = globalThis.fetch, requests = [];
+  const launched = [], live = new Set();
+  const processes = require("node:child_process");
+  const observed = {...processes, spawn(command, args, options) {
+    const child = processes.spawn(command,args,options);
+    if (args[0] === "preview") {
+      launched.push(options.env.LQ_PREVIEW_SESSION);
+      live.add(child);
+      child.once("close", () => live.delete(child));
+    }
+    return child;
+  }};
   let extension, dom, asset;
   try {
     if (process.argv.includes("--managed")) {
@@ -95,6 +106,7 @@ async function run() {
     const load = Module._load;
     try {
       Module._load = function(request, ...args) {
+        if (request === "node:child_process") return observed;
         return request === "vscode" ? host : load.call(this, request, ...args);
       };
       extension = require(main);
@@ -158,6 +170,8 @@ async function run() {
     assert.match(captured.selectedText, /Edited/);
     doc.querySelector('input[name="author"]').click();
     assert.ok(doc.querySelector("ins.change-unchecked"));
+    assert.deepEqual(launched,[""]);
+    assert.equal(live.size,0,"opening a preview left a CLI running");
     const first = webview.html;
     const options = webview.options;
     const assets = options.localResourceRoots.at(-1).fsPath;
@@ -242,7 +256,12 @@ async function run() {
       assert.ok(readFileSync(settings.lqPath).equals(readFileSync(binary)));
       console.log("Verified managed install of",asset,"from a local compressed release.");
     }
+    if (!process.argv.includes("--legacy")) {
+      assert.deepEqual(launched,["","frames-1"],"the saves should share one CLI");
+      assert.equal(live.size,1);
+    }
     closed.fire();
+    await until(() => !live.size, () => "lq outlived the closed panel.");
     await until(() => !existsSync(path), () => "Selection outlived closed panel.");
     await until(() => !existsSync(assets), () => "Preview files outlived closed panel.");
     console.log("Verified packaged activation, commands, CLI render, outline, nonce, selection, author filters, text, paragraph and image updates, selection after a split, full repaint and close.");

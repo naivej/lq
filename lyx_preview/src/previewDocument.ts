@@ -8,11 +8,14 @@ import { fsPathKey, normalizeFsPath, sameFsPath } from "./fsPath";
 import type { LiveSelectionStore } from "./liveSelection";
 import { discoverLqBinary, ensureCompanionLq } from "./lqClient";
 import { runLivePreview } from "./lqRunner";
+import { PreviewProcesses } from "./previewProcess";
 import { PreviewSession } from "./previewSession";
 import { pageUpdate, type PageUpdate } from "./previewUpdate";
 
 type Update = "attached" | "pending" | "stale" | "rendered" | "failed";
 type Listener = (event: Update, first: boolean, update?: PageUpdate) => void;
+
+export const previewProcesses = new PreviewProcesses();
 
 const DISK_DEBOUNCE_MS = 150;
 
@@ -111,6 +114,7 @@ export class PreviewDocument {
       if (!this.listeners.delete(listener) || this.listeners.size) return;
       this.cancelDiskCheck();
       this.abort?.abort();
+      if (this.root) previewProcesses.close(this.root);
       for (const disposable of this.disposables) disposable.dispose();
       this.release(this.assetDir);
     } };
@@ -184,6 +188,8 @@ export class PreviewDocument {
         assetDir: directory,
         previousAssets: this.assetDir,
         previous: prior,
+        // Opening a document to read it should leave no idle CLI behind.
+        processes: prior ? previewProcesses : undefined,
       });
       if (abort.signal.aborted || !this.session.applySuccess(generation, render)) return;
       // Retire the old directory only after every split has installed its replacement.

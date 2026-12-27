@@ -8,7 +8,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { runLivePreview, type PreviewChild, type SpawnFn } from "./lqRunner";
+import { runLivePreview, type PreviewChild, type RunOptions, type SpawnFn } from "./lqRunner";
+import { PreviewProcesses } from "./previewProcess";
 import { AdapterError, LIVE_CONTRACT, type LiveRender, emptyNavigate } from "./previewSession";
 
 const VALID_PAYLOAD = JSON.stringify({
@@ -434,5 +435,171 @@ describe("Preview transport properties", () => {
       p.close();
       await error;
     }));
+  });
+});
+
+describe("Reusing lq between saved revisions", () => {
+  function frame(html: string): Buffer {
+    const payload = JSON.stringify({
+      ...JSON.parse(VALID_PAYLOAD),
+      contract: "lyx-preview/columns-1",
+      tokens: {ids:[],selectors:[],includes:[]},
+      html: "", htmlBytes: Buffer.byteLength(html),
+    });
+    return Buffer.concat([Buffer.from(html + "\0" + payload + "\n"), Buffer.from([255])]);
+  }
+
+  function fakePool(steps: (Buffer | "disconnect" | "hang")[], step: number, idleMs = 5000) {
+    const processes = new PreviewProcesses(idleMs);
+    const requests: string[] = [], children: PreviewChild[] = [];
+    const closed = new Set<number>();
+    const spawnFn: SpawnFn = (_exe, _args, options) => {
+      const id = children.length;
+      const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+      const child = new EventEmitter() as PreviewChild;
+      children.push(child);
+      function close() {
+        if (closed.has(id)) return;
+        closed.add(id);
+        child.emit("close",0);
+      }
+      const framed = options.env?.LQ_PREVIEW_SESSION === "frames-1";
+      const send = () => {
+        const reply = steps.shift();
+        assert.ok(reply);
+        if (reply === "disconnect") return close();
+        if (reply === "hang") return;
+        for (let i = 0; i < reply.length; i += step) stdout.write(reply.subarray(i,i + step));
+        if (!framed || reply.at(-1) !== 255) close();
+      };
+      stdin.on("data", (part:Buffer) => {
+        const command = JSON.parse(part.toString()) as {assets:string; offers:{previous:string}};
+        assert.deepEqual(Object.keys(command).sort(),["assets","offers"]);
+        assert.ok(command.assets.startsWith("render-"));
+        assert.ok(command.offers.previous.startsWith("render-"));
+        requests.push(command.assets);
+        queueMicrotask(send);
+      });
+      Object.assign(child,{stdin, stdout, stderr, kill:() => { queueMicrotask(close); return true; }});
+      queueMicrotask(send);
+      return child;
+    };
+    const run = (i: number, extra: RunOptions = {}, file = "book.lyx", exe = process.execPath, timeout = 3000) =>
+      runLivePreview(exe, join(tmpdir(), file), timeout, {
+        assetDir:join(tmpdir(),"root","render-"+i), previousAssets:join(tmpdir(),"root","render-"+(i-1)),
+        spawnFn, processes, ...extra,
+      });
+    return {run, requests, closed, children, processes};
+  }
+
+  it("reuses only the same document and root, without accumulating readers, even across UTF-8 cuts", async () => {
+    const text = fc.array(fc.constantFrom("𝒙","\0","é","\n",'"',"{","ӿ","🦜","ÿ"," "),{maxLength:20});
+    await fc.assert(fc.asyncProperty(fc.array(text,{minLength:2,maxLength:12}),fc.integer({min:1,max:300}),
+      async (bodies, step) => {
+        const pages = bodies.map((body,i)=>`<article class="lyx-live">${i} ${body.join("")}</article>`);
+        const responses = pages.map(frame);
+        const pool = fakePool([...responses,frame(pages[0]),frame(pages[1])],step);
+        try {
+          for (const [i,html] of pages.entries()) {
+            const response = await pool.run(i+1,{maxStdoutBytes:responses[i].length-1});
+            assert.equal(response.html,html);
+            assert.equal(pool.children.length,1);
+            assert.ok(pool.children[0].stdout.listenerCount("data") <= 1);
+          }
+          assert.deepEqual(pool.requests,pages.slice(1).map((_,i)=>"render-"+(i+2)));
+          await pool.run(30,{},"other.lyx");
+          await pool.run(31,{assetDir:join(tmpdir(),"other","render-31")},"other.lyx");
+          assert.equal(pool.children.length,3);
+          pool.processes.close(join(tmpdir(),"other"));
+          await new Promise<void>(done=>setImmediate(done));
+          assert.equal(pool.closed.size,3);
+        } finally {
+          pool.processes.dispose();
+        }
+      }));
+  });
+
+  it("accepts a legacy response on exit and retries only an empty lost connection", async () => {
+    const page = '<article class="lyx-live">after</article>';
+    const old = Buffer.from(VALID_PAYLOAD);
+    const pool = fakePool([old,frame(page),"disconnect",old],17);
+    try {
+      await pool.run(1);
+      assert.equal((await pool.run(2)).html,page);
+      assert.equal((await pool.run(3)).html,JSON.parse(VALID_PAYLOAD).html);
+      assert.equal(pool.children.length,3);
+      assert.deepEqual(pool.requests,["render-3"]);
+    } finally {
+      pool.processes.dispose();
+    }
+  });
+
+  it("retires an idle process when the executable changes or the save burst ends",async () => {
+    const dir = tempDir(), exe = join(dir,"test-lq");
+    const first = frame('<article class="lyx-live">changed</article>');
+    const pool = fakePool([first,first],13,30);
+    try {
+      writeFileSync(exe, "first");
+      await pool.run(1,{},"book.lyx",exe);
+      writeFileSync(exe,"replaced");
+      await pool.run(2,{},"book.lyx",exe);
+      assert.equal(pool.children.length,2);
+      await new Promise(done=>setTimeout(done,75));
+      assert.equal(pool.closed.size,2);
+    } finally {
+      pool.processes.dispose();
+      rmSync(dir,{recursive:true,force:true});
+    }
+  });
+
+  it("keeps the save deadline on a stalled refresh and retires the writer before rejecting", async () => {
+    const page = frame('<article class="lyx-live">saved</article>');
+    const pool = fakePool([page,"hang"],32);
+    try {
+      await pool.run(1);
+      await assert.rejects(pool.run(2,{},"book.lyx",process.execPath,100),isAdapterError("TIMEOUT"));
+      assert.equal(pool.closed.size,1);
+      assert.equal(pool.children.length,1);
+      assert.deepEqual(pool.requests,["render-2"]);
+    } finally {
+      pool.processes.dispose();
+    }
+  });
+
+  it("rejects late failures, truncation, excess bytes and cancellation of an active refresh", async () => {
+    const page = frame('<article class="lyx-live">saved\0尾</article>');
+    await fc.assert(fc.asyncProperty(fc.constantFrom("abort","missing","stdout","invalid","error","extra"),
+      fc.integer({min:1,max:42}), async (mode,cut) => {
+        const abort = new AbortController();
+        const reply = mode === "abort" ? "hang" : mode === "missing" ? page.subarray(0,-1)
+          : mode === "invalid" ? Buffer.concat([page.subarray(0, -cut-3),Buffer.from([255])])
+          : mode === "extra" ? Buffer.concat([page, Buffer.from("x")])
+          : mode === "error" ? Buffer.from(JSON.stringify({code:"PARSE_ERROR",message:"bad source"})) : page;
+        const pool = fakePool([page,reply],mode === "extra" ? page.length+1 : cut);
+        try {
+          await pool.run(1);
+          const pending = pool.run(2,{
+            signal:abort.signal,
+            maxStdoutBytes: mode === "stdout" ? page.length-2 : 65536,
+          });
+          if (mode === "abort") {
+            const deadline = performance.now() + 1500;
+            while (!pool.requests.length && performance.now() < deadline) {
+              await new Promise<void>(done=>setImmediate(done));
+            }
+            abort.abort();
+            assert.deepEqual(pool.requests,["render-2"]);
+          }
+          await assert.rejects(pending,mode === "abort" ? isAdapterError("CANCELLED")
+            : mode === "stdout" ? isAdapterError("OUTPUT_LIMIT")
+            : mode === "error" ? isAdapterError("PARSE_ERROR")
+            : (e:unknown) => e instanceof AdapterError);
+          assert.equal(pool.children.length,1);
+          await new Promise<void>(done=>setImmediate(done));
+          assert.equal(pool.closed.size,1);
+        } finally {
+          pool.processes.dispose();
+        }
+      }));
   });
 });
