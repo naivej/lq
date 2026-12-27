@@ -2,6 +2,7 @@ use super::*;
 use crate::parser::parse;
 use crate::query::query;
 use proptest::prelude::*;
+use std::collections::BTreeMap;
 
 fn source(rows: Vec<(usize, usize, usize, bool, bool)>, selected: bool) -> String {
     let mut text = format!(
@@ -38,16 +39,32 @@ fn source(rows: Vec<(usize, usize, usize, bool, bool)>, selected: bool) -> Strin
 // Compare the full set of matching positions, even for count-only unions.
 fn positions(text: &str, selector: &str) -> (Vec<usize>, Vec<usize>) {
     let doc = parse(text, false).unwrap();
-    let mut expected = query(&doc, selector)
-        .unwrap()
-        .into_iter()
-        .map(|id| id.index() - 1)
-        .collect::<Vec<_>>();
+    let nodes = query(&doc, selector).unwrap();
+    let mut expected = Vec::new();
+    let mut counts = BTreeMap::<String, usize>::new();
+    for id in nodes {
+        expected.push(id.index() - 1);
+        *counts.entry(doc.kind(id).label().to_string()).or_default() += 1;
+    }
     let plan = FlatSelector::parse(selector, true).expect("single-part arms");
     let mut actual = Vec::new();
-    plan.visit(text, |pos, _| actual.push(pos)).unwrap();
+    let mut selection = plan.select(text).unwrap();
+    let mut pos = 0;
+    visit_document(text, |_, _, kind| {
+        if selection.next_matches(kind) {
+            actual.push(pos);
+        }
+        pos += 1;
+    })
+    .unwrap();
+
+    let mut tally = BTreeMap::<String, usize>::new();
+    plan.counts(text, |label, n| {
+        *tally.entry(label.to_string()).or_default() += n;
+    })
+    .unwrap();
+    assert_eq!(tally, counts, "{selector}");
     expected.sort_unstable();
-    actual.sort_unstable();
     (expected, actual)
 }
 

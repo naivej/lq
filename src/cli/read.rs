@@ -6,17 +6,12 @@ use super::common::{
     CliError, Sequence, assert_no_selector_mistakes, load_lyx_full, print_json, read_lyx_source,
 };
 use crate::annotated::Annotated;
-use crate::ast::{Document, Syntax};
+use crate::ast::{Document, NodeLabel};
 use crate::parser::ParseError;
 use crate::query::{FlatSelector, query_in_document_order};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::traversal::TraversalIndex;
-use serde_json::{Map, Value, json};
-
-fn increment(tally: &mut Map<String, Value>, kind: Syntax<'_>) {
-    let entry = tally.entry(kind.label().to_string()).or_insert(Value::Null);
-    *entry = json!(entry.as_u64().unwrap_or_default() + 1);
-}
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(serde::Serialize)]
 struct Read<T> {
@@ -24,9 +19,26 @@ struct Read<T> {
     data: T,
 }
 
-#[derive(Default, serde::Serialize)]
-struct Counts {
-    count: Map<String, Value>,
+#[derive(Default)]
+struct Tally<'a>(HashMap<NodeLabel<'a>, usize>);
+
+impl<'a> Tally<'a> {
+    fn add(&mut self, label: NodeLabel<'a>, amount: usize) {
+        *self.0.entry(label).or_default() += amount;
+    }
+
+    fn print(self) {
+        // Format each distinct label once, in the same key order as JSON.
+        #[derive(serde::Serialize)]
+        struct Counts {
+            count: BTreeMap<String, usize>,
+        }
+        let mut count = BTreeMap::new();
+        for (label, amount) in self.0 {
+            *count.entry(label.to_string()).or_default() += amount;
+        }
+        print_json(Counts { count });
+    }
 }
 
 pub(super) fn run_read(
@@ -44,10 +56,10 @@ pub(super) fn run_read(
     let source = read_lyx_source(file_path)?;
     let parse_error = |e: ParseError| CliError::new("PARSE_ERROR", e.message);
     if count_only {
-        let mut tally = Counts::default();
-        plan.visit(&source, |_, kind| increment(&mut tally.count, kind))
+        let mut tally = Tally::default();
+        plan.counts(&source, |label, amount| tally.add(label, amount))
             .map_err(parse_error)?;
-        print_json(tally);
+        tally.print();
         return Ok(());
     }
     let selected = plan.select(&source).map_err(parse_error)?;
@@ -83,11 +95,11 @@ fn read_tree(
     assert_no_selector_mistakes(Some(selector))?;
 
     if count_only && !text_only {
-        let mut tally = Counts::default();
+        let mut tally = Tally::default();
         for &node in &nodes {
-            increment(&mut tally.count, ast.kind(node));
+            tally.add(ast.kind(node).label(), 1);
         }
-        print_json(tally);
+        tally.print();
         return Ok(());
     }
     let traversal = TraversalIndex::regions(ast);

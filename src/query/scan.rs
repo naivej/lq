@@ -7,7 +7,7 @@ mod phrases;
 mod tests;
 
 use super::{PropertyArg, matches_property};
-use crate::ast::Syntax;
+use crate::ast::{NodeLabel, Syntax};
 use crate::parser::{ParseError, visit_document};
 use crate::text_utils::{TextRegion, advance_region, branches::HiddenInsets};
 use crate::traversal::collects_text;
@@ -118,12 +118,16 @@ impl FlatSelector {
             return Ok(Selection::Direct(self));
         }
         Ok(Selection::Recorded {
-            matches: self.record(text)?,
+            matches: self.record(text, |_| {})?,
             next: 0,
         })
     }
 
-    fn record(&self, text: &str) -> Result<Matches, ParseError> {
+    fn record<'a>(
+        &self,
+        text: &'a str,
+        mut observe: impl FnMut(Syntax<'a>),
+    ) -> Result<Matches, ParseError> {
         let mut matches = Matches::default();
         // Only positional arms need independent ranks. All other arms
         // can contribute directly to the final set, even when they overlap.
@@ -131,7 +135,8 @@ impl FlatSelector {
         if self.ordered != 0 {
             candidates.resize_with(self.filters.len(), Matches::default);
         }
-        self.scan(text, |index, _, mask| {
+        self.scan(text, |index, kind, mask| {
+            observe(kind);
             if mask & self.results & !self.ordered != 0 {
                 matches.insert(index);
             }
@@ -147,21 +152,36 @@ impl FlatSelector {
         Ok(matches)
     }
 
-    pub(crate) fn visit<'a>(
+    pub(crate) fn counts<'a>(
         &self,
         text: &'a str,
-        mut emit: impl FnMut(usize, Syntax<'a>),
+        mut emit: impl FnMut(NodeLabel<'a>, usize),
     ) -> Result<(), ParseError> {
         if self.ordered == 0 {
-            return self.scan(text, |index, kind, _| emit(index, kind));
+            return self.scan(text, |_, kind, _| emit(kind.label(), 1));
         }
-        let mut selection = self.select(text)?;
-        let mut index = 0;
+
+        // A selector prefix can match several full labels. If all candidates
+        // share one, the size of the union is already the complete answer.
+        let mut first = None;
+        let mut mixed = false;
+        let matches = self.record(text, |kind| {
+            let label = kind.label();
+            mixed |= *first.get_or_insert(label) != label;
+        })?;
+        if matches.words.is_empty() {
+            return Ok(());
+        }
+        if let Some(label) = first.filter(|_| !mixed) {
+            emit(label, matches.count());
+            return Ok(());
+        }
+        let mut next = 0;
         visit_document(text, |_, _, kind| {
-            if selection.next_matches(kind) {
-                emit(index, kind);
+            if matches.contains(next) {
+                emit(kind.label(), 1);
             }
-            index += 1;
+            next += 1;
         })
     }
 

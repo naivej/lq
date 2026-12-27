@@ -1,6 +1,5 @@
 //! The selector engine and the streaming structural reader share the
 //! same excerpt formatter, count semantics and UTF-16 output warning.
-use super::increment;
 use crate::ast::{Document, NodeId, Syntax};
 use crate::cli::common::{CliError, print_json, push_warning};
 use crate::cli::projection::visit_selected;
@@ -30,7 +29,10 @@ impl TextOutput {
 
     pub(super) fn add(&mut self, doc: &Document, id: NodeId, region: TextRegion) {
         if let Some(tally) = &mut self.count {
-            increment(tally, doc.kind(id));
+            // Each selected subtree is discarded after formatting.
+            let key = doc.kind(id).label().to_string();
+            let entry = tally.entry(key).or_insert(Value::Null);
+            *entry = json!(entry.as_u64().unwrap_or_default() + 1);
         }
         self.matches += 1;
         self.line = doc.line(id);
