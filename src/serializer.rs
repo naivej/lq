@@ -64,7 +64,7 @@ impl<'a> Destination<'a> {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "Could not lock '{}' for writing ({error}). Check for another edit and retry.",
+                    "Could not lock '{}' for writing ({error}). Check whether another process is writing the file and retry.",
                     path.display()
                 ),
             )

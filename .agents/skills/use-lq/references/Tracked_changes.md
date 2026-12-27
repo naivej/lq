@@ -1,15 +1,19 @@
 # Tracked changes
 
-See `lq help tracked-changes` and `lq help undo` for full marker mechanics, author ID rules, and error codes. Operational judgment that prevents review mistakes:
+## Editing a reviewed document
 
-- **Inspect regions before editing a reviewed document.** Diff view: `lq read file.lyx "text:change(current), text:change(deleted)" --text-only` (add `text:change(inserted)` for `inserted` runs). Scope your next command rather than treating visually similar text as one region.
-- **Confirm author identity first.** Run `lq read file.lyx "header property[author]"` before touching a reviewed document. A new name applies only to future edits and cannot replay another author's work. A refusal (`AMBIGUOUS_AUTHOR`, `AUTHOR_ID_COLLISION`) is a stop-and-resolve, not a retry — choose a distinct name or resolve the changes in LyX first (`lq help tracked-changes`).
-- **Watch rejected text and multi-author spans.** `set --find` and `insert split-after` search accepted text (`current` + `inserted`) by default; editing rejected (`deleted`) text never accepts it. Replaying a deletion that consumed another author's insert restores it as plain `current` text, so inspect multi-author spans with `--text-only` before rolling back.
-- **Use longer `--find` context freely, and watch inset movement.** Tracked `set` trims unchanged prefix/suffix text outside change marks. On a plain `set` rewrite that covers both sides of an inset, the inset moves to the end with a warning — use snapshot undo to restore its position, or `--replace-all` for deliberate structural rewrites (`lq help set`).
-- **Inspect `outline change` before replay undo.** Run `lq outline file.lyx change` and check `author` IDs (even when `author_name` matches or is `null`). If `paragraph_break` is `true`, inspect the following paragraph even when `snippet` is empty — rejecting an inserted break joins the next paragraph to the current one.
-- **Recover stranded marks after section-scoped replay undo.** Because `set --find` can reach a bare table cell through its enclosing `Standard` paragraph while replay undo reverts only direct children of matched blocks, replaying `layout[Standard]` can leave marks inside nested `Plain Layout` cells:
-  1. Run `lq outline file.lyx change --scope "<section selector>"`.
-  2. Check each entry's `author` ID and whether multiple marks share one `at` (e.g. both marks of one cell replacement).
-  3. Pass that `at` once to `lq undo file.lyx "<at>"`, or use snapshot undo (`lq undo file.lyx`) to revert the last edit as one unit. A copied file does not inherit the original file's snapshot.
-- **Table edits have two replay targets.** Replay `grid_at` for row/column `change=` marks and the cell layout for cell `\change_*` prose; a replay substring must select a single axis (`lq help table`).
-- **Work around `TRACKING_ERROR` refusals.** Preamble, `#` comments, inset metadata, content-less layouts, and standalone property nodes cannot carry `\change_*` marks: target formatted text (`layout[Standard] text:property(emph)`) or disable tracking (`lq init --track-changes off`) before editing (`lq help tracked-changes`).
+- Check `header property[author]` and the configured author. A single saved match reuses that ID. If `AMBIGUOUS_AUTHOR` or `AUTHOR_ID_COLLISION` stops an edit, inspect the listed IDs. A distinct name can identify future work. It cannot undo another author's changes (`lq help tracked-changes`).
+- Inspect the target paragraph with `read --text-only`. Current and inserted text make up the accepted reading. Use `:change(deleted)` deliberately to address rejected text. A tracked replacement there inserts the new text beside the deletion. `find` searches accepted text only.
+- For a repeated phrase, include unchanged words in `set --find`. Tracking trims the unchanged ends. After a plain `set` rewrite spanning both sides of an inset, check the warning and the new position. The inset can move to the end. Use `--replace-all` only when replacing the insets too.
+- LyX keeps one change at each position. Deleting another author's insertion can replace its attribution. Replaying that deletion can restore the text as ordinary current text. Inspect overlapping changes before acting.
+- For `TRACKING_ERROR`, check the target. Use the layout's prose for a text edit or replace a whole inset when its metadata cannot carry change marks. A preamble line requires an authorized untracked edit. Preserve the user's tracking preference. See [inset data](Inset_data.md).
+
+## Undo
+
+**Last saved edit.** Run `lq undo file.lyx` from the same state scope for a tracked or plain mutation. A copy has its own path and no inherited snapshot. Check for snapshot warnings and external saves. Use the lq version that made the edit or a newer one.
+
+**Selected tracked changes.** Replay acts on the configured author's direct changes in the selected blocks.
+
+1. Inspect `lq outline file.lyx change`, optionally with `--scope "<section selector>"`. Check author IDs, including entries with a missing or conflicting name. If `paragraph_break` is true, inspect the next paragraph too. Rejecting an inserted break joins those paragraphs.
+2. Choose the smallest block covering the intended marks. Several marks can share one `at`. Run `lq undo file.lyx "<at>"` once for that block if all its direct changes by this author should go. A substring restricts replay to matching change blocks (`lq help undo`).
+3. Check the resulting text and run the scoped change list again. Replaying the outer Standard paragraph can leave marks in a table cell or footnote. Target the reported inner layout to reach its prose. For marked rows or columns, use the table's `grid_at`. A substring on a grid must identify a single axis.

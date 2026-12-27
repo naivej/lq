@@ -1,24 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
-### Editing and undo
+Performance
+- CLI commands run faster and use less memory on large documents. Across 135 Windows x64 benchmarks, the median speedup over 0.9.9 was 4.98×.
+- LyX Preview 0.1.11 shares one render across split panes and updates small edits in place. Each pane keeps its own change view and author filters.
+- Both packages are smaller. Preview downloads a compressed CLI when available and checks both the download and the unpacked file. Standalone executables remain available on GitHub Releases.
 
-- Before writing, lq locks the file and checks that its contents still match the revision it read. If another save won the race, check the current file and retry. A failed write or a save that changes no bytes keeps the previous undo snapshot.
-- Snapshot undo can store only the changed ranges of a paragraph or a list of paragraphs. **Use the version that made the edit or a newer one for undo.** This version reads older snapshots. Older versions cannot restore compact records.
-- When undo restores tracked paragraph deletions, `undone_changes` counts the restored targets and `changes[].line` points to each restored paragraph when source lines are enabled. For `set --find`, `changes` lists only targets containing a match.
-- Invalid selectors fail before the edit, including filters inside exclusions and unused selector arms. Inserting a paragraph beside an inline inset now stops with guidance about where to insert it.
-- Replacing prose respects the selected text, literal backslashes, formatting, paragraph breaks and other reviewers’ changes. Overlapping selections no longer apply a replacement twice. Rejecting adjacent deletions leaves the following words visible.
-- Table edits preserve cell alignment, merged cells and the order of inline material. Separate documents with identical contents retain their own undo records, including during concurrent edits.
+Change
+- Before writing, `lq` locks the document and stops if another save changed it on disk. Failed edits and edits that leave the file unchanged keep the previous undo snapshot.
+- **Use the version that made the edit or a newer one for undo.** Version 0.10.0 reads older snapshots and can save space by storing only changed ranges. Older versions cannot restore these compact snapshots.
+- Preview follows a selection across saves when it can identify the same passage. If `lqsel.json` is marked stale, select the passage again before sharing it.
+- Updated the `use-lq` skill with guidance for grouping independent reads and sequential edits with fewer agent round trips.
 
-### Reading and LyX Preview
-
-- Large counts, searches, text reads and shallow dumps can scan the saved file in sections. Bulk edits, outline filters, overlapping selector ranges and long lists of tracked changes need less repeated work.
-- Split previews share one render of the saved document. Small changes to text, formatting, review marks and images can update in place. Each pane keeps its own view and reviewer filters. A change that cannot be applied safely refreshes the full page.
-- A selection can follow a paragraph past an insertion or deletion. If the selected text has changed or its location is ambiguous, reselect it before using `lqsel.json`.
-- Heading titles and name references omit private notes, deleted text and inactive branches. Preview resolves child authors, layout arguments, list numbering, captions, footnotes, bibliography entries and equation labels more consistently with LyX.
-- Preview keeps formatting across overlapping font changes and preserves more table, quotation and formula details. Deeply nested formulas fall back to their TeX source. Documents over 256 nested blocks report the limit.
-- The extension uses a smaller bundle and can download a compressed CLI. Both the download and the unpacked executable are checked against the release checksums. Standalone executables remain available.
+Fix
+- Invalid selectors fail before an edit. Overlapping selections no longer apply a replacement twice.
+- Undoing adjacent tracked deletions keeps the following text visible. Table edits preserve merged cells, alignment, and the order of inline content.
+- Preview excludes private notes, deleted text, and inactive branches from heading titles and name references.
 
 ## 0.9.9
 

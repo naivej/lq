@@ -1,33 +1,25 @@
-# Reach and selection
+# Selection and edit scope
 
-Selector reach and mutation reach differ. Ask four questions before mutating:
+Separate two questions. **Which nodes does the selector match? Which text can this command change from those nodes?** Inspect a representative match with `lq read` before applying the same edit across many nodes.
 
-1. What nodes does the selector match?
-2. What text can the command search across node boundaries?
-3. What descendants will the mutation actually change?
-4. Which inset metadata or non-output inset boundaries stop it?
+## A section with footnotes and tables
 
-Command reach rules live in `lq help selectors`, `lq help insets`, `lq help set`, and `lq help undo`. Two practical workarounds when a boundary stops an edit:
+For “Theory”, use `layout[Section]:contains(Theory):first ~ layout[Standard]:until(layout[Section])`. Check that the intended heading is the first match. The range ends before the next Section. What you get depends on the command.
 
-- **Phrase split by an inset:** run separate operations on either side of the inset.
-- **Command-inset parameter edit:** target the inset itself and run `set --find` with tracking off (`lq init --track-changes off`), or replace the whole inset with `delete` + `insert`.
+| Command on that range | What to expect |
+| --- | --- |
+| `read --count` | Counts matching Standard layouts. |
+| `read --text-only` | Keeps the paragraph containing a footnote and shows `inset[Foot]` in place of its prose. Adding `:not(inset[Foot])` removes the **entire enclosing paragraph**. |
+| `find --scope` | Searches accepted prose in the selected paragraphs and their descendants, including footnotes and cells. Check each hit's `at` before editing. |
+| `set --find` or `insert split-after` | Skips nested collapsible insets such as footnotes. Can reach captions, scripts and bare table cells. A match can cross a style or change boundary within a paragraph, but cannot span an inset. |
+| `undo` with the range | Reverts the configured author's direct changes in those paragraphs. Check inner layouts separately for [remaining marks](Tracked_changes.md#undo). |
 
-## Selection scale
+Bare `layout` also selects nested paragraphs. For one footnote, start from its particular `inset[Foot]` and select the inner `layout[Plain Layout]` for a paragraph rewrite. For changes to several cells, use [one table patch](Domain_recipes.md#tables).
 
-Choose the smallest scale that expresses the edit without crossing a structure boundary — too small loses context, too large changes unrelated descendants. Inspect one representative node at that scale before mutating many matches.
+## Narrowing a selector
 
-| Workflow | Prefer | Why |
-|---|---|---|
-| Understand a paragraph's mixed content | `layout[Standard]` with `read` | Shows text runs, property keys, tracked markers, and insets together |
-| Fix a phrase in one paragraph | Unique layout selector + `set --find` | Keeps the edit inside one paragraph at substring granularity |
-| Fix only one tracked/style region | Containing block with `:change(...)` / `:property(...)`, or `text:change(...)` | Targets the state run without treating markers as prose |
-| Change one document or inline property | `property[key]` | Changes the property itself without rewriting its paragraph |
-| Add or remove a whole inset | `inset[...]` | Moves or tracks the inset and its metadata as one atomic unit |
-| Edit footnote prose with tracking | `inset[Foot]` or `inset[Foot] layout[Plain Layout]` + `set --find` / `split-after` | Tracks the edit inside the footnote's paragraph |
-| Replace a whole paragraph including insets | `layout[...]` + `--replace-all` | Deliberately rewrites all direct children |
-| Read or edit a section body (or heading + body) | Unique heading anchor + `~ <arm>:until(layout[Section])` (union the heading anchor if needed) | Layouts are flat siblings, not children of the heading |
-
-## Non-output insets and section scope
-
-- For prose search or edits inside non-output insets (`Note Note`, `Note Comment`, inactive `Branch`), opt in per enclosing inset (`lq help non-output`).
-- For how one bounded section selector (`layout[Section]:first ~ <arm>:until(layout[Section])`) compares across `read --count`, `find --scope`, `set --find`, and replay undo, see `lq help selectors`.
+- `layout[Standard]:contains(climate):contains(policy)` requires both terms. They can occur in descendants. `:contains` can also match the original reading of tracked text. Confirm the exact passage before writing.
+- `:first` and `:nth-match(n)` select by position. Use them only after checking the ordering. `layout[Standard]:adjacent(layout[Quote])` picks Standard paragraphs directly after a Quote.
+- To change text in one style or review region, scope the block with `:property(emph)` or `:change(current)`, or target the exact text runs. For `split-after` put those predicates on the containing block.
+- To edit private notes, comments or inactive branches, select the enclosing inset explicitly (`lq help non-output`). Inspect [inset data](Inset_data.md) directly for metadata.
+- A property marker and the text it formats are different targets. `set` on a property value is untracked even when tracking is on. Use `lq help tracked-changes` for restrictions.

@@ -1,16 +1,13 @@
-# LyX GUI (open/close for LyXServer)
+# LyX GUI and LyXServer
 
-The LyX GUI hosts LyXServer. The agent opens and closes LyX itself — no human is required; a window appears on the user's screen, which is expected.
+Use the GUI when the task needs the open document or LyXServer. Use [headless LyX](LyX_Headless.md) for file conversion and export.
 
-### Open GUI and LyXServer
+## Open the target
 
-```bash
-"{lyx}" doc.lyx                          # open lyx file in GUI: launching the LyX binary starts LyXServer by default
-"{lyx}" -r doc.lyx                       # reuse running instance
-```
+If the correct document is already open, use that session. Otherwise, opening the file in LyX brings up a visible window. To reuse a running instance, use `lyx -r "paper.lyx"` or the installed executable's full path. Omit `-batch`. Wait for startup and check the document path before editing.
 
-Omit `-batch` (batch runs headless and exits). Wait for LyX to finish starting before dispatching refresh. If LyXServer is unreachable after launch, stop and ask the user — do not invent LFUN workarounds. For refresh modes and can't-connect troubleshooting, see [`LyXServer.md`](LyXServer.md).
+If refresh fails, follow [LyXServer troubleshooting](LyXServer.md#connection-problems). Keep unsaved editor changes intact. Opening another instance may leave lq connected to the first one.
 
-### Close LyX (for a fresh session)
+## Finish
 
-Close a LyX session you started through **File → Exit**. Resolve any save or reload dialogs for each open document. A successful lq edit can leave other documents with unsaved text. If a disposable test instance is unresponsive, use its recorded process ID to close that instance. To start a fresh session, open the file again. [LyXServer refresh warnings](LyXServer.md)
+Leave existing windows open. Close only documents or disposable sessions you opened for the task, after checking for unsaved work. A reused instance may contain unrelated documents. Use **File → Exit** only for a dedicated session that can safely close.

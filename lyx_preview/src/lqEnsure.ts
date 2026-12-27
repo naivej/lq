@@ -60,7 +60,7 @@ export function sha256File(path: string): Promise<string> {
 /** The pipeline consumes this iterable with backpressure, keeping only the active
  * network chunk in memory. A reader error is separate from a disk failure. */
 async function* download(response: Response, hash: ReturnType<typeof createHash>) {
-  if (!response.body) throw new LqEnsureError("The lq download was empty. Retry the download.", "NETWORK");
+  if (!response.body) throw new LqEnsureError("The lq download was empty. Reopen the preview to retry.", "NETWORK");
   const reader = response.body.getReader();
   try {
     for (;;) {
@@ -71,7 +71,7 @@ async function* download(response: Response, hash: ReturnType<typeof createHash>
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new LqEnsureError(`Could not finish downloading lq: ${detail}. Retry the download.`, "NETWORK");
+    throw new LqEnsureError(`Could not finish downloading lq: ${detail}. Reopen the preview to retry.`, "NETWORK");
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -100,7 +100,7 @@ async function receive(response: Response, path: string, name: string, expected:
   const got = hash.digest("hex");
   if (got !== expected) {
     throw new LqEnsureError(
-      `Downloaded ${name} hash mismatch (expected ${expected}, got ${got}). Retry the download, check that lyx-preview.lqPath is writable, or set lyx-preview.unmanagedLqPath to a binary you built.`,
+      `Downloaded ${name} hash mismatch (expected ${expected}, got ${got}). Reopen the preview to retry, check that lyx-preview.lqPath is writable, or set lyx-preview.unmanagedLqPath to a binary you built.`,
       "HASH_MISMATCH",
     );
   }
@@ -112,7 +112,7 @@ async function unpack(path: string, tmp: string): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).syscall) throw error;
     throw new LqEnsureError(
-      "Could not unpack the lq download. Retry the download or set lyx-preview.unmanagedLqPath to an existing binary.",
+      "Could not unpack the lq download. Reopen the preview to retry, or set lyx-preview.unmanagedLqPath to an existing binary.",
       "HASH_MISMATCH",
     );
   }
@@ -135,7 +135,7 @@ async function install(tmp: string, target: string): Promise<void> {
     try {
       await rename(aside, target);
     } catch {
-      throw new LqEnsureError(`Could not restore lq. Move ${aside} back to ${target} before retrying.`, "NOT_WRITABLE");
+      throw new LqEnsureError(`Could not restore lq. Move ${aside} back to ${target}, then reopen the preview to retry.`, "NOT_WRITABLE");
     }
     throw error;
   }
@@ -168,7 +168,7 @@ export async function ensureManagedLq(
   const asset = releaseAssetForPlatform(deps.platform, deps.arch);
   if (!asset) {
     throw new LqEnsureError(
-      `Unsupported platform (${deps.platform ?? process.platform}/${deps.arch ?? process.arch}). Set lyx-preview.lqPath to a binary you built.`,
+      `Unsupported platform (${deps.platform ?? process.platform}/${deps.arch ?? process.arch}). Set lyx-preview.unmanagedLqPath to a binary you built and leave lyx-preview.lqPath empty.`,
       "UNSUPPORTED_PLATFORM",
     );
   }
@@ -228,7 +228,7 @@ export async function ensureManagedLq(
     // Verify the bytes on disk before making the download executable or visible.
     if (await sha256File(tmp) !== expected) {
       throw new LqEnsureError(
-        "Post-write hash mismatch. Retry the download, check that lyx-preview.lqPath is writable, or set lyx-preview.unmanagedLqPath to a binary you built.",
+        "Post-write hash mismatch. Reopen the preview to retry, check that lyx-preview.lqPath is writable, or set lyx-preview.unmanagedLqPath to a binary you built.",
         "HASH_MISMATCH",
       );
     }

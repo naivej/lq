@@ -1,20 +1,13 @@
-# Preview pointer
+# Working from a Preview selection
 
-Read `lqsel.json` (next to the previewed `.lyx`) when the user provides a preview selection this turn, and use it as the zoom.
+Use the `lqsel.json` the user shares. Preview writes this temporary file next to the previewed document. A selection identifies a place to inspect. It may cover only part of the intended edit.
 
-| Field | How to read it |
-|---|---|
-| `file` | The target `.lyx`, or its child when the highlight is inside an Include. |
-| `diskHash` | SHA-256 of `file`'s saved bytes. Saved-file identity. |
-| `stale` | `true` → inspect only until `file` is saved. A child pointer does not stale with the master. |
-| `mode` | `original` (before changes) / `tracked` (edits with markup) / `clean` (changes accepted) shown in preview. |
-| `selector` | Owner for `lq read <file> "<selector>"`. Nested when the highlight is inside an inset. |
-| `line` | Optional one-based owner line in the saved `file` revision identified by `diskHash`. |
-| `selectedText` | Non-empty ⇒ treat as `--text-only` spelling. Empty ⇒ object selection (chips, caret, cite/href/ref). |
-| `changeId` | `change-N` (matching `anchorId` in `lq preview` output) if the owner is a tracked region, else `null`. `N` is that region's one-based document-order ordinal in this preview. |
-| `multi` | Drag crossed owners. `selector` is the **anchor** (start owner); `selectedText` is clipped to that owner only. |
-| `via` | Present when `file` is an included child shown in another document's preview. Use for Context only. |
-| `via.line` | Optional one-based line of the Include in the saved `via.file`. |
-| `capturedAt` | When the record was last written. |
+1. **Check the revision.** `file` names the saved document. `diskHash` is the SHA-256 of its saved bytes and `capturedAt` records the capture time. If `stale` is true, inspect only. Unsaved edits may need saving, or Preview may have lost track of the selection after a change. Get a fresh selection if it no longer maps uniquely. An older attachment can be out of date even with `stale: false`.
+2. **Read the owner.** Use `lq read "<file>" "<selector>" --count --text-only`. For an object or a missing text match, inspect the same node with plain `read`. Verify the location and wording against the user's request before editing. If the selection moved, reopen the current record. Never apply an old positional selector to a different paragraph.
+3. **Confirm the scope.** A nonempty `selectedText` is a clue to the intended passage. Find the exact saved phrase. For `multi: true`, the record covers the starting owner only. Inspect adjacent owners and establish the full range before editing. If the range is ambiguous, ask which passage to include. Empty text can mean a caret, citation, link or reference.
 
-Done when `file` and `selector` are the zoom, `stale` is handled, and `selectedText` is applied as above.
+## Included documents and review marks
+
+- For an Include, `file` and `selector` belong to the child. `via.file` and `via.selector` locate the Include in its parent. A dirty parent alone does not make the saved child stale.
+- `mode` describes the displayed reading. In `original` the deleted text can be visible. In `clean` the accepted text is visible. In `tracked` inspect the saved change regions. `changeId` identifies a displayed change in that render, and can change on the next save. Use [tracked changes](Tracked_changes.md) for replay.
+- Optional `line` and `via.line` are one-based locations for that saved revision. Use fresh links after a save.

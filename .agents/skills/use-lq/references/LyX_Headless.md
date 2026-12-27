@@ -1,35 +1,18 @@
-# Headless LyX
+# Create, import and export LyX documents
 
-### Resolve the LyX binary
+## Locate the tools
 
-Prefer `lyx`/`tex2lyx` on `PATH` when present (typically not on Windows); otherwise invoke the full path: 
+Look for `lyx` and `tex2lyx` on PATH first. On Windows check the installed LyX folder under `%LOCALAPPDATA%\Programs` and `%ProgramFiles%` for `bin\LyX.exe` and `bin\tex2lyx.exe`. If an earlier `lq init` result includes `layoutRoots.system`, its parent is a useful place to look for `templates` and `doc`. A config read can omit the roots. Avoid creating project state just to find an executable.
 
-```bash
-lq init    # JSON includes layoutRoots.system = {installRoot}/Resources/layouts
-# lyx      = {installRoot}/bin/LyX.exe (Windows) or {installRoot}/bin/lyx (Unix)
-# tex2lyx  = {installRoot}/bin/tex2lyx.exe (or tex2lyx)
-```
+Examples use command names on PATH. Quote paths with spaces. PowerShell uses `& "C:\path to\LyX.exe"` to invoke a quoted executable. Use [GUI mode](LyX_GUI.md) for LyXServer.
 
-### Create a document
+## Create
 
-**Finding official templates:**
+For a specific document class, copy a suitable installed template to a new destination. List the actual `templates` directory recursively. Names vary by installation and can contain literal percent signs. Keep any companion files the template needs. Check `lq schema paper.lyx` before adding unfamiliar layouts.
 
-Templates live at `{installRoot}/Resources/templates/`, derived from `lq init` `layoutRoots.system`:
+For an empty LyX 2.5 article, save this UTF-8 text as a new `paper.lyx`. For another LyX version, prefer a template from that installation. Headless `buffer-new` followed by `buffer-write` can target the wrong document.
 
-List available templates:
-
-```bash
-ls "{installRoot}/Resources/templates/"**/*.lyx
-```
-
-Templates are organized into subdirectories: `Articles/`, `Books/`, `Letters/`, `Presentations/`, `Posters/`, `Scripts/`, `Theses/`, plus locale folders (`ar/`, `ca/`, `de/`, `es/`, `fr/`, `ja/`). Template filenames use underscores and URI-encoding (e.g. `American_Astronomical_Society_%28AASTeX_v._6.3.1%29.lyx`).
-
-**Write the minimal document directly (reliable):**
-
-Writing the minimal document by hand is the reliable way to create a new `.lyx` from scratch — it needs no GUI and no batch commands, and it is the same document `buffer-new` produces:
-
-```bash
-cat > doc.lyx <<'EOF'
+```lyx
 #LyX 2.5 created this file. For more info see https://www.lyx.org/
 \lyxformat 643
 \begin_document
@@ -45,102 +28,31 @@ cat > doc.lyx <<'EOF'
 
 \end_body
 \end_document
-EOF
 ```
 
-It contains a single empty `Standard` paragraph in the `article` class. To start from an official template instead, copy one into place and edit it with `lq` (templates are ordinary `.lyx` files):
+Use `lq read paper.lyx 'layout[Standard]' --count --text-only` to check the starting paragraph, then edit with lq.
+
+## Import
+
+For LaTeX, use `tex2lyx paper.tex paper.lyx` with a fresh output path. Preserve the original source tree. Inspect the imported outline and any ERT insets for commands the importer kept as raw LaTeX. A small TeX sample passed through `tex2lyx` can also show how LyX stores an unfamiliar structure.
+
+For other inputs, use `lyx -batch -i <format> <input>` in a working copy. Formats such as `text`, `html`, `word2` (DOCX), `rtf` and `odt` depend on the configured converters. Check that a new `.lyx` file exists and inspect the content before editing.
+
+## Export
+
+Use `-E` for an explicit destination or `-e` for the default path. Pick a fresh output filename so a stale export cannot pass verification.
 
 ```bash
-cp "{installRoot}/Resources/templates/Articles/APA.lyx" doc.lyx
+lyx -batch -E latex check.tex paper.lyx
 ```
 
-After creating the file, all further edits go through `lq`.
+| Wanted output | Format names |
+| --- | --- |
+| LaTeX source | `latex`, `pdflatex`, `xetex` |
+| PDF | `pdf2` (pdfLaTeX), `pdf4` (XeTeX), `pdf5` (LuaTeX) |
+| Web or text | `xhtml` (LyXHTML), `html`, `text`, `textparagraph` |
+| Other formats | `lyx`, `docbook5`, `odt`, `rtf`, `word2`, `dvi`, `ps` |
 
-**Via `buffer-new` (headless — NOT reliable):**
+Use a bounded timeout and inspect diagnostics on failure. PDF needs a configured TeX toolchain. If a converter is missing, identify the missing dependency and report what was verified. Preserve the source and any existing output.
 
-```bash
-# Minimal new document:
-"{lyx}" -batch -x "buffer-new /abs/path/doc.lyx" -x buffer-write
-
-# From an official template (absolute path required):
-"{lyx}" -batch -x "buffer-new-template /abs/path/doc.lyx \"{installRoot}/Resources/templates/Articles/APA.lyx\"" -x buffer-write
-```
-
-Both LFUNs queue via `-x` and execute sequentially; `buffer-new-template` needs an absolute template path (no GUI file dialog). **In headless batch mode (`-batch`) they are unreliable (verified on LyX 2.5.1 Windows)**: LyX refuses to start headless without a file argument (`init()` aborts with "Missing filename for this operation."), and even with a dummy file loaded the batch `buffer-write` is dispatched to the command-line buffer, never the new buffer — so no file is written. Prefer the direct minimal document above, or `cp` an official template.
-
-### Export
-
-```bash
-"{lyx}" -batch -e pdf2 doc.lyx           # export to PDF (format short name)
-"{lyx}" -batch -E latex out.tex doc.lyx  # export to specific file (preferred for output control)
-```
-
-Common format short names for `-e`/`-E`:
-
-| Short name | Output |
-|------------|--------|
-| `pdf2` | PDF (pdflatex) — most common |
-| `pdf4` | PDF (XeTeX) — Unicode |
-| `pdf5` | PDF (LuaTeX) |
-| `latex` | LaTeX (plain) |
-| `pdflatex` | LaTeX (pdflatex) |
-| `xetex` | LaTeX (XeTeX) |
-| `dvi` | DVI |
-| `html` | HTML |
-| `xhtml` | LyXHTML |
-| `text` | Plain text |
-| `textparagraph` | Plain text, join lines |
-| `ps` | PostScript |
-| `odt` | OpenDocument (tex4ht) |
-| `rtf` | Rich Text Format |
-| `word2` | MS Word Office Open XML |
-| `docbook5` | DocBook 5 |
-| `lyx` | LyX (native) |
-
-Prefer `-E` over `-e` when you need control over the output path. `-batch` is slow (~10-30s+); not for tight edit loops. PDF requires TeX configured in LyX.
-
-### Import
-
-```bash
-"{tex2lyx}" paper.tex paper.lyx          # LaTeX → .lyx (preferred, always available)
-"{lyx}" -batch -i latex paper.tex        # same via LyX batch
-```
-
-Import formats for `-i` (any format with a converter chain to `.lyx`):
-
-| Format | Source | Availability |
-|--------|--------|--------------|
-| `latex` | LaTeX | Always (tex2lyx bundled) |
-| `literate` | Noweb | Requires `tex2lyx -n` |
-| `sweave` | Sweave | Requires R + tex2lyx |
-| `knitr` | Knitr | Requires R + tex2lyx |
-| `text` | Plain text | Built-in converter |
-| `html` | HTML | Requires Pandoc or similar |
-| `word` / `word2` | MS Word (.doc/.docx) | Requires external converter |
-| `rtf` | Rich Text Format | Requires external converter |
-| `odt` | OpenDocument | Requires external converter |
-
-`tex2lyx` is the dedicated TeX→LyX converter and is faster and more reliable than `lyx -batch -i`. For non-LaTeX formats, availability depends on what converters are installed on the system — test with a small file first.
-
-### Acceptance check and verification
-
-`cargo test` in the Rust crate checks lq's parser, queries, serialization, and edits. To verify that LyX accepts a saved file, run a headless export with a timeout.
-
-```text
-"<LyX>/bin/lyx.exe" -e latex document.lyx
-```
-
-Exit 0 with an output file means LyX parsed the document; a non-zero exit or a lingering process usually means LyX opened a modal parse-error dialog. `lyx.exe` is normally not on `PATH` — find the installation root through `lq init`.
-
-For high-risk changes, verify on a copy: apply the mutation to a temporary copy of the fixture or document, export under a bounded process timeout, inspect the generated output, and record the result in the relevant development log. Never use a repository fixture as a scratch file for manual mutation tests; restore or delete temporary files after verification.
-
-Generate ground-truth syntax with `"<LyX>/bin/tex2lyx.exe" -f input.tex output.lyx`; prefer LyX-generated examples over hand-written syntax for unfamiliar structures.
-
-### Requirements & notes
-
-- **LyX must be installed and configured once** before batch use. Open the GUI at least once to complete initial setup.
-- **TeX is not bundled** with LyX. PDF export needs a TeX distribution configured in LyX Preferences.
-- **Batch is slow** (~10-30s+). Use for create/import/export only.
-- **Quote paths with spaces** on all platforms.
-- **Binary name**: `LyX.exe` on Windows, `lyx` on Unix.
-- **`-batch` vs GUI**: `-batch` runs headless and exits; omit `-batch` to open the GUI and start LyXServer — see [`LyX_GUI.md`](LyX_GUI.md).
+Check the exit status and the newly generated file. Inspect the affected text, references, math or table structure in the requested export. A successful LaTeX export alone establishes neither PDF compilation nor visual fidelity. When using a temporary copy, keep paths to included documents, figures and bibliographies valid.

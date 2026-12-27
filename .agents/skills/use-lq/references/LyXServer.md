@@ -1,14 +1,28 @@
 # LyXServer and refresh
 
-LyXServer is optional. `reload` is best-effort (warns after writing if reload fails or goes unconfirmed); `save-reload` stops before writing with `REFRESH_PRE_ERROR` on a connection failure, missing switch confirmation, or switch/save error, and warns if only the save reply is missing (`lq help init`). Setting `lq init --refresh save-reload` only probes reachability and warns if unreachable — read any later `REFRESH_PRE_ERROR` before retrying.
+Read the active `refresh` setting before editing. Keep the user's choice. Grouping commands is never a reason to change it.
 
-In either reload mode, LyX can ask whether to discard unsaved edits. If `lq` says the file was written but the reload was unconfirmed, check LyX for a reload or revert dialog. Verify the document named in the dialog and choose **Cancel** to keep unsaved edits in LyX. LyX can acknowledge the request even after you choose Cancel. Check the open document when you need to verify what the editor displays.
+| Mode | What happens for each mutation |
+| --- | --- |
+| `none` | lq edits the saved file. LyX can detect the external change later. |
+| `reload` | lq writes the file, then requests a reload. LyX may still have unsaved changes. |
+| `save-reload` | lq asks LyX to switch to the target and save it before editing, then requests a reload after writing. A clean document may have Save disabled. |
 
-To use `save-reload`, start LyXServer yourself: open the target file in the GUI with `"{lyx}" <file>` (omit `-batch`; see [`LyX_GUI.md`](LyX_GUI.md) "Open GUI and LyXServer"). No human is required — a window appears on the user's screen, which is expected. LyXServer is on by default; a cleared `\serverpipe` preference (enable once in Preferences, then restart) is the only way it stays off.
+## Before the next write
 
-On Windows without the local response-delivery patch, LyXServer confirmations can be dropped even though the command executed — `lq` treats an unconfirmed refresh as a warning whenever proceeding is safe.
+With `save-reload`, the next save could overwrite the previous edit if LyX still holds a different version. An `lq read` checks disk only. If the open document has unsaved changes, the initial inspection may already be out of date. Recheck affected targets after saving that work, especially positional selectors.
 
-Genuine can't-connect, in order of likelihood:
-1. **Wrong user dir** — `$LYXSOCKET` (override) else `%APPDATA%\LyX2.5\lyxpipe`, only if that dir exists AND `LyX.exe` is in `tasklist`.
-2. **Shell-escaping trap** — inline PowerShell/bash mangles `\\.\pipe\` → use lq's own detection / script files.
-3. **Server not enabled** (rare) — `\serverpipe` preference empty; enable once in the GUI + restart.
+Group independent reads and combine changes in one mutation where practical. Run separate mutations one at a time unless the caller can check the result and editor state between them.
+
+- **Normal continuation.** Continue when the target is current in LyX, no dialog or competing edit intervened, and the next selector still applies. An occurrence count from `set --find` is separate from a refresh warning.
+- **`REFRESH_PRE_ERROR`.** lq stopped before applying this edit. Check the target is open and fix the reported switch, connection or save problem. Recheck the saved text before retrying.
+- **Missing save reply.** lq can proceed after sending the save. Pause and compare the open document with the saved file before deciding whether anything needs repeating.
+- **Failed, unsent or unconfirmed reload.** The disk edit may already be complete. Pause further writes, including undo. Check the named document in LyX against the saved text. Resolve any difference before continuing.
+
+In either reload mode, inspect any reload or revert prompt. **Cancel** preserves unsaved work in LyX. LyX can acknowledge a request even after cancellation. If the editor is still out of date, preserve any unsaved work before reloading the saved file. Never force a reload to clear a prompt.
+
+## Connection problems
+
+1. Confirm the target file is open in the intended [LyX instance](LyX_GUI.md). Wait for startup to finish. `lq init --refresh save-reload` changes the setting and probes reachability. The probe does not establish that the file is open.
+2. Check `LYXSOCKET` and the active LyX preferences. On Windows the usual pipe name is `%APPDATA%\LyX2.5\lyxpipe`. Prefer lq's own discovery to constructing pipe paths in a shell.
+3. Check that LyXServer is enabled. If its pipe preference is empty, configure it with authorization and restart LyX after protecting open documents. On Windows, replies can be lost even when a command ran. Inspect the actual state before retrying.

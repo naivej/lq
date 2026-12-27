@@ -249,7 +249,13 @@ proptest! {
             &json!({"layoutsDir":overlay}).to_string(),
         );
         fs::write(layouts.join("burst.layout"), "Input base.inc\n").unwrap();
-        fs::write(bind.join("user.bind"), "\\bind_file saved.bind\n").unwrap();
+        // Keep one unrelated shortcut when saved.bind disappears. Without
+        // system bindings, an empty keymap displays the raw command name.
+        fs::write(
+            bind.join("user.bind"),
+            "\\bind \"F1\" \"help-open UserGuide\"\n\\bind_file saved.bind\n",
+        )
+        .unwrap();
         let mut session: Option<Session> = None;
         let tag = |k| format!("Style Topic\n  HTMLTag h{k}\n  TocLevel {k}\nEnd\n");
         let body = "\\begin_layout Topic\nHeading\n\\end_layout\n\

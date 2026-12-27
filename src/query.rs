@@ -443,7 +443,7 @@ pub fn parse_selector(selector: &str) -> Result<Selector, QueryError> {
     {
         if i == selector.len() && (bracket || quote.is_some() || depth != 0) {
             return Err(err(format!(
-                "Unclosed bracket, quote or parenthesis in selector part: {}",
+                "Unclosed bracket, quote, or parenthesis in selector part: {}",
                 &selector[start..]
             )));
         }
@@ -478,9 +478,11 @@ pub fn parse_selector(selector: &str) -> Result<Selector, QueryError> {
                         return Err(range_error());
                     }
                     if group.is_empty() {
-                        return Err(err(
-                            "A selector is missing. Provide a tag such as layout on each side of a comma.",
-                        ));
+                        return Err(err(if i == selector.len() && groups.is_empty() {
+                            "Selector cannot be empty. Provide a tag such as layout[Standard]."
+                        } else {
+                            "A selector is missing. Provide a tag such as layout on each side of a comma."
+                        }));
                     }
                     groups.push(std::mem::take(&mut group));
                 }

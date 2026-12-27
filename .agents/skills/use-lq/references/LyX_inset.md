@@ -1,432 +1,154 @@
-# LyX Inset Syntax Reference
+# Saved LyX insets
 
-An inset is `\begin_inset <type> ... \end_inset`. What sits between the two markers is the **metadata** that controls how the inset behaves and how it is exported. This reference covers the metadata of the insets you will meet most often, grouped by how they serialize.
+Use this guide to inspect an unfamiliar inset or prepare a `--raw-file` payload. Prefer the [built-in insertion helpers](Domain_recipes.md#inserting-new-content) where they express the edit. See [editing inset data](Inset_data.md) for changes to existing insets.
 
-The LyX writer is more authoritative than a permissive reader: a lossless round trip should satisfy `serialize(parse(file_text)) === file_text`. Some conventions are cosmetic, but structural markers, inset status lines, header entries, and change regions must stay valid for LyX to open the file. Use `lq dump` on a LyX-generated fixture when the CST shape is uncertain; what looks like markup inside an ERT inset may be literal text.
+An inset begins with `\begin_inset` and ends with `\end_inset`. A paragraph can contain several insets, and an inset can contain paragraphs with further insets. Use `lq read file.lyx "<selector>"` to see the structure. Use the installed LyX manuals or a saved example from the target LyX version for the exact syntax. Preserve unfamiliar fields, nesting, whitespace within prose and any paths to companion files.
 
-All facts below are verified against LyX 2.5.1 source (`src/insets/*`) and real `.lyx` files. The preamble serialization lives in [`LyX_preamble.md`](LyX_preamble.md).
+For insertion into prose, supply the complete inset at an inline position. For a new paragraph, supply the complete layout containing the prose and insets. Keep explanation and comments out of the payload.
 
-## 1. Serialization families
+## Command insets
 
-Every inset falls into one of four shapes:
+The opening line names the inset type. `LatexCommand` chooses its variant. An optional `preview true` can follow. LyX writes nonempty parameters as quoted values, one per line. Empty parameters can be absent. Keep quotation and escaping intact.
 
-| Family | Shape | Examples |
-| ------ | ----- | -------- |
-| **CommandInset** — key-value metadata | `CommandInset <type>` then one `param "value"` per line | `citation`, `ref`, `label`, `href`, `index`, `bibtex`, `bibitem`, `include`, `counter` |
-| **Collapsible content** — header + `status` + paragraphs | `<Type> [subtype]` then `status open|collapsed` then a body of layouts | `Note`, `Branch`, `Phantom`, `ERT`, `Flex`, `Nomenclature`, `Argument` |
-| **Opaque string** — header + raw LaTeX | `Formula <math-source>`, content may run to following lines | `Formula` |
-| **Specialized param block** — inset-specific keyword lines | `Graphics`, `Float`, `Box`, `Tabular` | |
+### Citation
 
-## 2. Inset data: opaque strings vs. structured metadata
-
-Everything between `\begin_inset` and `\end_inset` is inset **data**, and it comes in two kinds. Knowing which is which tells you what you can safely rewrite by hand:
-
-- **Opaque string data** — raw LaTeX that LyX does *not* parse while you edit the `.lyx` file:
-  - the math source of a `Formula` inset, e.g. `Formula $x^2 + y^2 = z^2$`;
-  - the raw LaTeX body of an `ERT` inset.
-  They are plain text, not CST properties and not layouts. Write them as whole strings; never try to interpret or restructure their interior.
-
-- **Structured document data** — everything else, which has meaning for round-trip fidelity:
-  - `CommandInset` parameters: `LatexCommand`, `key`, `reference`, `name`, `target`, `filename`, …
-  - structural lines: a tabular's `<features>`/`<column>`/`<cell>` metadata, Float's `placement`/`wide`/`sideways`, Branch's `inverted`, Box's `position`/`width`/…
-  - layout structure inside collapsible insets: `status`, `\begin_layout`/`\end_layout`.
-
-See §6 for the concrete `Formula` syntax.
-
-## 3. Shared serialization rules
-
-**CommandInset params:**
-- Written as `name "value"`, one per line. Values are always double-quoted (`Lexer::quoteString`), so quotes inside the value are escaped.
-- **Every non-empty param is written — including defaults.** A fresh citation writes `literal "false"` even though `false` is the default. Only *empty* params are omitted (e.g. `after` and `before` are dropped when empty).
-- `preview true` appears only when preview is enabled (the param is absent otherwise).
-- File params are stored **relative to the `.lyx` file** (`filename`, each entry of `bibfiles`, and `options` for `bibtex` as a `.bst` path). LyX rewrites them when the document moves.
-- `LatexCommand` selects the concrete LaTeX command the inset maps to; it is always the first line after `CommandInset`.
-
-**Collapsible content insets:**
-- The `status open|collapsed` line always follows the header (before any content).
-- Insets that hold paragraphs delegate to `InsetText::write()`, which writes a `Text` line followed by the layouts — but most collapsibles write the layouts directly.
-
-**Terminator:** the double blank line after `\end_inset` is intentional in LyX output.
-
-## 4. CommandInset family (key-value metadata)
-
-### Shape
-
-```
-\begin_inset CommandInset <type>
-LatexCommand <cmd>
-preview true              # only if preview is enabled
-<param> "<value>"         # one per non-empty param
-\end_inset
-```
-
-### Master table
-
-| Inset type | `LatexCommand` (typical) | Key params |
-| ---------- | ------------------------ | ---------- |
-| `citation` | `citet`, `citep`, `cite`, `citeauthor`, `citeyear`, `nocite`, … | `key`, `after`, `before`, `pretextlist`, `posttextlist`, `literal` |
-| `ref` | `ref`, `pageref`, `vref`, `vpageref`, `eqref`, `nameref`, … | `reference`, `plural`, `caps`, `noprefix`, `nolink`, `tuple`, `options` |
-| `label` | `label` | `name` |
-| `href` | `href` | `target`, `name`, `type`, `literal` |
-| `index` | `index` | `name`, `type`, `literal` |
-| `index_print` | `printindex`, `printsubindex` | `type`, `name` |
-| `nomencl_print` | `printnomenclature` | `set_width`, `width` |
-| `bibtex` | `bibtex`, `addbibresource` | `bibfiles`, `options`, `btprint`, `biblatexopts`, `encoding` |
-| `bibitem` | `bibitem` | `key`, `label`, `literal` |
-| `include` | `include`, `input`, `verbatiminput`, `verbatiminput*` | `filename`, `lstparams`, `literal` |
-| `counter` | `counter` | `counter`, `value`, `lyxonly` |
-
-### Citation Inset
-
-```
+```lyx
 \begin_inset CommandInset citation
-LatexCommand citet
+LatexCommand cite
+after "p. 42"
 key "Einstein1905"
 literal "false"
+
 \end_inset
 ```
 
-| Param | Notes |
-| ----- | ----- |
-| `key` | *(required)* BibTeX citation key; comma-separated for multi-citations |
-| `literal` | `"true"` bypasses cite-engine formatting (raw LaTeX output) |
-| `after` | Text after the citation, e.g. `"p. 42"` |
-| `before` | Text before the citation, e.g. `"see "` |
-| `pretextlist` | Preamble text for multi-citations |
-| `posttextlist` | Postamble text for multi-citations |
+Use a real key from `lq bib` and a command compatible with the document's citation engine. Multiple keys can share a comma-separated `key` value. `before` and `after` apply to the citation. Preserve `pretextlist` and `posttextlist` for individual notes and `literal` for the treatment of LaTeX content.
 
-`key` and `literal` are always present; `after`/`before`/`pretextlist`/`posttextlist` appear only when non-empty.
+### Label and reference
 
-### Cross-Reference Inset
+The label stores its key in `name`.
 
-```
-\begin_inset CommandInset ref
-LatexCommand ref
-reference "sec:Section_label"
-plural "false"
-caps "false"
-noprefix "false"
-nolink "false"
-tuple "list"
-\end_inset
-```
-
-| Param | Notes |
-| ----- | ----- |
-| `reference` | *(required)* Target label name |
-| `options` | Extra LaTeX options, e.g. varioref's name handling |
-| `plural` | `"true"` → "Sections" instead of "Section" |
-| `caps` | Capitalize the prefix ("Section" → "SECTION") |
-| `noprefix` | Hide the "Section"/"Figure" prefix entirely |
-| `nolink` | Render as plain text, no hyperlink |
-| `tuple` | `"list"` or `"range"` for multi-reference formatting |
-
-The `plural`/`caps`/`noprefix`/`nolink`/`tuple` params are LyX-internal: they affect GUI display, not LaTeX output. LyX writes them all on a default ref (they are non-empty).
-
-### Hyperlink Inset
-
-```
-\begin_inset CommandInset href
-LatexCommand href
-name "LyX Homepage"        # optional display text
-target "https://www.lyx.org"
-type "web"                 # "" (web), "mailto:", "file:", "other", ...
-literal "false"
-\end_inset
-```
-
-| Param | Notes |
-| ----- | ----- |
-| `target` | *(required)* URL, email, or file path |
-| `name` | Optional display text; if omitted the target is shown |
-| `type` | `""`/`"web"` (URL), `"mailto:"`, `"file:"`, or `"other"`; `file:` targets are path-adjusted on write |
-| `literal` | `"true"` bypasses hyperref escaping |
-
-### Label, Index, and other simple command insets
-
-```
+```lyx
 \begin_inset CommandInset label
 LatexCommand label
-name "sec:Section_label"
-\end_inset
-
-\begin_inset CommandInset index
-LatexCommand index
-name "keyword"
-type "idx"                 # optional sub-index type
-literal "false"
-\end_inset
-```
-
-- `label` carries a single param, `name` — the label every `ref` points at.
-- `index` (`LatexCommand index`) has `name` (the indexed term) and `type` (the sub-index, e.g. `idx`); `index_print` (`printindex`/`printsubindex`) is the *print* inset and takes `type` + `name` (the index title).
-
-### Bibliography insets
-
-```
-\begin_inset CommandInset bibtex
-LatexCommand bibtex
-bibfiles "refs,other"
-options "plain"
-btprint "btPrintSorted"    # optional
-\end_inset
-
-\begin_inset CommandInset bibitem
-LatexCommand bibitem
-key "Einstein1905"
-label "1"                  # optional custom label
-literal "false"
-\end_inset
-```
-
-- `bibtex` generates the bibliography from `.bib` files: `bibfiles` is comma-separated (each path relative to the `.lyx` file), `options` is the `.bst` style (path-adjusted), `btprint`/`biblatexopts` control the bibliography style under biblatex.
-- `bibitem` is a manual bibliography entry: `key` is the citation key, `label` an optional custom display label.
-
-### Include Inset
-
-```
-\begin_inset CommandInset include
-LatexCommand include
-filename "chapter1.tex"    # relative to the .lyx file
-literal "false"
-\end_inset
-```
-
-| Param | Notes |
-| ----- | ----- |
-| `filename` | *(required)* Included file; path-adjusted relative to the `.lyx` file |
-| `lstparams` | Key=value list for `LatexCommand lstlisting` mode |
-| `literal` | `"true"` for verbatim raw inclusion |
-
-`LatexCommand` selects the mode: `include`/`input` (LaTeX), `verbatiminput`/`verbatiminput*` (raw text), or `lstlisting` (syntax-highlighted listing, uses `lstparams`).
-
-### Counter Inset
-
-```
-\begin_inset CommandInset counter
-LatexCommand counter
-counter "equation"
-value "5"
-lyxonly "true"
-\end_inset
-```
-
-`counter` names the counter to alter, `value` sets it, `lyxonly` changes only LyX's internal value without emitting LaTeX. All three are LyX-internal.
-
-## 5. Collapsible content insets (`status` + body)
-
-### Shape
-
-```
-\begin_inset <Type> [<subtype>]
-status open|collapsed
-
-\begin_layout <Layout>
-...body...
-\end_layout
+name "sec:methods"
 
 \end_inset
 ```
 
-| Inset | Header line | Notes |
-| ----- | ----------- | ----- |
-| `Note` | `Note Note` / `Note Comment` / `Note Greyedout` | `Note` = invisible, `Comment` = exported as comment, `Greyedout` = grayed text |
-| `Branch` | `Branch <name>` then `inverted 0\|1` | Content included only when the branch is active; `inverted 1` negates |
-| `Phantom` | `Phantom Phantom` / `Phantom HPhantom` / `Phantom VPhantom` | Invisible (but occupying) text variants |
-| `ERT` | `ERT` | Raw LaTeX — opaque string data, no metadata |
-| `Flex` | `Flex <style>` | Custom inset from a layout/style |
-| `Nomenclature` | `Nomenclature` | Symbol in `Plain Layout`, description in `Description` |
-| `Argument` | `Argument <name>` | Optional argument slot, e.g. `Argument post:1` |
+A reference points to that key through `reference`.
 
-### Note
+```lyx
+\begin_inset CommandInset ref
+LatexCommand ref
+reference "sec:methods"
+nolink "false"
 
+\end_inset
 ```
-\begin_inset Note Comment
+
+Changing the key should preserve the reference command, for example `pageref`, `eqref` or `formatted`. Preserve existing `plural`, `caps`, `noprefix`, `nolink`, `tuple` and `options` values. Their effect on LaTeX output depends on the command and reference packages.
+
+### Other command insets
+
+| Type | Fields to inspect |
+| --- | --- |
+| `href` | `target` is the destination, `name` the optional display text. Preserve `type` for email or file links and `literal` for escaping. |
+| `bibtex` | `bibfiles` lists databases, often without `.bib`. Check `options`, `btprint`, `biblatexopts` and `encoding` when present. |
+| `bibitem` | A manual entry uses `key` and an optional `label`. |
+| `include` | `filename` identifies the child. `LatexCommand` controls inclusion, e.g. `input` or `include`. Preserve `lstparams` for listings. |
+| `counter` | `LatexCommand` can be `set`, `addto`, `reset`, `save` or `restore`. `counter` names the counter and `value` supplies an operand. `lyxonly "true"` suppresses the LaTeX counter operation. |
+| `index_print`, `nomencl_print` | Print an index or nomenclature list. Entries have their own structure below. |
+
+Resolve relative paths against the owning document. When moving a document, check includes, graphics, bibliography databases and any local style files.
+
+## Insets containing paragraphs
+
+A collapsible inset has a `status open` or `status collapsed` line. Other parameters can precede it. A common footnote looks like this.
+
+```lyx
+\begin_inset Foot
 status open
 
 \begin_layout Plain Layout
-Reviewer comment
+Additional detail.
 \end_layout
 
 \end_inset
 ```
 
-The subtype token right after `Note` selects the note flavor — it is the only metadata.
+To change the footnote prose, target its inner layout. The surrounding paragraph and inner layout are separate edit targets. See [selection and edit scope](Reach.md).
 
-### Branch
+| Inset | How to recognize the content |
+| --- | --- |
+| `Note Note`, `Note Comment`, `Note Greyedout` | Private note, comment or greyed text. Check `lq help non-output` for hidden content. |
+| `Branch <name>` | The name follows `Branch` on the opening line. `inverted 1` reverses the branch condition. |
+| `Argument <slot>` | The enclosing style determines the meaning of slots such as `1` or `post:1`. |
+| `Flex <style>` | Use a style available to this document. Check `lq schema`. |
+| `Index idx` | Index entry text lives in an inner layout. Preserve `range`, `pageformat` and any nested entries. |
+| `Nomenclature` | A LyX 2.5 entry can hold the symbol in a Plain Layout and the description in a nested `Argument post:1`. |
+| `Phantom` | The subtype determines which dimensions the hidden content occupies. |
 
-```
-\begin_inset Branch OutDated
-inverted 0
-status collapsed
+## ERT and formulas
 
-\begin_layout Standard
-...
-\end_layout
+**ERT** stores raw LaTeX inside layouts. A literal backslash can occupy its own `\backslash` line. For instance, this inset exports `\emph{Example}`.
 
-\end_inset
-```
-
-The branch name is written raw on the line after `Branch` (it may contain spaces — the parser reads it as a whole line, not a quoted token). `inverted 0|1` follows it; `1` inverts membership (content shown when the branch is *off*).
-
-### ERT
-
-```
+```lyx
 \begin_inset ERT
 status collapsed
 
 \begin_layout Plain Layout
-\usepackage{foo}
+
+\backslash
+emph{Example}
 \end_layout
 
 \end_inset
 ```
 
-ERT has no metadata at all — the body *is* raw LaTeX, and like `Formula` it is **opaque string data** (see §2): LyX does not parse it while you edit the file. Structurally it still has the `status` line and a `Plain Layout`, but the layout's content is raw LaTeX, not LyX text.
+Compare `lq read file.lyx 'inset[ERT]' --text-only` with plain `read` to distinguish decoded LaTeX from the saved lines.
 
-### Nomenclature entry
+**Formula** carries math directly, without a status line or inner layout. An inline expression can sit entirely on the opening line.
 
-```
-\begin_inset Nomenclature
-status open
-
-\begin_layout Plain Layout
-<symbol>
-\end_layout
-
-\begin_layout Description
-<description>
-\end_layout
-
+```lyx
+\begin_inset Formula $x+y$
 \end_inset
 ```
 
-The symbol is the first layout's text; the description lives in the `Description` layout. The *print* counterpart is the CommandInset `nomencl_print` (see §4).
+A display can span several lines.
 
-### Argument
-
-```
-\begin_inset Argument post:1
-status open
-
-\begin_layout Plain Layout
-Optional argument text
-\end_layout
-
+```lyx
+\begin_inset Formula \[
+a=b
+\]
 \end_inset
 ```
 
-`Argument <name>` marks a slot for an optional/positional argument of a surrounding command or custom layout. Common names: `1`, `2`, …, `item:1`, `post:1`, `note:1`, `caption`, `short`. The name is metadata — it decides where the content lands in the generated LaTeX.
+Treat the complete math expression as LaTeX. Prefer `insert --formula`. A substring on the opening line cannot be edited through a child text selector.
 
-## 6. Specialized param insets
+## Graphics, floats and boxes
 
-### Graphics
+Graphics parameters use indented keyword lines. Preserve the actual path and units.
 
-```
+```lyx
 \begin_inset Graphics
-	filename plots/figure.pdf   # relative to the .lyx file
-	width 8cm                   # or lyxscale, scale, height, ...
+	filename plots/figure.pdf
+	width 8cm
 	keepAspectRatio
 
 \end_inset
 ```
 
-Graphics uses **tab-indented `key value` lines without quotes** — unlike CommandInset. Only non-default values are written. The `filename` is relative to the `.lyx` file.
+- `lyxscale` and `display false` affect the work area. A surrounding `Float figure` controls floating placement.
+- `scale` sets the output percentage. Alternatively use `width` and/or `height`, with `keepAspectRatio` where appropriate. Preserve LyX units such as `50col%`.
+- Keep any rotation, bounding box, clipping, draft, group and dark-mode settings when replacing an image.
 
-| Param | Notes |
-| ----- | ----- |
-| `filename` | *(required)* Image file, path-adjusted |
-| `lyxscale` | Integer percent scale on screen only |
-| `scale` | Output scale percent (mutually exclusive with `width`/`height`) |
-| `width` / `height` | Output size as a `Length`, e.g. `8cm`, `50col%`, `0.5\textwidth`; setting one clears `scale` |
-| `keepAspectRatio` | Flag (bare keyword, no value) |
-| `draft` | Flag; placeholder box only |
-| `rotateAngle`, `rotateOrigin` | Rotation |
-| `BoundingBox` | Four lengths: `xl yb xr yt` |
-| `clip` | Flag; clip to bounding box |
-| `special` | Raw LaTeX options |
-| `groupId` | Groups images for shareable graphics (e.g. matlab2tikz) |
-| `display` | `false` → inline instead of float |
-| `darkModeSensitive` | Flag |
+For a `Float figure` or `Float table`, preserve `placement`, `alignment`, `wide` and `sideways` where present, followed by `status` and the content layouts. Captions are nested insets. A `FloatList` requests a list of floats.
 
-### Float
+A `Box` has its own positioning, inner-box, dimensions, spacing and color parameters before `status`. Use a saved box of the right type as the template. Some values are bare numbers and others are quoted.
 
-```
-\begin_inset Float figure
-placement document
-alignment document
-wide false
-sideways false
-status open
+## Tables
 
-\begin_layout Plain Layout
-...float content + \begin_inset Caption ...
-\end_layout
+A `Tabular` inset contains a `<lyxtabular>` grid with feature, column, row and cell tags. A cell can contain a `Text` inset with layouts. A surrounding table float carries the caption separately. Use the [table recipes](Domain_recipes.md#tables) to edit cells without rebuilding the grid metadata.
 
-\end_inset
-```
-
-`Float <type>` takes the float class (`figure`, `table`, `algorithm`, …). Metadata lines:
-- `placement` — `document` (class default) or an explicit string like `htbp`
-- `alignment` — `document`, `left`, `center`, `right`
-- `wide` — `true` spans both columns in two-column documents
-- `sideways` — `true` rotates the float
-
-Then the usual `status` and body. Subfloats and the `FloatList <type>` (list of floats) inset follow the same header pattern.
-
-### Box
-
-```
-\begin_inset Box Boxed
-position "t"
-hor_pos "c"
-has_inner_box 1
-inner_pos "t"
-use_parbox 0
-use_makebox 0
-width "100col%"
-special "none"
-height "1in"
-height_special "totalheight"
-thickness "0.4pt"
-separation "3pt"
-shadowsize "4pt"
-framecolor "black"
-backgroundcolor "none"
-status open
-
-\begin_layout Plain Layout
-...
-\end_layout
-
-\end_inset
-```
-
-`Box <type>` selects the box style (`Boxed`, `Frameless`, `Framed`, `ovalbox`, `shadowbox`, `doublebox`, `makebox`). All params are always written (with quotes). `position`/`hor_pos`/`inner_pos` are single letters (`t`, `c`, `b`, `l`, `r`, `s`), `width`/`height`/`thickness`/`separation`/`shadowsize` are `Length`s, `special` is `none` or a raw LaTeX keyword, `framecolor`/`backgroundcolor` are LyX color names, `height_special` is `totalheight` or `height`.
-
-### Tabular
-
-```
-\begin_inset Tabular
-<row/column metadata block>
-...
-\end_inset
-```
-
-Tabulars carry their own verbose metadata block (column alignments, widths, borders, multicolumns, rotated cells, …) with tab-indented `key value` lines. It is large and mechanical — treat it as opaque when hand-writing. Grid numbers and size: `references/Domain_recipes.md` (`lq table` / `insert --table`).
-
-### Formula
-
-```
-\begin_inset Formula $x^2 + y^2 = z^2$      # inline math
-\end_inset
-
-\begin_inset Formula \[ \sum_{i=0}^n i = \frac{n(n+1)}{2} \]   # display math
-\end_inset
-```
-
-`Formula` is the one inset whose data is a raw LaTeX math string — **opaque string data** (see §2). There are no params, no `status`, no layouts. The math source starts right after `Formula ` and runs to `\end_inset`; it may span several lines, in which case `\end_inset` sits alone on its own line. Treat the whole string as one unit — LyX parses it only with its math engine when the document is opened.
-
-## 7. More examples
-
-Use official templates at `path/to/lyx/templates/**/*.lyx` and official help files at `path/to/lyx/Resources/doc/*.lyx` to understand more about LyX syntax.
+For style definitions and package declarations see the [preamble format](LyX_preamble.md).

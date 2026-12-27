@@ -123,7 +123,7 @@ The lossless parser preserves raw LaTeX as opaque payloads. Preview and Outline 
             },
             HelpSection {
                 heading: "Commit and outcomes",
-                body: "Document mutations validate flags, selectors, schema context, and tracking boundaries before committing the file. A hard error has a non-zero exit status and does not commit a partial mutation. A successful JSON response may contain warnings: warnings are non-fatal diagnostics, not proof that the operation failed. Refresh confirmation is a separate outcome from dispatch; an unconfirmed refresh can follow a successfully written file.",
+                body: "Document mutations validate flags, selectors, schema context, and tracking boundaries before committing the file. Before writing, lq locks the file and checks that it still matches the revision it read, failing without overwriting if another save won the race. A hard error has a non-zero exit status and does not commit a partial mutation. A successful JSON response may contain warnings: warnings are non-fatal diagnostics, not proof that the operation failed. Refresh confirmation is a separate outcome from dispatch; an unconfirmed refresh can follow a successfully written file.",
             },
             HelpSection {
                 heading: "Core and built-in validation",
@@ -661,7 +661,7 @@ Pseudo-classes fall into two kinds.
 - `:contains()`, `:not()`, `:change()`, `:property()`, and `:note()` match each node independently, so their order in a chain does not matter.
 - Positional filters `:first`, `:last`, `:nth-match()`, `:adjacent()`, and `:until()` filter the matched sequence and apply in the order written, so chaining order matters.
 
-Use one node selector inside `:not()`, `:adjacent()`, or `:until()`. Put positional filters on the outer selector, as in `layout:not(inset[Formula]):first`. lq validates every filter before matching, even when the document contains no matching insets."#,
+Pass one node selector to `:not()`, `:adjacent()`, or `:until()`, and put positional filters on the outer selector (for example, `layout:not(inset[Formula]):first`). All filters are validated before matching."#,
             },
             HelpSection {
                 heading: "Content and visibility filters",
@@ -1051,11 +1051,11 @@ occurrence with its `at` selector.
 
 Lookups include readable child documents. Resolve each reported `file` path
 relative to the directory of the audited document, then pass that path
-and its `at` selector to `lq read`. `--scope` limits the occurrences shown.
-`use_count` and `unused` describe the whole named file. Check `coverage`
-and the `source` field for unverified results. If a reference names an
-`external_file`, check that document for the label. External targets
-are unverified and do not count as uses of a local label."#,
+and its `at` selector to `lq read`. `--scope` limits the occurrences shown,
+while `use_count` and `unused` describe the whole named file. Check
+`coverage` and `source` for unverified results. References naming an
+`external_file` point outside this document: they remain unverified and do
+not count as uses of a local label."#,
             },
         ],
         further_reading: &[
@@ -1208,11 +1208,11 @@ include hidden insets in saved-file order."#,
               annotations, separated by a double newline. Matched block nodes
               get a `tag[args]` prefix. Adjacent paragraphs inside a match
               are separated by a newline. Nested collapsible insets (such as
-              footnotes, notes, and floats) show a marker such as `inset[Foot]`.
-              Select `inset[ERT]` directly to read its LaTeX, with one line
-              per paragraph and backslashes restored.
-              Other insets can show a value such as
-              `inset[CommandInset ref] (sec:intro)`. Tracked text keeps its
+              footnotes, notes, and floats) show a marker such as `inset[Foot]`;
+              other insets can show a value such as
+              `inset[CommandInset ref] (sec:intro)`. Select `inset[ERT]`
+              directly to read its LaTeX, with one line per paragraph and
+              backslashes restored. Tracked text keeps its
               `\change_deleted{...}` and `\change_inserted{...}` markers."#,
             },
             HelpSection {
@@ -1487,8 +1487,8 @@ Save grid creation or dimension changes in LyX before running `set`."#,
             },
             HelpSection {
                 heading: "Safety",
-                body: r#"When a selector matches both a layout and its direct text or change
-markers, plain `set` replaces the paragraph once. Separately selected
+                body: r#"If a selector matches both a layout and its direct text or change
+markers, plain `set` replaces the paragraph once; separately selected
 paragraphs inside insets still receive their own replacements.
 
 When a layout rewrite covers the text on both sides of an inset, `set`
@@ -1498,7 +1498,7 @@ A default `set` on an inset is rejected because it would destroy the inset's
 structure (e.g. wiping `LatexCommand` and `name` lines).
 With tracking on, editing inset metadata is rejected (`lq help tracked-changes`).
 
-With `--find`, `changes` lists each target with a match once, in selector order."#,
+With `--find`, `changes` lists only targets that had a match, once each in selector order."#,
             },
             HelpSection {
                 heading: "Saved source lines",
@@ -1677,10 +1677,10 @@ The JSON result sets `method` to `snapshot` for snapshot undo or `replay` for re
             },
             HelpSection {
                 heading: "Snapshot compatibility",
-                body: r#"Saving identical bytes keeps the previous undo snapshot. This version
-reads older snapshots and can store just the changed part of a paragraph
-or list of paragraphs. Older versions cannot read those compact records.
-Run `lq undo <file>` with the version that made the edit or a newer one."#,
+                body: r#"Failed edits and edits that leave the file unchanged keep the previous undo
+snapshot. lq can write compact snapshots that older versions cannot read
+(newer versions still read older snapshots). Run `lq undo <file>` with the
+version that made the edit or a newer one."#,
             },
             HelpSection {
                 heading: "Arguments",

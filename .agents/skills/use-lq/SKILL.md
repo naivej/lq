@@ -1,120 +1,85 @@
 ---
 name: use-lq
-description: "`.lyx` files with lq. Preview selection (`lqsel.json`). Headless LyX create, import, or export. LyX GUI for LyXServer."
+description: "Read, search, edit and review LyX (.lyx) documents with lq. Follow a LyX Preview selection (lqsel.json), create, import or export with LyX, or refresh an open document through LyXServer."
 allowed-tools: Bash(lq *)
 ---
 
-Run `lq help` for the authoritative manual of how to parse, query, and mutate LyX documents. The installed help is the floor; this skill is the accelerant — help carries every fact, the skill compresses trial and error into judgment. Deep reference lives in the `references/` files listed in [Reference](#reference), reached when its branch comes up.
-
-# Mental model
-
-Three ideas carry the whole skill:
-
-- **Source, not LaTeX.** `lq` edits LyX syntax; LyX owns import, export, compilation, and PDF. Formula, ERT, and preamble payloads are opaque strings — target the inset, never parse the LaTeX inside it.
-- **Reach, not recursion.** A selector can *match* recursively while a mutation *changes* only what the command can reach. Layouts are flat siblings; text splits at every state boundary; inset metadata stays opaque. Never infer mutation reach from selector reach.
-- **Fail closed, reported separately.** A hard error exits non-zero and writes nothing. File outcome, LyXServer dispatch, and confirmation are separate facts; warnings can accompany a committed file.
+Use `lq` for saved LyX documents and [headless LyX](references/LyX_Headless.md) for creation, import and export. Check `lq help <command>` for exact syntax or `lq help` for the page list. Load only the references relevant to the task.
 
 # Operating loop
 
-Run the same sequence for every task:
+For independent edits with known targets, aim for two tool calls. **Inspect the group first.** Review the results, then **apply and verify** in the next call. Pause when a result determines the next action, especially with [`save-reload`](#grouping-edits).
 
-1. **Choose a distinct author name for the task.** Check `lq read file.lyx "header property[author]"` before editing a reviewed document, set `lq init --author-name "<task>"`, and confirm `authorName` with `lq init` (see `lq help tracked-changes`).
-2. **Inspect configuration.** `lq init` shows the active scope and config (`trackChanges`, `authorName`, `layoutsDir`, `refresh`, `sourceLines`) plus layout search roots. Change configuration only with authorization. Done when you can state `trackChanges`, `authorName`, and `refresh` for the active scope.
-   - **State:** `.lq/` (local) and `~/.lq` (global) are isolated; `--global` changes only the `init` target (`lq help state-scope`). After a local init, add `.lq/` to `.gitignore` and commit `.lq/config.json` only when the project shares config.
-3. **Zoom in.** Use `lq find file.lyx 'phrase'` for manuscript-wide prose search, `lq outline file.lyx` for headings, and `lq outline file.lyx table` → `grid_at` for table grids. Reopen any hit by its `at`. For a Preview selection (`lqsel.json`), follow [Preview pointer](references/Preview_pointer.md). Done when you can see the exact nodes you will touch.
-4. **Check the schema** when the class or insertion context is unfamiliar (`lq schema <file>`) — a Beamer document permits layouts an article does not. Done when the layout or inset you will insert is in that schema, or you skipped because the class is already known.
-5. **Check the blast radius.** `lq read <file> "<selector>" --count` before mutating; read the type breakdown, not just the total. Done when the count matches the intended composition.
-6. **Mutate minimally.** Every match is edited — `insert` duplicates its payload per match, broad `set`/`delete` can rewrite the document. Prefer a unique anchor and the smallest scale that expresses the workflow. Table edits: [`Domain_recipes.md`](references/Domain_recipes.md). Done when `--count` is the intended set and the command is the smallest that does the job.
-7. **Verify immediately.** Read the same selector back (`--text-only` or `--count`), inspect `warnings`, review `git diff`, and export with LyX for high-risk changes. Done when the read-back matches the intent and the diff shows only it.
+## Inspect
 
-For editor links, enable `lq init --source-lines on` and pair each result's one-based `line` with its `file` (or the input file). Address edits with the result's selector, and refresh links after edits shift lines.
+Group independent reads in one shell call or run them in parallel. For a read-only request, skip editing setup.
 
-**Rollback.** Work inside Git when possible (stage before mutating, review the staged diff — there is no `--dry-run`):
+- **Find the target.** Use `lq find file.lyx 'phrase'` for accepted prose, `lq outline file.lyx` for headings and `lq outline file.lyx table` for grids. A hit's `at` reopens it in the same saved revision. Pair child selectors with their reported `file`. For `lqsel.json`, check the [Preview selection](references/Preview_pointer.md) first.
+- **Check each edit.** Use `lq read file.lyx '<selector>' --count --text-only` for a narrow target. For large selections start with `--count`. Check node types, counts and the exact wording. Get separate counts when each selector must match once. A comma-separated union can hide missing or overlapping targets. A read that establishes scope and all intended occurrences is enough.
+- **Check state once per project.** Run from the intended working directory. The nearest local `.lq` controls settings and undo, with global `~/.lq` used when no local state exists. Check `trackChanges`, `authorName` and `refresh`. `lq init` reads existing local config or creates it if missing. `--global` targets global config for that invocation. Create or change configuration only with authorization (`lq help state-scope`).
+- **For tracked edits**, include `lq read file.lyx 'header property[author]'` in the first call. Use the requested reviewer or a distinct task author. If changing it, confirm the `authorName` returned by `lq init --author-name '<name>'`. See [tracked changes](references/Tracked_changes.md) for overlapping reviews, ambiguous authors or undo.
 
-- `git restore` — broad rollback to a committed or staged state.
-- `lq undo <file>` — snapshot undo; reverts the last mutation as one unit, restoring deleted nodes.
-- `lq undo <file> <selector> [<substring>]` — replay undo; inspect `lq outline <file> change` first, since replay is direct-children only, several changes can share an `at`, and overlapping edits can replace an earlier author's attribution.
+## Grouping edits
+
+Use one mutation when the same change applies to every intended match. `insert` repeats its payload for each match. For several cells in a grid, use one [sparse table patch](references/Domain_recipes.md#tables).
+
+Run writes to the same file **sequentially**. Chain different edits only when each leaves the next target intact and earlier edits can stand if a later step fails.
+
+**With `save-reload`**, group reads freely. Prefer one mutation plus its disk read-back per call. Each mutation asks LyX to save its open copy first. Chain writes only if you can check each refresh and verify LyX has the previous edit before the next save. Plain `&&` cannot do that. On a save or reload warning, pending dialog or uncertain editor state, [check LyX and the saved file](references/LyXServer.md#before-the-next-write) before another write.
+
+For example, to fix two known typos in a project with existing local config, send the following checks together in Bash or PowerShell 7.
+
+```bash
+lq init
+lq read file.lyx 'header property[author]'
+lq read file.lyx 'layout[Standard]:contains(Baseline)' --count --text-only
+lq read file.lyx 'layout[Standard]:contains(Follow-up)' --count --text-only
+```
+
+Check each result. Here `refresh` is `none`, the author is correct, and each typo occurs once in its intended paragraph. Send the following as the second call. Include the file diff in that call when available.
+
+```bash
+lq set file.lyx 'layout[Standard]:contains(Baseline)' '12 weeks' --find '12 weks' &&
+lq set file.lyx 'layout[Standard]:contains(Follow-up)' '30 days' --find '30 dyas' &&
+lq read file.lyx 'layout[Standard]:contains(Baseline), layout[Standard]:contains(Follow-up)' --text-only
+```
+
+`&&` stops on a nonzero exit. Empty reads and warnings can still exit successfully. Each edit saves separately. After a structural change, locate affected targets again before reusing positional selectors.
+
+## Verify and recover
+
+- Check every result and warning. Read back the affected passages using anchors that survived the edit. Tracked text shows insertions and deletions together. Use `find` for the accepted reading if needed. Check the diff for unintended changes. For structural or high-risk changes, [export with LyX](references/LyX_Headless.md#export) and inspect the result.
+- On failure, inspect what was saved before retrying. If another save changed the file, locate the targets again. `lq undo file.lyx` reverts only the last saved edit and requires its snapshot. For several tracked edits, inspect `lq outline file.lyx change` before [author-scoped replay](references/Tracked_changes.md#undo). Preserve unrelated work.
+- When `sourceLines` is enabled, pair each one-based `line` with its `file` or the input file. Refresh links after edits. Use selectors to address edits.
 
 # Query recipes
 
-`Section` and `Standard` layouts are flat siblings under the body, not parent-child. For a section range, anchor on unique heading text and put `:first` before `~` so recursive `:contains()` cannot match a later heading (`lq help selectors`).
+Section headings and following paragraphs are siblings. Anchor a range on a unique heading and stop it with `:until(layout[Section])`. Check repeated titles before using `:first`. A bare `layout` also reaches nested layouts.
 
 | Goal | Command |
 | --- | --- |
-| See the document outline | `lq outline file.lyx` |
-| Audit labels and references | `lq outline file.lyx label`. [Manuscript audit](references/Domain_recipes.md#manuscript-reference-audit) |
-| Get section headings | `lq read file.lyx "layout[Section]" --text-only` |
-| Read body under a section | `lq read file.lyx "layout[Section]:contains(Theory):first ~ layout:until(layout[Section])" --text-only` |
-| Count a section range | `lq read file.lyx "<section range>" --count` |
-| Find prose to inspect or edit | `lq find file.lyx "unique phrase"` |
-| Audit numbered column references | `lq find file.lyx --regex 'columns?\s*\([0-9]+\)'` |
-| Find by multiple words | `lq read file.lyx "layout:contains(climate):contains(policy)" --text-only` |
-| First paragraph in a section | `lq read file.lyx "layout[Section]:contains(Intro):first ~ layout[Standard]:until(layout[Section]):first" --text-only` |
-| Traverse nested heading ranges | `lq read file.lyx "layout[Section] ~ layout[Subsection]:contains(Methods) ~ layout[Standard]:until(layout[Section])" --text-only` |
-| Exclude footnotes in a section | `lq read file.lyx "layout[Section]:contains(Intro):first ~ layout[Standard]:not(inset[Foot]):until(layout[Section])" --text-only` |
-| Paragraph after a quote | `lq read file.lyx "layout[Section]:contains(Intro):first ~ layout[Standard]:until(layout[Section]):adjacent(layout[Quote])" --text-only` |
-| Check selector blast radius | `lq read file.lyx "<selector>" --count` |
-| Inspect exact CST | `lq read file.lyx "<precise selector>"` |
-| Find label names | `lq read file.lyx "inset[CommandInset label]"` |
-| Deep-debug a node | `lq dump file.lyx "<selector>"` |
-| Find a citation key | `lq bib file.lyx --search "keyword"` |
-| Restore the last mutation | `lq undo file.lyx` |
-| Replay direct changes by current author | `lq undo file.lyx "<block selector>" ["bad text"]` |
+| Read a section including nested layouts | `lq read file.lyx "layout[Section]:contains(Theory):first ~ layout:until(layout[Section])" --text-only` |
+| Keep Standard paragraphs and show footnotes as markers | `lq read file.lyx "layout[Section]:contains(Theory):first ~ layout[Standard]:until(layout[Section])" --text-only` |
+| Skip entire Standard paragraphs containing footnotes | `lq read file.lyx "layout[Section]:contains(Theory):first ~ layout[Standard]:not(inset[Foot]):until(layout[Section])" --text-only` |
+| Read footnote prose directly | `lq read file.lyx "inset[Foot] layout[Plain Layout]" --text-only` |
+| Find paragraphs containing both terms | `lq read file.lyx "layout[Standard]:contains(climate):contains(policy)" --text-only` |
 
-In a parent `read --text-only`, inline keys and math appear beside markers (`ref`, `citation`, `Formula`) while collapsible insets stay compact. To read inside a collapsible inset (footnote, note, float, branch, box, ERT), target the inset or its inner layout (`inset[Foot] layout[Plain Layout]`), or use plain `read` on `inset[...]` for saved parameters (`lq help read`, `lq help insets`).
+From a Standard paragraph, `find --scope` can return hits in footnotes. `read --text-only` shows `inset[Foot]` instead of the note's text, and `set --find` skips that footnote. Bare table cells can still be edited through the paragraph. [Check reach](references/Reach.md) for nested content, hidden text and style filters.
 
 # Workflows by task
 
-Pick the workflow up front — it chooses the author name, the selection scale, and the mutation style.
-
-## Ground-up writing and autonomous drafting
-
-Structural work. Set the per-task author name so the whole draft is one review unit, check `lq schema`, and confirm layouts resolve. Build the skeleton with `insert --layout`. Use `split-after` to insert inline content. Follow the [table and inset recipes](references/Domain_recipes.md) for editing JSON grids and inserting formulas, citations, or references. Verify each section with `read --text-only` and run a LyX export at structural milestones.
-
 ## Proofreading and surgical typo fixes
 
-The goal is the minimum footprint: read the exact phrase first, then replace only the changed substring. Two facts decide whether a surgical edit is practical:
+`read --count` counts selected nodes by label. `find --count` counts matching paragraphs. **One paragraph can contain several occurrences.** `set --find` replaces every case-sensitive literal occurrence it can reach, including matches inside longer words.
 
-- `set --find` replaces the substring **everywhere it appears in the matched scope** — there is no "second occurrence" targeting. The minimal-touch trick works when the changed substring is unique in scope; a common word such as `the` is not.
-- The location is pinned by the selector scope and the match string together. The practical question is always: can I make the changed substring unique in scope, or do I accept a longer match?
+1. Inspect the accepted text. To locate individual hits, use `lq find file.lyx 'phrase' --scope '<layout selector>'` and inspect each paragraph's `matches` and `at`. Search options such as `--word` and `--regex` do not carry over to edits.
+2. For one replacement, include enough unchanged context to make the match unique. In “the quick brown fox gave a quick reply”, use `"the lazy brown" --find "the quick brown"`. Tracking marks only `quick` → `lazy`. Later `:contains(...)` selectors can use the updated accepted text.
+3. Compare the occurrence total in the `--find` warning with your intent. `modified_nodes` counts targets with hits. If the total differs, inspect the saved text and the available undo point.
 
-Pinning the location:
+## Drafting and revision
 
-1. **Pin the paragraph first.** Search with `lq find` and inspect the result at its `at` selector. Choose a literal phrase that occurs once within the edit scope, even if the search used a regex or whole-word matching. See `lq help find` for how the hit and edit relate.
-2. **A short substring is usually unique once the scope is one paragraph.** `12345` → `12435` by replacing just `34` with `43`:
+Check `lq schema file.lyx` for an unfamiliar class or insertion context. Build paragraphs with `insert --layout`. Insert inline content with `split-after` on a containing block. Use plain `set` for a whole paragraph rewrite and `set --find` for a phrase. Inspect [inset placement and review marks](references/Tracked_changes.md) after rewrites.
 
-   ```bash
-   lq set file.lyx "layout:contains(12345)" "43" --find "34"
-   ```
-
-   With tracking on the diff is exactly `\change_inserted{43}\change_deleted{34}` — two digits, not a whole rewritten number.
-3. **When the word is common even inside the paragraph**, lengthen the match with surrounding context (`"the lazy brown" --find "the quick brown"`): with tracking on, lq trims the unchanged prefix and suffix so only `quick` → `lazy` is marked. Chained edits in the same paragraph can keep anchoring with `:contains(...)` on the new accepted text. Case-sensitivity is a free disambiguator (`the` ≠ `The`); scope with `:change(...)` / `:property(...)` when the ambiguity is between regions or style spans.
-4. **Read the occurrence count.** `--find` reports how many occurrences it matched in its result warning; a count larger than expected means the scope is too broad, and `lq undo file.lyx` reverts the over-match as one unit.
-5. **Respect the limits.** `--find` swaps one contiguous substring; a non-contiguous change needs two passes or a full `set` — which rewrites the whole matched node, never for a one-token fix. If the match stays ambiguous even with context, split the operation or edit the whole node.
-
-When every occurrence should change — a terminology or style pass over a section — every-match is the desired behavior, not a hazard; just confirm the scope with `--count` first. Deep reach rules — what `--find` crosses and what stops it — live in `references/Reach.md`.
-
-## Draft review and paragraph-level revision
-
-Read a section range with `layout[Section]:contains(Intro):first ~ layout[Standard]:until(layout[Section]) --text-only` to see prose and change marks together. Use tracked `set` on the layout to review the changed text and keep the insets. Replay the reviewer's changes with `lq undo file.lyx "<section selector>"` while configured with the reviewer's author name. See [Tracked changes](references/Tracked_changes.md) for rejected text, inset placement, and undo.
-
-## Manuscript audit (references, numbers, and tables)
-
-Combine `lq outline`, `lq find --regex`, and `lq table` to verify cross-references, hardcoded section/column numbers, and table-vs-prose consistency without dropping down to raw scripts — follow the [manuscript audit recipe](references/Domain_recipes.md#manuscript-reference-audit). For multi-file documents, pass each reported child `file` (resolved relative to the audited document) with its `at` selector.
-
-# Reference
-
-Deep reference lives in the `references/` folder, read on demand when its branch comes up:
-
-| File | Covers | Reach when |
-| --- | --- | --- |
-| [`Preview_pointer.md`](references/Preview_pointer.md) | Preview selection record | a preview selection is given (`lqsel.json`) |
-| [`Reach.md`](references/Reach.md) | The four reach questions, boundary workarounds, selection-scale table, non-output/section-scope pointers | a mutation's reach is uncertain, or a mutation does not change what the selector matched |
-| [`Tracked_changes.md`](references/Tracked_changes.md) | Tracked-change operational judgment: diff inspection, author checks, rejected text, section replay recovery, `TRACKING_ERROR` workarounds | tracking is on, or the document is under review |
-| [`Domain_recipes.md`](references/Domain_recipes.md) | Cross-references, citations, lists, tables, multi-pass insertion | the task involves those content types or a complex payload |
-| [`Inset_data.md`](references/Inset_data.md) | Editing inset data (Formula, ERT, and preamble payloads) | the edit target is inset data (Formula, ERT, or preamble) |
-| [`LyX_inset.md`](references/LyX_inset.md) · [`LyX_preamble.md`](references/LyX_preamble.md) | LyX file-format ground truth: inset and preamble serialization | hand-writing structure, or the CST shape of an unfamiliar structure is uncertain |
-| [`LyX_Headless.md`](references/LyX_Headless.md) | Driving the LyX binary: create, import, export, acceptance check, verification | generating ground truth, or verifying a mutated document against LyX |
-| [`LyX_GUI.md`](references/LyX_GUI.md) | Opening/closing the LyX GUI that hosts LyXServer: launch with the file, reuse a running instance, close/restart for a fresh server | a LyXServer session is needed, or the server is degraded and needs a restart |
-| [`LyXServer.md`](references/LyXServer.md) | LyXServer and refresh: modes, the Windows confirmation fix, can't-connect order | LyX holds unsaved work, or refresh misbehaves |
-
+- [Manuscript audits and editing recipes](references/Domain_recipes.md) cover cross-references, citations, lists and tables.
+- [Inset and preamble edits](references/Inset_data.md) cover formulas, raw LaTeX (ERT) and header commands. For raw LyX syntax, consult the [inset examples](references/LyX_inset.md) or [preamble format](references/LyX_preamble.md).
+- [LyXServer](references/LyXServer.md) covers refresh modes and warnings. Use the [GUI guide](references/LyX_GUI.md) when opening or closing LyX.

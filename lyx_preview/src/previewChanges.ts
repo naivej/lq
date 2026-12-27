@@ -31,7 +31,7 @@ export class ChangeIndex {
     if (!Array.isArray(by) || !strings(authors) || !strings(ts) || !strings(snippets) ||
         ts.length !== by.length || snippets.length !== by.length ||
         (breaks !== undefined && !Array.isArray(breaks))) {
-      fail("Changes need matching author, time and snippet columns.");
+      fail("Changes need matching author, time, and snippet columns.");
     }
     this.columns = columns;
     let last = 0;

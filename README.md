@@ -10,12 +10,12 @@
 
 ## Quick start
 
-- Build with Rust 1.98 using `cargo build --release`, or download the binary for your system from [Releases](https://github.com/naivej/lq/releases). Choose the file without the `.br` suffix for a manual install.
-- Run `lq init` to create a local configuration in `.lq/`
-- Run `npx skills add naivej/lq` to install the skill
-- (Optionally) Install the [LyX Preview extension for VS Code](lyx_preview/README.md) and let it download/update `lq`.
-- Ask your agent to `/use-lq`
-- Explore `lq help` to learn more
+- Build with Rust 1.98 (`cargo build --release`), or download the standalone binary for your platform from [Releases](https://github.com/naivej/lq/releases).
+- Run `lq init` to create a local configuration in `.lq/`.
+- Run `npx skills add naivej/lq` to install the skill. Keep the skill updated with `lq`.
+- (Optional) Install the [LyX Preview extension for VS Code](lyx_preview/README.md) and let it download and update `lq`.
+- Ask your agent to `/use-lq`.
+- Explore `lq help` to learn more.
 
 ## Highlights
 
@@ -27,7 +27,7 @@
 ## Compatibility
 
 - Developed and verified against **LyX 2.4 and LyX 2.5**.
-- Tested platform: GitHub Actions (`ubuntu-latest`, `windows-latest`, `macos-latest`), and the author's Windows 11.
+- Tested platforms: GitHub Actions (`ubuntu-latest`, `windows-latest`, `macos-latest`), and the author's Windows 11.
 
 ### Windows patch
 
