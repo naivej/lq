@@ -157,4 +157,55 @@ proptest! {
             serde_json::to_value(expected).unwrap()
         );
     }
+
+    #[test]
+    fn literal_matches_need_only_a_prefix_across_wrapping_styles_and_input_windows(
+        pieces in prop::collection::vec(("[ab字Ω]{0,6}", 0..5u8, any::<bool>()), 1..28),
+        needle in prop_oneof![
+            "[ab字Ω]{1,7}",
+            Just("aab".to_owned()),
+            Just("字Ω字".to_owned())
+        ],
+    ) {
+        let pattern =
+            Pattern::new(&needle, false, false).unwrap_or_else(|e| panic!("{}", e.message));
+        let mut runs = vec![String::new()];
+        let mut search = Search::new(false);
+        for (piece, mode, cut) in &pieces {
+            if *mode == 0 {
+                search.node(
+                    Syntax::Block {
+                        tag: "inset",
+                        args: Some("Foot"),
+                        is_begin_variant: true,
+                    },
+                    true,
+                    &pattern,
+                    false,
+                );
+                runs.push(String::new());
+            }
+            if *mode == 2 {
+                search.node(
+                    Syntax::Property {
+                        key: "emph",
+                        value: Some("on"),
+                    },
+                    true,
+                    &pattern,
+                    false,
+                );
+            }
+            let accepted = *mode != 1;
+            if accepted {
+                runs.last_mut().unwrap().push_str(piece);
+            }
+            search.node(Syntax::Text(piece), accepted, &pattern, false);
+            if *cut {
+                search = search.save();
+            }
+        }
+        let actual = search.finish(&pattern, false);
+        prop_assert_eq!(actual, runs.iter().any(|run| run.contains(&needle)));
+    }
 }

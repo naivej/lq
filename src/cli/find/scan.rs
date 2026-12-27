@@ -182,9 +182,7 @@ impl<'p> WindowSearch<'p> {
             .map(|frame| Frame {
                 changes: frame.changes,
                 line: frame.line,
-                search: frame
-                    .search
-                    .map(|search| search.save(self.walk.pattern, self.walk.word)),
+                search: frame.search.map(Search::save),
             })
             .collect();
         Ok(())

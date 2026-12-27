@@ -9,7 +9,7 @@ use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, Syntax};
 use crate::prose::{ErtLines, Prose, search_text};
 use crate::query::{BlockScope, ScopedNodes};
-use crate::text_utils::{ChangeContext, NonOutputIndex, find_body, inset_args};
+use crate::text_utils::{ChangeContext, NonOutputIndex, find_body, inset_args, literal::Literal};
 use regex::{Regex, RegexBuilder};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 use serde_json::json;
@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 enum Pattern<'a> {
-    Literal(&'a str),
+    Literal(Box<Literal<'a>>),
     Regex(Regex),
 }
 
@@ -38,7 +38,7 @@ impl<'a> Pattern<'a> {
             ));
         }
         if !regex && !ignore_case {
-            return Ok(Self::Literal(pattern));
+            return Ok(Self::Literal(Box::new(Literal::new(pattern))));
         }
         let expression = if regex {
             std::borrow::Cow::Borrowed(pattern)
@@ -64,10 +64,7 @@ impl<'a> Pattern<'a> {
         std::iter::from_fn(move || {
             while let Some(from) = cursor {
                 let span = match self {
-                    Self::Literal(needle) => {
-                        let start = from + text[from..].find(needle)?;
-                        start..start + needle.len()
-                    }
+                    Self::Literal(literal) => literal.find(text, from)?,
                     Self::Regex(regex) => regex.find_at(text, from)?.range(),
                 };
                 if !span.is_empty() && (!word || has_word_boundaries(text, &span)) {
@@ -110,6 +107,7 @@ fn is_lyx_word_separator(text: &str, index: usize) -> bool {
 #[derive(Default)]
 struct Search<'a> {
     run: Cow<'a, str>,
+    prefix: usize,
     ert: Option<ErtLines>,
     matched: bool,
 }
@@ -122,8 +120,10 @@ impl<'a> Search<'a> {
         }
     }
 
-    fn push(&mut self, text: &'a str) {
-        if self.run.is_empty() {
+    fn push(&mut self, text: &'a str, pattern: &Pattern<'_>, word: bool) {
+        if !word && let Pattern::Literal(literal) = pattern {
+            self.matched |= literal.advance(text.as_bytes(), &mut self.prefix).is_some();
+        } else if self.run.is_empty() {
             self.run = Cow::Borrowed(text);
         } else if !text.is_empty() {
             self.run.to_mut().push_str(text);
@@ -138,30 +138,19 @@ impl<'a> Search<'a> {
             if let Syntax::Text(text) = kind
                 && let Some(part) = lines.next(text)
             {
-                self.push(part);
+                self.push(part, pattern, word);
             }
-        } else if search_text(kind, accepted, |text| self.push(text)).is_some() {
+        } else if search_text(kind, accepted, |text| self.push(text, pattern, word)).is_some() {
             self.finish(pattern, word);
         }
     }
 
-    /// Only unfinished owners cross a read boundary. Regex anchors and
-    /// LyX word separators need the complete run. A plain literal needs
-    /// at most one partial match from the end of the window.
-    fn save(mut self, pattern: &Pattern<'_>, word: bool) -> Search<'static> {
-        let run = if !word && let Pattern::Literal(needle) = pattern {
-            self.matched |= self.run.contains(*needle);
-            if self.matched {
-                String::new()
-            } else {
-                let start = self.run.len().saturating_sub(needle.len() - 1);
-                self.run[self.run.ceil_char_boundary(start)..].to_owned()
-            }
-        } else {
-            self.run.into_owned()
-        };
+    /// Regex anchors and LyX word separators need the complete run.
+    /// Plain literals carry just the matched prefix across reads.
+    fn save(self) -> Search<'static> {
         Search {
-            run: Cow::Owned(run),
+            run: Cow::Owned(self.run.into_owned()),
+            prefix: self.prefix,
             ert: self.ert,
             matched: self.matched,
         }
@@ -170,6 +159,7 @@ impl<'a> Search<'a> {
     fn finish(&mut self, pattern: &Pattern<'_>, word: bool) -> bool {
         self.matched |= !self.run.is_empty() && pattern.matches(&self.run, word).next().is_some();
         self.run = Cow::default();
+        self.prefix = 0;
         self.matched
     }
 }

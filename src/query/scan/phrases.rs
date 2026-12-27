@@ -27,7 +27,7 @@ impl Hits {
 }
 
 pub(super) struct Phrase {
-    needle: Literal<String>,
+    needle: Literal<'static>,
     filter: u64,
     bit: u64,
 }
@@ -35,7 +35,7 @@ pub(super) struct Phrase {
 impl Phrase {
     pub fn new(needle: String, filter: u64, bit: u64) -> Self {
         Self {
-            needle: Literal::new(needle),
+            needle: Literal::new(&needle).into_owned(),
             filter,
             bit,
         }
