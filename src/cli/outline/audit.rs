@@ -768,7 +768,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
             .collect();
         for (index, definition) in self.definitions.iter().enumerate() {
             let Some(nth) = definition.nth else { continue };
-            if !definition.site.eligible(eligible) {
+            if !pick.wants_ordinal(nth) || !definition.site.eligible(eligible) {
                 continue;
             }
             let chosen = self.resolved(&definition.key) == Some(index);
@@ -804,6 +804,11 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                 self.resolved(&reference.key)
             };
             let group = target.and_then(|index| shown.get(&index).copied());
+            // A picked label includes all its visible references. A picked
+            // reference stands on its own, with the resolved target attached.
+            if group.is_none() && !pick.wants_ordinal(reference.nth) {
+                continue;
+            }
             let mut value = excerpts.reference(reference, reference.nth);
             if let Some(group) = group {
                 value.as_object_mut().expect("reference").remove("key");
@@ -874,7 +879,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
                 .enumerate()
                 .filter_map(move |(index, (reference, status))| {
                     let nth = index + 1;
-                    if pick.nth.is_some_and(|wanted| wanted != nth)
+                    if !pick.wants_ordinal(nth)
                         || !reference.site.eligible(eligible)
                     {
                         return None;

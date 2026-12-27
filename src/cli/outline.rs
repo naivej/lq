@@ -275,6 +275,10 @@ impl<'a> Selection<'a> {
             .is_none_or(|max| entry.level.is_some_and(|level| level <= max))
     }
 
+    fn wants_ordinal(&self, nth: usize) -> bool {
+        self.nth.is_none_or(|pick| nth == pick)
+    }
+
     fn matches(&self, entry: &Entry) -> bool {
         self.matches_value(entry.nth, &entry.value)
     }
@@ -284,7 +288,7 @@ impl<'a> Selection<'a> {
             .as_str()
             .or_else(|| value["target"]["number"].as_str())
             .unwrap_or("");
-        self.nth.is_none_or(|pick| nth == pick)
+        self.wants_ordinal(nth)
             && self.number.is_none_or(|pick| number == pick)
             && self.filter.as_ref().is_none_or(|pattern| {
                 let fields = [
