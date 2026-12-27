@@ -568,7 +568,14 @@ proptest! {
 
     #[test]
     fn nested_large_siblings_stream_in_order_and_preserve_change_boundaries(
-        sizes in prop::collection::vec(16384usize..21000, 2..5),
+        sizes in prop_oneof![
+            prop::collection::vec(16384usize..21000, 2..5),
+            (0..5usize, 0..5usize, 25_000usize..75_000).prop_map(|(before, after, large)| {
+                let mut sizes = vec![50; before + after + 1];
+                sizes[before] = large;
+                sizes
+            }),
+        ],
         depth in 1usize..38,
         title in any::<bool>(),
     ) {

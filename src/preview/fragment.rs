@@ -87,12 +87,27 @@ impl Fragment {
     }
 
     pub fn finish(mut self) -> String {
-        // The first part may be a full document followed by its index.
-        // Grow that allocation once and release each part as we join it.
-        let Some(mut out) = self.parts.pop_front() else {
+        if self.parts.is_empty() {
             return self.tail;
-        };
-        out.reserve(self.parts().map(str::len).sum());
+        }
+        let bytes = self.parts().map(str::len).sum::<usize>();
+        // A large paragraph, paste or formula often owns almost the
+        // whole page. Fold the short opening tags into that allocation
+        // instead of building a second page beside it. Bound any scratch
+        // space for those tags even when there are many nested insets.
+        let mut prefix = String::new();
+        let pivot = self.parts().position(|s| s.len() > bytes / 2);
+        if let Some(pivot) = pivot
+            && self.parts().take(pivot).map(str::len).sum::<usize>() <= BATCH
+        {
+            prefix = self.parts.drain(..pivot).collect();
+        }
+        let mut out = self
+            .parts
+            .pop_front()
+            .unwrap_or_else(|| std::mem::take(&mut self.tail));
+        out.reserve(bytes - out.len());
+        out.insert_str(0, &prefix);
         for part in self.parts {
             out.push_str(&part);
         }

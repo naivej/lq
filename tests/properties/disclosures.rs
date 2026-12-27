@@ -418,7 +418,8 @@ proptest! {
             ]),
             1..7,
         ),
-        size in prop_oneof![1..75000usize, Just(16384), Just(65536)],
+        size in prop_oneof![1..350000usize, Just(16384), Just(65536)],
+        before in prop_oneof![0usize..120, 65500usize..66000],
         styled in any::<bool>(),
         siblings in any::<bool>(),
     ) {
@@ -435,7 +436,9 @@ proptest! {
                 inner
             };
         }
-        let source = layout("Standard", &body) + &layout("Standard", "End");
+        let source = layout("Standard", &"a".repeat(before))
+            + &layout("Standard", &body)
+            + &layout("Standard", "End");
         let value = "x".repeat(size) + "🌿 <字> &";
         let escaped = "x".repeat(size) + "🌿 &lt;字&gt; &amp;";
         let (_, small) = render("", &source);
