@@ -1,7 +1,7 @@
 //! Search each saved paragraph once, including when several selector arms
 //! reach it through a surrounding block, a layout and individual text nodes.
 
-use super::{Edit, TextParents, inset_tracking_error, replace_current_runs};
+use super::{Edit, Locations, inset_tracking_error, replace_current_runs};
 use crate::ast::{Document, NodeId, NodeLabel, Syntax};
 use crate::cli::common::{CliError, push_warning};
 use crate::cli::mutate::{
@@ -137,7 +137,7 @@ pub(super) fn replace(
     doc: &mut Document,
     nodes: &[NodeId],
     env: &MutationEnv<'_>,
-    parents: &TextParents,
+    parents: &Locations,
     needle: &str,
     edit: &Edit<'_>,
 ) -> Result<Vec<NodeId>, CliError> {
@@ -166,7 +166,9 @@ pub(super) fn replace(
             }
             Syntax::Text(text) => {
                 let deleted = scope.is_some_and(ScopePredicate::includes_deleted);
-                let parent = parents.get(node).expect("selected text has a parent");
+                let parent = parents
+                    .text_parent(node)
+                    .expect("selected text has a parent");
                 let state = env.traversal.get(&node);
                 let region = state.map_or(TextRegion::Current, traversal_region);
                 if region == TextRegion::Deleted && !deleted {

@@ -1,6 +1,7 @@
 //! `lq delete` (Deno `cli.ts` delete branch).
 
 use super::common::{CliError, print_json, push_warning};
+use super::locations::affected_parents;
 use super::mutate::{MutationEnv, commit_and_refresh, now_ts, report_edit};
 use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::{TextRegion, traversal_region};
@@ -56,12 +57,13 @@ pub fn run_delete(
         } else {
             SnapshotMode::OnParent
         };
+        let mark: HashSet<NodeId> = nodes.iter().copied().collect();
+        let parents = affected_parents(doc, &mark);
         let pre = begin_snapshots(doc, &nodes, mode);
         let author_id = env.resolve_author_id(doc)?;
         let delete_ts = now_ts();
         ensure_tracking_changes_in_header(doc);
-        let mark: HashSet<NodeId> = nodes.iter().copied().collect();
-        for parent in affected_parents(doc, &mark) {
+        for parent in parents {
             mark_as_deleted(doc, parent, &mark, author_id, &delete_ts, env)?;
         }
         let lines = commit_and_refresh(doc, &pre, env)?;
@@ -109,27 +111,6 @@ fn can_mark_deleted(doc: &Document, target: NodeId, env: &MutationEnv<'_>) -> bo
             .any(|&child| is_content_node(doc, child) && !already_deleted(child));
     }
     true
-}
-
-// Only rewrite containers with a direct target. Selecting a whole block
-// subsumes its descendants even if the selector also matched them.
-fn affected_parents(doc: &Document, selected: &HashSet<NodeId>) -> Vec<NodeId> {
-    fn visit(doc: &Document, parent: NodeId, selected: &HashSet<NodeId>, out: &mut Vec<NodeId>) {
-        let mut affected = false;
-        for &id in doc.children(parent) {
-            if selected.contains(&id) {
-                affected = true;
-            } else if !doc.children(id).is_empty() {
-                visit(doc, id, selected, out);
-            }
-        }
-        if affected {
-            out.push(parent);
-        }
-    }
-    let mut parents = Vec::new();
-    visit(doc, doc.root(), selected, &mut parents);
-    parents
 }
 
 fn mark_as_deleted(

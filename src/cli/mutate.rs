@@ -416,31 +416,6 @@ pub fn block_args(doc: &Document, id: NodeId) -> Option<&str> {
     }
 }
 
-/// Text nodes are selected by their original IDs, even after a sibling edit.
-#[derive(Default)]
-pub(super) struct TextParents(Vec<Option<NodeId>>);
-
-impl TextParents {
-    pub(super) fn new(doc: &Document) -> Self {
-        fn walk(doc: &Document, owner: NodeId, entries: &mut [Option<NodeId>]) {
-            for &child in doc.children(owner) {
-                match doc.kind(child) {
-                    Syntax::Text(_) => entries[child.index()] = Some(owner),
-                    Syntax::Block { .. } => walk(doc, child, entries),
-                    _ => {}
-                }
-            }
-        }
-        let mut entries = vec![None; doc.node_count()];
-        walk(doc, doc.root(), &mut entries);
-        Self(entries)
-    }
-
-    pub(super) fn get(&self, node: NodeId) -> Option<NodeId> {
-        self.0.get(node.index()).copied().flatten()
-    }
-}
-
 pub(crate) use crate::ast::{alloc_block, alloc_prop, alloc_text};
 
 pub fn set_text(doc: &mut Document, id: NodeId, text: &str) {

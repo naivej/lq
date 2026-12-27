@@ -7,6 +7,7 @@ mod dump;
 mod find;
 mod init;
 mod insert;
+mod locations;
 mod mutate;
 mod outline;
 mod preview;
@@ -31,8 +32,9 @@ use common::{
     load_lyx_full, load_user_config, parse_typed, print_error, push_warning,
     reject_unexpected_args, scan_help_flags,
 };
+use locations::Locations;
 use mutate::{
-    MutationEnv, TextParents, blast_radius_warning, handle_refresh_pre, is_core_node, node_label,
+    MutationEnv, blast_radius_warning, handle_refresh_pre, is_core_node, node_label,
     parse_refresh_mode,
 };
 use std::path::PathBuf;
@@ -388,9 +390,9 @@ or create a local .lq directory and run the command from that project.",
             .iter()
             .any(|&node| matches!(ast.kind(node), Syntax::Text(_)))
     {
-        TextParents::new(&ast)
+        Locations::new(&ast, &nodes)
     } else {
-        TextParents::default()
+        Locations::default()
     };
     if track_changes && matches!(command, "set" | "delete") {
         tracking_target_guards(
@@ -447,7 +449,7 @@ fn tracking_target_guards(
     command: &str,
     file_path: &str,
     selector: &str,
-    text_parents: &TextParents,
+    text_parents: &Locations,
 ) -> Result<(), CliError> {
     for &node in nodes {
         let in_layout = match ast.kind(node) {
@@ -489,7 +491,7 @@ Run 'lq read {file_path} \"{selector}\" --count' to verify the target.",
                 }
                 continue;
             }
-            Syntax::Text(_) => text_parents.get(node).is_some_and(|parent| {
+            Syntax::Text(_) => text_parents.text_parent(node).is_some_and(|parent| {
                 matches!(ast.kind(parent), Syntax::Block { tag: "layout", .. })
             }),
             _ => false,

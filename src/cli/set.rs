@@ -1,9 +1,10 @@
 //! Replace selected values or search their original prose for a literal phrase.
 
 use super::common::{CliError, push_warning};
+use super::locations::Locations;
 use super::mutate::{
-    MutationEnv, TextParents, alloc_text, commit_and_refresh, no_mutation_match, node_label,
-    report_edit, set_prop_value, set_text,
+    MutationEnv, alloc_text, commit_and_refresh, no_mutation_match, node_label, report_edit,
+    set_prop_value, set_text,
 };
 use crate::ast::{Document, NodeId, Syntax};
 use crate::inline_inset::prose_nodes;
@@ -47,7 +48,7 @@ pub fn run_set(
     doc: &mut Document,
     nodes: &[NodeId],
     env: &MutationEnv<'_>,
-    text_parents: &TextParents,
+    text_parents: &Locations,
 ) -> Result<(), CliError> {
     let flags = env.flags;
     let replace_all = flags.bool("replace-all");
@@ -127,7 +128,7 @@ fn replace_values(
     doc: &mut Document,
     nodes: &[NodeId],
     env: &MutationEnv<'_>,
-    text_parents: &TextParents,
+    text_parents: &Locations,
     replace_all: bool,
     edit: &Edit<'_>,
 ) -> Result<(), CliError> {
@@ -136,7 +137,7 @@ fn replace_values(
     // A structural edit can change the children that later targets see.
     // Only group uninterrupted selections of direct text.
     let group_text = env.track_changes || new_value.contains('\\');
-    let is_text = |id: &NodeId| group_text && text_parents.get(*id).is_some();
+    let is_text = |id: &NodeId| group_text && text_parents.text_parent(*id).is_some();
     for group in nodes.chunk_by(|a, b| is_text(a) && is_text(b)) {
         let node = group[0];
         if is_text(&node) {
@@ -228,10 +229,14 @@ fn replace_text_group(
     doc: &mut Document,
     nodes: &[NodeId],
     env: &MutationEnv<'_>,
-    parents: &TextParents,
+    parents: &Locations,
     edit: &Edit<'_>,
 ) {
-    let parent = |id: &NodeId| parents.get(*id).expect("selected text has a layout");
+    let parent = |id: &NodeId| {
+        parents
+            .text_parent(*id)
+            .expect("selected text has a layout")
+    };
     let pending = |id: &NodeId| {
         env.traversal
             .get(id)

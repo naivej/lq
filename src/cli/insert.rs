@@ -3,6 +3,7 @@
 use super::common::{
     CliError, UserConfig, push_warning, read_payload, read_utf8_file, resolve_document_layout_roots,
 };
+use super::locations::Locations;
 use super::mutate::{
     MutationEnv, alloc_block, alloc_prop, alloc_text, block_args, block_tag, commit_and_refresh,
     hidden_prose_hint, no_mutation_match, report_edit, set_prop_value,
@@ -132,6 +133,7 @@ pub fn run_insert(
         let modules: Vec<_> = layout_ctx.modules.iter().map(String::as_str).collect();
         get_schema_for_class(tc, &roots.search_paths, &modules, Some(&layout_ctx.local)).ok()
     });
+    let contexts = Locations::new(doc, nodes);
     // Templates are new nodes. Keep them outside the input checkpoint.
     let before = Checkpoint::begin(doc);
     let mut templates: Vec<NodeId> = Vec::new();
@@ -242,10 +244,14 @@ pub fn run_insert(
             "Supply --layout, --raw-file, --cite, --ref, --label, --footnote, --table, --table-file, or --formula.",
         ));
     }
-    let contexts = insertion_contexts(doc);
     if table {
         for &target in nodes {
-            if block_tag(doc, target) != Some("layout") || contexts[target.index()].inside_inset {
+            if block_tag(doc, target) != Some("layout")
+                || contexts
+                    .get(target)
+                    .expect("selected insert target")
+                    .inside_inset
+            {
                 return Err(CliError::new(
                     "INVALID_CONTEXT",
                     "A table must be inserted as a sibling of a body paragraph (before or after a document layout). It cannot go inside a note, cell, or caption.",
@@ -309,7 +315,7 @@ pub fn run_insert(
     };
     let mut siblings = HashMap::<NodeId, HashSet<NodeId>>::new();
     for &target in nodes {
-        let context = contexts[target.index()];
+        let context = contexts.get(target).expect("selected insert target");
         let parent = if matches!(position, "before" | "after") {
             context.parent
         } else {
@@ -381,36 +387,6 @@ pub fn run_insert(
         }),
     );
     Ok(())
-}
-
-#[derive(Clone, Copy)]
-struct InsertContext {
-    parent: NodeId,
-    inside_inset: bool,
-}
-
-fn insertion_contexts(doc: &Document) -> Vec<InsertContext> {
-    fn visit(doc: &Document, parent: NodeId, inside_inset: bool, index: &mut [InsertContext]) {
-        let inside_inset = inside_inset || block_tag(doc, parent) == Some("inset");
-        for &child in doc.children(parent) {
-            index[child.index()] = InsertContext {
-                parent,
-                inside_inset,
-            };
-            if !doc.children(child).is_empty() {
-                visit(doc, child, inside_inset, index);
-            }
-        }
-    }
-    let mut index = vec![
-        InsertContext {
-            parent: doc.root(),
-            inside_inset: false
-        };
-        doc.node_count()
-    ];
-    visit(doc, doc.root(), false, &mut index);
-    index
 }
 
 struct InsertPlan<'a> {
