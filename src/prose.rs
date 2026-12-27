@@ -28,7 +28,6 @@ pub struct SearchableRun {
 pub struct ProseProjection {
     pub text: String,
     pub runs: Vec<SearchableRun>,
-    pub(crate) markers: Vec<SourceSlice>,
     characters: usize,
     continue_run: bool,
 }
@@ -72,15 +71,6 @@ impl ProseProjection {
     fn append(&mut self, text: &str) {
         self.characters += text.chars().count();
         self.text.push_str(text);
-    }
-
-    fn append_marker(&mut self, node: NodeId, text: &str) {
-        let start = self.characters + text[..text.len() - text.trim_start().len()].chars().count();
-        self.append(text);
-        self.markers.push(SourceSlice {
-            node,
-            chars: start..start + text.trim().chars().count(),
-        });
     }
 }
 
@@ -126,6 +116,22 @@ pub(crate) fn search_text<'a>(
     None
 }
 
+/// Ordinary prose remains a slice of the document. Deleted insets still
+/// separate searchable runs but contribute no marker to the sentence.
+enum Piece<'a> {
+    Text(&'a str),
+    Inset(String),
+}
+
+impl Piece<'_> {
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Inset(text) => text,
+        }
+    }
+}
+
 enum Visibility<'a> {
     Tree(HashMap<String, bool>),
     Scanned(&'a HiddenInsets),
@@ -166,13 +172,46 @@ impl<'a> Prose<'a> {
             return project_ert(self.doc, node);
         }
         let mut projection = ProseProjection::default();
+        self.layout(node, |child, piece| match piece {
+            Piece::Text(s) => projection.append_text(child, s),
+            Piece::Inset(marker) => {
+                projection.continue_run = false;
+                projection.append(&marker);
+            }
+        });
+        projection
+    }
+
+    pub(crate) fn marker_excerpts(
+        &self,
+        node: NodeId,
+        inherited: &TraversalState,
+    ) -> MarkerExcerpts<'a> {
+        let mut paragraph = MarkerExcerpts::default();
+        if traversal_region(inherited) != TextRegion::Deleted {
+            self.layout(node, |child, piece| {
+                if piece.text().is_empty() {
+                    return;
+                }
+                if matches!(piece, Piece::Inset(_)) {
+                    paragraph.markers.push((child, paragraph.pieces.len()));
+                }
+                paragraph.pieces.push(piece);
+            });
+            paragraph
+                .markers
+                .sort_unstable_by_key(|(node, _)| node.index());
+        }
+        paragraph
+    }
+
+    fn layout(&self, node: NodeId, mut emit: impl FnMut(NodeId, Piece<'a>)) {
         let mut state = ChangeContext::CURRENT;
         for &child in self.doc.children(node) {
             let kind = self.doc.kind(child);
             let accepted = !state.deleted();
-            if let Some(args) = search_text(kind, accepted, |s| projection.append_text(child, s)) {
-                projection.continue_run = false;
-                if accepted {
+            if let Some(args) = search_text(kind, accepted, |s| emit(child, Piece::Text(s))) {
+                let marker = if accepted {
                     let hidden = match &self.visibility {
                         Visibility::Tree(branches) => {
                             is_non_output_inset(self.doc, child, branches)
@@ -183,23 +222,22 @@ impl<'a> Prose<'a> {
                             Some(args),
                         ),
                     };
-                    projection.append_marker(
-                        child,
-                        &inset_excerpt(self.doc, child, args, usize::MAX, |_, owner, budget| {
-                            if hidden {
-                                String::new()
-                            } else {
-                                self.inset_prose(owner, budget)
-                            }
-                        }),
-                    );
-                }
+                    inset_excerpt(self.doc, child, args, usize::MAX, |_, owner, budget| {
+                        if hidden {
+                            String::new()
+                        } else {
+                            self.inset_prose(owner, budget)
+                        }
+                    })
+                } else {
+                    String::new()
+                };
+                emit(child, Piece::Inset(marker));
             }
             if let Syntax::Property { key, .. } = kind {
                 state.advance(key);
             }
         }
-        projection
     }
 
     fn inset_prose(&self, inset: NodeId, limit: usize) -> String {
@@ -333,85 +371,121 @@ pub fn extract_sentence_excerpt(
     target: Range<usize>,
     max_chars: usize,
 ) -> Option<SentenceExcerpt> {
-    Sentences::new(&prose.text).excerpt(target, max_chars)
-}
-
-/// Index one projected paragraph once for all the references it contains.
-/// The search runs and their source slices can be released immediately.
-pub(crate) struct MarkerExcerpts {
-    sentences: Sentences,
-    markers: Vec<SourceSlice>,
-}
-
-impl MarkerExcerpts {
-    pub(crate) fn new(mut prose: ProseProjection) -> Self {
-        prose.markers.sort_unstable_by_key(|m| m.node.index());
-        Self {
-            sentences: Sentences::new(&prose.text),
-            markers: prose.markers,
+    fn split(text: &str, n: usize) -> Option<(&str, &str)> {
+        if n == 0 {
+            return Some(("", text));
         }
+        let (i, ch) = text.char_indices().nth(n - 1)?;
+        Some(text.split_at(i + ch.len_utf8()))
     }
 
+    let len = target.end.checked_sub(target.start)?;
+    if len > max_chars {
+        return None;
+    }
+    let (before, rest) = split(&prose.text, target.start)?;
+    let (target, after) = split(rest, len)?;
+    sentence(before.chars().rev(), target, after.chars(), max_chars)
+}
+
+/// Index markers by piece so even a multi-megabyte paragraph can supply
+/// short excerpts without projecting the whole text or indexing every scalar.
+#[derive(Default)]
+pub(crate) struct MarkerExcerpts<'a> {
+    pieces: Vec<Piece<'a>>,
+    markers: Vec<(NodeId, usize)>,
+}
+
+impl MarkerExcerpts<'_> {
     pub(crate) fn excerpt(&self, node: NodeId, max_chars: usize) -> Option<SentenceExcerpt> {
         let index = self
             .markers
-            .binary_search_by_key(&node.index(), |m| m.node.index())
+            .binary_search_by_key(&node.index(), |(node, _)| node.index())
             .ok()?;
-        self.sentences
-            .excerpt(self.markers[index].chars.clone(), max_chars)
+        let position = self.markers[index].1;
+        let marker = self.pieces[position].text();
+        let target = marker.trim();
+        let start = marker.len() - marker.trim_start().len();
+        let before = marker[..start].chars().rev().chain(
+            self.pieces[..position]
+                .iter()
+                .rev()
+                .flat_map(|part| part.text().chars().rev()),
+        );
+        let after = marker[start + target.len()..].chars().chain(
+            self.pieces[position + 1..]
+                .iter()
+                .flat_map(|part| part.text().chars()),
+        );
+        sentence(before, target, after, max_chars)
     }
 }
 
-struct Sentences {
-    chars: Vec<char>,
-    ends: Vec<usize>,
+fn stop(ch: char, next: Option<char>) -> bool {
+    matches!(ch, '.' | '?' | '!' | '\n' | '。' | '？' | '！')
+        && next.is_none_or(char::is_whitespace)
 }
 
-impl Sentences {
-    fn new(text: &str) -> Self {
-        let chars: Vec<_> = text.chars().collect();
-        let ends = chars
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &ch)| {
-                (matches!(ch, '.' | '?' | '!' | '\n' | '。' | '？' | '！')
-                    && chars.get(i + 1).is_none_or(|next| next.is_whitespace()))
-                .then_some(i + 1)
-            })
-            .collect();
-        Self { chars, ends }
+/// Read outwards from the target. After the budget is full, only a run of
+/// whitespace can require more input, to tell a gap from a trimmed edge.
+fn context(chars: impl Iterator<Item = char>, limit: usize) -> Vec<char> {
+    let mut kept = Vec::with_capacity(limit.min(200));
+    let mut end = 0;
+    for ch in chars {
+        if kept.len() < limit {
+            kept.push(ch);
+        }
+        if !ch.is_whitespace() {
+            end = kept.len();
+            if end == limit {
+                break;
+            }
+        }
     }
+    kept.truncate(end);
+    kept
+}
 
-    fn excerpt(&self, target: Range<usize>, max_chars: usize) -> Option<SentenceExcerpt> {
-        let Self { chars, ends } = self;
-        if target.start > target.end || target.end > chars.len() || target.len() > max_chars {
-            return None;
-        }
-        let first = ends.partition_point(|&end| end <= target.start);
-        let mut start = ends[..first].last().copied().unwrap_or(0);
-        // A nonempty target ending at punctuation belongs to that sentence.
-        let last = ends.partition_point(|&end| end < target.end).max(first);
-        let mut end = ends.get(last).copied().unwrap_or(chars.len());
-        while start < target.start && chars[start].is_whitespace() {
-            start += 1;
-        }
-        while end > target.end && chars[end - 1].is_whitespace() {
-            end -= 1;
-        }
-        if end - start > max_chars {
-            let left_context = (max_chars - target.len()) / 2;
-            start = target
-                .start
-                .saturating_sub(left_context)
-                .clamp(start, end - max_chars);
-            end = start + max_chars;
-        }
-        Some(SentenceExcerpt {
-            text: chars[start..end].iter().collect(),
-            start: target.start - start,
-            end: target.end - start,
-        })
+fn sentence(
+    before: impl Iterator<Item = char>,
+    target: &str,
+    after: impl Iterator<Item = char>,
+    max_chars: usize,
+) -> Option<SentenceExcerpt> {
+    if target.len() > max_chars.saturating_mul(char::MAX.len_utf8()) {
+        return None;
     }
+    let len = target.chars().count();
+    let remaining = max_chars.checked_sub(len)?;
+    let mut after = after.peekable();
+    let mut next = target.chars().next().or_else(|| after.peek().copied());
+    let left = context(
+        before.take_while(|&ch| {
+            let boundary = stop(ch, next);
+            next = Some(ch);
+            !boundary
+        }),
+        remaining,
+    );
+    let mut previous = target.chars().next_back();
+    let right = context(
+        after.take_while(|&ch| {
+            let boundary = previous.is_some_and(|prior| stop(prior, Some(ch)));
+            previous = Some(ch);
+            !boundary
+        }),
+        remaining,
+    );
+    let start = left.len().min((remaining / 2).max(remaining - right.len()));
+    let mut text = String::with_capacity(start + target.len() + right.len());
+    text.extend(left[..start].iter().rev());
+    text.push_str(target);
+    text.extend(right.iter().take(remaining - start));
+    Some(SentenceExcerpt {
+        text,
+        start,
+        end: start + len,
+    })
 }
 
 #[cfg(test)]

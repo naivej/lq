@@ -875,7 +875,7 @@ fn name_target(target: &mut Value, name: &str) {
 struct Excerpts<'a, 'doc> {
     source: &'a Source<'doc>,
     prose: Prose<'doc>,
-    paragraphs: RefCell<HashMap<NodeId, MarkerExcerpts>>,
+    paragraphs: RefCell<HashMap<NodeId, MarkerExcerpts<'doc>>>,
 }
 
 impl<'a, 'doc> Excerpts<'a, 'doc> {
@@ -918,7 +918,7 @@ impl<'a, 'doc> Excerpts<'a, 'doc> {
         let mut paragraphs = self.paragraphs.borrow_mut();
         let paragraph = paragraphs
             .entry(host)
-            .or_insert_with(|| MarkerExcerpts::new(self.prose.project(host, state)));
+            .or_insert_with(|| self.prose.marker_excerpts(host, state));
         if let Some(excerpt) = paragraph.excerpt(node, 200) {
             value["excerpt"] = Value::String(excerpt.text);
             value["start"] = json!(excerpt.start);
