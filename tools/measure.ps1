@@ -679,7 +679,8 @@ if ($LargeReads) {
     $million = Join-Path $dir 'million.lyx'
     $proseFile = Join-Path $dir 'book.lyx'
     if ($Filter -eq '.' -or '64MiB layout count' -match $Filter -or '64MiB styled count' -match $Filter -or
-        '64MiB layout last' -match $Filter -or '64MiB search count' -match $Filter -or '64MiB phrase count' -match $Filter) {
+        '64MiB layout last' -match $Filter -or '64MiB search count' -match $Filter -or '64MiB phrase count' -match $Filter -or
+        '64MiB early layout' -match $Filter -or '64MiB middle text' -match $Filter -or '64MiB last odd layout' -match $Filter) {
         # Long paragraphs are split across physical lines by the LyX writer.
         $line = ("A paragraph with ordinary prose. " * 2) + "`n"
         $section = "\begin_layout Standard`n\emph on`n" + ($line * 15) + "\emph default`n\end_layout`n"
@@ -694,6 +695,9 @@ if ($LargeReads) {
     $cases['64MiB layout count'] = 'read', $proseFile, 'layout[Standard]', '--count'
     $cases['64MiB styled count'] = 'read', $proseFile, 'text:property(emph)', '--count'
     $cases['64MiB layout last'] = 'read', $proseFile, 'layout:last'
+    $cases['64MiB early layout'] = 'read', $proseFile, 'layout[Standard]:nth-match(3)'
+    $cases['64MiB middle text'] = 'read', $proseFile, 'text:property(emph):nth-match(491521)', '--text-only'
+    $cases['64MiB last odd layout'] = 'read', $proseFile, 'layout:property(emph):nth-match(odd):last'
     $cases['64MiB search count'] = 'find', $proseFile, 'missing', '--count'
     $cases['64MiB phrase count'] = 'read', $proseFile, 'layout:contains("prose. A")', '--count'
     $styled = "\begin_layout Standard`nA`n\emph on`nstyled`n\emph default`ndone`n\series bold`nend`n\end_layout`n"
