@@ -2,7 +2,6 @@
 use super::{FlatSelector, NodeKind, Ranks, Scan};
 use crate::ast::{NodeLabel, Syntax};
 use crate::parser::{ParseError, stream::Window};
-use crate::text_utils::branches::HiddenInsets;
 use std::collections::{BTreeMap, HashMap};
 
 impl FlatSelector {
@@ -167,13 +166,6 @@ impl<'a> Scan<'_, Syntax<'a>> {
                 self.next += 1;
             });
         }
-        let hidden = self.plan.needs_visibility.then(HiddenInsets::default);
-        let depth = window
-            .scan(|depth, line, kind| self.event(depth, line, kind, hidden.as_ref(), &mut emit))?;
-        if self.frames.len() > depth + 1 {
-            self.cursors.fill([0, 0]);
-            self.close(depth, &mut emit);
-        }
-        Ok(())
+        self.filter_window(window, |index, kind, mask, _| emit(index, kind, mask))
     }
 }

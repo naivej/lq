@@ -411,4 +411,74 @@ proptest! {
         });
         prop_assert_eq!(actual, expected);
     }
+
+    #[test]
+    fn edge_reads_return_the_same_subtree_at_the_same_line_with_inherited_revision(
+        rows in prop::collection::vec(
+            (
+                0..4usize,
+                0..3usize,
+                0..3usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..9,
+        ),
+        size in 1..650usize,
+        tag in prop::sample::select(vec![
+            "text",
+            "text:property(emph)",
+            "text:change(deleted)",
+            "property",
+            "inset",
+            "inset[Foot]",
+            "inset:note",
+            "inset[Note]:contains('word')",
+            "layout[Standard]",
+            "layout",
+            "layout:property(emph)",
+            "layout:contains('word')",
+            "layout:change(inserted)",
+            "layout:note",
+            "layout:not(inset[Note])",
+            "missing",
+        ]),
+        end in prop::sample::select(vec![":first", ":last"]),
+        newline in prop::sample::select(vec!["\n", "\r\n"]),
+    ) {
+        let text = source(rows, true).replace('\n', newline);
+        let selector = format!("{tag}{end}");
+        let ast = parse(&text, false).unwrap();
+        let nodes = query(&ast, &selector).unwrap();
+        let index = crate::traversal::TraversalIndex::regions(&ast);
+        let plan = FlatSelector::parse(&selector, false).unwrap();
+        let mut edge = plan.edge().expect("single edge");
+        let complete = crate::parser::stream::windows(
+            text.as_bytes(),
+            size,
+            |_| false,
+            |window| edge.visit(window),
+        )
+        .unwrap();
+        prop_assert!(complete);
+        let Some((picked, region)) = edge.finish().unwrap() else {
+            prop_assert!(size < 550, "{} {}", size, selector);
+            return Ok(());
+        };
+        let results = picked.children(picked.root());
+        prop_assert_eq!(results.len(), nodes.len(), "{}", selector);
+        if let Some(&expected) = nodes.first() {
+            let actual = results[0];
+            prop_assert_eq!(picked.line(actual), ast.line(expected));
+            let original = index
+                .get(&expected)
+                .map_or(TextRegion::Current, crate::text_utils::traversal_region);
+            prop_assert_eq!(region, original);
+            let json = |doc: &crate::ast::Document, id| {
+                serde_json::to_value(crate::annotated::Annotated::node(doc, id, region, None))
+                    .unwrap()
+            };
+            prop_assert_eq!(json(&picked, actual), json(&ast, expected));
+        }
+    }
 }

@@ -2,6 +2,7 @@
 //! Track which tests hold at the current cursor. At block close combine
 //! the state on entry with the tests witnessed on actual descendant prose.
 mod counts;
+mod edge;
 pub(crate) use counts::Tally;
 mod filters;
 mod phrases;
@@ -10,7 +11,7 @@ mod tests;
 
 use super::{PropertyArg, matches_property};
 use crate::ast::{NodeKind, NodeLabel, Syntax};
-use crate::parser::{ParseError, visit_document};
+use crate::parser::{ParseError, stream::Window, visit_document};
 use crate::text_utils::{TextRegion, advance_region, branches::HiddenInsets};
 use crate::traversal::collects_text;
 use filters::{Filter, Visibility};
@@ -244,10 +245,11 @@ impl FlatSelector {
             .then(|| HiddenInsets::scan(text))
             .transpose()?;
         let mut scan = Scan::new(self, Syntax::Document);
+        let mut matched = |index, kind, mask, _| emit(index, kind, mask);
         visit_document(text, |depth, line, kind| {
-            scan.event(depth, line, kind, hidden.as_ref(), &mut emit)
+            scan.event(depth, line, kind, hidden.as_ref(), &mut matched)
         })?;
-        scan.close(0, &mut emit);
+        scan.close(0, &mut matched);
         Ok(())
     }
 }
@@ -317,13 +319,28 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
         }
     }
 
+    fn filter_window(
+        &mut self,
+        window: Window<'a>,
+        mut emit: impl FnMut(usize, Syntax<'a>, u64, TextRegion),
+    ) -> Result<(), ParseError> {
+        let hidden = self.plan.needs_visibility.then(HiddenInsets::default);
+        let depth = window
+            .scan(|depth, line, kind| self.event(depth, line, kind, hidden.as_ref(), &mut emit))?;
+        if self.frames.len() > depth + 1 {
+            self.cursors.fill([0, 0]);
+            self.close(depth, &mut emit);
+        }
+        Ok(())
+    }
+
     fn event(
         &mut self,
         depth: usize,
         line: u32,
         kind: Syntax<'a>,
         hidden: Option<&HiddenInsets>,
-        emit: &mut impl FnMut(usize, Syntax<'a>, u64),
+        emit: &mut impl FnMut(usize, Syntax<'a>, u64, TextRegion),
     ) {
         let plan = self.plan;
         let position = self.next;
@@ -372,7 +389,12 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
         let found = plan.matches(kind, direct, 0, parent.visibility);
         parent.descendants |= found;
         if found & plan.results != 0 {
-            emit(position, kind, found);
+            let region = if !parent.collect_text && matches!(kind, Syntax::Text(_)) {
+                TextRegion::Current
+            } else {
+                parent.cursor.region
+            };
+            emit(position, kind, found, region);
         }
         if let Syntax::Property { key, value } = kind {
             let cursor = &mut parent.cursor;
@@ -389,7 +411,7 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
         }
     }
 
-    fn close(&mut self, depth: usize, emit: &mut impl FnMut(usize, Syntax<'a>, u64)) {
+    fn close(&mut self, depth: usize, emit: &mut impl FnMut(usize, Syntax<'a>, u64, TextRegion)) {
         while self.frames.len() > depth + 1 {
             let (kind, mut frame) = self.frames.pop().unwrap();
             let contains = frame.hits.finish(frame.entry.region);
@@ -400,7 +422,7 @@ impl<'p, 'a> Scan<'p, Syntax<'a>> {
                 frame.visibility,
             );
             if found & self.plan.results != 0 {
-                emit(frame.position, kind, found);
+                emit(frame.position, kind, found, frame.entry.region);
             }
             // Only prose propagates. An empty styled inset matches its own
             // property filter but supplies no matching text to its parent.

@@ -472,4 +472,49 @@ proptest! {
         }
         prop_assert_eq!(run(256 * 1024 - offset), expected);
     }
+
+    #[test]
+    fn a_large_winner_is_returned_in_full_and_a_damaged_tail_wins_over_an_early_hit(
+        count in 640..1040usize,
+        which in prop::sample::select(vec![
+            "layout[Section]:first",
+            "layout[Section]:last",
+            "layout:property(emph):last",
+            "text:change(deleted):first",
+        ]),
+        text_only in any::<bool>(),
+        bad_tail in any::<bool>(),
+        crlf in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let wide = format!("Ω{}\n", "界".repeat(300)).repeat(count);
+        let other = "\\begin_layout Standard\nprefix\n\\end_layout\n";
+        let body = format!(
+            "{other}\\begin_layout Section\n\\emph on\n\\change_deleted 1 5\n{wide}\\change_unchanged\nfinal\n\\end_layout\n{other}"
+        );
+        let path = env.write_lyx("wide.lyx", &body, "");
+        let mut saved = fs::read_to_string(&path).unwrap();
+        if bad_tail {
+            saved.push_str("\\end_inset\n");
+        }
+        if crlf {
+            saved = saved.replace('\n', "\r\n");
+        }
+        fs::write(&path, saved).unwrap();
+        let full = format!("{which}, absent[Missing] layout");
+        let read = |selector| {
+            let mut args = vec!["read", path_arg(&path), selector];
+            if text_only {
+                args.push("--text-only");
+            }
+            env.run(&args)
+        };
+        let expected = read(&full);
+        if bad_tail {
+            prop_assert_eq!(&expected["code"], "PARSE_ERROR");
+        } else {
+            prop_assert!(expected.get("code").is_none());
+        }
+        prop_assert_eq!(read(which), expected);
+    }
 }

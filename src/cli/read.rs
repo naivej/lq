@@ -7,7 +7,7 @@ use super::common::{
     visit_lyx_windows,
 };
 use crate::annotated::Annotated;
-use crate::ast::Document;
+use crate::ast::{Document, NodeId};
 use crate::parser::ParseError;
 use crate::query::{FlatSelector, Tally, query_in_document_order};
 use crate::text_utils::{TextRegion, traversal_region};
@@ -47,8 +47,25 @@ pub(super) fn run_read(
             return Ok(());
         }
     }
-    let source = read_lyx_source(file_path)?;
     let parse_error = |e: ParseError| CliError::new("PARSE_ERROR", e.message);
+    if !count_only
+        && let Some(mut edge) = plan.edge()
+        && visit_lyx_windows(file_path, edge.needs_visibility(), |window| {
+            edge.visit(window)
+        })?
+        && let Some((doc, region)) = edge.finish().map_err(parse_error)?
+    {
+        print_nodes(
+            &doc,
+            doc.children(doc.root()),
+            &|_| region,
+            count,
+            text_only,
+            source_lines,
+        );
+        return Ok(());
+    }
+    let source = read_lyx_source(file_path)?;
     if count_only {
         let mut tally = Tally::default();
         plan.counts(&source, |label, amount| tally.add(label, amount))
@@ -73,7 +90,7 @@ pub(super) fn run_read(
 fn read_tree(
     ast: &Document,
     selector: Option<&str>,
-    count_only: bool,
+    count: bool,
     text_only: bool,
     source_lines: bool,
 ) -> Result<(), CliError> {
@@ -90,7 +107,7 @@ fn read_tree(
     };
     assert_no_selector_mistakes(Some(selector))?;
 
-    if count_only && !text_only {
+    if count && !text_only {
         let mut tally = Tally::default();
         for &node in &nodes {
             tally.add(ast.kind(node).label(), 1);
@@ -106,9 +123,21 @@ fn read_tree(
             .get(&id)
             .map_or(TextRegion::Current, traversal_region)
     };
+    print_nodes(ast, &nodes, &region, count, text_only, source_lines);
+    Ok(())
+}
+
+fn print_nodes(
+    ast: &Document,
+    nodes: &[NodeId],
+    region: &dyn Fn(NodeId) -> TextRegion,
+    count: bool,
+    text_only: bool,
+    source_lines: bool,
+) {
     if text_only {
-        let mut output = text::TextOutput::new(count_only);
-        for node in nodes {
+        let mut output = text::TextOutput::new(count);
+        for &node in nodes {
             output.add(ast, node, region(node));
         }
         output.print(source_lines);
@@ -124,5 +153,4 @@ fn read_tree(
             data,
         });
     }
-    Ok(())
 }

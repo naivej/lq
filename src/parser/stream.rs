@@ -13,7 +13,7 @@ pub(crate) enum ScanError {
     Parse(ParseError),
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Progress {
     open: Vec<(String, u32)>,
     opaque_end: Option<&'static str>,
@@ -39,7 +39,34 @@ pub(crate) struct Window<'a> {
     text: &'a str,
 }
 
+/// Revisit one bounded batch with its original nesting and line numbers.
+/// No file access is needed after the scan, even if the file has changed.
+pub(crate) struct SavedWindow {
+    before: Progress,
+    text: String,
+}
+
+impl SavedWindow {
+    pub(crate) fn visit(
+        &self,
+        visit: impl FnMut(usize, u32, Syntax<'_>),
+    ) -> Result<(), ParseError> {
+        Window {
+            progress: &mut self.before.clone(),
+            text: &self.text,
+        }
+        .visit(visit)
+    }
+}
+
 impl<'a> Window<'a> {
+    pub(crate) fn save(&self) -> SavedWindow {
+        SavedWindow {
+            before: self.progress.clone(),
+            text: self.text.to_owned(),
+        }
+    }
+
     pub(crate) fn visit(self, visit: impl FnMut(usize, u32, Syntax<'a>)) -> Result<(), ParseError> {
         self.scan(visit).map(drop)
     }

@@ -9,7 +9,7 @@ use crate::query::{
 use crate::text_utils::{TextRegion, args_match_selector, invisible_inset_type};
 
 pub(super) struct Filter {
-    syntax: SelectorPart,
+    pub(super) syntax: SelectorPart,
     bit: u64,
     required: u64,
     excluded: u64,
