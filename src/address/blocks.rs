@@ -28,8 +28,13 @@ impl<'a> SourceAddresses<'a> {
         kind: Syntax<'a>,
         hidden: &HiddenInsets,
     ) -> Option<BlockId> {
-        let (tag, args) = Tag::parse(kind)?;
+        // A deeper block can be a sibling of a paragraph. End the
+        // paragraph even though the block itself has no address.
+        if !matches!(kind, Syntax::Block { .. }) {
+            return None;
+        }
         self.close(depth);
+        let (tag, args) = Tag::parse(kind)?;
         let node = NodeId::from_index(self.names.len());
         let (parent, boundary) = self
             .open
@@ -104,6 +109,8 @@ mod tests {
             kinds in prop::collection::vec(0..8usize, 1..12),
             inverted in any::<bool>(),
             selected in any::<bool>(),
+            indent in 0..5usize,
+            blanks in 0..3usize,
         ) {
             let mut text = String::from("\\begin_layout Plain Layout\nleaf\n\\end_layout\n");
             for &i in &kinds {
@@ -121,8 +128,15 @@ mod tests {
                     "\\begin_layout Plain Layout\ninner\n\\begin_inset {kind}\ninverted {inverted}\n{text}\\end_inset\n\\end_layout\n"
                 );
             }
+            let nested = format!(
+                "{}{}{}{}",
+                "\n".repeat(blanks),
+                "\\begin_deeper\n".repeat(indent),
+                text,
+                "\\end_deeper\n".repeat(indent)
+            );
             let source = format!(
-                "#LyX\n\\begin_document\n\\begin_header\n\\branch Key\n\\selected {selected}\n\\end_branch\n\\end_header\n\\begin_body\n{text}{text}\\end_body\n\\end_document"
+                "#LyX\n\\begin_document\n\\begin_header\n\\branch Key\n\\selected {selected}\n\\end_branch\n\\end_header\n\\begin_body\n{text}{nested}\\end_body\n\\end_document"
             );
             let doc = parse(&source, false).unwrap();
             let full = build_query_index(&doc, doc.root());
@@ -139,10 +153,7 @@ mod tests {
             .unwrap();
             short.finish();
             for (node, block) in blocks {
-                prop_assert_eq!(
-                    short.selector(block),
-                    node_selector(&doc, node, &full)
-                );
+                prop_assert_eq!(short.selector(block), node_selector(&doc, node, &full));
             }
         }
     }
