@@ -8,6 +8,7 @@ const { spawn } = require("node:child_process");
 const { JSDOM } = require("../lyx_preview/node_modules/jsdom");
 const { renderWebviewHtml } = require("../lyx_preview/out/webview");
 const { runLivePreview } = require("../lyx_preview/out/lqRunner");
+const { PreviewProcesses } = require("../lyx_preview/out/previewProcess");
 const { pageUpdate } = require("../lyx_preview/out/previewUpdate");
 
 const binary = resolve(process.argv[2] || "target/release/lq");
@@ -28,6 +29,7 @@ const authors = filtered ? [] : null;
 const styled = process.argv.includes("--styled");
 const graphic = process.argv.includes("--graphic");
 const guide = process.argv.includes("--guide");
+const burst = process.argv.includes("--burst");
 const freshIcons = process.argv.includes("--fresh-icons");
 if (guide) assert.ok(!(review || restyle || split || styled || graphic), "Use --guide on its own.");
 const median = xs => +xs.sort((a,b) => a-b)[xs.length >> 1].toFixed(2);
@@ -44,7 +46,9 @@ function open(render, page) {
 async function measure() {
   const dir = mkdtempSync(resolve(__dirname,"../target/save-"));
   const file = guide ? join(dir, "fixtures/Help/UserGuide.lyx") : join(dir, "save.lyx");
-  let current;
+  const processes = burst ? new PreviewProcesses() : undefined;
+  const exits = [];
+  let current, previousAssets;
   try {
     mkdirSync(join(dir,".lq"));
     writeFileSync(join(dir,".lq/config.json"), '{"refresh":"none"}');
@@ -78,16 +82,24 @@ async function measure() {
         (split && n%2 ? paragraph("Revised") + paragraph(edit) : paragraph("Revised\n" + edit)) +
         unchanged.repeat(paragraphs/2-2) + paragraph("End") + "\\end_body\n\\end_document\n");
     }
-    let cliBytes = 0;
-    const read = previous => runLivePreview(binary, file, 30000, {
-      assetDir: dir, previous: freshIcons ? {...previous, icons:undefined} : previous,
-      spawnFn(...args) {
-        cliBytes = 0;
-        const child = spawn(...args);
-        child.stdout.on("data", part => { cliBytes += Buffer.byteLength(part); });
-        return child;
-      },
-    });
+    let cliBytes = 0, launches = 0;
+    async function read(previous) {
+      const assetDir = mkdtempSync(join(dir,"render-"));
+      cliBytes = 0;
+      const render = await runLivePreview(binary, file, 30000, {
+        assetDir, previousAssets, processes: previous && processes,
+        previous: freshIcons ? {...previous, icons:undefined} : previous,
+        spawnFn(...args) {
+          launches++;
+          const child = spawn(...args);
+          exits.push(new Promise(done => child.once("close",done)));
+          child.stdout.on("data", part => { cliBytes += Buffer.byteLength(part); });
+          return child;
+        },
+      });
+      previousAssets = assetDir;
+      return render;
+    }
     write(0);
     let previous = await read();
     current = open(previous, 0);
@@ -158,6 +170,7 @@ async function measure() {
         previous = next;
       }
     }
+    console.log(burst ? "Save burst" : "Fresh CLI", {launches, renders: 17});
     console.table([true,false].map(full => {
       const samples = rows.filter(row => row.full === full);
       const mid = k => median(samples.map(row=>row[k]));
@@ -165,7 +178,10 @@ async function measure() {
         cliAndParseMs:mid("host"), pageMs:mid("dom"), combinedMs:mid("total")};
     }));
   } finally {
+    processes?.dispose();
     current?.window.close();
+    // The CLI holds the document directory as its cwd until it actually exits.
+    await Promise.all(exits);
     rmSync(dir,{recursive:true,force:true,maxRetries:3});
   }
 }
