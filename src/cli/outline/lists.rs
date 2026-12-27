@@ -296,6 +296,8 @@ impl<'a> Source<'a> {
     ) {
         let mut row = 0;
         let mut column = 0;
+        let mut change_end = 0;
+        let mut break_at = None;
         for (position, &node) in nodes.iter().enumerate() {
             let block = self.doc.view(node);
             let mut child_owners = owners;
@@ -319,17 +321,21 @@ impl<'a> Source<'a> {
                 })
             {
                 catalog.add("change", node, |catalog| {
-                    let end = scan_region_end(self.doc, nodes, position + 1, key, true);
-                    let stop = end.closer.or(end.next_opener).unwrap_or(nodes.len());
-                    let region = nodes[position + 1..stop].iter().copied();
+                    // Until the closer or a different author/kind, every
+                    // marker ends at the same boundary, even across dates.
+                    if position >= change_end {
+                        let end = scan_region_end(self.doc, nodes, position + 1, key, true);
+                        change_end = end.closer.or(end.next_opener).unwrap_or(nodes.len());
+                        if change_end == nodes.len() {
+                            break_at = paragraph_break_marker(self.doc, host).map(|(id, _)| id);
+                        }
+                    }
+                    let region = nodes[position + 1..change_end].iter().copied();
                     let snippet = extract_children_text(self.doc, region, 200, false);
                     let mut change = catalog.change_value(
                         &key["change_".len()..], value, snippet,
                     );
-                    if end.closer.is_none() && end.next_opener.is_none()
-                        && paragraph_break_marker(self.doc, host)
-                            .is_some_and(|(marker, _)| marker == node)
-                    {
+                    if break_at == Some(node) {
                         change["paragraph_break"] = json!(true);
                     }
                     change["at"] = json!(self.at(host));
