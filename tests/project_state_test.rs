@@ -366,17 +366,16 @@ fn cli_preview_keeps_rasters_visible_when_the_cache_is_small_or_unavailable() {
     let mut lyx = String::from(
         "#LyX 2.5 created this file.\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\\begin_layout Standard\n",
     );
-    let eps_template = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 72 72\n%%EndComments\n";
-    for (name, color) in [("red.eps", "1 0 0"), ("green.eps", "0 1 0")] {
-        fs::write(
-            project.path().join(name),
-            format!("{eps_template}{color} setrgbcolor\n0 0 72 72 rectfill\nshowpage\n%%EOF\n"),
-        )
-        .unwrap();
+    // PPM exercises the same conversion and cache paths as EPS, including
+    // on machines where ImageMagick has no Ghostscript delegate.
+    for (name, rgb) in [("red.ppm", [255, 0, 0]), ("green.ppm", [0, 255, 0])] {
+        let mut image = b"P6\n120 120\n255\n".to_vec();
+        image.extend(rgb.repeat(120 * 120));
+        fs::write(project.path().join(name), image).unwrap();
     }
     let jpeg = project.path().join("native.jpg");
     fs::copy(fixtures_root().join("Presentations/beamer-g4.jpg"), &jpeg).unwrap();
-    for name in ["red.eps", "green.eps", "red.eps", "native.jpg"] {
+    for name in ["red.ppm", "green.ppm", "red.ppm", "native.jpg"] {
         lyx.push_str(&format!(
             "\\begin_inset Graphics\n\tfilename {name}\n\tlyxscale 50\n\n\\end_inset\n\n"
         ));
@@ -400,10 +399,6 @@ fn cli_preview_keeps_rasters_visible_when_the_cache_is_small_or_unavailable() {
     let raster_dir = project.path().join(".lq").join("cache").join("raster");
     init("1");
     let limited = preview(&document, None);
-    if !limited.contains("style=\"width: 36px\"") && !raster_dir.exists() {
-        eprintln!("skip: ImageMagick could not render EPS with Ghostscript");
-        return;
-    }
     assert_eq!(limited.matches("data:image/png;base64,").count(), 3);
     let cached = fs::read_dir(&raster_dir)
         .unwrap()
@@ -433,7 +428,7 @@ fn cli_preview_keeps_rasters_visible_when_the_cache_is_small_or_unavailable() {
         fs::write(
             doc,
             format!(
-                "#LyX 2.5 created this file.\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\\begin_layout Standard\n\\begin_inset Graphics\n\tfilename {name}.eps\n\n\\end_inset\n\n\\end_layout\n\\end_body\n\\end_document\n"
+                "#LyX 2.5 created this file.\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\\begin_layout Standard\n\\begin_inset Graphics\n\tfilename {name}.ppm\n\n\\end_inset\n\n\\end_layout\n\\end_body\n\\end_document\n"
             ),
         )
         .unwrap();
@@ -494,8 +489,8 @@ fn cli_preview_keeps_rasters_visible_when_the_cache_is_small_or_unavailable() {
 
     for html in [&limited, &repaired, &disabled, &materialized, &unavailable] {
         assert_eq!(html.matches("style=\"width: 36px\"").count(), 3);
-        assert_eq!(html.matches("data-filename=\"red.eps\"").count(), 2);
-        assert_eq!(html.matches("data-filename=\"green.eps\"").count(), 1);
+        assert_eq!(html.matches("data-filename=\"red.ppm\"").count(), 2);
+        assert_eq!(html.matches("data-filename=\"green.ppm\"").count(), 1);
         assert_eq!(html.matches(path_arg(&jpeg)).count(), 1);
     }
     assert_eq!(disabled.matches("data:image/png;base64,").count(), 3);
