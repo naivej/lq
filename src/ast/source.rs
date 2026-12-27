@@ -1,6 +1,6 @@
 //! A saved document owns the input once. Each scanner event adds offsets
-//! into that input and a range in one ordered list of child IDs. A node
-//! needs owned fields only for an edit or for the public NodeData API.
+//! into the input. Only blocks need child lists, and ordinary text is
+//! just one span. Edits and the public NodeData API can own fields.
 use super::{Arena, Document, Fields, NodeData, NodeId, NodeRef, Syntax};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
@@ -33,8 +33,21 @@ impl Span {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Row {
+    Text(Span),
+    Property(u32),
+    Block(u32),
+}
+
 #[derive(Clone, Debug)]
-struct Row {
+struct Assignment {
+    key: Span,
+    value: Option<Span>,
+}
+
+#[derive(Clone, Debug)]
+struct Block {
     kind: Fields<Span>,
     children: Range<u32>,
 }
@@ -102,6 +115,8 @@ pub(super) struct Source {
     pub(super) features: Features,
     text: Arc<String>,
     rows: Vec<Row>,
+    properties: Vec<Assignment>,
+    blocks: Vec<Block>,
     children: Vec<NodeId>,
     added: Vec<Added>,
     buffer: String,
@@ -149,11 +164,30 @@ impl Source {
                 children: &[],
             };
         }
-        let row = &self.rows[id.index()];
-        let range = &row.children;
-        NodeRef {
-            kind: row.kind.map(|span| span.read(&self.text)),
-            children: &self.children[range.start as usize..range.end as usize],
+        let read = |span: Span| span.read(&self.text);
+        match self.rows[id.index()] {
+            Row::Text(span) => NodeRef {
+                kind: Syntax::Text(read(span)),
+                children: &[],
+            },
+            Row::Property(at) => {
+                let property = &self.properties[at as usize];
+                NodeRef {
+                    kind: Syntax::Property {
+                        key: read(property.key),
+                        value: property.value.map(read),
+                    },
+                    children: &[],
+                }
+            }
+            Row::Block(at) => {
+                let block = &self.blocks[at as usize];
+                NodeRef {
+                    kind: block.kind.map(read),
+                    children: &self.children
+                        [block.children.start as usize..block.children.end as usize],
+                }
+            }
         }
     }
 
@@ -244,10 +278,11 @@ impl Source {
         let i = id.index();
         let page = &mut self.pages.get_mut().unwrap()[i / PAGE];
         page.children_mut(i % PAGE, || {
-            self.rows.get(i).map_or_else(Vec::new, |row| {
-                let range = &row.children;
-                self.children[range.start as usize..range.end as usize].to_vec()
-            })
+            let Some(Row::Block(at)) = self.rows.get(i) else {
+                return Vec::new();
+            };
+            let range = &self.blocks[*at as usize].children;
+            self.children[range.start as usize..range.end as usize].to_vec()
         })
     }
 
@@ -265,7 +300,7 @@ impl Source {
 pub(crate) struct SourceBuilder {
     doc: Document,
     source: Source,
-    open: Vec<(NodeId, usize)>,
+    open: Vec<(usize, usize)>,
     pending: Vec<NodeId>,
 }
 
@@ -274,11 +309,13 @@ impl SourceBuilder {
         debug_assert!(u32::try_from(text.len()).is_ok());
         let mut doc = Document::empty();
         doc.lines.push(0);
-        let open = vec![(doc.root(), 0)];
+        let open = vec![(0, 0)];
         let source = Source {
             features: Features::default(),
             text,
-            rows: vec![Row {
+            rows: vec![Row::Block(0)],
+            properties: Vec::new(),
+            blocks: vec![Block {
                 kind: Fields::Document,
                 children: 0..0,
             }],
@@ -297,39 +334,53 @@ impl SourceBuilder {
 
     pub(crate) fn push(&mut self, depth: usize, line: u32, kind: Syntax<'_>) {
         self.close_to(depth + 1);
-        let features = &mut self.source.features;
-        match kind {
-            Syntax::Property { key, .. } if !features.change_markers => {
-                features.change_markers = crate::text_utils::is_change_marker_key(key);
-            }
-            Syntax::Block { .. } if !features.hidden_candidates => {
-                features.hidden_candidates = kind.inset_args().is_some_and(|name| {
-                    name.starts_with("Branch ")
-                        || crate::text_utils::is_invisible_inset("inset", Some(name))
-                });
-            }
-            _ => {}
-        }
         let id = NodeId::from_index(self.source.rows.len());
-        self.source.rows.push(Row {
-            kind: kind.map(|part| Span::new(&self.source.text, part)),
-            children: 0..0,
-        });
         self.doc.lines.push(line);
         self.pending.push(id);
-        if self.doc.record_block(depth, kind) {
-            self.open.push((id, self.pending.len()));
-        }
+        let source = &mut self.source;
+        let span = |s: &str| Span::new(&source.text, s);
+        let row = match kind {
+            Syntax::Text(text) => Row::Text(span(text)),
+            Syntax::Property { key, value } => {
+                if !source.features.change_markers {
+                    source.features.change_markers = crate::text_utils::is_change_marker_key(key);
+                }
+                let at = source.properties.len();
+                source.properties.push(Assignment {
+                    key: span(key),
+                    value: value.map(span),
+                });
+                Row::Property(at as u32)
+            }
+            Syntax::Block { .. } => {
+                if !source.features.hidden_candidates {
+                    source.features.hidden_candidates = kind.inset_args().is_some_and(|name| {
+                        name.starts_with("Branch ")
+                            || crate::text_utils::is_invisible_inset("inset", Some(name))
+                    });
+                }
+                self.doc.record_block(depth, kind);
+                let at = source.blocks.len();
+                source.blocks.push(Block {
+                    kind: kind.map(span),
+                    children: 0..0,
+                });
+                self.open.push((at, self.pending.len()));
+                Row::Block(at as u32)
+            }
+            Syntax::Document => unreachable!("the source builder supplies its own root"),
+        };
+        source.rows.push(row);
     }
 
     fn close_to(&mut self, count: usize) {
         while self.open.len() > count {
-            let (id, first) = self.open.pop().unwrap();
+            let (block, first) = self.open.pop().unwrap();
             let edges = &mut self.source.children;
             let start = edges.len();
             edges.extend_from_slice(&self.pending[first..]);
             self.pending.truncate(first);
-            self.source.rows[id.index()].children = start as u32..edges.len() as u32;
+            self.source.blocks[block].children = start as u32..edges.len() as u32;
         }
     }
 
