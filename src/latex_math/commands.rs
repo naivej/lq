@@ -388,7 +388,11 @@ impl<'a> Parser<'a> {
             _ if let Some(ch) = largeop_char(name) => format!("<mo largeop=\"true\">{ch}</mo>"),
             _ if is_opname(name) => format!("<mi>{name}</mi>"),
             _ if let Some(ch) = lookup_sym_mo(name) => format!("<mo>{ch}</mo>"),
-            _ if let Some(ch) = lookup_sym_mi(name) => self.emit_ident(ch),
+            _ if let Some(ch) = lookup_sym_mi(name) => {
+                let mut out = String::new();
+                self.write_ident(&mut out, ch);
+                out
+            }
             _ => {
                 if self.peek() == Some('{') {
                     self.read_group_text();
@@ -401,7 +405,8 @@ impl<'a> Parser<'a> {
 
     fn parse_left(&mut self) -> String {
         let open = self.read_delimiter();
-        let mut parts = MathRow::default();
+        let mut inner = String::new();
+        let mut parts = MathRow::new(&mut inner);
         let mut close = None;
         while self.i < self.s.len() && self.peek() != Some('}') {
             self.skip_space();
@@ -413,9 +418,9 @@ impl<'a> Parser<'a> {
                 close = Some(self.read_delimiter());
                 break;
             }
-            parts.push(self.parse_with_scripts());
+            self.write_scripted(parts.next());
         }
-        let inner = parts.finish();
+        parts.finish();
         self.wrap_fences(&open, &inner, close.as_deref())
     }
 }

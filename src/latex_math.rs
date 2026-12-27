@@ -2,10 +2,11 @@
 
 mod commands;
 
-use crate::html_escape::escape_live_html;
+use crate::html_escape::{escape_live_html, push_escaped};
 use crate::math_alphanum::{MathAlphanumVariant, math_alphanum};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt::Write;
 
 const MAX_MACRO_EXPANSION_DEPTH: usize = 64;
 // Count all nested atoms, including commands that parse their arguments
@@ -159,23 +160,18 @@ fn needs_upright_mi(font: MathFontState) -> bool {
         && font.shape == MathShape::Up
 }
 
-fn styled_alphanum(ch: &str, font: MathFontState) -> String {
+fn styled_alphanum(ch: &str, font: MathFontState) -> &str {
     let Some(row) = math_alphanum(ch) else {
-        return ch.to_string();
+        return ch;
     };
-    let pick =
-        |keys: &[MathAlphanumVariant]| keys.iter().find_map(|k| row.get(*k)).map(str::to_string);
-    let fallback = || ch.to_string();
+    let pick = |keys: &[MathAlphanumVariant]| keys.iter().find_map(|k| row.get(*k));
     match font.family {
-        MathFamily::DoubleStruck => {
-            pick(&[MathAlphanumVariant::DoubleStruck]).unwrap_or_else(fallback)
-        }
+        MathFamily::DoubleStruck => pick(&[MathAlphanumVariant::DoubleStruck]),
         MathFamily::Script => {
             if font.series == MathSeries::Bold {
                 pick(&[MathAlphanumVariant::BoldScript, MathAlphanumVariant::Script])
-                    .unwrap_or_else(fallback)
             } else {
-                pick(&[MathAlphanumVariant::Script]).unwrap_or_else(fallback)
+                pick(&[MathAlphanumVariant::Script])
             }
         }
         MathFamily::Fraktur => {
@@ -184,9 +180,8 @@ fn styled_alphanum(ch: &str, font: MathFontState) -> String {
                     MathAlphanumVariant::BoldFraktur,
                     MathAlphanumVariant::Fraktur,
                 ])
-                .unwrap_or_else(fallback)
             } else {
-                pick(&[MathAlphanumVariant::Fraktur]).unwrap_or_else(fallback)
+                pick(&[MathAlphanumVariant::Fraktur])
             }
         }
         MathFamily::Sans => {
@@ -197,34 +192,30 @@ fn styled_alphanum(ch: &str, font: MathFontState) -> String {
                     MathAlphanumVariant::ItalicSans,
                     MathAlphanumVariant::Sans,
                 ])
-                .unwrap_or_else(fallback)
             } else if font.series == MathSeries::Bold {
                 pick(&[MathAlphanumVariant::BoldSans, MathAlphanumVariant::Sans])
-                    .unwrap_or_else(fallback)
             } else if font.shape == MathShape::Italic {
                 pick(&[MathAlphanumVariant::ItalicSans, MathAlphanumVariant::Sans])
-                    .unwrap_or_else(fallback)
             } else {
                 pick(&[MathAlphanumVariant::Sans, MathAlphanumVariant::BoldSans])
-                    .unwrap_or_else(fallback)
             }
         }
-        MathFamily::Mono => pick(&[MathAlphanumVariant::Monospace]).unwrap_or_else(fallback),
+        MathFamily::Mono => pick(&[MathAlphanumVariant::Monospace]),
         MathFamily::Normal => {
             if font.shape == MathShape::Up {
                 if font.series == MathSeries::Bold {
-                    pick(&[MathAlphanumVariant::Bold]).unwrap_or_else(fallback)
+                    pick(&[MathAlphanumVariant::Bold])
                 } else {
-                    fallback()
+                    None
                 }
             } else if font.series == MathSeries::Bold {
                 pick(&[MathAlphanumVariant::BoldItalic, MathAlphanumVariant::Bold])
-                    .unwrap_or_else(fallback)
             } else {
-                pick(&[MathAlphanumVariant::Italic]).unwrap_or_else(fallback)
+                pick(&[MathAlphanumVariant::Italic])
             }
         }
     }
+    .unwrap_or(ch)
 }
 
 fn is_formula_env(env: &str) -> bool {
@@ -992,33 +983,47 @@ impl FormulaLinePlan<'_> {
     }
 }
 
-/// MathML needs a row only for two or more atoms. Keep the last one
-/// pending for a following script or infix fraction and append completed
-/// atoms in order. Long formulas never need a vector of individual strings.
-#[derive(Default)]
-struct MathRow {
-    html: String,
-    pending: Option<String>,
+/// MathML needs a row only for two or more atoms. The first atom goes
+/// directly into its destination. Insert the wrapper when the second
+/// starts, and remember the last atom's boundary for infix operators.
+struct MathRow<'a> {
+    html: &'a mut String,
+    start: usize,
+    last: Option<usize>,
+    wrapped: bool,
 }
 
-impl MathRow {
-    fn push(&mut self, next: String) {
-        if let Some(last) = self.pending.replace(next) {
-            if self.html.is_empty() {
-                self.html.push_str("<mrow>");
-            }
-            self.html.push_str(&last);
+impl<'a> MathRow<'a> {
+    fn new(html: &'a mut String) -> Self {
+        Self {
+            start: html.len(),
+            html,
+            last: None,
+            wrapped: false,
         }
     }
 
-    fn finish(mut self) -> String {
-        let last = self.pending.unwrap_or_default();
-        if self.html.is_empty() {
-            return last;
+    fn next(&mut self) -> &mut String {
+        if self.last.is_some() && !self.wrapped {
+            self.html.insert_str(self.start, "<mrow>");
+            self.wrapped = true;
         }
-        self.html.push_str(&last);
-        self.html.push_str("</mrow>");
+        self.last = Some(self.html.len());
         self.html
+    }
+
+    fn last(&self) -> Option<&str> {
+        self.last.map(|at| &self.html[at..])
+    }
+
+    fn take_last(&mut self) -> Option<String> {
+        self.last.take().map(|at| self.html.split_off(at))
+    }
+
+    fn finish(self) {
+        if self.wrapped {
+            self.html.push_str("</mrow>");
+        }
     }
 }
 

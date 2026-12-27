@@ -62,11 +62,12 @@ fn parse_cd_arrow(line: &str, at: usize, work: &mut MathWork) -> (String, usize)
 fn expand_chem_expr(tex: &str, work: &mut MathWork) -> String {
     let s = tex.trim();
     let b = s.as_bytes();
-    let mut parts = MathRow::default();
+    let mut out = String::new();
+    let mut parts = MathRow::new(&mut out);
     let mut i = 0usize;
     while i < b.len() {
         if s[i..].starts_with("<=>") || s[i..].starts_with("<->") {
-            parts.push("<mo>⇌</mo>".into());
+            parts.next().push_str("<mo>⇌</mo>");
             i += 3;
             continue;
         }
@@ -75,52 +76,56 @@ fn expand_chem_expr(tex: &str, work: &mut MathWork) -> String {
             i += 2;
             let over = take_group(s, &mut i, '[', ']').unwrap_or_default();
             let under = take_group(s, &mut i, '[', ']').unwrap_or_default();
-            parts.push(labeled_arrow(arrow, over, under, work));
+            parts
+                .next()
+                .push_str(&labeled_arrow(arrow, over, under, work));
             continue;
         }
         if matches!(b[i], b'^' | b'_') {
             let tag = if b[i] == b'^' { "msup" } else { "msub" };
             i += 1;
             let script = take_group(s, &mut i, '{', '}').unwrap_or_else(|| take_scalar(s, &mut i));
-            let prev = parts.pending.take().unwrap_or_else(|| "<mrow/>".into());
-            parts.push(format!(
+            let prev = parts.take_last();
+            let prev = prev.as_deref().unwrap_or("<mrow/>");
+            write!(
+                parts.next(),
                 "<{tag}>{prev}{}</{tag}>",
                 mathml_with_work(script, None, 0, work)
-            ));
+            )
+            .unwrap();
             continue;
         }
-        if (b[i] as char).is_ascii_digit() {
-            let mut n = String::new();
-            while i < b.len() && (b[i] as char).is_ascii_digit() {
-                n.push(b[i] as char);
+        if b[i].is_ascii_digit() {
+            let start = i;
+            while i < b.len() && b[i].is_ascii_digit() {
                 i += 1;
             }
-            if parts.pending.as_ref().is_some_and(|p| p.starts_with("<mi")) {
-                let prev = parts.pending.take().unwrap();
-                parts.push(format!("<msub>{prev}<mn>{n}</mn></msub>"));
+            let n = &s[start..i];
+            if parts.last().is_some_and(|p| p.starts_with("<mi")) {
+                let prev = parts.take_last().unwrap();
+                write!(parts.next(), "<msub>{prev}<mn>{n}</mn></msub>").unwrap();
             } else {
-                parts.push(format!("<mn>{n}</mn>"));
+                write!(parts.next(), "<mn>{n}</mn>").unwrap();
             }
             continue;
         }
-        if (b[i] as char).is_ascii_alphabetic() {
-            let mut name = String::new();
-            name.push(b[i] as char);
+        if b[i].is_ascii_alphabetic() {
+            let start = i;
             i += 1;
-            if i < b.len() && (b[i] as char).is_ascii_lowercase() {
-                name.push(b[i] as char);
+            if i < b.len() && b[i].is_ascii_lowercase() {
                 i += 1;
             }
-            parts.push(format!(
+            write!(
+                parts.next(),
                 "<mi mathvariant=\"normal\">{}</mi>",
-                escape_live_html(&name)
-            ));
+                &s[start..i]
+            )
+            .unwrap();
             continue;
         }
         if matches!(b[i], b'+' | b'-' | b'(' | b')' | b'[' | b']') {
-            let ch = b[i] as char;
+            write!(parts.next(), "<mo>{}</mo>", b[i] as char).unwrap();
             i += 1;
-            parts.push(format!("<mo>{}</mo>", escape_live_html(&ch.to_string())));
             continue;
         }
         if (b[i] as char).is_whitespace() {
@@ -128,16 +133,22 @@ fn expand_chem_expr(tex: &str, work: &mut MathWork) -> String {
             continue;
         }
         if b[i] == b'\\' {
-            parts.push(mathml_with_work(&s[i..], None, 0, work));
+            parts
+                .next()
+                .push_str(&mathml_with_work(&s[i..], None, 0, work));
             break;
         }
         let ch = take_scalar(s, &mut i);
-        parts.push(format!("<mtext>{}</mtext>", escape_live_html(ch)));
+        let dest = parts.next();
+        dest.push_str("<mtext>");
+        push_escaped(dest, ch);
+        dest.push_str("</mtext>");
     }
-    if parts.pending.is_none() {
+    if parts.last().is_none() {
         return "<mrow/>".into();
     }
-    parts.finish()
+    parts.finish();
+    out
 }
 
 struct Parser<'a> {
@@ -192,180 +203,217 @@ impl<'a> Parser<'a> {
         out
     }
 
-    fn emit_ident(&self, ch: &str) -> String {
-        if is_default_font(self.font) {
-            return format!("<mi>{}</mi>", escape_live_html(ch));
-        }
-        let glyph = styled_alphanum(ch, self.font);
-        let attr = if needs_upright_mi(self.font) {
-            " mathvariant=\"normal\""
+    fn write_ident(&self, out: &mut String, ch: &str) {
+        let glyph = if is_default_font(self.font) {
+            ch
         } else {
-            ""
+            styled_alphanum(ch, self.font)
         };
-        format!("<mi{attr}>{}</mi>", escape_live_html(&glyph))
+        out.push_str(if needs_upright_mi(self.font) {
+            "<mi mathvariant=\"normal\">"
+        } else {
+            "<mi>"
+        });
+        push_escaped(out, glyph);
+        out.push_str("</mi>");
     }
 
-    fn emit_number(&self, n: &str) -> String {
-        if is_default_font(self.font) || needs_upright_mi(self.font) {
-            let attr = if needs_upright_mi(self.font) {
-                " mathvariant=\"normal\""
-            } else {
-                ""
-            };
-            return format!("<mn{attr}>{n}</mn>");
+    fn write_number(&self, out: &mut String, n: &str) {
+        let upright = needs_upright_mi(self.font);
+        out.push_str(if upright {
+            "<mn mathvariant=\"normal\">"
+        } else {
+            "<mn>"
+        });
+        if is_default_font(self.font) || upright {
+            out.push_str(n);
+        } else {
+            // A numeric token is a run of ASCII digits.
+            for i in 0..n.len() {
+                out.push_str(styled_alphanum(&n[i..i + 1], self.font));
+            }
         }
-        let glyphs: String = n
-            .chars()
-            .map(|d| styled_alphanum(&d.to_string(), self.font))
-            .collect();
-        format!("<mn>{}</mn>", escape_live_html(&glyphs))
+        out.push_str("</mn>");
     }
 
     fn parse_expr(&mut self) -> String {
-        let mut parts = MathRow::default();
+        let mut out = String::new();
+        self.write_expr(&mut out);
+        out
+    }
+
+    fn write_expr(&mut self, out: &mut String) {
+        let mut parts = MathRow::new(out);
         while self.i < self.s.len() {
             if self.peek() == Some('}') {
                 break;
             }
-            if self.peek() == Some('&') {
+            if matches!(self.peek(), Some('&' | '\n' | '\r')) {
                 self.i += 1;
                 continue;
             }
-            if matches!(self.peek(), Some('\n' | '\r')) {
-                self.i += 1;
-                continue;
-            }
-            parts.push(self.parse_with_scripts());
+            self.write_scripted(parts.next());
             self.skip_space();
             if self.starts_command("brack") || self.starts_command("brace") {
-                let which = if self.starts_command("brack") {
-                    "brack"
-                } else {
-                    "brace"
-                };
-                self.i += 1 + which.len();
-                let right = self.parse_with_scripts();
-                let left = parts.pending.take().unwrap_or_default();
-                let (open, close) = if which == "brack" {
+                self.i += 1;
+                let (open, close) = if self.read_word() == "brack" {
                     ("[", "]")
                 } else {
                     ("{", "}")
                 };
-                parts.push(format!(
-                    "<mrow><mo>{open}</mo><mfrac linethickness=\"0\">{left}{right}</mfrac><mo>{close}</mo></mrow>"
-                ));
+                let left = parts.take_last().unwrap_or_default();
+                let dest = parts.next();
+                dest.push_str("<mrow><mo>");
+                dest.push_str(open);
+                dest.push_str("</mo><mfrac linethickness=\"0\">");
+                dest.push_str(&left);
+                self.write_scripted(dest);
+                dest.push_str("</mfrac><mo>");
+                dest.push_str(close);
+                dest.push_str("</mo></mrow>");
             }
         }
-        parts.finish()
+        parts.finish();
     }
 
     fn parse_with_scripts(&mut self) -> String {
-        let base = self.parse_nucleus();
-        let mut sub: Option<String> = None;
-        let mut sup: Option<String> = None;
+        let mut out = String::new();
+        self.write_scripted(&mut out);
+        out
+    }
+
+    fn write_scripted(&mut self, out: &mut String) {
+        let start = out.len();
+        self.write_nucleus(out);
+        let mut sub = None;
+        let mut sup = None;
+        let mut primes = 0usize;
         while self.i < self.s.len() {
             self.skip_space();
-            if self.peek() == Some('_') {
-                self.i += 1;
-                sub = Some(self.parse_group_or_atom());
-                continue;
+            match self.peek() {
+                Some('_') => {
+                    self.i += 1;
+                    sub = Some(self.parse_group_or_atom());
+                }
+                Some('^') => {
+                    self.i += 1;
+                    sup = Some(self.parse_group_or_atom());
+                    primes = 0;
+                }
+                Some('\'') => {
+                    self.i += 1;
+                    primes += 1;
+                }
+                _ => break,
             }
-            if self.peek() == Some('^') {
-                self.i += 1;
-                sup = Some(self.parse_group_or_atom());
-                continue;
-            }
-            if self.peek() == Some('\'') {
-                self.i += 1;
-                let primes = "<mo>′</mo>";
-                sup = Some(match sup {
-                    Some(s) => format!("<mrow>{s}{primes}</mrow>"),
-                    None => primes.into(),
-                });
-                continue;
-            }
-            break;
         }
-        let large = base.contains("largeop=\"true\"");
-        match (sub, sup) {
-            (Some(sub), Some(sup)) if large => {
-                format!("<munderover>{base}{sub}{sup}</munderover>")
-            }
-            (Some(sub), Some(sup)) => format!("<msubsup>{base}{sub}{sup}</msubsup>"),
-            (Some(sub), None) if large => format!("<munder>{base}{sub}</munder>"),
-            (Some(sub), None) => format!("<msub>{base}{sub}</msub>"),
-            (None, Some(sup)) if large => format!("<mover>{base}{sup}</mover>"),
-            (None, Some(sup)) => format!("<msup>{base}{sup}</msup>"),
-            (None, None) => base,
+        if sub.is_none() && sup.is_none() && primes == 0 {
+            return;
         }
+        let large = out[start..].contains("largeop=\"true\"");
+        let (open, close) = match (large, sub.is_some(), sup.is_some() || primes > 0) {
+            (true, true, true) => ("<munderover>", "</munderover>"),
+            (false, true, true) => ("<msubsup>", "</msubsup>"),
+            (true, true, false) => ("<munder>", "</munder>"),
+            (false, true, false) => ("<msub>", "</msub>"),
+            (true, false, _) => ("<mover>", "</mover>"),
+            (false, false, _) => ("<msup>", "</msup>"),
+        };
+        out.insert_str(start, open);
+        if let Some(sub) = sub {
+            out.push_str(&sub);
+        }
+        if sup.is_some() || primes > 0 {
+            // Consecutive primes nest to the left. Defer their wrappers
+            // until the superscript is final, then write each one once.
+            let wrappers = primes - usize::from(sup.is_none());
+            for _ in 0..wrappers {
+                out.push_str("<mrow>");
+            }
+            out.push_str(sup.as_deref().unwrap_or("<mo>′</mo>"));
+            for _ in 0..wrappers {
+                out.push_str("<mo>′</mo></mrow>");
+            }
+        }
+        out.push_str(close);
     }
 
     fn parse_group_or_atom(&mut self) -> String {
+        let mut out = String::new();
         self.skip_space();
         if self.peek() == Some('{') {
-            self.i += 1;
-            let inner = self.parse_expr();
-            if self.peek() == Some('}') {
-                self.i += 1;
-            }
-            return if inner.is_empty() {
-                "<mrow/>".into()
-            } else {
-                inner
-            };
+            self.write_group(&mut out);
+        } else {
+            self.write_nucleus(&mut out);
         }
-        self.parse_nucleus()
+        out
     }
 
-    fn parse_nucleus(&mut self) -> String {
+    fn write_group(&mut self, out: &mut String) {
+        self.i += 1;
+        let start = out.len();
+        self.write_expr(out);
+        if self.peek() == Some('}') {
+            self.i += 1;
+        }
+        if out.len() == start {
+            out.push_str("<mrow/>");
+        }
+    }
+
+    fn write_nucleus(&mut self, out: &mut String) {
         if self.work.too_deep || self.work.depth > MAX_MATH_NESTING {
             self.work.too_deep = true;
             self.i = self.s.len();
-            return String::new();
+            return;
         }
         self.work.depth += 1;
-        let atom = self.parse_atom();
+        self.write_atom(out);
         self.work.depth -= 1;
-        atom
     }
 
-    fn parse_atom(&mut self) -> String {
+    fn write_atom(&mut self, out: &mut String) {
         self.skip_space();
-        if self.i >= self.s.len() {
-            return String::new();
+        let Some(ch) = self.peek() else {
+            return;
+        };
+        match ch {
+            '{' => return self.write_group(out),
+            '\\' => {
+                let atom = self.parse_command();
+                if out.is_empty() {
+                    *out = atom;
+                } else {
+                    out.push_str(&atom);
+                }
+                return;
+            }
+            '.' if self.starts_lit("...") => {
+                self.i += 3;
+                out.push_str("<mo>…</mo>");
+                return;
+            }
+            _ => {}
         }
-        let ch = self.peek().unwrap();
-        if ch == '{' {
-            return self.parse_group_or_atom();
-        }
-        if ch == '\\' {
-            return self.parse_command();
-        }
-        if ch == '.' && self.starts_lit("...") {
-            self.i += 3;
-            return "<mo>…</mo>".into();
-        }
+        let start = self.i;
         self.bump();
         if ch.is_ascii_digit() {
-            let mut n = ch.to_string();
             while self.peek().is_some_and(|c| c.is_ascii_digit()) {
-                n.push(self.bump().unwrap());
+                self.i += 1;
             }
-            return self.emit_number(&n);
-        }
-        if ch.is_ascii_alphabetic() {
-            return self.emit_ident(&ch.to_string());
-        }
-        if matches!(
+            self.write_number(out, &self.s[start..self.i]);
+        } else if matches!(
             ch,
             '=' | '+' | '-' | '*' | '/' | ',' | ':' | ';' | '(' | ')' | '[' | ']' | '|' | '<' | '>'
         ) {
-            return format!("<mo>{}</mo>", escape_live_html(&ch.to_string()));
+            out.push_str("<mo>");
+            push_escaped(out, &self.s[start..self.i]);
+            out.push_str("</mo>");
+        } else if ch == '\'' {
+            out.push_str("<mo>′</mo>");
+        } else {
+            self.write_ident(out, &self.s[start..self.i]);
         }
-        if ch == '\'' {
-            return "<mo>′</mo>".into();
-        }
-        self.emit_ident(&ch.to_string())
     }
 
     fn parse_cd(&mut self) -> String {
@@ -457,10 +505,13 @@ impl<'a> Parser<'a> {
             table.push_str("<mtr>");
             loop {
                 let at = self.i;
-                let cell = self.parse_matrix_cell();
-                populated |= !self.s[at..self.i].trim().is_empty();
                 table.push_str("<mtd>");
-                table.push_str(if cell.is_empty() { "<mrow/>" } else { &cell });
+                let start = table.len();
+                self.write_matrix_cell(&mut table);
+                populated |= !self.s[at..self.i].trim().is_empty();
+                if table.len() == start {
+                    table.push_str("<mrow/>");
+                }
                 table.push_str("</mtd>");
                 if self.peek() != Some('&') {
                     break;
@@ -492,8 +543,8 @@ impl<'a> Parser<'a> {
         table
     }
 
-    fn parse_matrix_cell(&mut self) -> String {
-        let mut parts = MathRow::default();
+    fn write_matrix_cell(&mut self, out: &mut String) {
+        let mut parts = MathRow::new(out);
         while self.i < self.s.len() {
             self.skip_space();
             if self.peek() == Some('&') {
@@ -509,9 +560,9 @@ impl<'a> Parser<'a> {
                 self.i += 1;
                 continue;
             }
-            parts.push(self.parse_with_scripts());
+            self.write_scripted(parts.next());
         }
-        parts.finish()
+        parts.finish();
     }
 
     fn expand_macro(&mut self, start: usize, name: &str, definition: &MathMacro) -> String {
@@ -692,14 +743,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_until(&mut self, stop: char) -> String {
-        let mut parts = MathRow::default();
+        let mut out = String::new();
+        let mut parts = MathRow::new(&mut out);
         while self.i < self.s.len() && self.peek() != Some(stop) {
             if self.peek() == Some('}') {
                 break;
             }
-            parts.push(self.parse_with_scripts());
+            self.write_scripted(parts.next());
         }
-        parts.finish()
+        parts.finish();
+        out
     }
 
     fn starts_command(&self, name: &str) -> bool {
