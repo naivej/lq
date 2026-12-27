@@ -47,6 +47,11 @@ $($body)\end_body
 $lists = Join-Path $dir 'lists.lyx'
 $alternating = "\begin_layout Itemize`nList item`n\end_layout`n\begin_layout Standard`nBody`n\end_layout`n" * 3000
 $sample = Get-Content -LiteralPath $large -Raw
+$sparseEdit = Join-Path $dir 'single-hit.lyx'
+if ('20k sparse replace' -match $Filter -or '20k sparse undo' -match $Filter) {
+    $hit = $sample.IndexOf('repeated', [int]($sample.Length / 2))
+    Set-Content -LiteralPath $sparseEdit -Encoding utf8NoBOM -NoNewline -Value $sample.Insert($hit, 'specific ')
+}
 Set-Content -LiteralPath $lists -Encoding utf8NoBOM -Value $sample.Replace($body, $alternating)
 # Normal lists need bare numbers even if no reference in the document
 # needs a formatted item name.
@@ -621,6 +626,8 @@ $cases = [ordered]@{
     '20 untracked boxes' = 'delete', $edit, 'layout'
     '20 untracked boxes undo' = 'undo', $edit
     '20k untracked delete' = 'delete', $edit, 'layout[Standard]:last'
+    '20k sparse replace' = 'set', $edit, 'layout[Standard]', 'revised', '--find', 'specific'
+    '20k sparse undo' = 'undo', $edit
     '20k tracked replace' = $replace
     '12k named branches' = 'set', $edit, 'inset[Branch]', 'revised', '--find', 'word'
     '20k undo' = 'undo', $edit
@@ -808,6 +815,9 @@ function Measure-Workload($exe, $name) {
     } elseif ($name -like '20 untracked boxes*') {
         Copy-Item -LiteralPath $deepDelete -Destination $edit
         if ($name -eq '20 untracked boxes undo') { $null = Measure-LqProcess $exe $cases['20 untracked boxes'] }
+    } elseif ($name -in '20k sparse replace', '20k sparse undo') {
+        Copy-Item -LiteralPath $sparseEdit -Destination $edit
+        if ($name -eq '20k sparse undo') { $null = Measure-LqProcess $exe $cases['20k sparse replace'] }
     } elseif ($name -in '20k tracked replace', '20k undo', '20k delete one', '20k untracked delete', '20k insert one', '20k insert undo') {
         # Recreate the same isolated input and use this binary's own snapshot.
         Copy-Item -LiteralPath $large -Destination $edit
