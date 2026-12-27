@@ -88,9 +88,19 @@ async function main() {
     const tracked = "\\begin_layout Standard\n" + Array.from({length:20000}, (_, i) =>
       "\\change_" + (i % 3 ? "inserted" : "deleted") + " " + (i % 40) + " " + (1700000000+i) +
       "\nold\n\\change_unchanged\n.\n").join("") + "\\end_layout\n";
+    // An owner can have a varying rank in the middle of its selector.
+    const foot = "\\begin_layout Standard\nBefore\n\\begin_inset Foot\nstatus open\n\n" +
+      "\\begin_layout Plain Layout\nNote\n\\end_layout\n\\end_inset\nAfter\n\\end_layout\n";
+    const column = '<column alignment="left">\n';
+    const cell = '<cell alignment="left">\n\\begin_inset Text\n' +
+      "\\begin_layout Plain Layout\nItem\n\\end_layout\n\\end_inset\n</cell>\n";
+    const table = "\\begin_layout Standard\n\\begin_inset Tabular\n" +
+      '<lyxtabular version="3" rows="1024" columns="8">\n<features>\n' +
+      column.repeat(8) + ("<row>\n" + cell.repeat(8) + "</row>\n").repeat(1024) +
+      "</lyxtabular>\n\\end_inset\n\\end_layout\n";
     const rows = [];
     for (const file of [create("paragraphs.lyx", paragraph.repeat(20000)), create("master.lyx", include.repeat(80)),
-      create("changes.lyx", tracked)]) {
+      create("changes.lyx", tracked), create("notes.lyx", foot.repeat(8000)), create("table.lyx", table)]) {
       for (const build of builds) rows.push(await measure(build, file));
     }
     console.table(rows);
