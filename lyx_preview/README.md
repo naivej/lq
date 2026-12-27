@@ -21,3 +21,11 @@ LyX Preview is registered as a VS Code editor and renders a read-only preview of
 4. Run `npx skills add naivej/lq` to install the `use-lq` skill for AI agent workflows.
 
 LyX Preview downloads a compressed copy of `lq` when the release provides one. It checks the download and the unpacked executable against the release checksums before replacing your installed copy.
+
+## Saving and sharing selections
+
+Preview shows the last saved revision. Saving updates all splits of that file. Each pane keeps its own change view and author filters. If a refresh fails, the last good preview stays available with a warning.
+
+After a save, Preview can reuse one background `lq` process for quick follow-up saves. It exits after 1.5 seconds of inactivity or when you close the last preview of that file. Opening a file just to read it leaves no waiting process.
+
+Check `stale` before sharing `lqsel.json`. A selection can move with its paragraph. If Preview cannot confirm the new location, save the document and select the passage again.
