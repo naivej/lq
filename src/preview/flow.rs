@@ -248,13 +248,26 @@ pub(super) fn write_flow(
             let label = static_layout_label(item, first_of_run, ctx);
             let deleted_class = if deleted_only { " change-deleted" } else { "" };
             let id = owner.claim(ctx, None);
+            let attrs = item.style.attributes(ctx, item.node);
+            // Standard paragraphs share four alignment rules in the webview.
+            // Keep inline CSS for direction, spacing and indentation overrides.
+            let compact = ctx.compact_dom && item.style.name == "Standard";
+            let (align, attrs) = if compact {
+                match attrs.as_ref() {
+                    r#" style="text-align: justify""# => (" lq-justify", ""),
+                    r#" style="text-align: left""# => (" lq-left", ""),
+                    r#" style="text-align: center""# => (" lq-center", ""),
+                    r#" style="text-align: right""# => (" lq-right", ""),
+                    other => ("", other),
+                }
+            } else {
+                ("", attrs.as_ref())
+            };
             write!(
                 html,
-                "<div class=\"{}{}\"{}{}>{label}",
+                "<div class=\"{}{deleted_class}{align}\"{}{attrs}>{label}",
                 item.style.class,
-                deleted_class,
-                id.attrs(),
-                item.style.attributes(ctx, item.node)
+                id.paragraph_attrs(compact),
             )
             .unwrap();
             html.append(inner, &mut ctx.buffers);

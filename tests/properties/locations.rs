@@ -668,6 +668,78 @@ proptest! {
         assert_stream_matches_columns(&env, &["preview", path_arg(&document)]);
     }
 
+    // A generated owner can use its id directly. Named destinations and
+    // secondary references in listings or Description keep their mapping.
+    #[test]
+    fn compact_page_owners_and_alignment_expand_to_the_original_markup(
+        rows in prop::collection::vec(
+            (
+                prop::sample::select(vec!["Standard", "Itemize", "Section", "Description"]),
+                prop::sample::select(vec!["left", "right", "block", "center", "layout"]),
+                prop::sample::select(vec!["inserted", "deleted"]),
+                any::<bool>(),
+            ),
+            1..15,
+        ),
+        indent in any::<bool>(),
+        justify in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let mut body = String::new();
+        for (i, (layout, align, kind, foot)) in rows.iter().enumerate() {
+            let inner = if *foot {
+                "\\begin_inset Foot\nstatus collapsed\n\\begin_layout Plain Layout\n\\change_inserted 1 9\nNested\n\\change_unchanged\n\\end_layout\n\\end_inset\n"
+            } else {
+                ""
+            };
+            body.push_str(&format!(
+                "\\begin_layout {layout}\n\\align {align}\n\\change_{kind} 1 {i}\nTerm {i}\n{inner}\\change_unchanged\n\\end_layout\n"
+            ));
+        }
+        let separation = if indent { "indent" } else { "skip" };
+        let header = format!(
+            "\\textclass article\n\\author 1 \"Reviewer\"\n\\paragraph_separation {separation}\n\\justification {justify}\n"
+        );
+        let file = env.write_lyx("compact.lyx", &body, &header);
+        let args = ["preview", path_arg(&file)];
+        let columns = ("LQ_PREVIEW_FORMAT", "lyx-preview/columns-1");
+        let assets = ("LQ_PREVIEW_ASSET_DIR", path_arg(env.work.path()));
+        let owners = ("LQ_PREVIEW_DOM", "owners-1");
+        let raw = ("LQ_PREVIEW_HTML", "raw-1");
+        let expected = env.run_env(&args, &[assets, columns]);
+        prop_assert_eq!(&env.run_env(&args, &[assets, columns, owners]), &expected);
+        let transfer = crate::common::run_cli_with_env(
+            &args,
+            &env.home,
+            env.work.path(),
+            &[assets, columns, raw, owners],
+        );
+        prop_assert_eq!(transfer.code, 0);
+        let (html, trailer) = transfer.stdout.rsplit_once('\0').unwrap();
+        prop_assert!(html.starts_with("<article data-lq-dom=\"owners-1\" "));
+        let mut decoded: serde_json::Value = serde_json::from_str(trailer).unwrap();
+        let length = decoded.as_object_mut().unwrap().remove("htmlBytes");
+        prop_assert_eq!(length, Some(json!(html.len())));
+        let html = html.replacen(" data-lq-dom=\"owners-1\"", "", 1);
+        let ids = regex::Regex::new(
+            r#"(<(?:div class="standard[^"]*"|(?:ins|del) class="change-[^"]*") id="((?:tok|change)-[1-9][0-9]*)")"#,
+        )
+        .unwrap();
+        let expanded = ids.replace_all(&html, r#"$1 data-ref="$2""#);
+        let para = regex::Regex::new(
+            r#"<div class="standard( change-deleted)? lq-(justify|left|right|center)"( id="tok-[0-9]+" data-ref="tok-[0-9]+")>"#,
+        )
+        .unwrap();
+        decoded["html"] = para
+            .replace_all(
+                &expanded,
+                r#"<div class="standard$1"$3 style="text-align: $2">"#,
+            )
+            .into_owned()
+            .into();
+        prop_assert_eq!(decoded, expected);
+    }
+
     #[test]
     fn streaming_handles_a_single_item_larger_than_the_page_buffer(
         layout in prop::sample::select(vec![

@@ -338,7 +338,7 @@ impl<'a> Inline<'a> {
         write!(
             self.html.tail,
             r#"<{tag} class="{class} change-author-{slot}"{}>"#,
-            anchor_id.attrs()
+            anchor_id.paragraph_attrs(ctx.compact_dom)
         )
         .unwrap();
         let owner = ctx

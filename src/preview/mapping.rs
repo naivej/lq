@@ -118,11 +118,17 @@ pub(super) fn take_owner_id(ctx: &mut RenderCtx<'_>, existing: Option<&str>) -> 
 
 impl OwnerId {
     pub(super) fn attrs(&self) -> impl std::fmt::Display + '_ {
-        Attributes(self)
+        Attributes(self, false)
+    }
+
+    /// In an owners-1 page a Standard paragraph or a numbered change
+    /// already carries its exact mapping in the generated DOM id.
+    pub(super) fn paragraph_attrs(&self, compact: bool) -> impl std::fmt::Display + '_ {
+        Attributes(self, compact)
     }
 }
 
-struct Attributes<'a>(&'a OwnerId);
+struct Attributes<'a>(&'a OwnerId, bool);
 
 impl std::fmt::Display for Attributes<'_> {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -131,6 +137,7 @@ impl std::fmt::Display for Attributes<'_> {
                 let escaped = escape_live_html(name);
                 write!(out, r#" id="{escaped}" data-ref="{escaped}""#)
             }
+            id if self.1 => write!(out, r#" id="{id}""#),
             id => write!(out, r#" id="{id}" data-ref="{id}""#),
         }
     }

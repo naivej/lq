@@ -47,6 +47,20 @@ function inlineIcons(html) {
   });
 }
 
+// owners-1 leaves each positional owner on the element once. The host
+// supplies four shared alignment rules. Reversing those two projections
+// must recover the original page byte for byte.
+function expandedOwners(html) {
+  assert.ok(html.startsWith('<article data-lq-dom="owners-1" '));
+  return html
+    .replace(' data-lq-dom="owners-1"', "")
+    .replace(/<div class="standard( change-deleted)?(?: lq-(left|center|right|justify))?" id="(tok-[1-9]\d*)"(?! data-ref=)/g,
+      (_, deleted, align, id) => '<div class="standard' + (deleted || "") + '" id="' + id + '" data-ref="' + id + '"' +
+        (align ? ' style="text-align: ' + align + '"' : ""))
+    .replace(/(<(?:ins|del) class="change-(?:inserted|deleted) change-author-\d+" id="(change-[1-9]\d*)")>/g,
+      '$1 data-ref="$2">');
+}
+
 const root = path.resolve(__dirname, "../tests/fixtures");
 const inputs = fs.readdirSync(root, { recursive: true }).filter(file => file.endsWith(".lyx"));
 assert.ok(inputs.length, "no fixtures");
@@ -59,7 +73,8 @@ for (const binary of process.argv.slice(2)) {
     fs.writeFileSync(path.join(cwd, ".lq/config.json"), JSON.stringify({ sourceLines: true }));
     const env = { ...process.env, HOME: cwd, USERPROFILE: cwd, LQ_PREVIEW_ASSET_DIR: assets };
     delete env.LQ_PREVIEW_ICONS;
-    let rendered = 0, errors = 0, scanned = 0, indexed = 0, streamed = 0, reusedIcons = 0;
+    delete env.LQ_PREVIEW_DOM;
+    let rendered = 0, errors = 0, scanned = 0, indexed = 0, streamed = 0, compact = 0, reusedIcons = 0;
     for (const fixture of inputs) {
       const file = path.join(root, fixture);
       const run = (format, html = "", icons = {}) => spawnSync(path.resolve(binary), ["preview", file], {
@@ -89,6 +104,15 @@ for (const binary of process.argv.slice(2)) {
             assert.ok(render.html === page.html, "raw and JSON articles differ");
             assert.deepEqual({...page, html:""}, {...render, html:""});
             streamed++;
+            const dom = run(COLUMN_FORMAT, "raw-1", {LQ_PREVIEW_DOM:"owners-1"});
+            assert.equal(dom.status, 0, "Compact Preview failed");
+            const cut = dom.stdout.lastIndexOf("\0");
+            const small = parseLiveStdout(dom.stdout.slice(cut+1), dom.stdout.slice(0,cut));
+            if (small.html !== render.html) {
+              assert.ok(expandedOwners(small.html) === render.html, "compact owner or alignment mismatch");
+              compact++;
+            }
+            assert.deepEqual({...small, html:""}, {...render, html:""});
           }
           const standard = run("");
           if (standard.error) throw standard.error;
@@ -144,7 +168,7 @@ for (const binary of process.argv.slice(2)) {
         throw new Error("Preview rejected " + file, {cause: error});
       }
     }
-    console.log({binary, rendered, errors, scanned, indexed, streamed, reusedIcons});
+    console.log({binary, rendered, errors, scanned, indexed, streamed, compact, reusedIcons});
     assert.ok(rendered > 0);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });

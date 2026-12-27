@@ -105,6 +105,8 @@ fn render(
         output,
         Output::Stream { .. } | Output::Compact { columns: true, .. }
     );
+    let compact_dom = matches!(output, Output::Stream { .. })
+        && env::var("LQ_PREVIEW_DOM").as_deref() == Ok("owners-1");
     let rendered = with_render_stack(&ast, || {
         let mut html_bytes = 0;
         let mut icons = Vec::new();
@@ -143,6 +145,7 @@ fn render(
             PreviewSourceOptions {
                 definitions,
                 share_icons: columns,
+                compact_dom,
                 source_lines: config.source_lines.unwrap_or_default(),
                 structure_recovered,
             },

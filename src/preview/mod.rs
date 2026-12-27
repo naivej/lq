@@ -641,6 +641,7 @@ pub fn render_live_html(
 pub(crate) struct PreviewSourceOptions<'a> {
     pub definitions: Option<&'a mut DefinitionCache>,
     pub share_icons: bool,
+    pub compact_dom: bool,
     pub source_lines: bool,
     pub structure_recovered: bool,
 }
@@ -794,6 +795,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>, H: From<Article>
         tokens: PreviewTokens::default(),
         addresses: Default::default(),
         source_lines: source.source_lines,
+        compact_dom: source.compact_dom,
         query_index,
         tok_seq: 0,
         current_layout: None,
@@ -816,8 +818,13 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>, H: From<Article>
     };
     index::load_bibliography(&body, &mut ctx);
     index::index_document(&body, &mut ctx);
+    let dom = if ctx.compact_dom {
+        r#" data-lq-dom="owners-1""#
+    } else {
+        ""
+    };
     let mut page = fragment::Page {
-        buffer: format!("<article{}>", article_par_attrs(ast, ctx.par_indent)).into(),
+        buffer: format!("<article{dom}{}>", article_par_attrs(ast, ctx.par_indent)).into(),
         send,
     };
     let body_start = page.buffer.tail.len();
@@ -1006,6 +1013,7 @@ pub(crate) struct RenderCtx<'a> {
     pub tokens: PreviewTokens,
     addresses: crate::address::Addresses,
     source_lines: bool,
+    compact_dom: bool,
     pub query_index: crate::address::QueryIndex,
     pub tok_seq: u32,
     pub current_layout: Option<mapping::TokenOwner>,
