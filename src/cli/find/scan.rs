@@ -177,8 +177,23 @@ impl<'p> WindowSearch<'p> {
         let Some(scope) = &mut self.walk.scope else {
             return self.read(window);
         };
+        let previous = scope.latest();
         if let Some(ready) = scope.prepare(window)? {
             return self.read(ready);
+        }
+        if previous.is_some() && previous != scope.latest() {
+            // Only a single trailing rank can supersede a scope. Keep
+            // ancestor and address state, discard every earlier search.
+            for frame in &mut self.frames {
+                frame.search = None;
+            }
+            self.walk.total = 0;
+            if let Some(hits) = &mut self.walk.hits {
+                hits.clear();
+            }
+            if let Some(windows) = &mut self.windows {
+                windows.discard_hits();
+            }
         }
         while let Some(page) = self.walk.scope.as_mut().and_then(BlockScope::next_page) {
             page.replay(|window| self.read(window))?;

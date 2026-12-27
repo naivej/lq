@@ -133,22 +133,33 @@ pub(super) struct Filtered<'p> {
     ranks: Ranks<'p>,
     ordered: Vec<(usize, Forward)>,
     decided: usize,
+    last: bool,
 }
 
 impl ScanPlan {
-    pub(super) fn filtered(&self) -> Option<Filtered<'_>> {
+    pub(super) fn filtered(&self, scope: bool) -> Option<Filtered<'_>> {
         let mut ordered = Vec::new();
+        let mut last = false;
         for (index, filter) in self.filters.iter().enumerate() {
             if self.ordered & (1 << index) == 0 {
                 continue;
             }
             let pseudos = &filter.syntax.pseudos;
-            // A trailing rank can change at EOF. Single handles the common
-            // one-winner case, and unions with :last use the whole file.
-            if pseudos.iter().any(|p| p.name == PseudoName::Last) {
-                return None;
-            }
-            let positions = Positions::select(usize::MAX as u128, pseudos).ok()?;
+            let upper = usize::MAX as u128;
+            let positions = if let Some(at) =
+                pseudos.iter().position(|p| p.name == PseudoName::Last)
+            {
+                // A single scope can discard a provisional winner whenever
+                // a later opening wins. No other arm can depend on its hits.
+                if !scope || self.results.count_ones() != 1 {
+                    return None;
+                }
+                last = true;
+                let suffix = Positions::select(1, &pseudos[at + 1..]).ok()?;
+                Positions::select(if suffix.count == 0 { 0 } else { upper }, &pseudos[..at]).ok()?
+            } else {
+                Positions::select(upper, pseudos).ok()?
+            };
             let keep: Box<dyn Iterator<Item = usize>> = Box::new(positions.indices(0..usize::MAX));
             ordered.push((
                 index,
@@ -163,11 +174,16 @@ impl ScanPlan {
             ranks: Ranks::new(self),
             ordered,
             decided: 0,
+            last,
         })
     }
 }
 
 impl Filtered<'_> {
+    pub(super) fn takes_last(&self) -> bool {
+        self.last
+    }
+
     pub(super) fn next(&self) -> usize {
         self.scan.next
     }
@@ -224,7 +240,7 @@ impl ScanPlan {
                 regions: Regions::new(),
                 root: None,
             }),
-            filter: self.filtered()?,
+            filter: self.filtered(false)?,
             pending: VecDeque::new(),
             saved: Vec::new(),
         })

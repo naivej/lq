@@ -779,6 +779,8 @@ if ($LargeReads) {
     $cases['64MiB scoped filter'] = 'find', $proseFile, 'ordinary', '--scope', 'layout:property(emph),layout:contains(distinct)', '--count'
     $cases['64MiB scoped ordinal'] = 'find', $proseFile, 'ordinary', '--scope', 'layout:property(emph):nth-match(8192n+3)', '--count'
     $cases['64MiB scoped rare'] = 'find', $proseFile, 'ordinary', '--scope', 'layout:contains(distinct)'
+    $cases['64MiB scoped last'] = 'find', $proseFile, 'ordinary', '--scope', 'layout:property(emph):last'
+    $cases['64MiB last count'] = 'find', $proseFile, 'ordinary', '--scope', 'layout:property(emph):nth-match(odd):last', '--count'
     $cases['64MiB scoped miss'] = 'find', $proseFile, 'missing', '--scope', 'body layout[Standard]'
     $cases['64MiB scoped hits'] = 'find', $proseFile, 'distinct', '--scope', 'body layout[Standard]'
     $cases['64MiB sparse search'] = 'find', $proseFile, 'distinct'

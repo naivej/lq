@@ -19,6 +19,7 @@ pub(in crate::cli::find) struct Capture {
 pub(super) struct Windows {
     batches: Vec<Batch>,
     pending: usize,
+    since: usize,
 }
 
 struct Batch {
@@ -38,6 +39,14 @@ impl Windows {
             keep: false,
         });
         &mut self.batches.last_mut().unwrap().openings
+    }
+
+    pub(super) fn discard_hits(&mut self) {
+        for batch in &mut self.batches[self.since..] {
+            batch.text = None;
+        }
+        self.pending = self.batches.len();
+        self.since = self.pending;
     }
 
     fn containing(&self, line: u32) -> usize {

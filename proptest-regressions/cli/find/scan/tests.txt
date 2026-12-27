@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 5f8f5a1a103b11c1f68403904372862b84c4bf132df2604cb06866cc7809e94a # shrinks to capacity = 17, rows = [(4, false, "界"), (1, false, " "), (3, false, "ax"), (0, false, "界"), (2, true, "界"), (3, false, "界"), (4, true, "ax")], needle = "界", word = true, regex = true, ignore = true, crlf = true, scope = Some("body layout:contains(b):nth-match(2n+1), inset[ERT]:first")
+cc 15db03e6c358219238597fb4dc279d7c19f7ffe0f43185f4d6ad34be6e1d70eb # shrinks to capacity = 90, rows = [(5, true, "界"), (1, false, " "), (5, false, "a"), (2, true, "a"), (2, true, "a-"), (2, true, ""), (3, false, "a-"), (3, false, "'")], needle = "a界", word = false, regex = false, ignore = true, crlf = false, scope = Some("layout:last:nth-match(even)")

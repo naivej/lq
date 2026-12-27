@@ -17,6 +17,7 @@ pub(crate) struct BlockScope<'p> {
     plan: &'p ScanPlan,
     pending: Option<Box<Pending<'p>>>,
     roots: Vec<Matches>,
+    latest: Option<usize>,
     next: usize,
     open: Vec<ScopeFrame>,
 }
@@ -42,6 +43,7 @@ impl ScanPlan {
             plan: self,
             pending: None,
             roots: Vec::new(),
+            latest: None,
             next: 0,
             open: Vec::new(),
         }
@@ -54,7 +56,7 @@ impl ScanPlan {
                 .roots
                 .resize_with(self.filters.len(), Matches::default);
             scope.pending = Some(Box::new(Pending {
-                filter: self.filtered()?,
+                filter: self.filtered(true)?,
                 pages: VecDeque::new(),
                 ready: 0,
             }));
@@ -98,12 +100,23 @@ impl BlockScope<'_> {
         pending
             .pages
             .push_back((pending.filter.next(), window.save()));
+        let last = pending.filter.takes_last();
+        let previous = self.latest;
         let open = pending.filter.visit(window, |pos, mut mask| {
+            if last {
+                self.latest = Some(pos);
+                return;
+            }
             while mask != 0 {
                 self.roots[mask.trailing_zeros() as usize].insert(pos);
                 mask &= mask - 1;
             }
         })?;
+        if previous != self.latest {
+            for frame in &mut self.open {
+                frame.selected = 0;
+            }
+        }
         pending.ready = open.map_or(pending.pages.len(), |position| {
             pending
                 .pages
@@ -111,6 +124,11 @@ impl BlockScope<'_> {
                 - 1
         });
         Ok(None)
+    }
+
+    /// Earlier owners become ineligible if a later :last winner appears.
+    pub(crate) fn latest(&self) -> Option<usize> {
+        self.latest
     }
 
     pub(crate) fn next_page(&mut self) -> Option<SavedWindow> {
@@ -151,6 +169,15 @@ impl BlockScope<'_> {
             (
                 self.plan.matches(kind, 0, 0, visibility, parent.path),
                 self.plan.enter(parent.path, kind).0,
+            )
+        } else if let Some(winner) = self.latest {
+            (
+                if index == winner {
+                    self.plan.results
+                } else {
+                    0
+                },
+                0,
             )
         } else {
             let mut matches = 0;
