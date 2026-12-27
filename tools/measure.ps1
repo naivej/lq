@@ -6,6 +6,7 @@ param(
     [string] $Filter = '.',
     [switch] $LongRanges,
     [switch] $DeepPreview,
+    [switch] $LargeReports,
     [switch] $LargeReads,
     [switch] $LargeEdits,
     [switch] $KeepInputs,
@@ -269,7 +270,7 @@ if ('6MiB pasted revision' -match $Filter -or '6MiB pasted revision pipe' -match
 # Every change has a different timestamp. Read filters only need the
 # regions, whereas a write must retain original authors and timestamps.
 $dated = Join-Path $dir 'dated.lyx'
-if ('40k dated changes' -match $Filter -or '40k dated undo' -match $Filter -or '40k dated edit' -match $Filter -or
+if ($LargeReports -or '40k dated changes' -match $Filter -or '40k dated undo' -match $Filter -or '40k dated edit' -match $Filter -or
     '40k dated deletion' -match $Filter -or '40k replace paragraph' -match $Filter -or
     '40k change lists' -match $Filter -or '40k change pick' -match $Filter -or '40k change preview pipe' -match $Filter) {
     $datedRuns = foreach ($i in 1..40000) {
@@ -356,7 +357,7 @@ if ('4k cell symbols' -match $Filter) {
     Set-Content -LiteralPath $symbolCell -Encoding utf8NoBOM -Value $sample.Replace($body, $xml)
 }
 $anchors = Join-Path $dir 'anchors.lyx'
-if ('8k shared heading labels' -match $Filter -or '8k label counts' -match $Filter -or '8k label audit' -match $Filter) {
+if ($LargeReports -or '8k shared heading labels' -match $Filter -or '8k label counts' -match $Filter -or '8k label audit' -match $Filter) {
     # Exercise shared nameref metadata. Each label needs the same heading
     # title even if the file contains only a few actual name references.
     $labels = [Text.StringBuilder]::new()
@@ -698,6 +699,40 @@ if ($DeepPreview) {
         Set-Content -LiteralPath $file -Encoding utf8NoBOM -Value $sample.Replace($body, $display)
         $cases[$entry.Key] = 'preview', $file
     }
+}
+# Full reports should not need to retain an extra copy of every result.
+# One heading can supply thousands of labels, and one label can own
+# references from thousands of different paragraphs.
+if ($LargeReports) {
+    $report = Join-Path $dir 'report.lyx'
+    $definition = @'
+\begin_layout Standard
+\begin_inset CommandInset label
+LatexCommand label
+name "sec:present"
+\end_inset
+\end_layout
+'@
+    $references = "\begin_layout Standard`n" + ($reference * 3) + "This is the next sentence.`n\end_layout`n"
+    $content = $definition + "`n" + ($references.Replace('sec:missing', 'sec:present') * 6000)
+    Set-Content -LiteralPath $report -Encoding utf8NoBOM -Value $sample.Replace($body, $content)
+    $missing = Join-Path $dir 'missing.lyx'
+    Set-Content -LiteralPath $missing -Encoding utf8NoBOM -Value $sample.Replace($body, $references * 6000)
+    $headings = Join-Path $dir 'headings.lyx'
+    $section = "\begin_layout Section`nA section`n\end_layout`n"
+    $sub = "\begin_layout Subsection`nA subsection`n\end_layout`n"
+    Set-Content -LiteralPath $headings -Encoding utf8NoBOM -Value $sample.Replace($body, ($section + $sub * 9) * 2000)
+    $cases['guide label report'] = 'outline', $guide, 'label'
+    $cases['8k label report'] = 'outline', $anchors, 'label'
+    $cases['8k label match'] = 'outline', $anchors, 'label', '--filter', 'sample:5678'
+    $cases['18k grouped references'] = 'outline', $report, 'label'
+    $cases['18k missing references'] = 'outline', $missing, 'label'
+    $cases['18k missing audit'] = 'outline', $missing, 'brokenrefs'
+    $cases['18k reference pick'] = 'outline', $report, 'label', '--nth', '1400'
+    $cases['40k change report'] = 'outline', $dated, 'change'
+    $cases['40k change filter'] = 'outline', $dated, 'change', '--filter', 'absent'
+    $cases['20k headings'] = 'outline', $headings
+    $cases['20k headings filter'] = 'outline', $headings, '--filter', 'absent'
 }
 # A million syntax nodes. Keep this optional for builds that allocate a
 # full document and traversal state even when asked for just one match.
