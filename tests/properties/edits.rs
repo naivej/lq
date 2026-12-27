@@ -1393,4 +1393,52 @@ proptest! {
         env.run(&["undo", path]);
         prop_assert_eq!(fs::read(file).unwrap(), before);
     }
+
+    // LyX's LaTeX export of the unedited example contains
+    // "Before \emph{styled} end". An identical untracked --find used
+    // to flatten that phrase into a single unformatted line.
+    #[test]
+    fn untracked_identical_phrases_preserve_formatting_and_reviewers(
+        value in "[a-zé字🙂]{1,10}",
+        repeats in 1..6usize,
+        style in
+            prop::sample::select(vec!["emph on", "bar under", "series bold", "shape italic"]),
+        pending in any::<bool>(),
+        deleted in any::<bool>(),
+        wrapped in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"trackChanges":false, "refresh":"none"}));
+        let change = if pending {
+            "\\change_inserted 2 179\n"
+        } else {
+            ""
+        };
+        let end = if pending { "\\change_unchanged\n" } else { "" };
+        let hidden = if deleted {
+            "\\change_deleted 2 101\nformer\n\\change_unchanged\n"
+        } else {
+            ""
+        };
+        let start = if wrapped { "Be\nfore " } else { "Before " };
+        let key = style.split_whitespace().next().unwrap();
+        let lines =
+            format!("{start}\n{hidden}\\{style}\n{change}{value}\n{end}\\{key} default\n end\n");
+        let body = format!(
+            "\\begin_layout Standard\n{}\\end_layout\n",
+            lines.repeat(repeats)
+        );
+        let file = env.write_lyx("keep-style.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let phrase = format!("Before {value} end");
+        let before = fs::read_to_string(&file).unwrap();
+        let result = env.run(&["set", path, "layout[Standard]", &phrase, "--find", &phrase]);
+        prop_assert_eq!(&result["modified_nodes"], 1, "{}", result);
+        let message = json_warnings(&result).join("\n");
+        prop_assert!(
+            message.contains(&format!("matched {repeats} occurrence")),
+            "{}",
+            message
+        );
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
 }

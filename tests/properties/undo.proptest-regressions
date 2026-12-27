@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 9ea7f4ef6c4e4d0682702932ac5f7b79f9ef28d45240f053e6552e23997a7db0 # shrinks to runs = [(true, true, false), (true, true, false)], author = 2, substring = false
 cc 341a99bb40cad8ad6d3a8205045a671948f7469af95b34f9fa2f22e9c6bde05c # shrinks to size = 5, value = "ai字字", reverse = true, churn = false
+cc 701ff7e1957f401e85e9289479589ff904a9d136a22fbfdf64d9b2e3e3922f9f # shrinks to name = "bl", via_find = true, direct = false, late = false, long = false, siblings = 0, busy = false

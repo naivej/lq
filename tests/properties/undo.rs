@@ -714,6 +714,7 @@ proptest! {
         name in "[a-z]{2,9}",
         via_find in any::<bool>(),
         direct in any::<bool>(),
+        late in any::<bool>(),
         long in any::<bool>(),
         siblings in 0usize..5,
         busy in any::<bool>(),
@@ -721,7 +722,7 @@ proptest! {
         let env = MutationSession::with_config(json!({
             "sourceLines": true, "trackChanges": false, "refresh": "none"
         }));
-        let mut body = String::from("\\begin_layout Standard\nOriginal\n\\end_layout\n");
+        let mut body = String::new();
         for n in 0..siblings {
             body.push_str(&format!(
                 "\\begin_layout Standard\nOther {n}\n\\end_layout\n"
@@ -732,6 +733,8 @@ proptest! {
             body.push_str(&"字a".repeat(72000));
             body.push_str("\n\\end_layout\n");
         }
+        let target = "\\begin_layout Standard\nOriginal\n\\end_layout\n";
+        body.insert_str(if late { body.len() } else { 0 }, target);
         let file = env.write_lyx("identical.lyx", &body, "\\textclass article\n");
         let path = path_arg(&file);
         let before = fs::read_to_string(&file).unwrap();
@@ -743,10 +746,11 @@ proptest! {
                 fs::write(directory.join(format!("other{i}.json")), entry.to_string()).unwrap();
             }
         }
-        let selector = if direct {
-            "layout text:first"
-        } else {
-            "layout:first"
+        let selector = match (direct, late) {
+            (true, true) => "layout text:last",
+            (true, false) => "layout text:first",
+            (false, true) => "layout:last",
+            (false, false) => "layout:first",
         };
         let edit = env.run(&["set", path, selector, &name]);
         prop_assert_eq!(&edit["modified_nodes"], 1, "{}", edit);

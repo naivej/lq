@@ -1132,6 +1132,13 @@ pub(crate) fn apply_cross_node_replace_in_selection(
         if !selected(doc, hit.runs) {
             return None;
         }
+        match_count += 1;
+        // With tracking off there is nothing to replace. Rebuilding the
+        // matched runs here would remove styles, wraps and reviewer marks.
+        // Tracked replacements deliberately mark the phrase for review.
+        if !tracked && find_str == new_value {
+            return None;
+        }
         let span = &hit.bytes;
         let touches_deleted = include_deleted
             && hit
@@ -1154,7 +1161,6 @@ pub(crate) fn apply_cross_node_replace_in_selection(
             start
         };
         let (segment, _) = hit.locate(anchor);
-        match_count += 1;
         Some(EditSpan {
             start,
             end,
