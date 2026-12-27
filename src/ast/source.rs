@@ -308,18 +308,24 @@ impl SourceBuilder {
     pub(crate) fn new(text: Arc<String>) -> Self {
         debug_assert!(u32::try_from(text.len()).is_ok());
         let mut doc = Document::empty();
+        // A scanner event consumes a physical line. Reserve that upper
+        // bound once so a large input never has two growing row arrays.
+        let capacity = memchr::memchr_iter(b'\n', text.as_bytes()).count() + 2;
+        doc.lines = Vec::with_capacity(capacity);
         doc.lines.push(0);
+        let mut rows = Vec::with_capacity(capacity);
+        rows.push(Row::Block(0));
         let open = vec![(0, 0)];
         let source = Source {
             features: Features::default(),
             text,
-            rows: vec![Row::Block(0)],
+            rows,
             properties: Vec::new(),
             blocks: vec![Block {
                 kind: Fields::Document,
                 children: 0..0,
             }],
-            children: Vec::new(),
+            children: Vec::with_capacity(capacity),
             buffer: String::new(),
             added: Vec::new(),
             pages: OnceLock::new(),
