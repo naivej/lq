@@ -9,9 +9,10 @@ use super::common::{
 };
 use crate::cache::{hash_text, set_max_cache_entries};
 use crate::preview::{
-    COLUMN_FORMAT, DIAG_PREVIEW_RECOVERED, DefinitionCache, LiveDiagnostic, LiveRenderOptions,
-    PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewChanges, PreviewSourceOptions,
-    PreviewTokens, ToolbarImage, build_live_response_with_options, with_render_stack,
+    Article, COLUMN_FORMAT, DIAG_PREVIEW_RECOVERED, DefinitionCache, LiveDiagnostic,
+    LiveRenderOptions, PREVIEW_INCOMPLETE_WARNING, PreviewAssetOutput, PreviewChanges,
+    PreviewSourceOptions, PreviewTokens, ToolbarImage, build_live_response_with_options,
+    with_render_stack,
 };
 use indexes::Index;
 use serde::Serialize;
@@ -125,25 +126,28 @@ fn render(
             Output::Compact { dir, .. } => PreviewAssetOutput::Directory(dir),
             Output::Public => PreviewAssetOutput::LegacyCache(&state.cache),
         };
-        let mut result =
-            build_live_response_with_options::<Index<PreviewTokens>, Index<PreviewChanges>>(
-                Path::new(file_path),
-                &ast,
-                &text,
-                Some(&text_hash),
-                LiveRenderOptions {
-                    overlay_layouts_dir: config.layouts_dir.as_ref().map(PathBuf::from),
-                    raster_dir: Some(state.cache.join("raster")),
-                    ..Default::default()
-                },
-                PreviewSourceOptions {
-                    definitions,
-                    share_icons: columns,
-                    source_lines: config.source_lines.unwrap_or_default(),
-                    structure_recovered,
-                },
-                assets,
-            )?;
+        let mut result = build_live_response_with_options::<
+            Index<PreviewTokens>,
+            Index<PreviewChanges>,
+            Article,
+        >(
+            Path::new(file_path),
+            &ast,
+            &text,
+            Some(&text_hash),
+            LiveRenderOptions {
+                overlay_layouts_dir: config.layouts_dir.as_ref().map(PathBuf::from),
+                raster_dir: Some(state.cache.join("raster")),
+                ..Default::default()
+            },
+            PreviewSourceOptions {
+                definitions,
+                share_icons: columns,
+                source_lines: config.source_lines.unwrap_or_default(),
+                structure_recovered,
+            },
+            assets,
+        )?;
         if structure_recovered {
             push_warning(PREVIEW_INCOMPLETE_WARNING);
             if !result

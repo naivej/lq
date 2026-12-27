@@ -3,6 +3,8 @@
 //! Private modules split Deno's one file along existing function clusters
 //! (016 JC1). One [`RenderCtx`], one inset `match` — not a renderer framework.
 
+mod article;
+pub(crate) use article::Article;
 mod catalog;
 mod changes;
 pub(crate) use changes::PreviewChanges;
@@ -196,10 +198,10 @@ pub struct LiveCapabilities {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LivePreviewResponse<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>> {
+pub struct LivePreviewResponse<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>, H = String> {
     pub contract: String,
     pub projection: String,
-    pub html: String,
+    pub html: H,
     pub source: LiveSourceIdentity,
     pub capabilities: LiveCapabilities,
     pub diagnostics: Vec<LiveDiagnostic>,
@@ -210,8 +212,8 @@ pub struct LivePreviewResponse<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LiveRenderResult<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>> {
-    pub response: LivePreviewResponse<T, C>,
+pub struct LiveRenderResult<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>, H = String> {
+    pub response: LivePreviewResponse<T, C, H>,
     pub warnings: Vec<String>,
 }
 
@@ -589,8 +591,8 @@ pub struct LiveRenderOptions {
     pub raster_dir: Option<PathBuf>,
 }
 
-pub struct LiveHtml<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>> {
-    pub html: String,
+pub struct LiveHtml<T = Vec<LiveToken>, C = Vec<LiveChangeEntry>, H = String> {
+    pub html: H,
     pub warnings: Vec<String>,
     pub diagnostics: Vec<LiveDiagnostic>,
     pub outline: Vec<LiveOutlineEntry>,
@@ -662,12 +664,12 @@ pub(crate) enum PreviewAssetOutput<'a> {
     LegacyCache(&'a Path),
 }
 
-fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
+fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>, H: From<Article>>(
     ast: &Document,
     options: LiveRenderOptions,
     source: PreviewSourceOptions<'_>,
     asset_output: PreviewAssetOutput<'_>,
-) -> Result<LiveHtml<T, C>, PreviewError> {
+) -> Result<LiveHtml<T, C, H>, PreviewError> {
     let roots = definitions::search(&options);
     let context = extract_document_layout_context(ast);
     let fresh;
@@ -714,7 +716,11 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
             .unwrap_or_else(|| Path::new("."));
         crate::paths::resolve_state_paths(cwd, None).map(|s| s.cache.join("raster"))
     });
-    let mut icons = graphics::Icons::new(images_dir_from_layouts(system_ref), source.share_icons);
+    let standalone = matches!(asset_output, PreviewAssetOutput::LegacyCache(_));
+    let mut icons = graphics::Icons::new(
+        images_dir_from_layouts(system_ref),
+        standalone || source.share_icons,
+    );
     let mut table = None;
     let (rasters, send, checks) = match asset_output {
         PreviewAssetOutput::Stream {
@@ -816,22 +822,28 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     };
     let body_start = page.buffer.tail.len();
     flow::write_flow(&flow::flatten_flow(&ctx, &body), &mut ctx, None, &mut page);
-    let mut html = ctx.rasters.finish(page.buffer.finish(), body_start);
+    let inline = if standalone {
+        ctx.icons.into_images()
+    } else {
+        let images = ctx.icons.finish(&mut page.buffer.tail);
+        if let Some(out) = table {
+            *out = images;
+        }
+        Vec::new()
+    };
+    let mut article = Article::new(page.buffer, inline);
+    ctx.rasters.resolve(&mut article, body_start);
     if let Some(checks) = checks {
         *checks = ctx.rasters.take_checks();
     }
-    let images = ctx.icons.finish(&mut html);
-    if let Some(out) = table {
-        *out = images;
-    }
-    html.push_str("</article>");
+    article.html.tail.push_str("</article>");
     if let Some(send) = page.send {
-        send(&html);
-        html = String::new();
+        send(&article.html.tail);
+        article.html = Default::default();
     }
     let navigate = index::build_navigate(ctx.float_list_entries, ctx.nav_equations, ctx.labels);
     Ok(LiveHtml {
-        html,
+        html: article.into(),
         warnings: ctx.warnings.finish(),
         diagnostics: ctx.diagnostics,
         outline: ctx.outline,
@@ -866,7 +878,11 @@ pub fn build_live_response(
     })
 }
 
-pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>, C: From<PreviewChanges>>(
+pub(crate) fn build_live_response_with_options<
+    T: From<PreviewTokens>,
+    C: From<PreviewChanges>,
+    H: From<Article>,
+>(
     file_path: &Path,
     ast: &Document,
     text: &str,
@@ -874,7 +890,7 @@ pub(crate) fn build_live_response_with_options<T: From<PreviewTokens>, C: From<P
     mut options: LiveRenderOptions,
     source: PreviewSourceOptions<'_>,
     asset_output: PreviewAssetOutput<'_>,
-) -> Result<LiveRenderResult<T, C>, PreviewError> {
+) -> Result<LiveRenderResult<T, C, H>, PreviewError> {
     let resolved = resolve_path(file_path);
     options.file_path = Some(resolved.clone());
     let hash = match disk_hash {

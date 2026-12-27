@@ -69,6 +69,10 @@ impl Icons {
         );
     }
 
+    pub fn into_images(self) -> Vec<ToolbarImage> {
+        self.shared.unwrap_or_default()
+    }
+
     /// A streaming client accepts images separately from the article.
     /// Older column clients expand the template embedded in the page.
     pub fn finish(self, html: &mut String) -> Vec<ToolbarImage> {

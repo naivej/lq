@@ -5,16 +5,15 @@ mod icons;
 use files::{PendingRaster, RasterChecks, RenderAssets, publish_raster, validated_png_width};
 pub(crate) use icons::{Icons, ToolbarImage};
 
+use super::Article;
 use super::insets::{graphic_file_attrs, graphic_inline_attrs};
 use crate::cache::{hash_bytes, hash_file, max_cache_entries, prune_raster_dir};
 
-use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 /// Resolve ImageMagick (`magick`). Exported for discovery tests (DL148).
@@ -275,11 +274,10 @@ impl RasterImages {
         Some(result)
     }
 
-    pub(crate) fn finish(&mut self, html: String, body_start: usize) -> String {
+    pub(super) fn resolve(&mut self, article: &mut Article, body_start: usize) {
         if let Some(legacy) = self.legacy.take() {
-            return legacy.finish(html, body_start);
+            article.rasters = legacy.resolve(|| article.body_bytes(body_start));
         }
-        html
     }
 }
 
@@ -427,10 +425,10 @@ impl LegacyRasters {
         Some(path)
     }
 
-    fn finish(self, html: String, body_start: usize) -> String {
+    fn resolve(self, body_bytes: impl FnOnce() -> usize) -> Vec<String> {
         let use_files = !self.published.is_empty()
-            || (self.inline_size.saturating_add(html.len() - body_start) > INLINE_PREVIEW_BUDGET
-                && !self.images.is_empty());
+            || (!self.images.is_empty()
+                && self.inline_size.saturating_add(body_bytes()) > INLINE_PREVIEW_BUDGET);
         let assets = self.open_asset_directory(use_files).ok();
         let mut referenced = self.published;
         let now = SystemTime::now();
@@ -456,21 +454,7 @@ impl LegacyRasters {
         if let Some((dir, _lock)) = assets {
             prune_legacy_assets(&dir, now, &referenced);
         }
-        if attrs.is_empty() {
-            return html;
-        }
-        static MARKER: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r#" data-lq-raster="([0-9]+)""#).unwrap());
-        MARKER
-            .replace_all(&html, |capture: &regex::Captures<'_>| {
-                capture[1]
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|id| attrs.get(id))
-                    .map(String::as_str)
-                    .unwrap_or_default()
-            })
-            .into_owned()
+        attrs
     }
 
     fn open_asset_directory(&self, create: bool) -> io::Result<(PathBuf, fs::File)> {
@@ -635,6 +619,13 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use proptest::prelude::*;
+    use regex::Regex;
+
+    fn resolve_inline(images: &mut RasterImages, html: String) -> String {
+        let mut page = Article::new(html.into(), Vec::new());
+        images.resolve(&mut page, 0);
+        page.into()
+    }
 
     const PNG_FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/Synthetic/live-figure.png");
 
@@ -735,7 +726,7 @@ mod tests {
                 PreviewAssetOutput::Embedded,
             )
             .unwrap();
-            let actual: LiveRenderResult = build_live_response_with_options(
+            let actual: LiveRenderResult<Vec<crate::preview::LiveToken>, Vec<crate::preview::LiveChangeEntry>, Article> = build_live_response_with_options(
                 &file,
                 &ast,
                 &source,
@@ -753,6 +744,45 @@ mod tests {
                 wanted.iter().zip(&got).position(|(a, b)| a != b)
             );
             prop_assert_eq!(actual.warnings, expected.warnings);
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn raster_budget_counts_every_expanded_icon_and_excludes_the_article_tag(
+            copies in 1..32usize,
+            len in 0..190usize,
+            margin in -3..4isize,
+            prefix in 0..42usize,
+        ) {
+            let dir = temp_dir("inline-budget");
+            let opening = format!("<article{}>", " ".repeat(prefix));
+            let svg = format!("data:image/svg+xml;base64,{}", "X".repeat(len));
+            let buttons = r#"<img data-lq-icon="0">"#.repeat(copies);
+            let expanded = format!(r#"<img src="{svg}">"#).repeat(copies);
+            let image = r#"<img data-lq-raster="0">"#;
+            let html = format!("{opening}{buttons}{image}");
+            let mut page = Article::new(
+                html.into(),
+                vec![ToolbarImage {
+                    key: None,
+                    src: Some(svg),
+                }],
+            );
+            let mut graphics = RasterImages::new(None, None);
+            graphics.enable_legacy_output(&dir, &dir.join("book.lyx"));
+            let legacy = graphics.legacy.as_mut().unwrap();
+            legacy.images.push(LegacyRaster {
+                identity: "graph".into(),
+                png: PNG_FIXTURE.to_vec(),
+            });
+            let remaining = INLINE_PREVIEW_BUDGET - expanded.len() - image.len();
+            legacy.inline_size = remaining.checked_add_signed(margin).unwrap();
+            graphics.resolve(&mut page, opening.len());
+            let actual = page.to_string();
+            prop_assert!(actual.starts_with(&(opening + &expanded)));
+            prop_assert!(!actual.contains("data-lq-"));
+            prop_assert_eq!(actual.contains("data-filepath="), margin > 0);
+            prop_assert_eq!(actual.contains(&png_data_uri(PNG_FIXTURE)), margin <= 0);
             fs::remove_dir_all(dir).unwrap();
         }
 
@@ -1146,7 +1176,7 @@ mod tests {
             }
             // At most the first distinct frame can fit in the remaining budget.
             prop_assert!(images.legacy.as_ref().unwrap().images.len() <= 1);
-            let output = images.finish(html,0);
+            let output = resolve_inline(&mut images, html);
             prop_assert!(!output.contains("data-lq-raster="));
             let pattern = Regex::new(r#"data-filepath="([^"]+)""#).unwrap();
             let paths: Vec<_> = pattern.captures_iter(&output).map(|c| PathBuf::from(&c[1])).collect();
@@ -1284,7 +1314,7 @@ mod tests {
                 };
                 html.push_str(&format!(r#"<img data-lq-raster="{id}">"#));
             }
-            images.finish(html, 0)
+            resolve_inline(&mut images, html)
         };
         assert!(render("small.lyx", 1).contains("data:image/png;base64,"));
         assert!(!cache.join("preview-assets").exists());
@@ -1334,7 +1364,7 @@ mod tests {
                 panic!("expected deferred raster");
             };
             images.legacy.as_mut().unwrap().inline_size = INLINE_PREVIEW_BUDGET;
-            let html = images.finish(format!(r#"<img data-lq-raster="{id}">"#), 0);
+            let html = resolve_inline(&mut images, format!(r#"<img data-lq-raster="{id}">"#));
             let path = Regex::new(r#"data-filepath="([^"]+)""#).unwrap();
             (PathBuf::from(&path.captures(&html).unwrap()[1]), png)
         };
