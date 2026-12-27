@@ -4,34 +4,46 @@ Run these checks from the directory containing `Cargo.toml`. Use release builds 
 
 ## Windows comparison
 
-The [full table](benchmarks/windows.csv) compares `4fa93c9` and `43c58a4` on Windows 11 x64 with Rust 1.98.0 (MSVC), PowerShell 7.7 and Node 24.18.0. Each CLI result is the median of six fresh processes per build after one warm-up. Both builds used the same generated inputs and the same copies of the manuals. The first 135 cases used fallback layouts. The other 18 ran with the LyX 2.5.1 resources available.
+The [full table](benchmarks/windows.csv) compares the CLI at `4fa93c9` and `8fa905a` on Windows 11 x64 with Rust 1.98.0 (MSVC), PowerShell 7.7 and Node 24.18.0. Each CLI result is the median of six fresh processes per build after one warm-up. Both builds used the same generated inputs and the same copies of the manuals. The first 135 cases used fallback layouts. The other 18 ran with the LyX 2.5.1 resources available.
 
-On the 135 default workloads, the median of the individual speedups was **5.04×**. The median ratio of old to new peak working set was **6.32×**. Of these workloads, 43 ran at least 10× faster and 42 used at most a tenth of the previous peak memory.
+On the 135 default workloads, the median of the individual speedups was **4.98×**. The median ratio of old to new peak working set was **6.36×**. Of these workloads, 43 ran at least 10× faster and 42 used at most a tenth of the previous peak memory.
 
-Adding one median run per workload gives **38.03 s before and 3.31 s after** (11.47×). That sum gives expensive jobs more weight. It excludes the 18 additional cases and all opt-in stress tests. Two earlier runs during development had median speedups of 4.89× and 5.03×. Very small differences can reverse across runs. For example, the one-file edit with 1,000 unrelated undo files stayed within 0.1 MiB of its old peak in the last two runs.
+Adding one median run per workload gives **37.83 s before and 3.30 s after** (11.45×). That sum gives expensive jobs more weight. It excludes the 18 additional cases and all opt-in stress tests. Three earlier runs during development had median speedups between 4.89× and 5.04×. Very small differences can reverse across runs. For example, the one-file edit with 1,000 unrelated undo files stayed within 0.1 MiB of its old peak in the last two runs.
 
 | Workload | Layouts | Before (ms) | After (ms) | Speedup | Before (MiB) | After (MiB) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Preview 16 levels of nested list breaks | Fallback | 1754.57 | 13.85 | 126.68× | 7.22 | 5.93 |
-| Find the last table among 2,000 by its paragraph | Fallback | 2138.85 | 25.23 | 84.77× | 73.32 | 13.26 |
-| Insert after 3,000 paragraphs | Fallback | 1274.46 | 22.22 | 57.36× | 36.93 | 8.05 |
-| Count matches inside footnotes | Fallback | 438.40 | 18.68 | 23.47× | 255.65 | 5.42 |
-| Edit the last of 40,000 tracked runs | Fallback | 697.74 | 45.30 | 15.40× | 382.15 | 17.70 |
-| Replace across 20,000 paragraphs with tracking | Fallback | 248.70 | 68.77 | 3.62× | 124.50 | 24.40 |
-| Read a cached 96 MiB graphic | Fallback | 77.45 | 67.17 | 1.15× | 101.36 | 5.99 |
-| Regex phrase search, 6 MiB | Fallback | 16.33 | 15.09 | 1.08× | 23.39 | 11.46 |
-| User Guide, positional selector | LyX | 1677.03 | 16.85 | 99.53× | 55.63 | 8.74 |
-| User Guide, full preview | LyX | 163.84 | 58.17 | 2.82× | 43.11 | 15.73 |
-| Math manual, full preview | LyX | 106.64 | 44.65 | 2.39× | 31.47 | 12.33 |
-| Preview 20,000 paragraphs for the extension | LyX | 103.31 | 30.50 | 3.39× | 60.58 | 11.89 |
-| Render one citation with 500 keys | LyX | 742.71 | 18.06 | 41.12× | 6.29 | 5.96 |
+| Preview 16 levels of nested list breaks | Fallback | 1746.86 | 13.96 | 125.13× | 7.22 | 6.00 |
+| Find the last table among 2,000 by its paragraph | Fallback | 2144.47 | 24.50 | 87.53× | 73.23 | 13.25 |
+| Insert after 3,000 paragraphs | Fallback | 1260.47 | 22.32 | 56.47× | 36.93 | 8.09 |
+| Count matches inside footnotes | Fallback | 439.69 | 18.57 | 23.68× | 255.66 | 5.43 |
+| Edit the last of 40,000 tracked runs | Fallback | 684.19 | 45.57 | 15.01× | 382.05 | 17.72 |
+| Replace across 20,000 paragraphs with tracking | Fallback | 248.78 | 68.38 | 3.64× | 124.50 | 24.42 |
+| Read a cached 96 MiB graphic | Fallback | 78.46 | 68.55 | 1.14× | 101.36 | 6.07 |
+| Regex phrase search, 6 MiB | Fallback | 16.13 | 15.21 | 1.06× | 23.39 | 11.47 |
+| User Guide, positional selector | LyX | 1668.15 | 17.21 | 96.93× | 55.63 | 8.73 |
+| User Guide, full preview | LyX | 162.80 | 58.88 | 2.76× | 43.12 | 15.63 |
+| Math manual, full preview | LyX | 110.02 | 45.57 | 2.41× | 31.45 | 12.38 |
+| Preview 20,000 paragraphs for the extension | LyX | 102.78 | 30.81 | 3.34× | 60.61 | 11.92 |
+| Render one citation with 500 keys | LyX | 742.84 | 18.67 | 39.79× | 6.25 | 5.96 |
 
 The positional selector is `layout ~ layout:nth-match(5)`. The nested list case used to repeat work at each list boundary. The regex and graphic cases illustrate operations where much of the time still goes to process startup or reading the input. The measurements include the CLI process only.
 
+### Search results in a single paragraph
+
+These four additional cases use the same six-run method with fallback layouts. They measure `find` writing every result, including its offsets and excerpt. The default 135 workloads exclude these cases.
+
+| Input | Before (ms) | After (ms) | Speedup | Before (MiB) | After (MiB) | Peak ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 400,000 matches in one paragraph | 767.22 | 64.37 | 11.92× | 640.56 | 6.52 | 98.25× |
+| One match at the end of 120,000 lines | 47.17 | 28.63 | 1.65× | 57.57 | 16.27 | 3.54× |
+| One match per line across 120,000 lines | 259.38 | 40.58 | 6.39× | 249.45 | 16.27 | 15.33× |
+| 983,040 matches in a 6 MiB tracked insertion | 1907.38 | 141.02 | 13.53× | 1544.85 | 11.00 | 140.44× |
+
+To run only these cases, add `-LargeReads -Filter '^400k paragraph matches|^120k wrapped (search|matches)|^6MiB repeated matches'` to the comparison command below. The 6 MiB case searches for lowercase `a` in 196,608 repetitions of `An edited paragraph in a draft.` followed by a space.
 
 ### Extension
 
-For the extension measurements, each build used its matching CLI. The timing scripts run the compiled adapter and jsdom with a mock editor. These numbers exclude Electron IPC, browser layout, painting and VS Code itself. The full-page tests use five warmed trials and include starting lq. The retained sizes for the host and the page measure different stages.
+The extension comparison pairs each extension with its matching CLI at `4fa93c9` and `43c58a4`. The later CLI search changes do not affect Preview. The timing scripts run the compiled adapter and jsdom with a mock editor. These numbers exclude Electron IPC, browser layout, painting and VS Code itself. The full-page tests use five warmed trials and include starting lq. The retained sizes for the host and the page measure different stages.
 
 | Test | Before | After |
 | --- | ---: | ---: |
@@ -69,12 +81,12 @@ An edit that shifts many IDs still updates the affected anchors. Unsupported cha
 
 | Windows x64 artifact | Before (B) | After (B) | Reduction |
 | --- | ---: | ---: | ---: |
-| Standalone release executable | 5,057,536 | 4,137,984 | 18.2% |
-| CLI transfer for managed Preview installs | 5,057,536 | 1,455,547 | 71.2% |
+| Standalone release executable | 5,057,536 | 4,145,152 | 18.0% |
+| CLI transfer for managed Preview installs | 5,057,536 | 1,458,478 | 71.2% |
 | VSIX | 76,825 | 66,265 | 13.7% |
 | Extracted VSIX contents | 200,339 | 153,609 | 23.3% |
 
-The package check used a clean archive of `f042f1a` and Node 22.24.0. The extension contains 11 files, down from 28. The managed size comes from staging the new release locally with `tools/prepare-release.cjs`. A release must include the Brotli archive and checksums for this transfer size to apply. The installer can still use a standalone executable. It verifies the download and the unpacked file. Only one CLI copy is needed on disk after installation.
+The package check paired the Windows CLI at `8fa905a` with a VSIX built from a clean archive of `f042f1a` using Node 22.24.0. The extension contains 11 files, down from 28. The managed size comes from staging the new release locally with `tools/prepare-release.cjs`. A release must include the Brotli archive and checksums for this transfer size to apply. The installer can still use a standalone executable. It verifies the download and the unpacked file. Only one CLI copy is needed on disk after installation.
 
 ## Reproducing the measurements
 
