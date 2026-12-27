@@ -2,7 +2,9 @@
 
 mod scan;
 
-use super::common::{CliError, ParsedArgs, print_json, read_lyx_source, scoped_nodes};
+use super::common::{
+    CliError, ParsedArgs, print_json, read_lyx_source, scoped_nodes, visit_lyx_windows,
+};
 use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, Syntax};
 use crate::prose::{ErtLines, Prose, search_text};
@@ -140,6 +142,28 @@ impl<'a> Search<'a> {
             }
         } else if search_text(kind, accepted, |text| self.push(text)).is_some() {
             self.finish(pattern, word);
+        }
+    }
+
+    /// Only unfinished owners cross a read boundary. Regex anchors and
+    /// LyX word separators need the complete run. A plain literal needs
+    /// at most one partial match from the end of the window.
+    fn save(mut self, pattern: &Pattern<'_>, word: bool) -> Search<'static> {
+        let run = if !word && let Pattern::Literal(needle) = pattern {
+            self.matched |= self.run.contains(*needle);
+            if self.matched {
+                String::new()
+            } else {
+                let start = self.run.len().saturating_sub(needle.len() - 1);
+                self.run[self.run.ceil_char_boundary(start)..].to_owned()
+            }
+        } else {
+            self.run.into_owned()
+        };
+        Search {
+            run: Cow::Owned(run),
+            ert: self.ert,
+            matched: self.matched,
         }
     }
 
@@ -338,12 +362,24 @@ pub(super) fn run_find(
     flags: &ParsedArgs,
     source_lines: bool,
 ) -> Result<(), CliError> {
-    let source = read_lyx_source(file_path)?;
     let error = |e: crate::parser::ParseError| CliError::new("PARSE_ERROR", e.message);
     let count = flags.bool("count");
     let word = flags.bool("word");
     let scope = flags.str("scope");
     let pattern = Pattern::from_flags(flags);
+    if count
+        && scope.is_none()
+        && let Ok(pattern) = &pattern
+    {
+        let mut counter = scan::Counter::new(pattern, word);
+        if visit_lyx_windows(file_path, true, |window| counter.visit(window))?
+            && let Some(total) = counter.finish()
+        {
+            print_json(json!({ "count": total }));
+            return Ok(());
+        }
+    }
+    let source = read_lyx_source(file_path)?;
     let mut hits = Vec::new();
     if scope.is_none()
         && let Ok(pattern) = &pattern

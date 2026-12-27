@@ -11,7 +11,13 @@ pub(crate) struct HiddenInsets {
 }
 
 impl HiddenInsets {
-    pub fn needs_scan(text: &str) -> bool {
+    /// A header declaration can precede the first occurrence by many
+    /// windows. Switch to the indexed reader as soon as the header tells us.
+    pub fn needs_index(text: &str) -> bool {
+        text.contains("\\branch ") || Self::needs_scan(text)
+    }
+
+    fn needs_scan(text: &str) -> bool {
         text.contains("Branch ")
     }
 

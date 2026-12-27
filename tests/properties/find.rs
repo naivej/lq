@@ -373,4 +373,47 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn wide_lines_and_wrapped_runs_have_the_same_search_counts(
+        size in 68_000..122_000usize,
+        prefix in prop::sample::select(vec!["A界", "a漢", "ΩΩ", "a🙂"]),
+        needle in prop::sample::select(vec![
+            "字", "界雪", "A界雪", "Ω雪", "漢雪", "🙂雪", "snow", "^A.*雪$", "雪 $",
+        ]),
+        word in any::<bool>(),
+        regex in any::<bool>(),
+        branch in any::<bool>(),
+    ) {
+        let env = MutationSession::new();
+        let path = env.write_lyx("wide.lyx", "", "");
+        let file = path_arg(&path);
+        let mut args = vec!["find", file, needle, "--count"];
+        if word {
+            args.push("--word");
+        }
+        if regex {
+            args.push("--regex");
+        }
+        let search = |n, wrapped| {
+            let part = if wrapped {
+                format!("{prefix}\n")
+            } else {
+                prefix.to_string()
+            };
+            let inset = if branch { "Branch Later" } else { "Foot" };
+            let body = format!(
+                "\\begin_layout Standard\n{}雪\n\\end_layout\n\
+                 \\begin_layout Standard\n\\begin_inset {inset}\ninverted true\n\
+                 \\begin_layout Plain Layout\nsnow\n\\end_layout\n\\end_inset\n\\end_layout\n",
+                part.repeat(n)
+            );
+            env.write_lyx("wide.lyx", &body, "");
+            env.run(&args)
+        };
+        let expected = search(4, false);
+        prop_assert!(expected["count"].is_number(), "{}", expected);
+        prop_assert_eq!(search(size, false), expected.clone());
+        prop_assert_eq!(search(size, true), expected);
+    }
 }

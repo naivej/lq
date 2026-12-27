@@ -732,14 +732,16 @@ fn text_error(file_path: &str, missing_message: &str, error: TextReadError) -> C
 
 /// A whole-file pass is cheaper for a small document. Keep a single read
 /// for pipes too, since a query can need a second pass for branch metadata.
-pub(super) fn large_lyx_file(file_path: &str) -> bool {
-    fs::metadata(file_path).is_ok_and(|m| m.is_file() && m.len() > stream::WINDOW_BYTES as u64)
-}
-
 pub(super) fn visit_lyx_windows(
     file_path: &str,
+    visibility: bool,
     accept: impl FnMut(Window<'_>) -> Result<(), ParseError>,
-) -> Result<(), CliError> {
+) -> Result<bool, CliError> {
+    if !fs::metadata(file_path)
+        .is_ok_and(|meta| meta.is_file() && meta.len() > stream::WINDOW_BYTES as u64)
+    {
+        return Ok(false);
+    }
     let read_error = |error| {
         text_error(
             file_path,
@@ -748,7 +750,9 @@ pub(super) fn visit_lyx_windows(
         )
     };
     let input = fs::File::open(file_path).map_err(|error| read_error(TextReadError::Io(error)))?;
-    stream::windows(input, stream::WINDOW_BYTES, accept).map_err(|error| match error {
+    let needs_index =
+        |text: &str| visibility && crate::text_utils::branches::HiddenInsets::needs_index(text);
+    stream::windows(input, stream::WINDOW_BYTES, needs_index, accept).map_err(|error| match error {
         ScanError::Read(e) => read_error(e),
         ScanError::Parse(e) => CliError::new("PARSE_ERROR", e.message),
     })

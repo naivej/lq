@@ -10,7 +10,6 @@ impl FlatSelector {
         (self.ordered == 0).then(|| Counter {
             scan: Scan::new(self, NodeKind::Document),
             count: BTreeMap::new(),
-            needs_branches: false,
         })
     }
 }
@@ -41,18 +40,10 @@ impl<'a> Tally<'a> {
 pub(crate) struct Counter<'p> {
     scan: Scan<'p, NodeKind>,
     count: BTreeMap<String, usize>,
-    needs_branches: bool,
 }
 
 impl Counter<'_> {
     pub(crate) fn visit(&mut self, window: Window<'_>) -> Result<(), ParseError> {
-        let plan = self.scan.plan;
-        // An inset's own parameters can reverse its header declaration.
-        // If a branch occurs, use the full visibility index for this query.
-        self.needs_branches |= plan.needs_visibility && HiddenInsets::needs_scan(window.text);
-        if self.needs_branches {
-            return window.visit(|_, _, _| {});
-        }
         let mut tally = Tally::default();
         let mut scan = self.scan.resume();
         scan.tally(window, &mut tally)?;
@@ -61,8 +52,12 @@ impl Counter<'_> {
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Option<BTreeMap<String, usize>> {
-        (!self.needs_branches).then_some(self.count)
+    pub(crate) fn needs_visibility(&self) -> bool {
+        self.scan.plan.needs_visibility
+    }
+
+    pub(crate) fn finish(self) -> BTreeMap<String, usize> {
+        self.count
     }
 }
 
@@ -76,13 +71,13 @@ impl<'a> Scan<'_, Syntax<'a>> {
             })?;
             return Ok(());
         }
-        let last = window.last;
         let hidden = self.plan.needs_visibility.then(HiddenInsets::default);
         let mut emit = |_, kind: Syntax<'a>, _| tally.add(kind.label(), 1);
-        window
-            .visit(|depth, line, kind| self.event(depth, line, kind, hidden.as_ref(), &mut emit))?;
-        if last {
-            self.close(0, &mut emit);
+        let depth = window
+            .scan(|depth, line, kind| self.event(depth, line, kind, hidden.as_ref(), &mut emit))?;
+        if self.frames.len() > depth + 1 {
+            self.cursors.fill([0, 0]);
+            self.close(depth, &mut emit);
         }
         Ok(())
     }

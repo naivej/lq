@@ -3,8 +3,8 @@
 mod text;
 
 use super::common::{
-    CliError, Sequence, assert_no_selector_mistakes, large_lyx_file, load_lyx_full, print_json,
-    read_lyx_source, visit_lyx_windows,
+    CliError, Sequence, assert_no_selector_mistakes, load_lyx_full, print_json, read_lyx_source,
+    visit_lyx_windows,
 };
 use crate::annotated::Annotated;
 use crate::ast::Document;
@@ -38,14 +38,15 @@ pub(super) fn run_read(
         return read_tree(&ast, selector, count, text_only, source_lines);
     };
     if count_only
-        && large_lyx_file(file_path)
         && let Some(mut counter) = plan.counter()
+        && visit_lyx_windows(file_path, counter.needs_visibility(), |window| {
+            counter.visit(window)
+        })?
     {
-        visit_lyx_windows(file_path, |window| counter.visit(window))?;
-        if let Some(count) = counter.finish() {
-            print_json(Counts { count });
-            return Ok(());
-        }
+        print_json(Counts {
+            count: counter.finish(),
+        });
+        return Ok(());
     }
     let source = read_lyx_source(file_path)?;
     let parse_error = |e: ParseError| CliError::new("PARSE_ERROR", e.message);

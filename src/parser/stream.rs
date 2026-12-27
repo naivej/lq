@@ -36,15 +36,21 @@ impl Progress {
 
 pub(crate) struct Window<'a> {
     progress: &'a mut Progress,
-    pub(crate) text: &'a str,
-    pub(crate) last: bool,
+    text: &'a str,
 }
 
 impl<'a> Window<'a> {
-    pub(crate) fn visit(
+    pub(crate) fn visit(self, visit: impl FnMut(usize, u32, Syntax<'a>)) -> Result<(), ParseError> {
+        self.scan(visit).map(drop)
+    }
+
+    /// Return the number of blocks still open after any closing lines.
+    /// End tags do not emit nodes. Consumers can release finished blocks
+    /// before the bytes backing this batch go away.
+    pub(crate) fn scan(
         self,
         mut visit: impl FnMut(usize, u32, Syntax<'a>),
-    ) -> Result<(), ParseError> {
+    ) -> Result<usize, ParseError> {
         let mut scan = self.progress.resume();
         scan.feed(self.text, false, &mut Vec::new(), &mut visit)?;
         *self.progress = Progress {
@@ -56,28 +62,34 @@ impl<'a> Window<'a> {
             opaque_end: scan.opaque_end,
             lines: scan.lines,
         };
-        Ok(())
+        Ok(self.progress.open.len())
     }
 }
 
+/// Return false when one line would exceed the streaming buffer or the
+/// consumer needs a whole-document index. Discard partial results in that
+/// case and run the regular reader before reporting a result or an error.
+///
 /// Validate the entire file before publishing any result. A later read or
 /// encoding error takes precedence over a syntax error, as with read_text_file.
 pub(crate) fn windows(
     mut reader: impl Read,
-    capacity: usize,
+    read_size: usize,
+    needs_index: impl Fn(&str) -> bool,
     mut accept: impl FnMut(Window<'_>) -> Result<(), ParseError>,
-) -> Result<(), ScanError> {
-    let mut bytes = vec![0; capacity.max(1)];
+) -> Result<bool, ScanError> {
+    let mut bytes = vec![0; WINDOW_BYTES];
+    let read_size = read_size.clamp(1, WINDOW_BYTES);
     let mut pending = 0;
     let mut failure = None;
     let mut header = false;
     let mut progress = Progress::default();
     loop {
-        // A single physical line may be longer than a window.
         if pending == bytes.len() {
-            bytes.resize(pending * 2, 0);
+            return Ok(false);
         }
-        let read = match reader.read(&mut bytes[pending..]) {
+        let until = bytes.len().min(pending + read_size);
+        let read = match reader.read(&mut bytes[pending..until]) {
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => return Err(ScanError::Read(TextReadError::Io(e))),
             Ok(n) => n,
@@ -105,10 +117,12 @@ pub(crate) fn windows(
             }
         }
         if failure.is_none() {
+            if needs_index(text) {
+                return Ok(false);
+            }
             failure = accept(Window {
                 progress: &mut progress,
                 text,
-                last: read == 0,
             })
             .err();
         }
@@ -124,7 +138,8 @@ pub(crate) fn windows(
     if !header {
         return Err(ScanError::Parse(missing_header()));
     }
-    progress.resume().finish().map_err(ScanError::Parse)
+    progress.resume().finish().map_err(ScanError::Parse)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -181,11 +196,11 @@ mod tests {
             let mut expected = Vec::new();
             let result = visit_document(&text, |d, l, k| expected.push((d, l, k.into_owned())));
             let mut actual = Vec::new();
-            let streamed = windows(text.as_bytes(), size, |window| {
+            let streamed = windows(text.as_bytes(), size, |_| false, |window| {
                 window.visit(|d, l, k| actual.push((d, l, k.into_owned())))
             });
             match (result, streamed) {
-                (Ok(()), Ok(())) => prop_assert_eq!(actual, expected),
+                (Ok(()), Ok(true)) => prop_assert_eq!(actual, expected),
                 (Err(a), Err(ScanError::Parse(b))) => prop_assert_eq!(a, b),
                 pair => panic!("stream and document disagree: {pair:?}"),
             }
@@ -200,7 +215,7 @@ mod tests {
             let mut source = b"#LyX\n\\end_inset\n".to_vec();
             source.extend("x\n".repeat(padding).bytes());
             source.push(invalid);
-            let result = windows(source.as_slice(), size, |window| window.visit(|_, _, _| {}));
+            let result = windows(source.as_slice(), size, |_| false, |window| window.visit(|_, _, _| {}));
             prop_assert!(matches!(
                 result,
                 Err(ScanError::Read(TextReadError::NotUtf8))

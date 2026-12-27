@@ -279,7 +279,10 @@ proptest! {
             1..6,
         ),
     ) {
-        let text = source(rows, selected);
+        let mut text = source(rows, selected);
+        if !text.contains("Branch ") {
+            text = text.replace("\\branch bar", "# no branch").replace("\\end_branch", "");
+        }
         let selector = arms.join(", ");
         let doc = parse(&text, false).unwrap();
         let mut expected = BTreeMap::<String, usize>::new();
@@ -290,13 +293,16 @@ proptest! {
         }
         let plan = FlatSelector::parse(&selector, true).unwrap();
         let mut counts = plan.counter().unwrap();
-        crate::parser::stream::windows(text.as_bytes(), size, |window| counts.visit(window))
-            .unwrap();
-        let actual = counts.finish();
-        if plan.needs_visibility && text.contains("Branch ") {
-            prop_assert!(actual.is_none());
-        } else {
-            prop_assert_eq!(actual.unwrap(), expected, "{}", selector);
+        let indexed = plan.needs_visibility && text.contains("Branch ");
+        let completed = crate::parser::stream::windows(
+            text.as_bytes(),
+            size,
+            |chunk| plan.needs_visibility && HiddenInsets::needs_index(chunk),
+            |window| counts.visit(window),
+        ).unwrap();
+        prop_assert_eq!(completed, !indexed);
+        if completed {
+            prop_assert_eq!(counts.finish(), expected, "{}", selector);
         }
     }
 }

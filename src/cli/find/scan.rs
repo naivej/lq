@@ -1,8 +1,12 @@
 //! Find in the borrowed source. Retain only open paragraphs, and keep
 //! validating delimiters even when every open paragraph already matched.
+#[cfg(test)]
+mod tests;
+
 use super::{Pattern, Query, Search};
 use crate::address::{BlockId, SourceAddresses};
 use crate::ast::Syntax;
+use crate::parser::stream::Window;
 use crate::parser::{DocumentSection, ParseError, TreeBuilder, visit_document};
 use crate::prose::Prose;
 use crate::text_utils::{ChangeContext, branches::HiddenInsets};
@@ -14,39 +18,62 @@ struct Frame<'a> {
     search: Option<Search<'a>>,
 }
 
-/// Number of owners with a hit. A file without a document/body envelope
-/// uses the tree walker's fragment rules instead.
-pub(super) fn search(
-    source: &str,
-    pattern: &Pattern<'_>,
+/// Track the open prose owners in one pass. The same walker serves the
+/// line index for excerpts and the count-only path.
+struct Walker<'p> {
+    pattern: &'p Pattern<'p>,
     word: bool,
-    mut hits: Option<&mut Vec<u32>>,
-) -> Result<Option<(usize, HiddenInsets)>, ParseError> {
-    let hidden = HiddenInsets::scan(source)?;
-    let mut frames: Vec<Frame<'_>> = Vec::new();
-    let mut total = 0;
-    let mut close = |frames: &mut Vec<Frame<'_>>, keep| {
+    hidden: HiddenInsets,
+    hits: Option<&'p mut Vec<u32>>,
+    section: DocumentSection,
+    body: bool,
+    total: usize,
+}
+
+impl<'p> Walker<'p> {
+    fn new(
+        pattern: &'p Pattern<'p>,
+        word: bool,
+        hidden: HiddenInsets,
+        hits: Option<&'p mut Vec<u32>>,
+    ) -> Self {
+        Self {
+            pattern,
+            word,
+            hidden,
+            hits,
+            section: DocumentSection::default(),
+            body: false,
+            total: 0,
+        }
+    }
+
+    fn close(&mut self, frames: &mut Vec<Frame<'_>>, keep: usize) {
         while frames.len() > keep {
             let frame = frames.pop().unwrap();
             if let Some(mut search) = frame.search
-                && search.finish(pattern, word)
+                && search.finish(self.pattern, self.word)
             {
-                total += 1;
-                if let Some(lines) = &mut hits {
+                self.total += 1;
+                if let Some(lines) = &mut self.hits {
                     lines.push(frame.line);
                 }
             }
         }
-    };
+    }
 
-    let mut section = DocumentSection::default();
-    let mut body = false;
-    visit_document(source, |depth, line, kind| {
-        if !section.visit(depth, kind, "body") {
+    fn event<'a>(
+        &mut self,
+        frames: &mut Vec<Frame<'a>>,
+        depth: usize,
+        line: u32,
+        kind: Syntax<'a>,
+    ) {
+        if !self.section.visit(depth, kind, "body") {
             return;
         }
         if depth == 1 {
-            body = true;
+            self.body = true;
             frames.push(Frame {
                 line,
                 changes: ChangeContext::CURRENT,
@@ -54,21 +81,21 @@ pub(super) fn search(
             });
             return;
         }
-        close(&mut frames, depth - 1);
+        self.close(frames, depth - 1);
         // No frame inside a deleted or non-output inset, or outside the body.
         let Some(parent) = frames.get_mut(depth - 2) else {
             return;
         };
         let accepted = !parent.changes.deleted();
         if let Some(search) = &mut parent.search {
-            search.node(kind, accepted, pattern, word);
+            search.node(kind, accepted, self.pattern, self.word);
         }
         match kind {
             Syntax::Property { key, .. } => parent.changes.advance(key),
             Syntax::Block { tag, args, .. }
                 if accepted
                     && !matches!(tag, "header" | "preamble")
-                    && !hidden.hidden(line, tag, args) =>
+                    && !self.hidden.hidden(line, tag, args) =>
             {
                 let ert = tag == "inset" && args.is_some_and(|arg| arg.trim() == "ERT");
                 let changes = parent.changes.enter();
@@ -80,9 +107,65 @@ pub(super) fn search(
             }
             _ => {}
         }
+    }
+}
+
+/// A file without a document/body envelope uses the tree walker's
+/// fragment rules instead.
+pub(super) fn search(
+    source: &str,
+    pattern: &Pattern<'_>,
+    word: bool,
+    hits: Option<&mut Vec<u32>>,
+) -> Result<Option<(usize, HiddenInsets)>, ParseError> {
+    let mut walk = Walker::new(pattern, word, HiddenInsets::scan(source)?, hits);
+    let mut frames = Vec::new();
+    visit_document(source, |depth, line, kind| {
+        walk.event(&mut frames, depth, line, kind)
     })?;
-    close(&mut frames, 0);
-    Ok(body.then_some((total, hidden)))
+    walk.close(&mut frames, 0);
+    Ok(walk.body.then_some((walk.total, walk.hidden)))
+}
+
+pub(super) struct Counter<'p> {
+    walk: Walker<'p>,
+    frames: Vec<Frame<'static>>,
+}
+
+impl<'p> Counter<'p> {
+    pub(super) fn new(pattern: &'p Pattern<'p>, word: bool) -> Self {
+        Self {
+            walk: Walker::new(pattern, word, HiddenInsets::default(), None),
+            frames: Vec::new(),
+        }
+    }
+
+    pub(super) fn visit<'a>(&mut self, window: Window<'a>) -> Result<(), ParseError> {
+        let mut frames: Vec<Frame<'a>> = std::mem::take(&mut self.frames);
+        let depth =
+            window.scan(|depth, line, kind| self.walk.event(&mut frames, depth, line, kind))?;
+        // The first frame is the body, one level below the document.
+        self.walk.close(&mut frames, depth.saturating_sub(1));
+        self.frames = frames
+            .into_iter()
+            .map(|frame| Frame {
+                changes: frame.changes,
+                line: frame.line,
+                search: frame
+                    .search
+                    .map(|search| search.save(self.walk.pattern, self.walk.word)),
+            })
+            .collect();
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self) -> Option<usize> {
+        if !self.walk.body {
+            return None;
+        }
+        self.walk.close(&mut self.frames, 0);
+        Some(self.walk.total)
+    }
 }
 
 /// Relative to the outermost matched owner, so nested matches share
