@@ -260,6 +260,10 @@ impl MutationSession {
     }
 
     pub fn run_stdin(&self, args: &[&str], input: &str) -> Value {
+        self.pipe_input(args, |mut pipe| pipe.write_all(input.as_bytes()).unwrap())
+    }
+
+    pub fn pipe_input(&self, args: &[&str], feed: impl FnOnce(std::process::ChildStdin)) -> Value {
         let mut command = Command::new(lq_bin());
         command.args(args).current_dir(self.work.path());
         self.home.apply_env(&mut command);
@@ -269,12 +273,7 @@ impl MutationSession {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
+        feed(child.stdin.take().unwrap());
         json_stdout(&CliOutput::from_output(child.wait_with_output().unwrap()))
     }
 

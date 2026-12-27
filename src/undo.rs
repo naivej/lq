@@ -8,7 +8,7 @@ mod tests;
 use crate::ast::{Document, NodeId, Syntax};
 use crate::cache::hash_text;
 use crate::paths::StatePaths;
-use crate::serializer::{Save, SavedLines};
+use crate::serializer::{Destination, Save, SavedLines};
 use crate::tracked_changes::get_header;
 use plan::{Coverage, snapshot_entries};
 use std::fs;
@@ -367,7 +367,8 @@ pub(crate) fn commit_mutation_with_lines(
 ) -> std::io::Result<(CommitResult, SavedLines)> {
     let revision = Save::prepare(doc, source_lines)?;
     let pending = PendingSnapshot::prepare(doc, file_path, pre_snapshots, state).ok();
-    let (lines, hash) = revision.write(file_path, pending.is_some(), input)?;
+    let mut destination = Destination::open(file_path, input)?;
+    let (lines, hash) = revision.write(&mut destination, pending.is_some())?;
     let snapshot_ok = pending.is_some_and(|snapshot| {
         // Retrying the same edit can leave the file byte-identical.
         // Keep the last useful snapshot, including its original owner.

@@ -3,7 +3,7 @@ use crate::ast::{Document, NodeId, Syntax};
 use crate::cache::hex_digest;
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Seek, Write};
 use std::path::Path;
 
 pub fn serialize(doc: &Document) -> String {
@@ -20,6 +20,71 @@ pub(crate) struct SavedLines(Vec<u32>);
 impl SavedLines {
     pub(crate) fn line(&self, id: NodeId) -> Option<u32> {
         self.0.get(id.index()).copied().filter(|&line| line > 0)
+    }
+}
+
+/// Keep the checked handle until undo publication or removal finishes.
+/// An edit can spend time parsing, or waiting for input on stdin. The file
+/// may have been changed or removed in the meantime, even at the same size.
+pub(crate) struct Destination<'a> {
+    file: File,
+    original: Option<&'a [u8]>,
+}
+
+impl<'a> Destination<'a> {
+    pub(crate) fn open(path: &Path, input: Option<&'a str>) -> io::Result<Self> {
+        let Some(original) = input.map(str::as_bytes) else {
+            // The public library also supports writing a new document.
+            return Ok(Self {
+                file: File::create(path)?,
+                original: None,
+            });
+        };
+        let conflict = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "'{}' changed or was removed after lq read it. Check the current file and retry the edit.",
+                    path.display()
+                ),
+            )
+        };
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    conflict()
+                } else {
+                    error
+                }
+            })?;
+        file.try_lock().map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Could not lock '{}' for writing ({error}). Check for another edit and retry.",
+                    path.display()
+                ),
+            )
+        })?;
+        if file.metadata()?.len() != original.len() as u64 {
+            return Err(conflict());
+        }
+        let mut buffer = vec![0; original.len().min(128 * 1024)];
+        for chunk in original.chunks(128 * 1024) {
+            let bytes = &mut buffer[..chunk.len()];
+            file.read_exact(bytes)?;
+            if bytes != chunk {
+                return Err(conflict());
+            }
+        }
+        file.rewind()?;
+        Ok(Self {
+            file,
+            original: Some(original),
+        })
     }
 }
 
@@ -68,14 +133,14 @@ impl<'a> Save<'a> {
     /// Stop comparing after the first difference, even across short writes.
     pub(crate) fn write(
         self,
-        path: &Path,
+        destination: &mut Destination<'_>,
         snapshot: bool,
-        input: Option<&str>,
     ) -> io::Result<(SavedLines, Option<String>)> {
+        destination.file.set_len(0)?;
         let file = SavedFile {
-            file: File::create(path)?,
+            file: &mut destination.file,
             digest: snapshot.then(Sha256::new),
-            remaining: input.map(str::as_bytes),
+            remaining: destination.original,
         };
         let mut out = Output::new(BufWriter::with_capacity(128 * 1024, file), self.lines);
         out.nodes(self.doc, self.doc.children(self.doc.root()))?;
@@ -92,7 +157,7 @@ impl<'a> Save<'a> {
 // keeping a second copy of the document or reopening the saved path.
 struct SavedFile<'a> {
     remaining: Option<&'a [u8]>,
-    file: File,
+    file: &'a mut File,
     digest: Option<Sha256>,
 }
 

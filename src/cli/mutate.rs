@@ -314,6 +314,16 @@ pub(super) fn report_undo(
     });
 }
 
+pub(super) fn write_error(error: std::io::Error) -> CliError {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        return CliError::new("WRITE_ERROR", error.to_string());
+    }
+    CliError::new(
+        "WRITE_ERROR",
+        format!("Failed to write file: {error}. Check the file path and write permissions."),
+    )
+}
+
 pub(super) fn commit_and_refresh(
     doc: &mut Document,
     snaps: &[SnapshotEntry],
@@ -328,15 +338,7 @@ pub(super) fn commit_and_refresh(
         env.source_lines,
         Some(&env.input),
     )
-    .map_err(|error| {
-        if error.kind() == std::io::ErrorKind::InvalidData {
-            return CliError::new("WRITE_ERROR", error.to_string());
-        }
-        CliError::new(
-            "WRITE_ERROR",
-            format!("Failed to write file: {error}. Check the file path and write permissions."),
-        )
-    })?;
+    .map_err(write_error)?;
     doc.finish_edit();
     if !result.snapshot_ok {
         push_warning(format!(

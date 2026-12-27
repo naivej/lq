@@ -3,12 +3,13 @@
 use super::common::{CliError, push_warning};
 use super::mutate::{
     MutationEnv, alloc_prop, block_tag, commit_and_refresh, report_undo, warn_refresh_post,
+    write_error,
 };
 use crate::ast::{Document, NodeId, Syntax};
-use crate::cache::hash_file;
+use crate::cache::hash_text;
 use crate::excerpt::brief_children_text;
 use crate::registry::is_inline_style_key;
-use crate::serializer::Save;
+use crate::serializer::{Destination, Save};
 use crate::table::{is_tabular, replay_table_lines};
 use crate::tracked_changes::{
     ChangeKind, RegionState, get_header, has_direct_tracked_changes, has_tracked_changes,
@@ -424,15 +425,8 @@ fn remove_joined_paragraphs(
 fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliError> {
     let mut snapshot_failure =
         "No snapshot found for this file path and current content.".to_string();
-    let current_hash = match hash_file(Path::new(env.file_path)) {
-        Ok(h) => h,
-        Err(_) => {
-            return Err(CliError::new(
-                "FILE_NOT_FOUND",
-                format!("Could not read file: {}", env.file_path),
-            ));
-        }
-    };
+    // Restore only a snapshot belonging to the exact tree we parsed.
+    let current_hash = hash_text(&env.input);
     if let Some(snapshot) =
         load_snapshot_for_file(doc, Path::new(env.file_path), &current_hash, env.state)
     {
@@ -477,19 +471,14 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
                     env.file_path
                 ));
             }
-            let revision = Save::prepare(doc, env.source_lines)
-                .map_err(|error| CliError::new("WRITE_ERROR", error.to_string()))?;
+            let revision = Save::prepare(doc, env.source_lines).map_err(write_error)?;
+            let path = Path::new(env.file_path);
+            let mut destination = Destination::open(path, Some(&env.input)).map_err(write_error)?;
             let (lines, _) = revision
-                .write(Path::new(env.file_path), false, None)
-                .map_err(|e| {
-                    CliError::new(
-                        "WRITE_ERROR",
-                        format!(
-                            "Failed to write file: {e}. Check the file path and write permissions."
-                        ),
-                    )
-                })?;
-            clear_snapshot_for_file(Path::new(env.file_path), &current_hash, env.state);
+                .write(&mut destination, false)
+                .map_err(write_error)?;
+            clear_snapshot_for_file(path, &current_hash, env.state);
+            drop(destination);
             warn_refresh_post(env.file_path, env.refresh);
             report_undo(&restored, Some(&lines), "snapshot", restored_count);
             return Ok(());

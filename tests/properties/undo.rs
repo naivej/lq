@@ -1266,4 +1266,67 @@ proptest! {
         prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
+
+
+    // Supplying a table over stdin lets a second writer save after lq has
+    // parsed the file, with no sleeps or assumptions about process startup.
+    #[test]
+    fn a_newer_save_during_input_survives_and_keeps_the_previous_undo(
+        copies in 1..6usize,
+        padding in prop::sample::select(vec![0usize, 123, 131072, 262143]),
+        action in 0..5usize,
+        tracked in any::<bool>(),
+        word in "[a-z字]{2,8}",
+    ) {
+        use std::io::Write;
+        let env =
+            MutationSession::with_config(json!({"trackChanges":tracked,"authorName":"Alice"}));
+        let body = format!(
+            "\\begin_layout Standard\n{}start\n\\end_layout\n{}",
+            "X".repeat(padding),
+            "\\begin_layout Standard\nbefore\n\\end_layout\n".repeat(copies)
+        );
+        let file = env.write_lyx("changed.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read(&file).unwrap();
+        let edited = env.run(&["set", path, "layout:last", "original"]);
+        prop_assert_eq!(&edited["modified_nodes"], 1, "{}", edited);
+        let input = fs::read_to_string(&file).unwrap();
+        let other = match action {
+            0 => None,
+            1 => Some(input.replace("start", "other")),
+            2 => Some(input.replace("start", "s")),
+            3 => Some(input.replace("start", &format!("later-{word}"))),
+            _ => Some(input.clone()),
+        };
+        let result = env.pipe_input(
+            &["insert", path, "layout:last", "after", "--table-file", "-"],
+            |mut pipe| {
+                pipe.write_all(&vec![b' '; 2 * 1024 * 1024]).unwrap();
+                match &other {
+                    None => fs::remove_file(&file).unwrap(),
+                    Some(text) => fs::write(&file, text).unwrap(),
+                }
+                pipe.write_all(br#"[["cell"]]"#).unwrap();
+            },
+        );
+        if action == 4 {
+            prop_assert_eq!(&result["matched_nodes"], 1, "{}", result);
+            let undo = env.run(&["undo", path]);
+            prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
+            prop_assert_eq!(fs::read_to_string(&file).unwrap(), input);
+        } else {
+            prop_assert_eq!(&result["code"], "WRITE_ERROR", "{}", result);
+            prop_assert!(
+                result["message"].as_str().unwrap().contains("read"),
+                "{}",
+                result
+            );
+            prop_assert_eq!(fs::read_to_string(&file).ok(), other);
+            fs::write(&file, &input).unwrap();
+            let undo = env.run(&["undo", path]);
+            prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
+            prop_assert_eq!(fs::read(&file).unwrap(), before);
+        }
+    }
 }
