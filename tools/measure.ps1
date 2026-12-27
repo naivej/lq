@@ -688,7 +688,8 @@ if ($LargeReads -or $LargeEdits) {
     $proseFile = Join-Path $dir 'book.lyx'
     if ($LargeEdits -or $Filter -eq '.' -or '64MiB layout count' -match $Filter -or '64MiB styled count' -match $Filter -or
         '64MiB layout last' -match $Filter -or '64MiB search count' -match $Filter -or '64MiB phrase count' -match $Filter -or
-        '64MiB early layout' -match $Filter -or '64MiB middle text' -match $Filter -or '64MiB last odd layout' -match $Filter) {
+        '64MiB early layout' -match $Filter -or '64MiB middle text' -match $Filter -or '64MiB last odd layout' -match $Filter -or
+        '64MiB descendant count' -match $Filter -or '64MiB descendant last' -match $Filter) {
         # Long paragraphs are split across physical lines by the LyX writer.
         $line = ("A paragraph with ordinary prose. " * 2) + "`n"
         $section = "\begin_layout Standard`n\emph on`n" + ($line * 15) + "\emph default`n\end_layout`n"
@@ -723,11 +724,18 @@ if ($LargeReads) {
     $cases['64MiB last odd layout'] = 'read', $proseFile, 'layout:property(emph):nth-match(odd):last'
     $cases['64MiB search count'] = 'find', $proseFile, 'missing', '--count'
     $cases['64MiB phrase count'] = 'read', $proseFile, 'layout:contains("prose. A")', '--count'
+    $cases['64MiB descendant count'] = 'read', $proseFile, 'layout[Standard] text', '--count'
+    $cases['64MiB descendant last'] = 'read', $proseFile, 'layout text:property(emph):last', '--text-only'
     $cases['1M styled count'] = 'read', $million, 'layout:property(emph)', '--count'
     $cases['1M styled last'] = 'read', $million, 'layout:property(emph):last'
     $cases['1M styled stride'] = 'read', $million, 'text:property(emph):nth-match(odd)', '--count'
     $cases['1M structural union'] = 'read', $million, 'layout:first,layout:nth-match(7n+2),layout:last', '--count'
     $cases['1M mixed union'] = 'read', $million, 'layout:first,property:nth-match(135n+2),layout:last', '--count'
+    $cases['1M descendant count'] = 'read', $million, 'layout text', '--count'
+    $cases['1M descendant property'] = 'read', $million, 'body layout[Standard] text:property(emph)', '--count'
+    $cases['1M descendant stride'] = 'read', $million, 'layout[Standard] text:nth-match(odd)', '--count'
+    $cases['1M descendant first'] = 'read', $million, 'layout text:property(emph):first', '--text-only'
+    $cases['1M descendant last'] = 'read', $million, 'layout text:property(emph):last', '--text-only'
 }
 # The original CLI would enumerate nearly 36 billion paths. Only use
 # this extra workload with builds that already share sibling ranges.
