@@ -296,4 +296,89 @@ proptest! {
         );
         prop_assert_eq!(&scoped["references"][0]["target"]["caption"], &expected);
     }
+
+    // Rows may be written once the enclosing float is complete. A match
+    // from one sibling must not retain, expand or renumber its neighbors.
+    #[test]
+    fn roots_and_subfigures_keep_scoped_children_in_saved_order(
+        groups in prop::collection::vec(
+            (
+                any::<bool>(),
+                prop::collection::vec(
+                    (any::<bool>(), prop::collection::vec(any::<bool>(), 1..6)),
+                    1..6,
+                ),
+            ),
+            1..10,
+        ),
+        only_files in any::<bool>(),
+        filtered in any::<bool>(),
+        source_lines in any::<bool>(),
+    ) {
+        let session = MutationSession::with_config(json!({"sourceLines":source_lines}));
+        let name = |i, hit| format!("{}-{i}", if hit { "hit" } else { "other" });
+        let mut body = String::new();
+        let mut ordinal = 0;
+        let mut expected = Vec::new();
+        for (top, panels) in groups {
+            ordinal += 1;
+            let root = ordinal;
+            let mut sheet = caption(&name(root, top));
+            let mut children = Vec::new();
+            for (sub, images) in panels {
+                ordinal += 1;
+                let group = ordinal;
+                let mut panel = caption(&name(group, sub));
+                let mut files = Vec::new();
+                for image in images {
+                    ordinal += 1;
+                    let filename = format!("{}.png", name(ordinal, image));
+                    panel.push_str(&graphics(&filename));
+                    if !filtered || image || (!only_files && (top || sub)) {
+                        files.push((ordinal, if only_files { 0 } else { group }, filename));
+                    }
+                }
+                sheet.push_str(&float("figure", &panel));
+                if !only_files && (!filtered || top || sub || !files.is_empty()) {
+                    children.push((group, root, name(group, sub)));
+                }
+                children.extend(files);
+            }
+            body.push_str(&layout("Standard", &float("figure", &sheet)));
+            if !only_files && (!filtered || top || !children.is_empty()) {
+                expected.push((root, 0, name(root, top)));
+            }
+            expected.extend(children);
+        }
+        let file = session.write_lyx("gallery.lyx", &body, super::outline_lists::HEADER);
+        let mut args = vec!["figure"];
+        if filtered {
+            args.extend(["--filter", "HIT-"]);
+        }
+        if only_files {
+            args.extend(["--scope", "inset[Graphics]"]);
+        }
+        let result = outline(&session, &file, &args);
+        let mut actual = Vec::new();
+        let mut stack: Vec<_> = result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|row| (0, row))
+            .collect();
+        while let Some((parent, row)) = stack.pop() {
+            let n = row["nth"].as_u64().unwrap() as usize;
+            let title = row["filename"]
+                .as_str()
+                .or_else(|| row["caption"].as_str())
+                .unwrap();
+            actual.push((n, parent, title.to_owned()));
+            prop_assert_eq!(row.get("line").is_some(), source_lines);
+            if let Some(items) = row["children"].as_array() {
+                stack.extend(items.iter().rev().map(|item| (n, item)));
+            }
+        }
+        prop_assert_eq!(actual, expected);
+    }
 }
