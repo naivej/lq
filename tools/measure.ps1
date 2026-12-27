@@ -709,6 +709,8 @@ if ($LargeEdits) {
     $cases['64MiB find replace'] = 'set', $edit, 'layout:last', 'revised', '--find', 'ordinary'
     $cases['64MiB insert'] = 'insert', $edit, 'layout:last', 'after', '--layout', 'Standard', '--text', 'Added'
     $cases['64MiB insert undo'] = 'undo', $edit
+    $cases['64MiB distant inserts'] = 'insert', $edit, 'layout:last, layout:first', 'after', '--layout', 'Standard', '--text', 'Added'
+    $cases['64MiB distant undo'] = 'undo', $edit
     $cases['64MiB delete'] = 'delete', $edit, 'layout:first'
     $cases['1M styled set'] = 'set', $edit, 'layout:property(emph):last', 'Revised'
 }
@@ -780,10 +782,12 @@ function Measure-Workload($exe, $name) {
         $cases[$name][3] = if ([IO.File]::ReadAllText($smallEdit).Contains('First')) { 'Second' } else { 'First' }
         return Measure-LqProcess $exe $cases[$name] -Cwd $busy
     }
-    if ($name -in '64MiB set paragraph','64MiB set undo','64MiB find replace','64MiB insert','64MiB insert undo','64MiB delete') {
+    if ($name -in '64MiB set paragraph','64MiB set undo','64MiB find replace','64MiB insert',
+        '64MiB insert undo','64MiB distant inserts','64MiB distant undo','64MiB delete') {
         Copy-Item -LiteralPath $proseFile -Destination $edit
         if ($name -eq '64MiB set undo') { $null = Measure-LqProcess $exe $cases['64MiB set paragraph'] }
         if ($name -eq '64MiB insert undo') { $null = Measure-LqProcess $exe $cases['64MiB insert'] }
+        if ($name -eq '64MiB distant undo') { $null = Measure-LqProcess $exe $cases['64MiB distant inserts'] }
     } elseif ($name -eq '1M styled set') {
         Copy-Item -LiteralPath $million -Destination $edit
     } elseif ($name -eq '3k insert after') {
