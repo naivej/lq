@@ -413,7 +413,7 @@ proptest! {
     }
 
     #[test]
-    fn edge_reads_return_the_same_subtree_at_the_same_line_with_inherited_revision(
+    fn single_reads_return_the_same_subtree_at_the_same_line_with_inherited_revision(
         rows in prop::collection::vec(
             (
                 0..4usize,
@@ -443,7 +443,11 @@ proptest! {
             "layout:not(inset[Note])",
             "missing",
         ]),
-        end in prop::sample::select(vec![":first", ":last"]),
+        end in prop::sample::select(vec![
+            ":first", ":last", ":nth-match(1)", ":nth-match(3)", ":nth-match(999)",
+            ":nth-match(odd):last", ":nth-match(-2n+6):first", ":nth-match(3n):last",
+            ":nth-match(2n+1):nth-match(3)", ":last:nth-match(2)", ":first:last",
+        ]),
         newline in prop::sample::select(vec!["\n", "\r\n"]),
     ) {
         let text = source(rows, true).replace('\n', newline);
@@ -452,16 +456,16 @@ proptest! {
         let nodes = query(&ast, &selector).unwrap();
         let index = crate::traversal::TraversalIndex::regions(&ast);
         let plan = FlatSelector::parse(&selector, false).unwrap();
-        let mut edge = plan.edge().expect("single edge");
+        let mut single = plan.single().expect("single result");
         let complete = crate::parser::stream::windows(
             text.as_bytes(),
             size,
             |_| false,
-            |window| edge.visit(window),
+            |window| single.visit(window),
         )
         .unwrap();
         prop_assert!(complete);
-        let Some((picked, region)) = edge.finish().unwrap() else {
+        let Some((picked, region)) = single.finish().unwrap() else {
             prop_assert!(size < 550, "{} {}", size, selector);
             return Ok(());
         };
@@ -480,5 +484,31 @@ proptest! {
             };
             prop_assert_eq!(json(&picked, actual), json(&ast, expected));
         }
+    }
+
+    #[test]
+    fn a_decided_rank_survives_a_later_block_of_unbounded_length(
+        bytes in 34..167usize,
+        index in 1..8usize,
+        n in 1..9usize,
+    ) {
+        let mut text = String::from("#LyX\n");
+        for i in 1..=index + 5 {
+            text.push_str(&format!(
+                "\\begin_layout Standard\npicked {i}\n\\end_layout\n"
+            ));
+        }
+        text.push_str("\\begin_layout Standard\n");
+        text.push_str(&"word\n".repeat(bytes * n));
+        text.push_str("\\end_layout\n");
+        let plan = FlatSelector::parse(&format!("layout:nth-match({index})"), false).unwrap();
+        let mut single = plan.single().unwrap();
+        let complete =
+            crate::parser::stream::windows(text.as_bytes(), bytes, |_| false, |w| single.visit(w))
+                .unwrap();
+        prop_assert!(complete);
+        let (ast, _) = single.finish().unwrap().expect("earlier rank is fixed");
+        let node = ast.children(ast.root())[0];
+        prop_assert_eq!(ast.line(node), Some((2 + (index - 1) * 3) as u32));
     }
 }

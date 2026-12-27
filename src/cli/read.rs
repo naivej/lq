@@ -49,11 +49,11 @@ pub(super) fn run_read(
     }
     let parse_error = |e: ParseError| CliError::new("PARSE_ERROR", e.message);
     if !count_only
-        && let Some(mut edge) = plan.edge()
-        && visit_lyx_windows(file_path, edge.needs_visibility(), |window| {
-            edge.visit(window)
+        && let Some(mut single) = plan.single()
+        && visit_lyx_windows(file_path, single.needs_visibility(), |window| {
+            single.visit(window)
         })?
-        && let Some((doc, region)) = edge.finish().map_err(parse_error)?
+        && let Some((doc, region)) = single.finish().map_err(parse_error)?
     {
         print_nodes(
             &doc,
