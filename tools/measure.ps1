@@ -776,6 +776,9 @@ if ($LargeReads) {
     $cases['64MiB descendant count'] = 'read', $proseFile, 'layout[Standard] text', '--count'
     $cases['64MiB descendant last'] = 'read', $proseFile, 'layout text:property(emph):last', '--text-only'
     $cases['64MiB scoped count'] = 'find', $proseFile, 'ordinary', '--scope', 'layout[Standard]', '--count'
+    $cases['64MiB scoped filter'] = 'find', $proseFile, 'ordinary', '--scope', 'layout:property(emph),layout:contains(distinct)', '--count'
+    $cases['64MiB scoped ordinal'] = 'find', $proseFile, 'ordinary', '--scope', 'layout:property(emph):nth-match(8192n+3)', '--count'
+    $cases['64MiB scoped rare'] = 'find', $proseFile, 'ordinary', '--scope', 'layout:contains(distinct)'
     $cases['64MiB scoped miss'] = 'find', $proseFile, 'missing', '--scope', 'body layout[Standard]'
     $cases['64MiB scoped hits'] = 'find', $proseFile, 'distinct', '--scope', 'body layout[Standard]'
     $cases['64MiB sparse search'] = 'find', $proseFile, 'distinct'
@@ -792,6 +795,7 @@ if ($LargeReads) {
     $cases['1M descendant last'] = 'read', $million, 'layout text:property(emph):last', '--text-only'
     $cases['1M scoped count'] = 'find', $million, 'styled', '--scope', 'layout[Standard], layout', '--count'
     $cases['1M scoped filter'] = 'find', $million, 'styled', '--scope', 'layout:property(emph),layout:contains(styled)', '--count'
+    $cases['1M scoped last'] = 'find', $million, 'styled', '--scope', 'layout:property(emph):last'
     $cases['1M dense search'] = 'find', $million, 'styled'
 }
 # The original CLI would enumerate nearly 36 billion paths. Only use
