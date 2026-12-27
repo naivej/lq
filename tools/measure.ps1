@@ -873,6 +873,7 @@ function Measure-LqProcess($exe, $arguments, [switch] $pipe, $cwd = $workspaces[
             $start.Environment['LQ_PREVIEW_ASSET_DIR'] = $cwd
             $start.Environment['LQ_PREVIEW_FORMAT'] = 'lyx-preview/columns-1'
             $start.Environment['LQ_PREVIEW_HTML'] = 'raw-1'
+            $start.Environment['LQ_PREVIEW_DOM'] = 'owners-1'
         }
         $start.RedirectStandardOutput = $true
         foreach ($arg in $arguments) { $start.ArgumentList.Add($arg) }

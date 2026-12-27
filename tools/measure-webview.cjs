@@ -30,7 +30,7 @@ function sample(paint) {
   let scroll, selection;
   window.acquireVsCodeApi = () => ({ postMessage: message => { if (message.type === "select") selection = message; } });
   window.requestAnimationFrame = fn => { fn(); return 1; };
-  window.HTMLElement.prototype.scrollIntoView = function () { scroll = this.dataset.ref; };
+  window.HTMLElement.prototype.scrollIntoView = function () { scroll = this.dataset.ref || this.id; };
   const parsed = performance.now();
   window.eval(script);
   const ready = performance.now();
@@ -43,7 +43,8 @@ function sample(paint) {
   const heap = (process.memoryUsage().heapUsed - base) / 1048576;
   const box = document.querySelector("input[name=author]");
   const mark = document.getElementById("change-1");
-  const next = mark.parentElement.nextElementSibling.dataset.ref;
+  const neighbor = mark.parentElement.nextElementSibling;
+  const next = neighbor.dataset.ref || neighbor.id;
   const disclosure = mark.querySelector("details.disclose");
   if (!next || disclosure?.dataset.changeKind !== "del") throw Error("Missing initial review marks");
   const toggles = [], reveals = [], selections = [];
@@ -94,7 +95,7 @@ function fromFile(dir, binary, cwd) {
     names.join("") + "\\end_header\n\\begin_body\n" + body.join("") + "\\end_body\n\\end_document\n");
   return () => {
     const raw = execFileSync(resolve(binary), ["preview",file], {
-      cwd, env:{...process.env, LQ_PREVIEW_ASSET_DIR:cwd, LQ_PREVIEW_FORMAT:"lyx-preview/columns-1", LQ_PREVIEW_HTML:"raw-1"},
+      cwd, env:{...process.env, LQ_PREVIEW_ASSET_DIR:cwd, LQ_PREVIEW_FORMAT:"lyx-preview/columns-1", LQ_PREVIEW_HTML:"raw-1", LQ_PREVIEW_DOM:"owners-1"},
       encoding:"utf8", maxBuffer:64<<20, windowsHide:true,
     });
     const split = raw.lastIndexOf("\0");
