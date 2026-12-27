@@ -67,6 +67,26 @@ function readParagraphs(html: string, text: (value: string) => string | undefine
   return result;
 }
 
+// A save commonly changes one word in a multi-megabyte article. Locate
+// a changed edge by comparing whole slices. Only a mismatching slice
+// needs another search, and each equal slice is skipped permanently.
+export function matchingEdge(a: string, b: string, left: number, right: number, fromEnd = false): number {
+  let matched = 0;
+  let remaining = Math.min(a.length - left, b.length - right);
+  while (remaining > 0) {
+    const size = Math.ceil(remaining / 2);
+    const x = fromEnd ? a.length - matched - size : left + matched;
+    const y = fromEnd ? b.length - matched - size : right + matched;
+    if (a.slice(x, x + size) === b.slice(y, y + size)) {
+      matched += size;
+      remaining -= size;
+    } else {
+      remaining = size - 1;
+    }
+  }
+  return matched;
+}
+
 // Compare from the end of the article. At each matching paragraph boundary
 // we know the entire suffix is identical, modulo consecutive pairs of id
 // and data-ref attributes. Paragraphs and change marks have separate ranks.
@@ -100,7 +120,13 @@ function suffix(a: string, b: string, start: number) {
     };
   }
   const tokens = sequence(), changes = sequence();
-  let x = a.length, y = b.length, left = x, right = y;
+  const shared = matchingEdge(a, b, start, start, true);
+  let x = a.length - shared, y = b.length - shared;
+  // Resume at the first possible shifted ID, keeping the earliest
+  // complete paragraph boundary already verified in the identical tail.
+  const close = a.indexOf("</div>", x);
+  let left = close < 0 ? a.length : close + 6;
+  let right = b.length - (a.length - left);
   while (x > start && y > start) {
     if (a.charCodeAt(x-1) === b.charCodeAt(y-1)) {
       if (a[x-1] === ">" && a.endsWith("</div>",x) && b.endsWith("</div>",y)) {
@@ -128,12 +154,12 @@ export function localMarks(rows: Paragraph[]): string[] {
     typeof run !== "string" && run.mark ? [run.mark.id] : []));
 }
 
-export function paragraphUpdate(a: string, b: string, budget: number, text: (value:string) => string | undefined): ParagraphUpdate | undefined {
+export function paragraphUpdate(
+  a: string, b: string, first: number, budget: number, text: (value:string) => string | undefined,
+): ParagraphUpdate | undefined {
   // Expand the differing slice to complete paragraphs. Include the previous
   // one on a pure append or removal so the splice always has a live anchor.
   const marker = '<div class="standard';
-  let first = 0;
-  while (first < a.length && a.charCodeAt(first) === b.charCodeAt(first)) first++;
   if (first < marker.length || first === Math.min(a.length, b.length)) return;
   const start = a.lastIndexOf(marker, first - marker.length);
   if (start < 0 || first - start > budget) return;

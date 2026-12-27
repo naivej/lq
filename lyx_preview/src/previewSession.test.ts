@@ -532,6 +532,28 @@ describe("text-only page revisions", () => {
     }), {numRuns: 500});
   });
 
+  it("keeps every edit in long equal runs and rejects a changed tag at either edge", () => {
+    fc.assert(fc.property(
+      fc.array(fc.tuple(prose, prose, fc.integer({min: 1, max: 1500})), {minLength: 1, maxLength: 6}),
+      fc.integer({min: 1, max: 1600}), fc.boolean(),
+      (edits, tail, first) => {
+        const html = (after: boolean, broken = false) => {
+          let n = 0, body = "";
+          const block = (size: number, tag: string) =>
+            Array.from({length:size}, (_, i) => paragraph(2000*(n+1)+i, "🦆é <unchanged> & 字", tag)).join("");
+          for (const [a, b, size] of edits) {
+            body += block(size, broken && first && !n ? "p" : "div");
+            body += paragraph(++n, after ? b : a);
+          }
+          return page(body + block(tail, broken && !first ? "p" : "div"));
+        };
+        const before = html(false);
+        const expected = edits.flatMap(([a,b], i) => a === b ? [] : [{id:"tok-"+(i+1),before:a,after:b}]);
+        assert.deepEqual(pageUpdate(before,html(true))?.edits, expected);
+        assert.equal(pageUpdate(before,html(true,true)), undefined);
+      }), {numRuns: 40});
+  });
+
   it("keeps unknown tags, attributes, IDs, malformed runs and large splices off the update channel", () => {
     fc.assert(fc.property(prose, fc.integer({min:1,max:200}), (text,id) => {
       const div = (value:string) => paragraph(id,"BODY").replace("BODY",() => value);

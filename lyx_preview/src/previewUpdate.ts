@@ -1,4 +1,4 @@
-import { localMarks, paragraphUpdate, type ParagraphUpdate } from "./paragraphUpdate";
+import { localMarks, matchingEdge, paragraphUpdate, type ParagraphUpdate } from "./paragraphUpdate";
 import { changeAnchors, changesByAuthor, reviewerEdit, sameChangeOwners, type AuthorRow, type ReviewerEdit } from "./previewChanges";
 import type { LiveRender } from "./previewSession";
 
@@ -185,12 +185,13 @@ export function pageUpdate(previous: LiveRender, next: LiveRender): PageUpdate |
     b = fresh.body;
   }
   const sameOwners = sameChangeOwners(previous.changes, next.changes);
-  if (a === b) return sameOwners ? {edits} : undefined;
+  const first = matchingEdge(a, b, 0, 0);
+  if (first === a.length && first === b.length) return sameOwners ? {edits} : undefined;
   if (sameOwners) {
-    const leaves = textEdits(a, b, edits.slice(), size);
+    const leaves = textEdits(a, b, first, edits.slice(), size);
     if (leaves) return leaves;
   }
-  const paragraphs = paragraphUpdate(a, b, 65536 - size, t => plain(t) ? decodePreviewText(t) : undefined);
+  const paragraphs = paragraphUpdate(a, b, first, 65536 - size, t => plain(t) ? decodePreviewText(t) : undefined);
   if (!paragraphs) return;
   const shifted = paragraphs.changes;
   if (shifted && (shifted.first+shifted.count-1 !== previous.changes.length ||
@@ -214,14 +215,9 @@ export function pageUpdate(previous: LiveRender, next: LiveRender): PageUpdate |
   return {edits, paragraphs, reviewers};
 }
 
-function textEdits(a: string, b: string, edits: PageEdit[], size: number): PageUpdate | undefined {
-  let left = 0, right = 0;
+function textEdits(a: string, b: string, first: number, edits: PageEdit[], size: number): PageUpdate | undefined {
+  let left = first, right = first;
   while (left < a.length && right < b.length) {
-    if (a.charCodeAt(left) === b.charCodeAt(right)) {
-      left++;
-      right++;
-      continue;
-    }
     // The prefix of this text run was identical. Compare whole runs, then
     // resume on the next '<' so every byte of markup must still match.
     const start = a.lastIndexOf(">", left - 1) + 1;
@@ -241,8 +237,9 @@ function textEdits(a: string, b: string, edits: PageEdit[], size: number): PageU
       edit.path = owner.path;
     }
     edits.push(edit);
-    left = end;
-    right = next;
+    const shared = matchingEdge(a, b, end, next);
+    left = end + shared;
+    right = next + shared;
   }
   return left === a.length && right === b.length ? {edits} : undefined;
 }
