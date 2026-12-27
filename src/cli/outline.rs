@@ -3,6 +3,9 @@
 mod audit;
 mod discovery;
 mod lists;
+mod selection;
+
+use selection::{Selection, selection_text};
 
 use super::common::{
     CliError, ParsedArgs, UserConfig, print_json, resolve_document_layout_roots, scoped_nodes,
@@ -265,147 +268,6 @@ impl<T: serde::Serialize> serde::Serialize for WithItems<T> {
         }
         map.end()
     }
-}
-
-#[derive(Default)]
-struct Selection<'a> {
-    nth: Option<usize>,
-    number: Option<&'a str>,
-    depth: Option<i32>,
-    filter: Option<String>,
-}
-
-impl<'a> Selection<'a> {
-    fn parse(flags: &'a ParsedArgs, list: &str) -> Result<Self, CliError> {
-        let nth = flags.str("nth").map(|raw| {
-            raw.trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| {
-                CliError::new(
-                    "INVALID_FLAG",
-                    format!("--nth must be a positive integer. Run 'lq outline FILE {list}' to see positions."),
-                )
-            })
-        }).transpose()?;
-        let number = flags.str("number");
-        if number == Some("") {
-            return Err(CliError::new(
-                "INVALID_FLAG",
-                "--number requires a displayed number. Use --nth for unnumbered entries.",
-            ));
-        }
-        let depth = flags
-            .str("depth")
-            .map(|raw| {
-                if list != TOC {
-                    return Err(CliError::new(
-                        "INVALID_FLAG",
-                        "--depth applies only to the tableofcontents list.",
-                    ));
-                }
-                raw.trim().parse::<i32>().map_err(|error| {
-                    use std::num::IntErrorKind;
-                    let message = match error.kind() {
-                        IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => {
-                            "--depth is out of range. Use a signed 32-bit integer."
-                        }
-                        _ => "--depth must be an integer (Part=-1, Chapter=0, Section=1, ...).",
-                    };
-                    CliError::new("INVALID_FLAG", message)
-                })
-            })
-            .transpose()?;
-        Ok(Self {
-            nth,
-            number,
-            depth,
-            filter: flags.str("filter").map(str::to_lowercase),
-        })
-    }
-
-    fn accepts_level(&self, entry: &Entry) -> bool {
-        self.depth
-            .is_none_or(|max| entry.level.is_some_and(|level| level <= max))
-    }
-
-    fn wants_ordinal(&self, nth: usize) -> bool {
-        self.nth.is_none_or(|pick| nth == pick)
-    }
-
-    fn matches(&self, entry: &Entry) -> bool {
-        self.matches_value(entry.nth, &entry.value)
-    }
-
-    fn matches_value(&self, nth: usize, value: &Value) -> bool {
-        let number = value["number"]
-            .as_str()
-            .or_else(|| value["target"]["number"].as_str())
-            .unwrap_or("");
-        self.wants_ordinal(nth)
-            && self.number.is_none_or(|pick| number == pick)
-            && self.filter.as_ref().is_none_or(|pattern| {
-                let fields = [
-                    "text", "caption", "filename", "tex", "key", "cmd", "snippet", "excerpt",
-                ];
-                selection_text(
-                    std::iter::once(number)
-                        .chain(fields.iter().filter_map(|&key| value[key].as_str()))
-                        .chain(value["target"]["caption"].as_str())
-                        .chain(
-                            value["keys"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(Value::as_str),
-                        ),
-                )
-                .contains(pattern)
-            })
-    }
-
-    fn project(
-        &self,
-        entries: &mut [Entry],
-        eligible: &[bool],
-        expand_container: bool,
-    ) -> Vec<Value> {
-        let mut include = vec![false; entries.len()];
-        let mut expand = vec![false; entries.len()];
-        for (index, entry) in entries.iter().enumerate() {
-            let ancestor_matched = entry.parent.is_some_and(|parent| expand[parent]);
-            let matched = eligible[index] && self.matches(entry);
-            include[index] |= matched || (eligible[index] && ancestor_matched);
-            expand[index] = ancestor_matched || (expand_container && entry.container && matched);
-            if matched && (expand_container || self.filter.is_some()) {
-                for ancestor in ancestors(entries, entry.parent) {
-                    include[ancestor] |= eligible[ancestor];
-                }
-            }
-        }
-        let mut children: Vec<Vec<Value>> = vec![Vec::new(); entries.len()];
-        let mut roots = Vec::new();
-        for index in (0..entries.len()).rev().filter(|&i| include[i]) {
-            let parent = ancestors(entries, entries[index].parent).find(|&parent| include[parent]);
-            let mut items = std::mem::take(&mut children[index]);
-            items.reverse();
-            parent
-                .map_or(&mut roots, |parent| &mut children[parent])
-                .push(entries[index].finish(items));
-        }
-        roots.reverse();
-        roots
-    }
-}
-
-fn selection_text<'a>(fields: impl IntoIterator<Item = &'a str>) -> String {
-    fields
-        .into_iter()
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-}
-
-fn ancestors(entries: &[Entry], parent: Option<usize>) -> impl Iterator<Item = usize> + '_ {
-    std::iter::successors(parent, |&parent| entries[parent].parent)
 }
 
 fn set_heading_parents(entries: &mut [Entry], visibility: &crate::text_utils::NonOutputIndex) {
