@@ -209,6 +209,7 @@ $private = Join-Path $dir 'private-notes.lyx'
 $richWorkloads = @(
     '12k styled notes', '12k text count', '12k raw text', '12k note count', '12k note find', '12k note sparse', '12k note hits',
     '12k footnote preview pipe', '12k private preview pipe', '12k private note search', '12k private note audit',
+    '12k scoped search', '12k scoped count', '12k scoped filter', '12k scoped outline',
     '12k nested filters', '12k filtered text', '12k filtered blocks', '12k styled ordinal', '12k last styled'
 )
 if ($richWorkloads -match $Filter) {
@@ -580,6 +581,10 @@ $cases = [ordered]@{
     '12k footnote preview pipe' = 'preview', $rich
     '12k private preview pipe' = 'preview', $private
     '12k private note search' = 'find', $private, 'Remark', '--scope', 'inset[Note Note] layout'
+    '12k scoped search' = 'find', $rich, 'Remark', '--scope', 'layout[Standard]'
+    '12k scoped count' = 'find', $rich, 'Detail', '--scope', 'body inset[Foot] layout', '--count'
+    '12k scoped filter' = 'find', $rich, 'Detail', '--scope', 'layout:property(emph), inset[Foot] layout', '--count'
+    '12k scoped outline' = 'outline', $rich, '--lists', '--scope', 'layout, inset[Foot] layout'
     '12k private note audit' = 'outline', $private, 'brokenrefs'
     '12k note sparse' = 'find', $rich, 'Remark', '--word'
     '12k note count' = 'find', $rich, 'Detail', '--count'
@@ -689,7 +694,8 @@ if ($LargeReads -or $LargeEdits) {
     if ($LargeEdits -or $Filter -eq '.' -or '64MiB layout count' -match $Filter -or '64MiB styled count' -match $Filter -or
         '64MiB layout last' -match $Filter -or '64MiB search count' -match $Filter -or '64MiB phrase count' -match $Filter -or
         '64MiB early layout' -match $Filter -or '64MiB middle text' -match $Filter -or '64MiB last odd layout' -match $Filter -or
-        '64MiB descendant count' -match $Filter -or '64MiB descendant last' -match $Filter) {
+        '64MiB descendant count' -match $Filter -or '64MiB descendant last' -match $Filter -or
+        '64MiB scoped count' -match $Filter -or '64MiB scoped miss' -match $Filter) {
         # Long paragraphs are split across physical lines by the LyX writer.
         $line = ("A paragraph with ordinary prose. " * 2) + "`n"
         $section = "\begin_layout Standard`n\emph on`n" + ($line * 15) + "\emph default`n\end_layout`n"
@@ -714,6 +720,7 @@ if ($LargeEdits) {
     $cases['64MiB distant undo'] = 'undo', $edit
     $cases['64MiB delete'] = 'delete', $edit, 'layout:first'
     $cases['1M styled set'] = 'set', $edit, 'layout:property(emph):last', 'Revised'
+    $cases['1M descendant set'] = 'set', $edit, 'layout text:property(emph):last', 'Revised'
 }
 if ($LargeReads) {
     $cases['64MiB layout count'] = 'read', $proseFile, 'layout[Standard]', '--count'
@@ -726,6 +733,8 @@ if ($LargeReads) {
     $cases['64MiB phrase count'] = 'read', $proseFile, 'layout:contains("prose. A")', '--count'
     $cases['64MiB descendant count'] = 'read', $proseFile, 'layout[Standard] text', '--count'
     $cases['64MiB descendant last'] = 'read', $proseFile, 'layout text:property(emph):last', '--text-only'
+    $cases['64MiB scoped count'] = 'find', $proseFile, 'ordinary', '--scope', 'layout[Standard]', '--count'
+    $cases['64MiB scoped miss'] = 'find', $proseFile, 'missing', '--scope', 'body layout[Standard]'
     $cases['1M styled count'] = 'read', $million, 'layout:property(emph)', '--count'
     $cases['1M styled last'] = 'read', $million, 'layout:property(emph):last'
     $cases['1M styled stride'] = 'read', $million, 'text:property(emph):nth-match(odd)', '--count'
@@ -736,6 +745,8 @@ if ($LargeReads) {
     $cases['1M descendant stride'] = 'read', $million, 'layout[Standard] text:nth-match(odd)', '--count'
     $cases['1M descendant first'] = 'read', $million, 'layout text:property(emph):first', '--text-only'
     $cases['1M descendant last'] = 'read', $million, 'layout text:property(emph):last', '--text-only'
+    $cases['1M scoped count'] = 'find', $million, 'styled', '--scope', 'layout[Standard], layout', '--count'
+    $cases['1M scoped filter'] = 'find', $million, 'styled', '--scope', 'layout:property(emph),layout:contains(styled)', '--count'
 }
 # The original CLI would enumerate nearly 36 billion paths. Only use
 # this extra workload with builds that already share sibling ranges.
@@ -796,7 +807,7 @@ function Measure-Workload($exe, $name) {
         if ($name -eq '64MiB set undo') { $null = Measure-LqProcess $exe $cases['64MiB set paragraph'] }
         if ($name -eq '64MiB insert undo') { $null = Measure-LqProcess $exe $cases['64MiB insert'] }
         if ($name -eq '64MiB distant undo') { $null = Measure-LqProcess $exe $cases['64MiB distant inserts'] }
-    } elseif ($name -eq '1M styled set') {
+    } elseif ($name -in '1M styled set', '1M descendant set') {
         Copy-Item -LiteralPath $million -Destination $edit
     } elseif ($name -eq '3k insert after') {
         Copy-Item -LiteralPath $lists -Destination $edit
