@@ -669,6 +669,94 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
         #[test]
+        fn inline_output_matches_the_embedded_page_for_mixed_images(
+            order in prop::collection::vec(0..6u8, 1..30),
+            copies in 1..12usize,
+            prefix in prop::sample::select(vec![0, 30, 65481, 65540, 70010]),
+            caption in "[A-zé字\"&]{1,14}",
+        ) {
+            use crate::preview::{
+                LiveRenderOptions, LiveRenderResult, PreviewAssetOutput, PreviewSourceOptions,
+                build_live_response_with_options,
+            };
+
+            let dir = temp_dir("inline-mix");
+            let cache = dir.join("cache");
+            let raster = cache.join("raster");
+            let layouts = dir.join("layouts");
+            let images = dir.join("images");
+            fs::create_dir_all(&raster).unwrap();
+            fs::create_dir(&layouts).unwrap();
+            fs::create_dir(&images).unwrap();
+            fs::write(layouts.join("article.layout"), "Style Standard\nEnd\n").unwrap();
+            fs::write(images.join("first.png"), PNG_FIXTURE).unwrap();
+            let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+            gzip.write_all(b"<svg><rect/></svg>").unwrap();
+            fs::write(images.join("second.svgz"), gzip.finish().unwrap()).unwrap();
+            let pdf = dir.join("graph.pdf");
+            fs::write(&pdf, b"cached document").unwrap();
+            publish_raster(&raster.join(raster_name(&pdf).unwrap()), PNG_FIXTURE).unwrap();
+
+            let mut paragraph = String::from("\\begin_layout Standard\n");
+            for &slot in &order {
+                match slot {
+                    0..=2 => {
+                        let name = ["first", "second", "absent"][slot as usize];
+                        paragraph.push_str(&format!(
+                            "\\begin_inset Info\ntype \"icon\"\narg \"{name}\"\n\\end_inset\n"
+                        ));
+                    }
+                    3 => paragraph
+                        .push_str("\\begin_inset Graphics\n\tfilename graph.pdf\n\\end_inset\n"),
+                    4 => paragraph.push_str("Before data-lq-raster=\"0\" data-lq-icon=\"1\" after\n"),
+                    _ => paragraph.push_str(&format!("Before {caption} after\n")),
+                }
+            }
+            paragraph.push_str("\\end_layout\n");
+            let source = format!(
+                "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n\\end_header\n\\begin_body\n\\begin_layout Standard\n{}\n\\end_layout\n{}\\end_body\n\\end_document\n",
+                "x".repeat(prefix),
+                paragraph.repeat(copies)
+            );
+            let file = dir.join("graphics.lyx");
+            let ast = crate::parse(&source, false).unwrap();
+            let options = LiveRenderOptions {
+                layouts_dir: Some(layouts),
+                raster_dir: Some(raster),
+                ..Default::default()
+            };
+            let expected: LiveRenderResult = build_live_response_with_options(
+                &file,
+                &ast,
+                &source,
+                Some("hash"),
+                options.clone(),
+                PreviewSourceOptions::default(),
+                PreviewAssetOutput::Embedded,
+            )
+            .unwrap();
+            let actual: LiveRenderResult = build_live_response_with_options(
+                &file,
+                &ast,
+                &source,
+                Some("hash"),
+                options,
+                PreviewSourceOptions::default(),
+                PreviewAssetOutput::LegacyCache(&cache),
+            )
+            .unwrap();
+            let wanted = serde_json::to_vec_pretty(&expected.response).unwrap();
+            let got = serde_json::to_vec_pretty(&actual.response).unwrap();
+            prop_assert!(
+                wanted == got,
+                "first difference at {:?}",
+                wanted.iter().zip(&got).position(|(a, b)| a != b)
+            );
+            prop_assert_eq!(actual.warnings, expected.warnings);
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
         fn the_first_decodable_toolbar_source_wins_across_themes(
             choices in prop::array::uniform4(0u8..5),
             fallback in any::<bool>(),
