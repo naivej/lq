@@ -19,8 +19,8 @@ export const previewProcesses = new PreviewProcesses();
 
 const DISK_DEBOUNCE_MS = 150;
 
-// Only read the file when a watcher notification and an explicit editor
-// save overlap. Size and timestamps can match across external rewrites.
+// Only reread the file for a possible echo of an earlier save or reload.
+// Size and timestamps can match across external rewrites.
 async function matchesSavedRevision(path: string, expected: string, signal: AbortSignal): Promise<boolean> {
   try {
     const hash = createHash("sha256");
@@ -49,7 +49,7 @@ export class PreviewDocument {
   // these identities until a successful render replaces the old page.
   private readonly saved = new Set<string>();
   private saveRefresh?: {time: number; done: Promise<void>};
-  private diskCheck?: AbortController;
+  private diskCheck?: {controller: AbortController; reloaded: boolean};
   private diskTimer?: ReturnType<typeof setTimeout>;
   private root?: string;
   private assetDir?: string;
@@ -70,15 +70,16 @@ export class PreviewDocument {
         const owner = selection.get();
         if (!owner || !selection.belongsToPreview(this.filePath) || !sameFsPath(file, owner.file)) return;
       }
-      const done = this.refresh(file);
-      if (master) this.saveRefresh = {time: performance.now(), done};
+      if (master) this.refreshMaster();
+      else void this.refresh(file);
     }));
     this.disposables.push(vscode.workspace.onDidChangeTextDocument(change => {
       if (!sameFsPath(change.document.uri.fsPath, this.filePath)) return;
       this.document = change.document;
       if (!change.contentChanges.length) return;
       if (!change.document.isDirty) {
-        if (this.session.stale) void this.refresh();
+        if (this.session.stale) this.refreshMaster();
+        else this.scheduleDiskCheck(true);
       } else if (!this.session.stale) {
         this.session.markStale();
         this.notify("stale");
@@ -137,16 +138,27 @@ export class PreviewDocument {
 
   private cancelDiskCheck(): void {
     clearTimeout(this.diskTimer);
-    this.diskCheck?.abort();
+    this.diskCheck?.controller.abort();
     this.diskCheck = undefined;
   }
 
-  private scheduleDiskCheck(): void {
+  private refreshMaster(): void {
+    const done = this.refresh();
+    this.saveRefresh = {time: performance.now(), done};
+  }
+
+  private scheduleDiskCheck(editorReload = false): void {
+    // A clean editor change confirms VS Code already reloaded the file.
+    // A concurrent watcher notification should never delay that refresh.
+    const reloaded = editorReload || !!this.diskCheck?.reloaded;
     this.cancelDiskCheck();
     const save = this.saveRefresh;
-    const echo = save && performance.now() - save.time <= DISK_DEBOUNCE_MS;
-    this.diskCheck = new AbortController();
-    const {signal} = this.diskCheck;
+    // A reload supersedes an unfinished render. A raw watcher event
+    // could be the start of the same write, so check it after completion.
+    const echo = save && (this.pending ? !reloaded : performance.now() - save.time <= DISK_DEBOUNCE_MS);
+    const controller = new AbortController();
+    this.diskCheck = {controller, reloaded};
+    const {signal} = controller;
     const verify = async () => {
       if (this.document.isDirty || signal.aborted) return;
       if (echo) {
@@ -157,9 +169,17 @@ export class PreviewDocument {
         const hash = this.session.lastValid?.source.diskHash;
         if (hash && !this.error && await matchesSavedRevision(this.filePath, hash, signal)) return;
       }
-      if (!signal.aborted && !this.document.isDirty) void this.refresh();
+      if (!signal.aborted && !this.document.isDirty) this.refreshMaster();
     };
-    this.diskTimer = setTimeout(() => { void verify(); }, DISK_DEBOUNCE_MS);
+    const run = () => {
+      void verify().finally(() => {
+        if (this.diskCheck?.controller === controller) this.diskCheck = undefined;
+      });
+    };
+    // Coalesce clean reloads with a same-turn save. Only raw file events
+    // need the quiet period for writers that truncate, rename or recreate.
+    if (reloaded) queueMicrotask(run);
+    else this.diskTimer = setTimeout(run, DISK_DEBOUNCE_MS);
   }
 
   private async refresh(file = this.filePath): Promise<void> {

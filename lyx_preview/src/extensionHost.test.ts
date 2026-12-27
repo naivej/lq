@@ -1085,6 +1085,100 @@ describe("native Preview provider and commands", () => {
     }), { numRuns: 8 });
   });
 
+  it("renders a clean editor reload in the same turn without depending on the watcher", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "preview-reload-"));
+    const file = join(parent, "Chapter [two].lyx");
+    const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      await fc.assert(fc.asyncProperty(
+        fc.integer({min:0, max:6}), fc.integer({min:0, max:6}), fc.integer({min:1, max:4}),
+        fc.constantFrom("reload", "dirty", "close", "save"),
+        async (before, after, count, action) => {
+          const doc = document(file);
+          const splits = Array.from({length:count}, (_, n) => panel(n === 0));
+          const start = rendered.length;
+          const write = (tag: string) => writeFileSync(file, "Saved chapter " + tag);
+          const watch = (n: number) => {
+            for (let i=0; i<n; i++) diskChanged.fire(doc.uri);
+          };
+          const changed = () => changedEvent.fire({document:doc, contentChanges:[{text:"Reloaded"}]});
+          pending = async path => {
+            const next = render(path);
+            const data = readFileSync(path);
+            next.source.diskHash = createHash("sha256").update(data).digest("hex");
+            return {...next, html:"<article>" + data.toString() + "</article>"};
+          };
+          try {
+            write("A");
+            for (const p of splits) await resolve(doc, p);
+            watch(before);
+            write("B");
+            changed();
+            changed();
+            watch(after);
+            if (action === "close") for (const p of splits) p.dispose();
+            if (action === "dirty") {
+              doc.isDirty = true;
+              changed();
+            }
+            if (action === "save") await doc.save();
+            await turn();
+            const reload = action === "reload" || action === "save";
+            assert.equal(rendered.length - start, reload ? 2 : 1);
+            if (action !== "close") {
+              for (const p of splits) assert.ok(p.webview.html.includes(reload ? "Saved chapter B" : "Saved chapter A"));
+            }
+          } finally {
+            for (const p of splits) p.dispose();
+            docs.pop();
+          }
+        },
+      ), {numRuns:20, examples:[[0,0,1,"reload"],[3,4,2,"reload"],[0,1,1,"save"]]});
+    } finally {
+      rmSync(parent, {recursive:true, force:true});
+    }
+  });
+
+  it("supersedes an unfinished render when the editor loads a later disk revision", async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({min:1, max:6}), fc.boolean(), fc.boolean(),
+      async (count, resolveInOrder, echo) => {
+        const doc = document(A), p = panel(true);
+        const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+        const finishes: (() => void)[] = [];
+        try {
+          await resolve(doc,p);
+          pending = path => new Promise<LiveRender>(done => {
+            const n = finishes.length;
+            finishes.push(() => done({...render(path),html:"<article>Intermediate " + n + "</article>"}));
+          });
+          await doc.save();
+          await turn();
+          const reload = () => {
+            changedEvent.fire({document:doc, contentChanges:[{text:"New revision"}]});
+            if (echo) diskChanged.fire(doc.uri);
+          };
+          for (let i=1; i<count; ++i) {
+            reload();
+            await turn();
+          }
+          assert.equal(finishes.length, count);
+          pending = async path => ({...render(path),html:"<article>Latest</article>"});
+          reload();
+          await turn();
+          assert.match(p.webview.html, /<article>Latest<\/article>/);
+          for (const finish of resolveInOrder ? finishes : finishes.slice().reverse()) {
+            finish();
+            await turn();
+            assert.match(p.webview.html, /<article>Latest<\/article>/);
+          }
+        } finally {
+          p.dispose();
+          for (const finish of finishes) finish();
+          docs.pop();
+        }
+      }), {numRuns:12});
+  });
+
   it("coalesces watcher echoes of an editor save without missing a same-size external rewrite", async () => {
     const parent = mkdtempSync(join(tmpdir(), "preview-watch-"));
     const file = join(parent, "Chapter [one] # 文.lyx");
