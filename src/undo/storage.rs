@@ -1,15 +1,16 @@
 //! The on-disk snapshot is independent of arena IDs and source lines.
 //! Write directly from the pre-edit tree and restore detached nodes into
 //! the document only for a complete snapshot of the expected file.
+mod nodes;
 mod ranges;
+
+use nodes::restore;
 
 use super::{SnapshotEntry, SnapshotFile};
 use crate::annotated::{OutputNode, Sequence};
 use crate::ast::{Document, NodeId, Syntax};
-use serde::de::{Error as _, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
-use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -114,137 +115,6 @@ fn legacy_owner(tail: &[u8]) -> Option<String> {
     let object = tail.strip_suffix(b"}")?;
     let field = object.windows(END.len()).rposition(|s| s == END)?;
     serde_json::from_slice(&object[field + END.len()..]).ok()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Document,
-    Block,
-    Property,
-    Text,
-}
-
-// Most saved fields are slices of the JSON input. Only escaped strings
-// need their own decoded buffer.
-#[derive(Deserialize)]
-struct Field<'a>(#[serde(borrow)] Cow<'a, str>);
-
-impl Field<'_> {
-    fn text(&self) -> &str {
-        &self.0
-    }
-}
-
-// Adjacent levels of a LyX box are separated by four JSON containers.
-// Borrow each child array from the input. serde_json skips a RawValue
-// iteratively, so its recursion budget never limits the LyX tree.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StoredNode<'a> {
-    #[serde(rename = "type")]
-    kind: Kind,
-    tag: Option<Field<'a>>,
-    args: Option<Field<'a>>,
-    is_begin_variant: Option<bool>,
-    key: Option<Field<'a>>,
-    value: Option<Field<'a>>,
-    text: Option<Field<'a>>,
-    #[serde(borrow, default, deserialize_with = "present_children")]
-    children: Option<&'a RawValue>,
-}
-
-// A legacy block may omit children. An explicit null, number or other
-// non-array value is malformed and must fail validation in restore.
-fn present_children<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<&'de RawValue>, D::Error> {
-    Deserialize::deserialize(deserializer).map(Some)
-}
-
-impl StoredNode<'_> {
-    fn kind(&self) -> Option<Syntax<'_>> {
-        Some(match self.kind {
-            Kind::Document => {
-                self.children?;
-                Syntax::Document
-            }
-            Kind::Block => Syntax::Block {
-                tag: self.tag.as_ref()?.text(),
-                args: self.args.as_ref().map(Field::text),
-                is_begin_variant: self.is_begin_variant?,
-            },
-            Kind::Property => Syntax::Property {
-                key: self.key.as_ref()?.text(),
-                value: self.value.as_ref().map(Field::text),
-            },
-            Kind::Text => Syntax::Text(self.text.as_ref()?.text()),
-        })
-    }
-}
-
-// Keep the sibling list as IDs from the outset. Queue nested arrays as
-// borrowed slices so neither a long paragraph nor a deep stack of boxes
-// requires an intermediate tree of decoded strings.
-struct Restore<'a, 'de> {
-    doc: &'a mut Document,
-    pending: &'a mut Vec<(NodeId, &'de RawValue, usize)>,
-    depth: usize,
-}
-
-impl<'de> Visitor<'de> for Restore<'_, 'de> {
-    type Value = Vec<NodeId>;
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("an array of saved LyX nodes")
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut input: A) -> Result<Self::Value, A::Error> {
-        let mut ids = Vec::new();
-        while let Some(row) = input.next_element::<StoredNode<'de>>()? {
-            let kind = row
-                .kind()
-                .ok_or_else(|| A::Error::custom("incomplete snapshot node"))?;
-            let id = self.doc.alloc_syntax(kind);
-            if matches!(kind, Syntax::Document | Syntax::Block { .. }) {
-                if self.depth == crate::parser::MAX_BLOCK_DEPTH {
-                    return Err(A::Error::custom(
-                        "snapshot nesting exceeds the LyX document limit",
-                    ));
-                }
-                if let Some(nested) = row.children {
-                    self.pending.push((id, nested, self.depth + 1));
-                }
-            }
-            ids.push(id);
-        }
-        Ok(ids)
-    }
-}
-
-fn restore(doc: &mut Document, children: &RawValue, depth: usize) -> Option<Vec<NodeId>> {
-    if depth > crate::parser::MAX_BLOCK_DEPTH {
-        return None;
-    }
-    let mut pending = Vec::new();
-    let roots = serde_json::Deserializer::from_str(children.get())
-        .deserialize_seq(Restore {
-            doc,
-            pending: &mut pending,
-            depth,
-        })
-        .ok()?;
-    while let Some((parent, children, depth)) = pending.pop() {
-        let ids = serde_json::Deserializer::from_str(children.get())
-            .deserialize_seq(Restore {
-                doc,
-                pending: &mut pending,
-                depth,
-            })
-            .ok()?;
-        doc.set_children(parent, ids);
-    }
-    Some(roots)
 }
 
 pub(super) fn read(

@@ -544,7 +544,7 @@ proptest! {
     fn saved_fields_in_any_order_restore_each_sibling_or_reject_the_whole_tree(
         levels in prop::collection::vec((any::<bool>(), any::<bool>(), 0..6usize), 1..123),
         word in "[a-zé字🙂\\\"\\\\]{1,15}",
-        damage in 0..11usize,
+        damage in 0..13usize,
     ) {
         let env = MutationSession::new();
         let root = env.work.path().join(".lq");
@@ -558,6 +558,8 @@ proptest! {
             2 => r#"{"type":"block","tag":"layout","children":[],"children":[],"isBeginVariant":true}"#.to_owned(),
             3 => r#"{"type":"document","children":{}}"#.to_owned(),
             4 => r#"{"type":"text","text":"truncated","type":"block"}"#.to_owned(),
+            5 => format!(r#"{{"children":[{leaf}],"type":"text","text":{sample}}}"#),
+            6 => format!(r#"{{"key":"color","type":"property","children":[{leaf}]}}"#),
             _ => leaf.clone(),
         };
         let mut source = String::new();
@@ -595,7 +597,7 @@ proptest! {
         let mut doc = parse("#LyX\n\\begin_document\n\\end_document\n", false).unwrap();
         let original = doc.clone();
         let result = lq::load_snapshot(&mut doc, "nested", &state);
-        if damage < 5 {
+        if damage < 7 {
             prop_assert!(result.is_none());
             prop_assert_eq!(doc, original);
         } else {
