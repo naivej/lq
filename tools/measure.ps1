@@ -736,6 +736,15 @@ name "sec:present"
     $cases['6MiB reference context'] = 'outline', $context, 'brokenrefs'
     $cases['18k missing audit'] = 'outline', $missing, 'brokenrefs'
     $cases['18k reference pick'] = 'outline', $report, 'label', '--nth', '1400'
+    # A saved paragraph can have many changes by the same author, each
+    # with its own timestamp and the same closing marker.
+    $adjacent = Join-Path $dir 'adjacent.lyx'
+    $changes = foreach ($i in 1..6000) {
+        "\change_inserted 2 $(1712710231 + $i)`nword$i`n"
+    }
+    $content = "\begin_layout Standard`n$($changes -join '')\change_unchanged`n\end_layout`n"
+    Set-Content -LiteralPath $adjacent -Encoding utf8NoBOM -Value $sample.Replace($body, $content)
+    $cases['6k adjacent changes'] = 'outline', $adjacent, 'change'
     $cases['40k change report'] = 'outline', $dated, 'change'
     $cases['40k change filter'] = 'outline', $dated, 'change', '--filter', 'absent'
     $cases['20k headings'] = 'outline', $headings

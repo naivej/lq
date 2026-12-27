@@ -454,4 +454,86 @@ proptest! {
             broken
         );
     }
+
+    // An author's adjacent saved markers share the same closing boundary.
+    // The Changes list still has a separate suffix and position for each.
+    #[test]
+    fn adjacent_runs_end_at_the_next_author_kind_or_unchanged_boundary(
+        groups in
+            prop::collection::vec((1..3i32, any::<bool>(), 1..36usize, any::<bool>()), 1..9),
+        mode in 0..3usize,
+        wanted in any::<usize>(),
+        show_lines in any::<bool>(),
+    ) {
+        let session = MutationSession::with_config(json!({"sourceLines":show_lines}));
+        let mut changes = Vec::new();
+        let mut content = String::new();
+        for (author, deleted, count, close) in groups {
+            let kind = if deleted { "deleted" } else { "inserted" };
+            for index in 0..count {
+                let n = changes.len() + 1;
+                let word = if n % 17 == 0 {
+                    format!("Hit{n}🙂")
+                } else {
+                    format!("v{n}字")
+                };
+                let ends = close && index + 1 == count;
+                content.push_str(&format!("\\change_{kind} {author} {}\n{word}\n", 1000 + n));
+                if ends {
+                    content.push_str("\\change_unchanged\n");
+                }
+                changes.push((kind, author, word, ends));
+            }
+        }
+        let file = session.write_lyx("suffix.lyx", &layout("Standard", &content), HEADER);
+        let source = fs::read_to_string(&file).unwrap();
+        let lines: Vec<_> = source
+            .lines()
+            .enumerate()
+            .filter_map(|(i, line)| {
+                (line.starts_with("\\change_inserted ") || line.starts_with("\\change_deleted "))
+                    .then_some(i + 1)
+            })
+            .collect();
+        let mut expected = Vec::new();
+        let pos = wanted % changes.len();
+        for (i, &(kind, author, ref word, closed)) in changes.iter().enumerate() {
+            let mut snippet = word.clone();
+            if !closed {
+                for &(next, who, ref text, end) in &changes[i + 1..] {
+                    if (next, who) != (kind, author) {
+                        break;
+                    }
+                    snippet.push_str(&format!("\\change_{kind}{{{text}}}"));
+                    if end || snippet.len() >= 200 {
+                        break;
+                    }
+                }
+            }
+            snippet.truncate(snippet.floor_char_boundary(200));
+            if mode == 1 && !snippet.contains("Hit") || mode == 2 && i != pos {
+                continue;
+            }
+            expected.push((i, kind, author, snippet, i + 1 == changes.len() && !closed));
+        }
+        let number = (pos + 1).to_string();
+        let mut args = vec!["change"];
+        match mode {
+            1 => args.extend(["--filter", "hIt"]),
+            2 => args.extend(["--nth", &number]),
+            _ => {}
+        }
+        let result = outline(&session, &file, &args);
+        let items = result["items"].as_array().unwrap();
+        prop_assert_eq!(items.len(), expected.len());
+        for (row, (i, kind, author, snippet, paragraph_break)) in items.iter().zip(expected) {
+            prop_assert_eq!(&row["nth"], i + 1);
+            prop_assert_eq!(&row["kind"], kind);
+            prop_assert_eq!(&row["author"], author);
+            prop_assert_eq!(&row["ts"], &(1001 + i).to_string());
+            prop_assert_eq!(&row["snippet"], &snippet);
+            prop_assert_eq!(row.get("paragraph_break").is_some(), paragraph_break);
+            prop_assert_eq!(row["line"].as_u64(), show_lines.then_some(lines[i] as u64));
+        }
+    }
 }
