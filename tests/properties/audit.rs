@@ -18,10 +18,15 @@ proptest! {
     // requested budget. All offsets count Unicode scalars, including emoji.
     #[test]
     fn excerpt_boundaries_preserve_the_exact_selected_slice(
-        raw in "[ab é中🙂。!?.！？\t\n]{0,240}",
-        start in 0..240usize,
+        raw in prop_oneof![
+            6 => "[ab é中🙂。!?.！？\t\n]{0,240}",
+            2 => ("[ 🙂中.?!]{0,20}", 100..2000usize, "[é?。 \t\n]{0,40}")
+                .prop_map(|(a, gap, b)| format!("{a}{}{b}", " ".repeat(gap))),
+            1 => ("[é中🙂a ]{1,15}", 1..500usize).prop_map(|(s, n)| s.repeat(n)),
+        ],
+        start in any::<usize>(),
         len in 0..26usize,
-        budget in 0..100usize,
+        budget in prop_oneof![8 => 0..100usize, 1 => Just(usize::MAX)],
     ) {
         let mut prose = ProseProjection::default();
         prose.text = raw;
@@ -648,6 +653,56 @@ proptest! {
             if key < known {
                 prop_assert_eq!(&picked[field][0]["target"]["caption"], caption);
                 prop_assert_eq!(&picked[field][0]["target"]["use_count"], groups[key].len());
+            }
+        }
+    }
+
+    #[test]
+    fn excerpts_on_either_side_of_an_inset_match_the_projected_sentence(
+        left in prop::sample::select(vec!["End. ", "字？", "…", "α", "1.2", ""]),
+        right in prop::sample::select(vec!["。 ", "x", "🙂", " !", "", "A. Next"]),
+        repeat in 0..400usize,
+        gap in 0..900usize,
+        n in 1..7usize,
+        key_len in 1..225usize,
+    ) {
+        let session = MutationSession::new();
+        let mut body = String::new();
+        let mut prose = ProseProjection::default();
+        let mut expected = Vec::new();
+        let space = " ".repeat(gap);
+        for i in 0..n {
+            let key = format!("k{i}{}", "é".repeat(key_len));
+            let marker = format!("inset[CommandInset ref] ({key})");
+            let before = format!("{}{}{}", "前🙂".repeat(repeat), left, space);
+            let after = format!("{space}{right}{}", "α".repeat(repeat));
+            body.push_str(&format!(
+                "{before}\n\\emph on\n{}\\emph default\n{after}\n",
+                reference(&key)
+            ));
+            prose.text.push_str(&before);
+            prose.text.push(' ');
+            let start = prose.text.chars().count();
+            prose.text.push_str(&marker);
+            expected.push(start..start + marker.chars().count());
+            prose.text.push(' ');
+            prose.text.push_str(&after);
+        }
+        let file = session.write_lyx(
+            "nearby.lyx",
+            &layout("Standard", &body),
+            "\\textclass article\n",
+        );
+        let report = outline(&session, &file, &["brokenrefs"]);
+        let rows = report["items"].as_array().unwrap();
+        prop_assert_eq!(rows.len(), expected.len());
+        for (row, span) in rows.iter().zip(expected) {
+            if let Some(clip) = extract_sentence_excerpt(&prose, span, 200) {
+                prop_assert_eq!(row["excerpt"].as_str(), Some(clip.text.as_str()));
+                prop_assert_eq!(&row["start"], clip.start);
+                prop_assert_eq!(&row["end"], clip.end);
+            } else {
+                prop_assert!(row.get("excerpt").is_none());
             }
         }
     }

@@ -718,6 +718,12 @@ name "sec:present"
     Set-Content -LiteralPath $report -Encoding utf8NoBOM -Value $sample.Replace($body, $content)
     $missing = Join-Path $dir 'missing.lyx'
     Set-Content -LiteralPath $missing -Encoding utf8NoBOM -Value $sample.Replace($body, $references * 6000)
+    # An excerpt needs its neighboring words, even when the paragraph
+    # on either side is much longer than the 200-character result.
+    $context = Join-Path $dir 'context.lyx'
+    $words = 'the surrounding words. ' * 150000
+    $paragraph = "\begin_layout Standard`n$words`n$reference$words`n\end_layout`n"
+    Set-Content -LiteralPath $context -Encoding utf8NoBOM -Value $sample.Replace($body, $paragraph)
     $headings = Join-Path $dir 'headings.lyx'
     $section = "\begin_layout Section`nA section`n\end_layout`n"
     $sub = "\begin_layout Subsection`nA subsection`n\end_layout`n"
@@ -727,6 +733,7 @@ name "sec:present"
     $cases['8k label match'] = 'outline', $anchors, 'label', '--filter', 'sample:5678'
     $cases['18k grouped references'] = 'outline', $report, 'label'
     $cases['18k missing references'] = 'outline', $missing, 'label'
+    $cases['6MiB reference context'] = 'outline', $context, 'brokenrefs'
     $cases['18k missing audit'] = 'outline', $missing, 'brokenrefs'
     $cases['18k reference pick'] = 'outline', $report, 'label', '--nth', '1400'
     $cases['40k change report'] = 'outline', $dated, 'change'
