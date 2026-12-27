@@ -7,6 +7,55 @@ use crate::text_utils::branches::HiddenInsets;
 #[derive(Clone, Copy)]
 pub(crate) struct BlockId(NodeId);
 
+/// For an input window without hits, only block boundaries and their
+/// addressable arguments can affect the ordinals of other search results.
+#[derive(Default)]
+pub(crate) struct Openings {
+    names: String,
+    events: Vec<Opening>,
+}
+
+struct Opening {
+    line: u32,
+    end: u32,
+    depth: u16,
+    tag: Option<Tag>,
+}
+
+impl Openings {
+    pub(crate) fn record(&mut self, depth: usize, line: u32, kind: Syntax<'_>) {
+        if !matches!(kind, Syntax::Block { .. }) {
+            return;
+        }
+        let tag = Tag::parse(kind).map(|(tag, args)| {
+            self.names.push_str(super::selector_arg(tag, args));
+            tag
+        });
+        // One window bounds the sum of argument lengths. The scanner
+        // checks the nesting limit before reporting a block.
+        self.events.push(Opening {
+            line,
+            end: self.names.len() as u32,
+            depth: depth as u16,
+            tag,
+        });
+    }
+
+    pub(crate) fn replay<'a>(&'a self, addresses: &mut SourceAddresses<'a>, hidden: &HiddenInsets) {
+        let mut start = 0;
+        for event in &self.events {
+            let args = &self.names[start..event.end as usize];
+            addresses.open(
+                event.depth.into(),
+                event.line,
+                event.tag.map(|tag| (tag, args)),
+                hidden,
+            );
+            start = event.end as usize;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SourceAddresses<'a> {
     names: Vec<(Tag, &'a str)>,
@@ -33,8 +82,18 @@ impl<'a> SourceAddresses<'a> {
         if !matches!(kind, Syntax::Block { .. }) {
             return None;
         }
+        self.open(depth, line, Tag::parse(kind), hidden)
+    }
+
+    fn open(
+        &mut self,
+        depth: usize,
+        line: u32,
+        name: Option<(Tag, &'a str)>,
+        hidden: &HiddenInsets,
+    ) -> Option<BlockId> {
         self.close(depth);
-        let (tag, args) = Tag::parse(kind)?;
+        let (tag, args) = name?;
         let node = NodeId::from_index(self.names.len());
         let (parent, boundary) = self
             .open

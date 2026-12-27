@@ -299,9 +299,17 @@ impl<'a> Scanner<'a> {
         let stack = &mut self.stack;
         for line in text.split('\n') {
             let line = line.strip_suffix('\r').unwrap_or(line);
+            if self.lines == u32::MAX as usize {
+                return Err(ParseError {
+                    message: format!(
+                        "The file exceeds {} lines. Split it into smaller LyX documents and retry.",
+                        u32::MAX
+                    ),
+                });
+            }
             self.lines += 1;
             let line_number = self.lines;
-            let source_line = u32::try_from(line_number).unwrap_or_default();
+            let source_line = line_number as u32;
             let depth = stack.len();
             if let Some(closer) = self.opaque_end {
                 if line == closer {

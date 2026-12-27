@@ -369,15 +369,25 @@ pub(super) fn run_find(
     let mut blocks = scope.and_then(BlockScope::parse);
     let streamable = scope.is_none() || blocks.is_some();
     let pattern = Pattern::from_flags(flags);
-    if count
-        && streamable
-        && let Ok(pattern) = &pattern
-    {
-        let mut counter = scan::Counter::new(pattern, word, blocks.as_mut());
-        if visit_lyx_windows(file_path, true, |window| counter.visit(window))?
-            && let Some(total) = counter.finish()
+    if streamable && let Ok(pattern) = &pattern {
+        let mut capture = (!count).then(scan::Capture::default);
+        let mut search = scan::WindowSearch::new(pattern, word, blocks.as_mut(), capture.as_mut());
+        if visit_lyx_windows(file_path, true, |window| search.visit(window))?
+            && let Some(total) = search.finish()
         {
-            print_json(json!({ "count": total }));
+            match capture {
+                None => print_json(json!({ "count": total })),
+                Some(_) if total == 0 => print_json(json!({ "paragraphs": [] })),
+                Some(mut capture) => {
+                    let query = Query {
+                        pattern,
+                        word,
+                        source_lines,
+                    };
+                    let paragraphs = capture.excerpts(query).map_err(error)?;
+                    print_json(Output { paragraphs });
+                }
+            }
             return Ok(());
         }
     }

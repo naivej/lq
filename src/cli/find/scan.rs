@@ -1,5 +1,7 @@
 //! Find in the borrowed source. Retain only open paragraphs, and keep
 //! validating delimiters even when every open paragraph already matched.
+mod capture;
+pub(super) use capture::Capture;
 #[cfg(test)]
 mod tests;
 
@@ -140,29 +142,42 @@ pub(super) fn search(
     Ok(walk.body.then_some((walk.total, walk.hidden)))
 }
 
-pub(super) struct Counter<'p> {
+pub(super) struct WindowSearch<'p> {
     walk: Walker<'p>,
     frames: Vec<Frame<'static>>,
+    windows: Option<&'p mut capture::Windows>,
 }
 
-impl<'p> Counter<'p> {
+impl<'p> WindowSearch<'p> {
     pub(super) fn new(
         pattern: &'p Pattern<'p>,
         word: bool,
         scope: Option<&'p mut BlockScope>,
+        capture: Option<&'p mut Capture>,
     ) -> Self {
+        let (hits, windows) = capture.map(|c| (&mut c.hits, &mut c.windows)).unzip();
         Self {
-            walk: Walker::new(pattern, word, HiddenInsets::default(), scope, None),
+            walk: Walker::new(pattern, word, HiddenInsets::default(), scope, hits),
+            windows,
             frames: Vec::new(),
         }
     }
 
     pub(super) fn visit<'a>(&mut self, window: Window<'a>) -> Result<(), ParseError> {
         let mut frames: Vec<Frame<'a>> = std::mem::take(&mut self.frames);
-        let depth =
-            window.scan(|depth, line, kind| self.walk.event(&mut frames, depth, line, kind))?;
+        let before = self.walk.total;
+        let mut openings = self.windows.as_mut().map(|save| save.start(&window));
+        let depth = window.scan(|depth, line, kind| {
+            if let Some(log) = &mut openings {
+                log.record(depth, line, kind);
+            }
+            self.walk.event(&mut frames, depth, line, kind);
+        })?;
         // The first frame is the body, one level below the document.
         self.walk.close(&mut frames, depth.saturating_sub(1));
+        if let (Some(windows), Some(hits)) = (&mut self.windows, &self.walk.hits) {
+            windows.close(&hits[before..], &frames);
+        }
         self.frames = frames
             .into_iter()
             .map(|frame| Frame {
@@ -201,44 +216,67 @@ pub(super) struct Excerpts<'a> {
     rows: Vec<Row<'a>>,
 }
 
-pub(super) fn excerpts<'a>(
-    source: &'a str,
-    hits: &mut [u32],
-    query: Query<'a>,
-    hidden: HiddenInsets,
-) -> Result<Excerpts<'a>, ParseError> {
-    hits.sort_unstable();
-    let mut hits = hits.iter().copied().peekable();
-    let mut addresses = SourceAddresses::default();
-    let mut rows = Vec::new();
-    let mut outer = None;
-    visit_document(source, |depth, line, kind| {
-        if outer.is_some_and(|start| depth <= start) {
-            outer = None;
+struct Collector<'a, 'h> {
+    result: Excerpts<'a>,
+    hits: &'h [u32],
+    outer: Option<usize>,
+}
+
+impl<'a, 'h> Collector<'a, 'h> {
+    fn new(hits: &'h mut [u32], query: Query<'a>, hidden: HiddenInsets) -> Self {
+        hits.sort_unstable();
+        Self {
+            result: Excerpts {
+                query,
+                hidden,
+                addresses: SourceAddresses::default(),
+                rows: Vec::new(),
+            },
+            hits,
+            outer: None,
         }
-        let block = addresses.record(depth, line, kind, &hidden);
-        let address = if hits.next_if_eq(&line).is_some() {
-            outer.get_or_insert(depth);
+    }
+
+    fn push(&mut self, depth: usize, line: u32, kind: Syntax<'a>) {
+        if self.outer.is_some_and(|start| depth <= start) {
+            self.outer = None;
+        }
+        let block = self
+            .result
+            .addresses
+            .record(depth, line, kind, &self.result.hidden);
+        let address = if self.hits.first() == Some(&line) {
+            self.hits = &self.hits[1..];
+            self.outer.get_or_insert(depth);
             block
         } else {
             None
         };
-        if let Some(start) = outer {
-            rows.push(Row {
+        if let Some(start) = self.outer {
+            self.result.rows.push(Row {
                 depth: depth - start,
                 line,
                 kind,
                 address,
             });
         }
-    })?;
-    addresses.finish();
-    Ok(Excerpts {
-        query,
-        hidden,
-        addresses,
-        rows,
-    })
+    }
+
+    fn finish(mut self) -> Excerpts<'a> {
+        self.result.addresses.finish();
+        self.result
+    }
+}
+
+pub(super) fn excerpts<'a>(
+    source: &'a str,
+    hits: &mut [u32],
+    query: Query<'a>,
+    hidden: HiddenInsets,
+) -> Result<Excerpts<'a>, ParseError> {
+    let mut out = Collector::new(hits, query, hidden);
+    visit_document(source, |depth, line, kind| out.push(depth, line, kind))?;
+    Ok(out.finish())
 }
 
 impl Serialize for Excerpts<'_> {

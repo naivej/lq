@@ -4,7 +4,7 @@ mod blocks;
 
 use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::{NonOutputIndex, args_match_selector, document_branches, hidden_inset};
-pub(crate) use blocks::{BlockId, SourceAddresses};
+pub(crate) use blocks::{BlockId, Openings, SourceAddresses};
 use std::collections::HashMap;
 use std::fmt::{self, Write};
 use std::sync::Arc;

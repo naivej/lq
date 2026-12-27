@@ -47,15 +47,18 @@ pub(crate) struct SavedWindow {
 }
 
 impl SavedWindow {
-    pub(crate) fn visit(
-        &self,
-        visit: impl FnMut(usize, u32, Syntax<'_>),
+    pub(crate) fn first_line(&self) -> usize {
+        self.before.lines.saturating_add(1)
+    }
+
+    pub(crate) fn visit<'a>(
+        &'a self,
+        mut visit: impl FnMut(usize, u32, Syntax<'a>),
     ) -> Result<(), ParseError> {
-        Window {
-            progress: &mut self.before.clone(),
-            text: &self.text,
-        }
-        .visit(visit)
+        self.before
+            .resume()
+            .feed(&self.text, false, &mut Vec::new(), &mut visit)
+            .map(drop)
     }
 }
 
@@ -176,6 +179,23 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
+        #[test]
+        fn saved_windows_never_wrap_a_late_source_line_to_zero(
+            room in 1..129usize,
+            count in 1..192usize,
+        ) {
+            let start = u32::MAX as usize - room;
+            let saved = SavedWindow {
+                before: Progress { lines: start, ..Default::default() },
+                text: "\n".repeat(count - 1),
+            };
+            let mut lines = Vec::new();
+            let result = saved.visit(|_, line, _| lines.push(line));
+            prop_assert_eq!(result.is_ok(), count <= room);
+            prop_assert!(lines.iter().copied().map(|n| n as usize)
+                .eq((1..=count.min(room)).map(|n| start + n)));
+        }
+
         #[test]
         fn chunk_size_never_changes_syntax_coordinates_or_the_first_parse_error(
             block in prop::sample::select(vec![

@@ -80,7 +80,7 @@ proptest! {
             .filter(|&node| matches_owner(&doc, node, &pattern, word))
             .count();
         let mut blocks = scope.map(|raw| BlockScope::parse(raw).unwrap());
-        let mut counter = Counter::new(&pattern, word, blocks.as_mut());
+        let mut counter = WindowSearch::new(&pattern, word, blocks.as_mut(), None);
         let complete = windows(
             source.as_bytes(),
             capacity,
@@ -90,5 +90,71 @@ proptest! {
         .unwrap();
         prop_assert!(complete);
         prop_assert_eq!(counter.finish(), Some(expected));
+    }
+
+    #[test]
+    fn sparse_excerpts_keep_layouts_that_span_windows_and_addresses_on_both_sides(
+        rows in prop::collection::vec(
+            (0..5usize, any::<bool>(), any::<bool>(), any::<bool>()),
+            2..18,
+        ),
+        capacity in 1..620usize,
+        crlf in any::<bool>(),
+        raw in prop::sample::select(vec![
+            None,
+            Some("layout"),
+            Some("inset[Note],layout"),
+            Some("inset[Foot] layout"),
+            Some("inset[ERT]"),
+        ]),
+        regex in any::<bool>(),
+    ) {
+        let mut text = String::from("#LyX\n\\begin_document\n\\begin_body\n");
+        for (i, (k, outer, inner, indent)) in rows.into_iter().enumerate() {
+            let kind = ["Flex Code", "Foot", "Note Note", "ERT", "Formula $x+y$"][k];
+            let word = |include| if include { "hit" } else { "word" };
+            if indent {
+                text.push_str("\\begin_deeper\n");
+            }
+            text.push_str(&format!(
+                "\\begin_layout Standard\nouter {i}\n\\begin_inset {kind}\nstatus open\n\
+                 \\begin_layout Plain Layout\n{} Ω {i}\n\\end_layout\n\\end_inset\n\
+                 {} {i}\n\\end_layout\n\n",
+                word(inner),
+                word(outer)
+            ));
+            if indent {
+                text.push_str("\\end_deeper\n");
+            }
+        }
+        text.push_str("\\end_body\n\\end_document\n");
+        if crlf {
+            text = text.replace('\n', "\r\n");
+        }
+        let pattern = Pattern::new("hit", regex, false).unwrap_or_else(|e| panic!("{}", e.message));
+        let mut scope = raw.map(|s| BlockScope::parse(s).unwrap());
+        let query = || Query {
+            pattern: &pattern,
+            word: false,
+            source_lines: true,
+        };
+        let mut hits = Vec::new();
+        let (n, hidden) = search(&text, &pattern, false, scope.as_mut(), Some(&mut hits))
+            .unwrap()
+            .unwrap();
+        let expected = excerpts(&text, &mut hits, query(), hidden).unwrap();
+        let mut captured = Capture::default();
+        let mut stream = WindowSearch::new(&pattern, false, scope.as_mut(), Some(&mut captured));
+        let complete = windows(text.as_bytes(), capacity, HiddenInsets::needs_index, |w| {
+            stream.visit(w)
+        })
+        .unwrap();
+        prop_assert!(complete);
+        prop_assert_eq!(stream.finish(), Some(n));
+        let actual = captured.excerpts(query()).unwrap();
+        prop_assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
     }
 }
