@@ -1676,6 +1676,13 @@ are skipped, the previous undo snapshot remains available."#,
 The JSON result sets `method` to `snapshot` for snapshot undo or `replay` for replay undo."#,
             },
             HelpSection {
+                heading: "Snapshot compatibility",
+                body: r#"Saving identical bytes keeps the previous undo snapshot. This version
+reads older snapshots and can store just the changed part of a paragraph
+or list of paragraphs. Older versions cannot read those compact records.
+Run `lq undo <file>` with the version that made the edit or a newer one."#,
+            },
+            HelpSection {
                 heading: "Arguments",
                 body: r#"  <file>       The path to the `.lyx` file.
   <selector>   A CSS-like selector.

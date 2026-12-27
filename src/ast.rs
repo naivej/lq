@@ -320,6 +320,10 @@ impl Document {
         }
     }
 
+    pub(crate) fn has_checkpoint(&self) -> bool {
+        self.originals.saved_input || !self.originals.slots.is_empty()
+    }
+
     pub(crate) fn before_edit(&self, id: NodeId) -> NodeRef<'_> {
         if self.originals.saved_input
             && let Arena::Saved(source) = &self.arena

@@ -4,6 +4,16 @@ use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::{TextRegion, advance_region};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
+/// Build the result iterator at serialization time. Its per-pass state
+/// need not be clonable or held in memory with a second array of results.
+pub(crate) struct Sequence<F>(pub F);
+
+impl<I: Iterator<Item: Serialize>, F: Fn() -> I> Serialize for Sequence<F> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq((self.0)())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Annotated<'a> {
     doc: &'a Document,

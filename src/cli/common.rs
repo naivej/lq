@@ -1,5 +1,6 @@
 //! Typed flags, JSON envelope, selector guards.
 
+pub(super) use crate::annotated::Sequence;
 use crate::ast::{Document, NodeId};
 use crate::parser::stream::{self, ScanError, Window};
 use crate::parser::{ParseError, parse_saved};
@@ -499,16 +500,6 @@ pub(super) fn with_line(mut object: Value, line: Option<u32>) -> Value {
         object["line"] = json!(line);
     }
     object
-}
-
-/// Build the result iterator at serialization time. Its per-pass state
-/// need not be clonable or held in memory with a second array of results.
-pub(super) struct Sequence<F>(pub F);
-
-impl<I: Iterator<Item: Serialize>, F: Fn() -> I> Serialize for Sequence<F> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq((self.0)())
-    }
 }
 
 #[derive(Serialize)]

@@ -385,7 +385,7 @@ pub fn load_snapshot(
     file_hash: &str,
     state: &StatePaths,
 ) -> Option<SnapshotFile> {
-    storage::read(doc, &snapshot_path(file_hash, state), None)
+    storage::read(doc, &snapshot_path(file_hash, state), file_hash, None)
 }
 
 pub(crate) fn load_snapshot_for_file(
@@ -396,7 +396,7 @@ pub(crate) fn load_snapshot_for_file(
 ) -> Option<SnapshotFile> {
     let resolved = resolve_file_path(file_path);
     for path in snapshot_candidates(file_hash, &resolved, state) {
-        if let Some(snapshot) = storage::read(doc, &path, Some(&resolved)) {
+        if let Some(snapshot) = storage::read(doc, &path, file_hash, Some(&resolved)) {
             return Some(snapshot);
         }
     }

@@ -1,8 +1,10 @@
 //! The on-disk snapshot is independent of arena IDs and source lines.
 //! Write directly from the pre-edit tree and restore detached nodes into
 //! the document only for a complete snapshot of the expected file.
+mod ranges;
+
 use super::{SnapshotEntry, SnapshotFile};
-use crate::annotated::OutputNode;
+use crate::annotated::{OutputNode, Sequence};
 use crate::ast::{Document, NodeId, Syntax};
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -41,19 +43,27 @@ impl Serialize for Children<'_> {
     }
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Contents<'a> {
+    All(Children<'a>),
+    Ranges(ranges::Ranges<Children<'a>>),
+}
+
 pub(super) fn write(
     output: File,
     file_path: &str,
     doc: &Document,
     entries: &[SnapshotEntry],
 ) -> io::Result<()> {
-    let entries: Vec<_> = entries
-        .iter()
-        .map(|entry| Entry {
+    let entries = Sequence(|| {
+        entries.iter().map(|entry| Entry {
             path: &entry.path,
-            children: Children(doc, &entry.children),
+            children: ranges::compact(doc, entry)
+                .map(Contents::Ranges)
+                .unwrap_or_else(|| Contents::All(Children(doc, &entry.children))),
         })
-        .collect();
+    });
     let mut writer = BufWriter::with_capacity(64 * 1024, output);
     serde_json::to_writer(&mut writer, &FileData { file_path, entries })
         .map_err(io::Error::other)?;
@@ -240,6 +250,7 @@ fn restore(doc: &mut Document, children: &RawValue, depth: usize) -> Option<Vec<
 pub(super) fn read(
     doc: &mut Document,
     path: &Path,
+    file_hash: &str,
     expected: Option<&str>,
 ) -> Option<SnapshotFile> {
     let bytes = std::fs::read(path).ok()?;
@@ -248,12 +259,27 @@ pub(super) fn read(
     if expected.is_some_and(|file| !super::same_snapshot_file(&saved.file_path, file)) {
         return None;
     }
-    // Only append detached nodes. Incomplete or corrupt snapshots must
-    // leave no changes behind, even if the last entry fails validation.
+    let detach = expected.is_none();
+    if detach
+        && saved
+            .entries
+            .iter()
+            .any(|entry| entry.children.get().starts_with('{'))
+        && crate::hash_text(&crate::serialize(doc)) != file_hash
+    {
+        return None;
+    }
+    // Incomplete snapshots must leave no changes behind, even if the last
+    // entry fails validation. Attach restored children only after reading.
     let checkpoint = doc.node_count();
     let mut entries = Vec::with_capacity(saved.entries.len());
     for entry in saved.entries {
-        let Some(children) = restore(doc, entry.children, entry.path.len()) else {
+        let restored = if entry.children.get().starts_with('[') {
+            restore(doc, entry.children, entry.path.len())
+        } else {
+            ranges::expand(doc, &entry.path, entry.children, detach)
+        };
+        let Some(children) = restored else {
             doc.discard_appended_nodes(checkpoint);
             return None;
         };

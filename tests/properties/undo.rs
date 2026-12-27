@@ -573,6 +573,140 @@ proptest! {
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 
+    // An insertion or deletion changes a sibling list, but the surrounding
+    // paragraphs already exist in the exact saved revision named by the hash.
+    #[test]
+    fn sibling_edits_keep_only_the_changed_ranges_and_survive_reopening(
+        paragraphs in 6usize..100,
+        index in any::<usize>(),
+        operation in prop::sample::select(vec!["before", "after", "delete"]),
+        tracked in any::<bool>(),
+        break_lines in any::<bool>(),
+        next in any::<usize>(),
+        payload in "[a-zé字🙂]{1,16}",
+    ) {
+        let tracked = tracked && operation != "delete";
+        let env = MutationSession::with_config(json!({
+            "trackChanges":tracked, "authorName":"Alice", "refresh":"none", "sourceLines":true
+        }));
+        let at = index % paragraphs;
+        let end = next % paragraphs;
+        let count = 1 + usize::from(at != end);
+        let mut body = String::new();
+        for n in 0..paragraphs {
+            let text = if at == n || end == n {
+                "Chosen"
+            } else {
+                "Retain"
+            };
+            body.push_str(&format!(
+                "\\begin_layout Standard\n{text} {n}\n\\begin_inset Foot\nstatus collapsed\n\n\\begin_layout Plain Layout\n{text} footnote {n}\n\\end_layout\n\n\\end_inset\nTail {n}\n\\end_layout\n\n"
+            ));
+        }
+        let file = env.write_lyx("siblings.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let before = fs::read_to_string(&file).unwrap();
+        let selector = "layout[Standard]:contains(Chosen)";
+        let value = if break_lines {
+            format!("Start\n{payload}\nEnd")
+        } else {
+            payload
+        };
+        if operation == "delete" {
+            let report = env.run(&["delete", path, selector]);
+            prop_assert_eq!(&report["deleted_nodes"], count, "{}", report);
+        } else {
+            let report = env.run(&[
+                "insert", path, selector, operation, "--layout", "Standard", "--text", &value,
+            ]);
+            prop_assert_eq!(&report["matched_nodes"], count, "{}", report);
+        }
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert_ne!(&saved, &before);
+        let home = env.home.path();
+        let state = lq::resolve_state_paths(home, None).unwrap();
+        let hash = lq::hash_text(&saved);
+        let filename = state.undo.join(format!("{hash}.json"));
+        let record = fs::read_to_string(&filename).unwrap();
+        prop_assert!(
+            !record.contains("Retain"),
+            "included an unrelated sibling in {} bytes",
+            record.len()
+        );
+        if operation == "delete" {
+            prop_assert_eq!(record.matches("Chosen footnote").count(), count);
+        }
+        // The public API still returns an independently editable snapshot.
+        let mut parsed = parse(&saved, false).unwrap();
+        let snapshot = lq::load_snapshot(&mut parsed, &hash, &state).unwrap();
+        let sibling = query(&parsed, "layout[Standard]:contains(Retain)").unwrap()[0];
+        parsed.set_children(sibling, vec![]);
+        for entry in snapshot.entries {
+            let target = node_at_path(&parsed, &entry.path).unwrap();
+            parsed.set_children(target, entry.children);
+        }
+        prop_assert_eq!(serialize(&parsed), before.clone());
+        let undo = env.run(&["undo", path]);
+        prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), before);
+        prop_assert!(!filename.exists());
+    }
+
+    // A compact snapshot depends on the post-edit tree. Never retain
+    // nodes from an unrelated revision or a partially valid range.
+    #[test]
+    fn invalid_sibling_counts_fail_without_applying_any_entry(
+        n in 3..40usize,
+        damage in 0..10usize,
+        other in "[a-z]{1,9}",
+    ) {
+        let env = MutationSession::with_config(json!({"trackChanges":false, "refresh":"none"}));
+        let body = (0..n)
+            .map(|i| format!("\\begin_layout Standard\nItem {i}\n\\end_layout\n\n"))
+            .collect::<String>();
+        let file = env.write_lyx("corrupt.lyx", &body, AUTHORS);
+        let path = path_arg(&file);
+        let report = env.run(&["delete", path, "layout:last"]);
+        prop_assert_eq!(&report["deleted_nodes"], 1, "{}", report);
+        let saved = fs::read_to_string(&file).unwrap();
+        let state = lq::resolve_state_paths(env.home.path(), None).unwrap();
+        let hash = lq::hash_text(&saved);
+        let name = state.undo.join(format!("{hash}.json"));
+        let bytes = fs::read(&name).unwrap();
+        let mut different = parse(&saved.replace("Item 0", &other), false).unwrap();
+        let copy = different.clone();
+        prop_assert!(lq::load_snapshot(&mut different, &hash, &state).is_none());
+        prop_assert_eq!(different, copy);
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let range = &mut value["entries"][0]["children"];
+        prop_assert!(range.is_object());
+        let edit = range["edits"][0].clone();
+        match damage {
+            0 => range["count"] = json!(usize::MAX),
+            1 => range["edits"][0]["start"] = json!(usize::MAX),
+            2 => range["edits"][0]["end"] = json!(usize::MAX),
+            3 => range["edits"][0]["restore"] = json!(null),
+            4 => range["edits"][0]["restore"][0]["children"] = json!(false),
+            5 => range["future"] = json!(true),
+            6 => range["edits"][0]["end"] = json!(0),
+            7 => range["edits"] = json!([edit, edit]),
+            8 => range["edits"][0]["restore"] = json!([]),
+            _ => range["count"] = json!(-1),
+        }
+        fs::write(&name, value.to_string()).unwrap();
+        let mut doc = parse(&saved, false).unwrap();
+        let snapshot = doc.clone();
+        prop_assert!(lq::load_snapshot(&mut doc, &hash, &state).is_none());
+        prop_assert_eq!(doc, snapshot);
+        let invalid = env.run(&["undo", path]);
+        prop_assert_eq!(&invalid["code"], "UNDO_STALE", "{}", invalid);
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+        fs::write(&name, bytes).unwrap();
+        let valid = env.run(&["undo", path]);
+        prop_assert_eq!(&valid["method"], "snapshot", "{}", valid);
+        prop_assert!(fs::read_to_string(&file).unwrap().contains(&body));
+    }
+
     // Retrying a replacement with the same bytes must not displace
     // the snapshot of the last edit that actually changed the file.
     #[test]
