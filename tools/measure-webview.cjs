@@ -1,5 +1,7 @@
-// Run after npm run compile. This isolates the webview script in jsdom.
-// It excludes parsing, layout, painting and the VS Code host.
+// Run after npm run compile. Measure through script startup in jsdom.
+// The measurements exclude IPC, layout, painting and VS Code itself.
+const { execFileSync } = require("node:child_process");
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { resolve } = require("node:path");
 const { performance } = require("node:perf_hooks");
 const { JSDOM } = require("../lyx_preview/node_modules/jsdom");
@@ -16,23 +18,34 @@ const html = '<article class="lyx-live">' + changes.map(({ anchorId }, i) =>
   (i % 11 ? "" : '<details class="disclose"><summary>Note</summary><span>note</span></details>') +
   '</del></div>').join("") + "</article>";
 const median = times => Number(times.sort((a,b) => a-b)[times.length >> 1].toFixed(2));
-function sample(source) {
+function sample(paint) {
+  global.gc();
+  const base = process.memoryUsage().heapUsed;
+  const start = performance.now();
+  const source = paint();
+  const painted = performance.now();
   const { window } = new JSDOM(source, { runScripts: "outside-only" });
   const { document } = window;
-  const script = document.querySelector("script").textContent;
-  const box = document.querySelector("input[name=author]");
-  const mark = document.getElementById("change-1");
+  const script = document.body.lastElementChild.textContent;
   let scroll, selection;
   window.acquireVsCodeApi = () => ({ postMessage: message => { if (message.type === "select") selection = message; } });
   window.requestAnimationFrame = fn => { fn(); return 1; };
   window.HTMLElement.prototype.scrollIntoView = function () { scroll = this.dataset.ref; };
-  global.gc();
-  const base = process.memoryUsage().heapUsed;
-  const start = performance.now();
+  const parsed = performance.now();
   window.eval(script);
-  const startup = performance.now() - start;
+  const ready = performance.now();
+  const startup = ready - parsed;
+  const total = ready - start;
+  const host = painted - start;
+  const parse = parsed - painted;
+  const bytes = Buffer.byteLength(source);
   global.gc();
   const heap = (process.memoryUsage().heapUsed - base) / 1048576;
+  const box = document.querySelector("input[name=author]");
+  const mark = document.getElementById("change-1");
+  const next = mark.parentElement.nextElementSibling.dataset.ref;
+  const disclosure = mark.querySelector("details.disclose");
+  if (!next || disclosure?.dataset.changeKind !== "del") throw Error("Missing initial review marks");
   const toggles = [], reveals = [], selections = [];
   for (let i = 0; i < 8; ++i) {
     const t = performance.now();
@@ -43,8 +56,9 @@ function sample(source) {
       const before = performance.now();
       window.dispatchEvent(new window.MessageEvent("message", { data: { type: "scrollToId", id: mark.id } }));
       reveals.push(performance.now() - before);
-      if (scroll !== "p-1") throw Error("Missed nearby paragraph");
+      if (scroll !== next) throw Error("Missed nearby paragraph");
     }
+    if (Boolean(disclosure.dataset.changeKind) !== box.checked) throw Error("Incorrect disclosure mark");
     if (mark.parentElement.classList.contains("change-hidden-paragraph") === box.checked) {
       throw Error("Visibility did not track author");
     }
@@ -63,20 +77,63 @@ function sample(source) {
     if (selection?.selectedText !== "helloworld".repeat(750)) throw Error("Wrong selection");
   }
   window.close();
-  return { startup, heap, toggle: median(toggles), reveal: median(reveals), select: median(selections) };
+  return { bytes, host, parse, startup, total, heap, toggle: median(toggles), reveal: median(reveals), select: median(selections) };
 }
-const rows = [];
-for (const dir of process.argv.slice(2)) {
-  const { renderWebviewHtml } = require(resolve(dir, "webview.js"));
-  const source = renderWebviewHtml({
-    render: { changes, html }, title: "Example", stale: false, pending: false, scriptNonce: "measure",
-  });
-  sample(source);
-  const samples = Array.from({ length: 5 }, () => sample(source));
-  rows.push({
-    dir, htmlBytes: Buffer.byteLength(source), startupMs: median(samples.map(x => x.startup)),
-    startupHeapMiB: median(samples.map(x => x.heap)), toggleMs: median(samples.map(x => x.toggle)),
-    revealMs: median(samples.map(x => x.reveal)), selectMs: median(samples.map(x => x.select)),
-  });
+// DIR=BINARY exercises actual markup, including the disclosure ownership
+// and compact columns supplied by that CLI. DIR alone keeps the small
+// hand-built compatibility case useful for testing older host adapters.
+function fromFile(dir, binary, cwd) {
+  const { parseLiveStdout } = require(resolve(dir, "previewSession.js"));
+  const file = resolve(cwd, "review.lyx");
+  const names = Array.from({length:40}, (_, i) => '\\author ' + (i+1) + ' "Reviewer ' + i + '"\n');
+  const body = changes.map((change,i) =>
+    "\\begin_layout Standard\n\\change_deleted " + (1+i%40) + " " + (1700000000+i) + "\ndeleted\n" +
+    (i%11 ? "" : "\\begin_inset Note Note\nstatus collapsed\n\n\\begin_layout Plain Layout\nnote\n\\end_layout\n\\end_inset\n") +
+    "\\change_unchanged\n\\end_layout\n");
+  writeFileSync(file, "#LyX\n\\lyxformat 643\n\\begin_document\n\\begin_header\n\\textclass article\n" +
+    names.join("") + "\\end_header\n\\begin_body\n" + body.join("") + "\\end_body\n\\end_document\n");
+  return () => {
+    const raw = execFileSync(resolve(binary), ["preview",file], {
+      cwd, env:{...process.env, LQ_PREVIEW_ASSET_DIR:cwd, LQ_PREVIEW_FORMAT:"lyx-preview/columns-1", LQ_PREVIEW_HTML:"raw-1"},
+      encoding:"utf8", maxBuffer:64<<20, windowsHide:true,
+    });
+    const split = raw.lastIndexOf("\0");
+    const render = split < 0 ? parseLiveStdout(raw) : parseLiveStdout(raw.slice(split+1), raw.slice(0,split));
+    if (render.changes.length !== changes.length) throw Error("Wrong change count");
+    return render;
+  };
 }
-console.table(rows);
+
+async function measure() {
+  const rows = [];
+  for (const pair of process.argv.slice(2)) {
+    const [dir,binary] = pair.split("=");
+    const cwd = mkdtempSync(resolve(__dirname, "../target/webview-"));
+    try {
+      mkdirSync(resolve(cwd, ".lq"));
+      writeFileSync(resolve(cwd, ".lq/config.json"), '{"refresh":"none"}');
+      const { renderWebviewHtml } = require(resolve(dir, "webview.js"));
+      const read = binary ? fromFile(dir,binary,cwd) : () => ({changes,html});
+      const paint = () => renderWebviewHtml({
+        render: read(), title:"Example", stale:false, pending:false, scriptNonce:"measure",
+      });
+      sample(paint);
+      const samples = [];
+      for (let i=0; i<5; i++) {
+        // Let the previous jsdom window finish closing before measuring heap.
+        await new Promise(setImmediate);
+        samples.push(sample(paint));
+      }
+      const mid = key => median(samples.map(s => s[key]));
+      rows.push({
+        dir, binary, htmlBytes:mid("bytes"), hostMs:mid("host"), parseMs:mid("parse"),
+        startupMs:mid("startup"), combinedMs:mid("total"), pageHeapMiB:mid("heap"),
+        toggleMs:mid("toggle"), revealMs:mid("reveal"), selectMs:mid("select"),
+      });
+    } finally {
+      rmSync(cwd, {recursive:true,force:true,maxRetries:3});
+    }
+  }
+  console.table(rows);
+}
+measure().catch(error => {console.error(error); process.exitCode = 1;});
