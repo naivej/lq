@@ -381,4 +381,129 @@ proptest! {
         }
         prop_assert_eq!(actual, expected);
     }
+
+    #[test]
+    fn stepped_heading_levels_reparent_only_within_the_same_output_scope(
+        steps in
+            prop::collection::vec((0..4usize, any::<bool>(), any::<bool>(), 0..4usize), 1..55),
+        visibility in 0..3usize,
+        max_depth in prop::option::of(0..4usize),
+        filtered in any::<bool>(),
+        source_lines in any::<bool>(),
+    ) {
+        let session = MutationSession::with_config(json!({"sourceLines":source_lines}));
+        let names = ["Chapter", "Section", "Subsection", "Subsubsection"];
+        let mut body = String::new();
+        let mut parents = Vec::new();
+        let mut visible = Vec::new();
+        let mut selected = Vec::new();
+        let mut titles = Vec::new();
+        let mut labels = Vec::new();
+        for (i, &(level, hidden, needle, count)) in steps.iter().enumerate() {
+            let n = i + 1;
+            let text = format!("{} {n}", if needle { "Hit" } else { "Else" });
+            let mut content = format!("{text}\n");
+            let mut keys = Vec::new();
+            for id in 0..count {
+                let key = format!("k{n}-{id}");
+                content.push_str(&label(&key));
+                keys.push(key);
+            }
+            labels.push(keys);
+            titles.push(text);
+            let heading = layout(names[level], &content);
+            if hidden {
+                body.push_str(&layout("Standard", &inset("Branch draft", &heading)));
+            } else {
+                body.push_str(&heading);
+            }
+            // Each draft inset has its own hierarchy. Main headings can
+            // continue across draft text and can skip intermediate levels.
+            let parent = (!hidden)
+                .then(|| (0..i).rev().find(|&j| !steps[j].1 && steps[j].0 < level))
+                .flatten();
+            parents.push(parent);
+            let in_scope = match visibility {
+                0 => !hidden,
+                1 => hidden,
+                _ => !hidden && level != 1,
+            };
+            let eligible = in_scope && max_depth.is_none_or(|depth| level <= depth);
+            visible.push(eligible);
+            selected.push(eligible && (!filtered || needle));
+        }
+        if filtered {
+            for index in (0..selected.len()).rev() {
+                if selected[index]
+                    && let Some(parent) = parents[index]
+                {
+                    selected[parent] = true;
+                }
+            }
+        }
+        let file = session.write_lyx(
+            "stepped.lyx",
+            &body,
+            "\\textclass book\n\\branch draft\n\\selected 0\n\\end_branch\n",
+        );
+        let mut args = vec![];
+        match visibility {
+            1 => args.extend(["--scope", "inset[Branch draft]"]),
+            2 => args.extend([
+                "--scope",
+                "layout[Chapter], layout[Subsection], layout[Subsubsection]",
+            ]),
+            _ => {}
+        }
+        if filtered {
+            args.extend(["--filter", "hiT"]);
+        }
+        let depth = max_depth.unwrap_or_default().to_string();
+        if max_depth.is_some() {
+            args.extend(["--depth", &depth]);
+        }
+        let report = outline(&session, &file, &args);
+        let mut stack: Vec<_> = report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|row| (None, row))
+            .collect();
+        let included = |i: usize| visible[i] && selected[i];
+        let mut hits = Vec::new();
+        while let Some((parent, row)) = stack.pop() {
+            let i = row["nth"].as_u64().unwrap() as usize - 1;
+            let wanted = std::iter::successors(parents[i], |&j| parents[j]).find(|&p| included(p));
+            prop_assert_eq!(parent, wanted);
+            prop_assert_eq!(&row["level"], steps[i].0);
+            prop_assert_eq!(&row["text"], &titles[i]);
+            prop_assert_eq!(row.get("line").is_some(), source_lines);
+            let keys = &labels[i];
+            prop_assert_eq!(
+                row.get("label").cloned(),
+                (keys.len() == 1).then(|| json!(keys[0]))
+            );
+            prop_assert_eq!(
+                row.get("labels").cloned(),
+                (keys.len() > 1).then(|| json!(keys))
+            );
+            hits.push(i);
+            stack.extend(
+                row["children"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .map(|row| (Some(i), row)),
+            );
+        }
+        hits.sort_unstable();
+        prop_assert_eq!(
+            hits,
+            (0..steps.len())
+                .filter(|&i| included(i))
+                .collect::<Vec<_>>()
+        );
+    }
 }
