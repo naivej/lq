@@ -21,6 +21,7 @@ impl Session {
         let mut child = env
             .command(&["preview", path_arg(file)])
             .envs([COLUMNS, STREAM, SESSION])
+            .env("APPDATA", env.home.path())
             .env("LQ_PREVIEW_ASSET_DIR", first)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -73,6 +74,21 @@ fn refresh(i: usize) -> serde_json::Value {
     })
 }
 
+// Replacing a read dependency by byte length and timestamp alone must
+// never keep stale definitions alive.
+fn rewrite(path: &Path, text: &str) {
+    let stamp = fs::metadata(path).and_then(|m| m.modified()).ok();
+    fs::write(path, text).unwrap();
+    if let Some(stamp) = stamp {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+    }
+}
+
 proptest! {
     #![proptest_config(crate::common::property_cases(10))]
 
@@ -117,7 +133,7 @@ proptest! {
                 &args,
                 &env.home,
                 env.work.path(),
-                &[COLUMNS, STREAM, ("LQ_PREVIEW_ASSET_DIR", path_arg(&dir))],
+                &[COLUMNS, STREAM, ("LQ_PREVIEW_ASSET_DIR", path_arg(&dir)), ("APPDATA",path_arg(env.home.path()))],
             );
             prop_assert_eq!(expected.code, 0);
             prop_assert_eq!(String::from_utf8(frame).unwrap(), expected.stdout);
@@ -211,5 +227,99 @@ proptest! {
                 offer.then_some(64)
             );
         }
+    }
+
+    #[test]
+    fn next_save_observes_layout_precedence_and_shortcuts_despite_identical_timestamps(
+        choices in prop::collection::vec((0..5u8, 1..7u8, 0..27u8), 5..12),
+    ) {
+        let env = MutationSession::new();
+        let user = env
+            .home
+            .path()
+            .join(if cfg!(windows) { "LyX25" } else { ".lyx" });
+        let layouts = user.join("layouts");
+        let bind = user.join("bind");
+        fs::create_dir_all(&layouts).unwrap();
+        fs::create_dir_all(&bind).unwrap();
+        let overlay = env.work.path().join("custom");
+        fs::create_dir(&overlay).unwrap();
+        env.write_file(
+            ".lq/config.json",
+            &json!({"layoutsDir":overlay}).to_string(),
+        );
+        fs::write(layouts.join("burst.layout"), "Input base.inc\n").unwrap();
+        fs::write(bind.join("user.bind"), "\\bind_file saved.bind\n").unwrap();
+        let mut session: Option<Session> = None;
+        let tag = |k| format!("Style Topic\n  HTMLTag h{k}\n  TocLevel {k}\nEnd\n");
+        let body = "\\begin_layout Topic\nHeading\n\\end_layout\n\
+                    \\begin_layout Standard\n\\begin_inset Info\ntype \"shortcut\"\narg \"burst-test\"\n\\end_inset\n\\end_layout\n";
+        let mut changes = vec![
+            (0, 1, 0),
+            (0, 2, 1),
+            (1, 3, 2),
+            (2, 4, 26),
+            (3, 5, 25),
+            (4, 6, 18),
+        ];
+        changes.extend(choices);
+        for (i, (layer, level, key)) in changes.into_iter().enumerate() {
+            let header = if layer == 3 {
+                "\\textclass burst\n\\begin_modules\nselected\n\\end_modules\n".to_owned()
+            } else if layer == 4 {
+                format!(
+                    "\\textclass burst\n\\begin_local_layout\n{}\\end_local_layout\n",
+                    tag(level)
+                )
+            } else {
+                "\\textclass burst\n".to_owned()
+            };
+            let document = env.write_lyx("burst.lyx", body, &header);
+            rewrite(
+                &layouts.join("base.inc"),
+                &tag(if layer == 0 { level } else { 1 }),
+            );
+            for (name, active) in [
+                ("base.inc", layer == 1),
+                ("selected.module", layer == 2 || layer == 3),
+            ] {
+                let path = overlay.join(name);
+                if active {
+                    rewrite(&path, &tag(level));
+                } else if path.exists() {
+                    fs::remove_file(path).unwrap();
+                }
+            }
+            let keys = bind.join("saved.bind");
+            if key == 26 {
+                if keys.exists() {
+                    fs::remove_file(keys).unwrap();
+                }
+            } else {
+                rewrite(
+                    &keys,
+                    &format!("\\bind \"C-{}\" \"burst-test\"\n", char::from(b'a' + key)),
+                );
+            }
+            if let Some(session) = &mut session {
+                fs::create_dir(env.work.path().join(format!("render-{i}"))).unwrap();
+                writeln!(session.child.stdin.as_mut().unwrap(), "{}", refresh(i)).unwrap();
+            } else {
+                session = Some(Session::start(&env, &document));
+            }
+            let mut response = session.as_ref().unwrap().next();
+            prop_assert_eq!(response.pop(), Some(0xff));
+            let frame = String::from_utf8(response).unwrap();
+            let (html, _) = frame.rsplit_once('\0').unwrap();
+            let want = if layer == 2 { 1 } else { level };
+            prop_assert!(html.contains(&format!("<h{want} ")), "{}", html);
+            let shortcut = if key == 26 {
+                "undefined".to_owned()
+            } else {
+                format!("Ctrl+{}", char::from(b'A' + key))
+            };
+            prop_assert!(html.contains(&format!(">{shortcut}</kbd>")), "{}", html);
+        }
+        prop_assert!(session.unwrap().stop().success());
     }
 }
