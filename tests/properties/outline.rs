@@ -536,4 +536,81 @@ proptest! {
             prop_assert_eq!(row["line"].as_u64(), show_lines.then_some(lines[i] as u64));
         }
     }
+
+    #[test]
+    fn change_filters_match_snippets_without_searching_author_metadata_or_rebuilding_ranks(
+        markers in prop::collection::vec((1..4i32, any::<bool>(), 0..4usize), 1..22),
+        term in prop::sample::select(vec![
+            "alICe",
+            "Δ",
+            "row ",
+            "Κόσμος",
+            "üB",
+            "column",
+            "inserted",
+            " ",
+        ]),
+        custom in any::<bool>(),
+        scope in any::<bool>(),
+        source_lines in any::<bool>(),
+    ) {
+        let session = MutationSession::with_config(json!({"sourceLines":source_lines}));
+        let mut body = String::new();
+        for (i, (author, delete, choice)) in markers.iter().enumerate() {
+            let content = if *choice == 0 {
+                table_change(670 + i)
+            } else {
+                let kind = if *delete { "deleted" } else { "inserted" };
+                let text = ["", "Δάσος", "  Übersetzung  ", "Κόσμος"]
+                    .get(*choice)
+                    .unwrap();
+                format!(
+                    "\\change_{kind} {author} {}\n{text}\n\\change_unchanged\n",
+                    300 + i
+                )
+            };
+            body.push_str(&layout(
+                if custom && i % 3 == 0 {
+                    "Case"
+                } else {
+                    "Standard"
+                },
+                &content,
+            ));
+        }
+        let header = HEADER.replace("AddToToc cases", "AddToToc change");
+        let file = session.write_lyx("changes.lyx", &body, &header);
+        let mut args = vec!["change"];
+        if scope {
+            args.extend(["--scope", "layout[Standard]"]);
+        }
+        let all = outline(&session, &file, &args);
+        args.extend(["--filter", term]);
+        let subset = outline(&session, &file, &args);
+        let wanted = all["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| {
+                let fields = ["number", "text", "snippet"]
+                    .into_iter()
+                    .filter_map(|key| row[key].as_str())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>();
+                fields
+                    .join(" ")
+                    .to_lowercase()
+                    .contains(&term.to_lowercase())
+            })
+            .collect::<Vec<_>>();
+        prop_assert_eq!(&subset["items"], &json!(wanted));
+        for row in all["items"].as_array().unwrap() {
+            if row["author"] == 3 {
+                prop_assert_eq!(row.get("author_name"), Some(&Value::Null));
+            }
+            if row["row"] == 1 || row["column"] == 1 {
+                prop_assert!(row["at"].as_str().unwrap().contains("Tabular"));
+            }
+        }
+    }
 }
