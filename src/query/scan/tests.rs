@@ -852,6 +852,7 @@ proptest! {
             1..9,
         ),
         selected in any::<bool>(),
+        depth in 0..6usize,
         prefix in prop::collection::vec(
             prop::sample::select(vec![
                 "body",
@@ -891,15 +892,20 @@ proptest! {
             ":nth-match(3n+1):last",
         ]),
     ) {
-        let source = source(rows, selected).replace(
-            "prefix\n",
-            "prefix\n\\text fake\n\\layout alternate\n\\inset fake\n",
+        let nested = format!(
+            "prefix\n\\text fake\n\\layout alternate\n\\inset fake\n{}word\n{}",
+            "\\begin_inset Foot\nstatus open\n\\begin_layout Plain Layout\nbefore\n".repeat(depth),
+            "\\end_layout\n\\end_inset\nafter\n".repeat(depth),
         );
+        let source = source(rows, selected).replacen("prefix\n", &nested, 1);
         let plain = parse(&source, false).unwrap();
         let saved = crate::parser::parse_saved(std::sync::Arc::new(source), false)
             .unwrap()
             .document;
-        let mut selectors = vec![format!("{} {end}{rank}", prefix.join(" "))];
+        let mut selectors = vec![
+            format!("{} {end}{rank}", prefix.join(" ")),
+            format!("{}text:last", "layout ".repeat(depth + 2)),
+        ];
         for anchor in [
             "layout",
             "body layout",

@@ -718,6 +718,9 @@ if ($LargeEdits) {
     $cases['64MiB delete'] = 'delete', $edit, 'layout:first'
     $cases['1M styled set'] = 'set', $edit, 'layout:property(emph):last', 'Revised'
     $cases['1M descendant set'] = 'set', $edit, 'layout text:property(emph):last', 'Revised'
+    $cases['1M descendant opening'] = 'set', $edit, 'layout text:first', 'Revised'
+    $cases['1M descendant closing'] = 'set', $edit, 'layout text:last', 'Revised'
+    $cases['1M descendant chain'] = 'set', $edit, 'body layout text:last', 'Revised'
 }
 if ($LargeReads) {
     if ('64MiB bibliography path' -match $Filter) {
@@ -837,7 +840,7 @@ function Measure-Workload($exe, $name) {
         if ($name -eq '64MiB set undo') { $null = Measure-LqProcess $exe $cases['64MiB set paragraph'] }
         if ($name -eq '64MiB insert undo') { $null = Measure-LqProcess $exe $cases['64MiB insert'] }
         if ($name -eq '64MiB distant undo') { $null = Measure-LqProcess $exe $cases['64MiB distant inserts'] }
-    } elseif ($name -in '1M styled set', '1M descendant set') {
+    } elseif ($name -in '1M styled set', '1M descendant set', '1M descendant opening', '1M descendant closing', '1M descendant chain') {
         Copy-Item -LiteralPath $million -Destination $edit
     } elseif ($name -eq '3k insert after') {
         Copy-Item -LiteralPath $lists -Destination $edit
