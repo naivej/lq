@@ -38,6 +38,19 @@ pub(super) struct Entry {
     pub(super) container: bool,
 }
 
+impl Entry {
+    fn finish(&mut self, children: Vec<Value>) -> Value {
+        self.value["nth"] = json!(self.nth);
+        if let Some(level) = self.level {
+            self.value["level"] = json!(level);
+        }
+        if self.container {
+            self.value["children"] = Value::Array(children);
+        }
+        self.value.take()
+    }
+}
+
 struct Source<'a> {
     doc: &'a Document,
     addresses: QueryIndex,
@@ -192,6 +205,19 @@ pub(super) fn run_outline(
         let mut result = json!({});
         result["lists"] = Value::Array(lists);
         print_json(result);
+    } else if list != TOC && source.known_list(list) {
+        print_json(OutlineList {
+            list,
+            name: source.list_name(list),
+            items: lists::ListItems {
+                source: &source,
+                body: &body,
+                key: list,
+                pick: &pick,
+                eligible: &|node| eligible(list, node),
+            },
+            coverage: None,
+        });
     } else {
         // A text filter on the contents list retains ancestor headings.
         let single = pick.nth.filter(|_| list != TOC || pick.filter.is_none());
@@ -358,19 +384,11 @@ impl<'a> Selection<'a> {
         let mut roots = Vec::new();
         for index in (0..entries.len()).rev().filter(|&i| include[i]) {
             let parent = ancestors(entries, entries[index].parent).find(|&parent| include[parent]);
-            let entry = &mut entries[index];
-            entry.value["nth"] = json!(entry.nth);
-            if let Some(level) = entry.level {
-                entry.value["level"] = json!(level);
-            }
-            if entry.container {
-                let items = &mut children[index];
-                items.reverse();
-                entry.value["children"] = Value::Array(std::mem::take(items));
-            }
+            let mut items = std::mem::take(&mut children[index]);
+            items.reverse();
             parent
                 .map_or(&mut roots, |parent| &mut children[parent])
-                .push(entry.value.take());
+                .push(entries[index].finish(items));
         }
         roots.reverse();
         roots

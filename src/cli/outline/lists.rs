@@ -1,4 +1,4 @@
-use super::{BROKEN_REFS, Entry, LABEL, Source, TOC, add_labels};
+use super::{BROKEN_REFS, Entry, LABEL, Selection, Source, TOC, add_labels};
 use crate::ast::{NodeId, Syntax};
 use crate::counters::{float_kind, include_is_listings, is_longtable};
 use crate::excerpt::extract_children_text;
@@ -11,6 +11,7 @@ use crate::tracked_changes::{
     document_authors, get_header, is_change_opener, paragraph_break_marker, parse_change_marker,
     scan_region_end,
 };
+use serde::ser::SerializeSeq;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -61,6 +62,65 @@ enum Group {
     Linked,
 }
 
+/// All lists except the table of contents finish a group when its
+/// outermost source node closes. Keep only that group's parent links.
+/// A chapter can own later siblings, so headings use the document pass.
+pub(super) struct ListItems<'a, 'doc> {
+    pub source: &'a Source<'doc>,
+    pub body: &'a [NodeId],
+    pub key: &'a str,
+    pub pick: &'a Selection<'a>,
+    pub eligible: &'a dyn Fn(NodeId) -> bool,
+}
+
+impl ListItems<'_, '_> {
+    fn write_group<S: SerializeSeq>(
+        &self,
+        entries: &mut [Entry],
+        out: &mut S,
+    ) -> Result<(), S::Error> {
+        self.source.add_lines(entries);
+        if let [entry] = entries {
+            if (self.eligible)(entry.node) && self.pick.matches(entry) {
+                out.serialize_element(&entry.finish(Vec::new()))?;
+            }
+        } else {
+            let visible: Vec<_> = entries
+                .iter()
+                .map(|entry| (self.eligible)(entry.node))
+                .collect();
+            for value in self.pick.project(entries, &visible, true) {
+                out.serialize_element(&value)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl serde::Serialize for ListItems<'_, '_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_seq(None)?;
+        let mut result = Ok(());
+        self.source.collect(
+            self.body,
+            Output::List {
+                key: self.key,
+                nth: self.pick.nth,
+                saved: Tally::default(),
+                entries: &mut Vec::new(),
+                emit: Some(&mut |entries| {
+                    result = self.write_group(entries, &mut out);
+                    result.is_ok()
+                }),
+            },
+        );
+        result?;
+        out.end()
+    }
+}
+
+type EmitGroup<'a> = dyn FnMut(&mut [Entry]) -> bool + 'a;
+
 enum Output<'a> {
     Discover {
         skipped: &'a HashMap<NodeId, usize>,
@@ -72,6 +132,7 @@ enum Output<'a> {
         nth: Option<usize>,
         saved: Tally,
         entries: &'a mut Vec<Entry>,
+        emit: Option<&'a mut EmitGroup<'a>>,
     },
 }
 
@@ -82,6 +143,24 @@ struct Catalog<'a> {
 }
 
 impl Catalog<'_> {
+    fn emits_roots(&self) -> bool {
+        matches!(&self.output, Output::List { entries, emit: Some(_), .. } if entries.is_empty())
+    }
+
+    fn finish_group(&mut self) -> bool {
+        let Output::List {
+            entries,
+            emit: Some(emit),
+            ..
+        } = &mut self.output
+        else {
+            return true;
+        };
+        let ok = entries.is_empty() || emit(entries);
+        entries.clear();
+        ok
+    }
+
     fn change_value(&self, kind: &str, marker: Option<&str>, snippet: String) -> Value {
         let change = parse_change_marker(marker);
         json!({
@@ -213,16 +292,21 @@ impl<'a> Source<'a> {
                 nth,
                 saved: Tally::default(),
                 entries: &mut entries,
+                emit: None,
             },
         );
+        self.add_lines(&mut entries);
+        entries
+    }
+
+    fn add_lines(&self, entries: &mut [Entry]) {
         if self.source_lines {
-            for entry in &mut entries {
+            for entry in entries {
                 if let Some(line) = entry.line_node.and_then(|node| self.doc.line(node)) {
                     entry.value["line"] = json!(line);
                 }
             }
         }
-        entries
     }
 
     fn collect(&self, body: &[NodeId], output: Output<'_>) {
@@ -293,7 +377,8 @@ impl<'a> Source<'a> {
         owners: FloatOwners<'a>,
         table: Option<NodeId>,
         catalog: &mut Catalog<'_>,
-    ) {
+    ) -> bool {
+        let roots = catalog.emits_roots();
         let mut row = 0;
         let mut column = 0;
         let mut change_end = 0;
@@ -362,8 +447,13 @@ impl<'a> Source<'a> {
                 });
             }
             let table = (inset_args(self.doc, node) == Some("Tabular")).then_some(node);
-            self.walk(block.children, child_owners, table, catalog);
+            if !self.walk(block.children, child_owners, table, catalog)
+                || roots && !catalog.finish_group()
+            {
+                return false;
+            }
         }
+        true
     }
 
     fn collect_layout(&self, node: NodeId, name: &str, catalog: &mut Catalog<'_>) {
