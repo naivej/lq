@@ -696,7 +696,8 @@ if ($LargeReads -or $LargeEdits) {
         '64MiB early layout' -match $Filter -or '64MiB middle text' -match $Filter -or '64MiB last odd layout' -match $Filter -or
         '64MiB descendant count' -match $Filter -or '64MiB descendant last' -match $Filter -or
         '64MiB scoped count' -match $Filter -or '64MiB scoped miss' -match $Filter -or
-        '64MiB scoped hits' -match $Filter -or '64MiB sparse search' -match $Filter) {
+        '64MiB scoped hits' -match $Filter -or '64MiB sparse search' -match $Filter -or
+        '64MiB dense search' -match $Filter) {
         # Long paragraphs are split across physical lines by the LyX writer.
         $line = ("A paragraph with ordinary prose. " * 2) + "`n"
         $section = "\begin_layout Standard`n\emph on`n" + ($line * 15) + "\emph default`n\end_layout`n"
@@ -741,6 +742,7 @@ if ($LargeReads) {
     $cases['64MiB scoped miss'] = 'find', $proseFile, 'missing', '--scope', 'body layout[Standard]'
     $cases['64MiB scoped hits'] = 'find', $proseFile, 'distinct', '--scope', 'body layout[Standard]'
     $cases['64MiB sparse search'] = 'find', $proseFile, 'distinct'
+    $cases['64MiB dense search'] = 'find', $proseFile, '^A paragraph', '--regex'
     $cases['1M styled count'] = 'read', $million, 'layout:property(emph)', '--count'
     $cases['1M styled last'] = 'read', $million, 'layout:property(emph):last'
     $cases['1M styled stride'] = 'read', $million, 'text:property(emph):nth-match(odd)', '--count'
@@ -753,6 +755,7 @@ if ($LargeReads) {
     $cases['1M descendant last'] = 'read', $million, 'layout text:property(emph):last', '--text-only'
     $cases['1M scoped count'] = 'find', $million, 'styled', '--scope', 'layout[Standard], layout', '--count'
     $cases['1M scoped filter'] = 'find', $million, 'styled', '--scope', 'layout:property(emph),layout:contains(styled)', '--count'
+    $cases['1M dense search'] = 'find', $million, 'styled'
 }
 # The original CLI would enumerate nearly 36 billion paths. Only use
 # this extra workload with builds that already share sibling ranges.
