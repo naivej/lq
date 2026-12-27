@@ -595,4 +595,73 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn saved_preorder_and_recursive_selection_agree_for_tag_collisions_and_rank_chains(
+        rows in prop::collection::vec(
+            (
+                0..5usize,
+                0..3usize,
+                0..3usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..11,
+        ),
+        selected in any::<bool>(),
+        parts in prop::collection::vec(
+            (
+                prop::sample::select(vec![
+                    "layout",
+                    "layout[Plain Layout]",
+                    "inset[Foot]",
+                    "text",
+                    "property[text]",
+                    "property",
+                    "emph",
+                    "layout:contains(word)",
+                    "layout:not(inset[Foot])",
+                    "text:property(emph)",
+                    "inset:change(deleted)",
+                ]),
+                prop::collection::vec(
+                    prop_oneof![
+                        Just(":first".to_owned()),
+                        Just(":last".to_owned()),
+                        (-6i32..7, -5i32..18).prop_map(|(a, b)| format!(":nth-match({a}n{b:+})")),
+                        (1..21usize).prop_map(|n| format!(":nth-match({n})"))
+                    ],
+                    0..6,
+                ),
+            ),
+            1..5,
+        ),
+    ) {
+        let text = source(rows, selected).replace(
+            "prefix\n",
+            "prefix\n\\text fake\n\\layout alternate\n\\inset fake\n",
+        );
+        let plain = parse(&text, false).unwrap();
+        let saved = crate::parser::parse_saved(std::sync::Arc::new(text), false)
+            .unwrap()
+            .document;
+        let selector = parts
+            .into_iter()
+            .map(|(name, ranks)| format!("{name}{}", ranks.concat()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let groups = crate::query::parse_selector(&selector).unwrap();
+        prop_assert_eq!(
+            crate::query::select_groups(&saved, &groups),
+            crate::query::select_groups(&plain, &groups),
+            "{}",
+            selector
+        );
+        prop_assert_eq!(
+            query(&saved, &selector),
+            query(&plain, &selector),
+            "{}",
+            selector
+        );
+    }
 }

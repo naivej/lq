@@ -150,6 +150,25 @@ impl Source {
         self.pages.get().is_none()
     }
 
+    pub(super) fn ids(
+        &self,
+        text: bool,
+        blocks: bool,
+    ) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
+        self.rows
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(move |(at, row)| {
+                let include = match row {
+                    Row::Text(_) => text,
+                    Row::Property(_) => true,
+                    Row::Block(_) => blocks,
+                };
+                include.then(|| NodeId::from_index(at))
+            })
+    }
+
     pub(super) fn original(&self, id: NodeId) -> NodeRef<'_> {
         if id.index() >= self.rows.len() {
             let row = &self.added[id.index() - self.rows.len()];

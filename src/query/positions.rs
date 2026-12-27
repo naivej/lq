@@ -53,6 +53,38 @@ impl Positions {
         Ok(result)
     }
 
+    /// A prefix of the input yields a prefix of the selected positions
+    /// until the first :last. A known upper bound therefore suffices for
+    /// every forward filter. After :last at most one candidate remains.
+    pub(super) fn collect<T>(
+        mut matches: impl DoubleEndedIterator<Item = T>,
+        upper: usize,
+        filters: &[PseudoClass],
+    ) -> Result<Vec<T>, QueryError> {
+        let Some(first) = filters.iter().position(super::is_ordinal) else {
+            return Ok(matches.collect());
+        };
+        let last = filters.iter().position(|p| p.name == PseudoName::Last);
+        if let Some(at) = last {
+            if Self::select(1, &filters[at + 1..])?.count == 0 {
+                return Ok(Vec::new());
+            }
+            if first == at {
+                return Ok(matches.next_back().into_iter().collect());
+            }
+        }
+        let positions = Self::select(upper as u128, &filters[..last.unwrap_or(filters.len())])?;
+        let selected = matches
+            .skip(positions.first as usize)
+            .step_by(usize::try_from(positions.step).unwrap_or(usize::MAX))
+            .take(positions.count as usize);
+        Ok(if last.is_some() {
+            selected.last().into_iter().collect()
+        } else {
+            selected.collect()
+        })
+    }
+
     fn last(self) -> u128 {
         self.first + (self.count - 1) * self.step
     }

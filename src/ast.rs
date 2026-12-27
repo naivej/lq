@@ -262,6 +262,19 @@ impl Document {
         }
     }
 
+    /// Preorder IDs, excluding the synthetic root. Only the unedited
+    /// source arena guarantees that every ID occurs exactly once.
+    pub(crate) fn input_nodes(
+        &self,
+        text: bool,
+        blocks: bool,
+    ) -> Option<impl DoubleEndedIterator<Item = NodeId> + '_> {
+        match &self.arena {
+            Arena::Saved(source) if source.clean() => Some(source.ids(text, blocks)),
+            _ => None,
+        }
+    }
+
     pub fn root(&self) -> NodeId {
         self.root
     }

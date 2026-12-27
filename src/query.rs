@@ -959,6 +959,40 @@ impl Matcher<'_> {
         })
     }
 
+    /// In a saved tree, arena order is document order. Filtering this
+    /// double-ended sequence allows a positional pick to stop as soon as
+    /// its result is determined, even when the match depends on descendants.
+    fn single_part(
+        &self,
+        part: &Part<'_>,
+        scope: &NonOutputScope<'_>,
+    ) -> Result<Vec<NodeId>, QueryError> {
+        let tag = part.syntax.tag.as_deref();
+        let filters = &part.syntax.pseudos;
+        // A property can have the same name as a block tag or 'text'.
+        // Always check it, even for a selector like layout[Standard].
+        if let Some(nodes) = self.doc.input_nodes(
+            tag.is_none() || tag == Some("text"),
+            tag != Some("property"),
+        ) {
+            let matches =
+                nodes.filter(|&node| self.eligible(node, part) && self.matches(node, part, scope));
+            return Positions::collect(matches, self.doc.node_count(), filters);
+        }
+
+        // Edited trees may reorder nodes, or share a child in several places.
+        let mut nodes = Vec::new();
+        self.collect(self.doc.children(self.doc.root()), part, scope, &mut nodes);
+        if filters.iter().any(is_ordinal) {
+            let positions = Positions::select(nodes.len() as u128, filters)?;
+            nodes = positions
+                .indices(0..nodes.len())
+                .map(|i| nodes[i])
+                .collect();
+        }
+        Ok(nodes)
+    }
+
     fn collect(
         &self,
         nodes: &[NodeId],
@@ -1064,7 +1098,12 @@ fn select_groups(doc: &Document, groups: &Selector) -> Result<Vec<Vec<NodeId>>, 
     query_groups(doc, groups, &NonOutputIndex::new(doc, doc.root()))
 }
 
-fn unique_in_arm_order(matches: Vec<Vec<NodeId>>) -> Vec<NodeId> {
+fn unique_in_arm_order(mut matches: Vec<Vec<NodeId>>) -> Vec<NodeId> {
+    if let [arm] = &matches[..]
+        && arm.windows(2).all(|pair| pair[0].index() < pair[1].index())
+    {
+        return matches.pop().unwrap();
+    }
     let mut seen = HashSet::new();
     matches
         .into_iter()
@@ -1090,7 +1129,6 @@ fn match_groups(
     states: &TraversalIndex,
     prose_targets: bool,
 ) -> Result<Vec<Vec<NodeId>>, QueryError> {
-    let root = doc.root();
     let matcher = Matcher {
         doc,
         visibility,
@@ -1104,16 +1142,7 @@ fn match_groups(
         let mut current_nodes = if let [part] = &group.parts[..]
             && part.relations.is_empty()
         {
-            let mut nodes = Vec::new();
-            matcher.collect(doc.children(root), part, scope, &mut nodes);
-            if part.syntax.pseudos.iter().any(is_ordinal) {
-                let positions = Positions::select(nodes.len() as u128, &part.syntax.pseudos)?;
-                nodes = positions
-                    .indices(0..nodes.len())
-                    .map(|i| nodes[i])
-                    .collect();
-            }
-            nodes
+            matcher.single_part(part, scope)?
         } else {
             paths::select(&matcher, &group.parts, scope)?
         };
