@@ -243,4 +243,60 @@ proptest! {
         let (expected, actual) = positions(&text, &selector);
         prop_assert_eq!(actual, expected, "{}", selector);
     }
+
+    #[test]
+    fn split_counts_preserve_open_properties_exclusions_and_both_revisions(
+        rows in prop::collection::vec(
+            (
+                0..5usize,
+                0..3usize,
+                0..3usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..9,
+        ),
+        size in 1..155usize,
+        selected in any::<bool>(),
+        arms in prop::collection::vec(
+            prop::sample::select(vec![
+                "text",
+                "text:property(emph)",
+                "layout:change(deleted)",
+                "inset",
+                "inset[Note]:contains('prefixword')",
+                "layout:not(text:property(emph))",
+                "inset:not(layout:contains('word'))",
+                "layout:contains('word\\text')",
+                "layout:contains('Z.')",
+                "body:contains('prefix\\text')",
+                "property",
+                "layout:note",
+                "text:change(inserted)",
+                "layout[Standard]",
+                "inset[Foot]",
+            ]),
+            1..6,
+        ),
+    ) {
+        let text = source(rows, selected);
+        let selector = arms.join(", ");
+        let doc = parse(&text, false).unwrap();
+        let mut expected = BTreeMap::<String, usize>::new();
+        for id in query(&doc, &selector).unwrap() {
+            *expected
+                .entry(doc.kind(id).label().to_string())
+                .or_default() += 1;
+        }
+        let plan = FlatSelector::parse(&selector, true).unwrap();
+        let mut counts = plan.counter().unwrap();
+        crate::parser::stream::windows(text.as_bytes(), size, |window| counts.visit(window))
+            .unwrap();
+        let actual = counts.finish();
+        if plan.needs_visibility && text.contains("Branch ") {
+            prop_assert!(actual.is_none());
+        } else {
+            prop_assert_eq!(actual.unwrap(), expected, "{}", selector);
+        }
+    }
 }

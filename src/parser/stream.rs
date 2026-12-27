@@ -36,7 +36,8 @@ impl Progress {
 
 pub(crate) struct Window<'a> {
     progress: &'a mut Progress,
-    text: &'a str,
+    pub(crate) text: &'a str,
+    pub(crate) last: bool,
 }
 
 impl<'a> Window<'a> {
@@ -107,6 +108,7 @@ pub(crate) fn windows(
             failure = accept(Window {
                 progress: &mut progress,
                 text,
+                last: read == 0,
             })
             .err();
         }

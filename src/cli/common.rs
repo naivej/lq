@@ -730,6 +730,12 @@ fn text_error(file_path: &str, missing_message: &str, error: TextReadError) -> C
     }
 }
 
+/// A whole-file pass is cheaper for a small document. Keep a single read
+/// for pipes too, since a query can need a second pass for branch metadata.
+pub(super) fn large_lyx_file(file_path: &str) -> bool {
+    fs::metadata(file_path).is_ok_and(|m| m.is_file() && m.len() > stream::WINDOW_BYTES as u64)
+}
+
 pub(super) fn visit_lyx_windows(
     file_path: &str,
     accept: impl FnMut(Window<'_>) -> Result<(), ParseError>,

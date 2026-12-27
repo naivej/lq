@@ -1,13 +1,15 @@
 //! Read flat unions of structural, style and change tests without a tree.
 //! Track which tests hold at the current cursor. At block close combine
 //! the state on entry with the tests witnessed on actual descendant prose.
+mod counts;
+pub(crate) use counts::Tally;
 mod filters;
 mod phrases;
 #[cfg(test)]
 mod tests;
 
 use super::{PropertyArg, matches_property};
-use crate::ast::{NodeLabel, Syntax};
+use crate::ast::{NodeKind, NodeLabel, Syntax};
 use crate::parser::{ParseError, visit_document};
 use crate::text_utils::{TextRegion, advance_region, branches::HiddenInsets};
 use crate::traversal::collects_text;
@@ -35,8 +37,8 @@ struct State {
     styles: u64,
 }
 
-struct Frame<'a> {
-    kind: Syntax<'a>,
+#[derive(Clone, Copy)]
+struct Frame {
     position: usize,
     entry: State,
     cursor: State,
@@ -113,7 +115,7 @@ impl Selection<'_> {
 }
 
 impl FlatSelector {
-    pub(crate) fn direct(&self) -> Option<Selection<'_>> {
+    fn direct(&self) -> Option<Selection<'_>> {
         (self.structural && self.ordered == 0).then_some(Selection::Direct(self))
     }
 
@@ -217,39 +219,104 @@ impl FlatSelector {
             .needs_visibility
             .then(|| HiddenInsets::scan(text))
             .transpose()?;
+        let mut scan = Scan::new(self, Syntax::Document);
+        visit_document(text, |depth, line, kind| {
+            scan.event(depth, line, kind, hidden.as_ref(), &mut emit)
+        })?;
+        scan.close(0, &mut emit);
+        Ok(())
+    }
+}
+
+/// The current block and all ancestor state survive a physical read.
+/// Syntax borrows the input for the whole pass except at window boundaries.
+struct Scan<'p, K> {
+    plan: &'p FlatSelector,
+    frames: Vec<(K, Frame)>,
+    cursors: Vec<[usize; 2]>,
+    next: usize,
+}
+
+impl<'p, K> Scan<'p, K> {
+    fn new(plan: &'p FlatSelector, root: K) -> Self {
         let start = State {
             region: TextRegion::Current,
             styles: 0,
         };
-        let mut cursors = vec![[0, 0]; self.phrases.len()];
-        let mut frames = vec![Frame {
-            kind: Syntax::Document,
-            position: 0,
-            entry: start,
-            cursor: start,
-            prose: 0,
-            collect_text: false,
-            descendants: 0,
-            visibility: Visibility::ROOT,
-            hits: Hits::default(),
-        }];
-        visit_document(text, |depth, line, kind| {
-            let position = next;
-            next += 1;
-            if frames.len() > depth + 1 || matches!(kind, Syntax::Block { .. }) {
-                cursors.fill([0, 0]);
-            }
-            self.close(&mut frames, depth, &mut emit);
-            let parent = &mut frames[depth];
-            if let Syntax::Block { tag, args, .. } = kind {
-                let private = hidden
-                    .as_ref()
-                    .is_some_and(|index| index.hidden(line, tag, args));
-                let visibility = parent.visibility.enter(self, tag, args, private);
-                let entry = parent.cursor;
-                let collect_text = collects_text(tag, parent.collect_text);
-                frames.push(Frame {
-                    kind,
+        Self {
+            plan,
+            frames: vec![(
+                root,
+                Frame {
+                    position: 0,
+                    entry: start,
+                    cursor: start,
+                    prose: 0,
+                    collect_text: false,
+                    descendants: 0,
+                    visibility: Visibility::ROOT,
+                    hits: Hits::default(),
+                },
+            )],
+            cursors: vec![[0, 0]; plan.phrases.len()],
+            next: 0,
+        }
+    }
+}
+
+impl<'p> Scan<'p, NodeKind> {
+    fn resume(&mut self) -> Scan<'p, Syntax<'_>> {
+        Scan {
+            plan: self.plan,
+            frames: self
+                .frames
+                .iter()
+                .map(|(kind, state)| (kind.syntax(), *state))
+                .collect(),
+            cursors: std::mem::take(&mut self.cursors),
+            next: self.next,
+        }
+    }
+}
+
+impl<'p, 'a> Scan<'p, Syntax<'a>> {
+    fn save(self) -> Scan<'p, NodeKind> {
+        Scan {
+            plan: self.plan,
+            frames: self
+                .frames
+                .into_iter()
+                .map(|(kind, state)| (kind.into_owned(), state))
+                .collect(),
+            cursors: self.cursors,
+            next: self.next,
+        }
+    }
+
+    fn event(
+        &mut self,
+        depth: usize,
+        line: u32,
+        kind: Syntax<'a>,
+        hidden: Option<&HiddenInsets>,
+        emit: &mut impl FnMut(usize, Syntax<'a>, u64),
+    ) {
+        let plan = self.plan;
+        let position = self.next;
+        self.next += 1;
+        if self.frames.len() > depth + 1 || matches!(kind, Syntax::Block { .. }) {
+            self.cursors.fill([0, 0]);
+        }
+        self.close(depth, emit);
+        let parent = &mut self.frames[depth].1;
+        if let Syntax::Block { tag, args, .. } = kind {
+            let private = hidden.is_some_and(|index| index.hidden(line, tag, args));
+            let visibility = parent.visibility.enter(plan, tag, args, private);
+            let entry = parent.cursor;
+            let collect_text = collects_text(tag, parent.collect_text);
+            self.frames.push((
+                kind,
+                Frame {
                     position,
                     entry,
                     cursor: entry,
@@ -258,69 +325,62 @@ impl FlatSelector {
                     descendants: 0,
                     visibility,
                     hits: Hits::default(),
-                });
-                return;
+                },
+            ));
+            return;
+        }
+        let active = plan.active(parent.cursor);
+        let eligible = parent.collect_text || !matches!(kind, Syntax::Text(_));
+        if let Some(text) = kind.prose_text() {
+            if eligible {
+                parent.prose |= active;
             }
-            let active = self.active(parent.cursor);
-            let eligible = parent.collect_text || !matches!(kind, Syntax::Text(_));
-            if let Some(text) = kind.prose_text() {
-                if eligible {
-                    parent.prose |= active;
-                }
-                for (phrase, cursor) in self.phrases.iter().zip(&mut cursors) {
-                    phrase.append(parent, text, cursor);
-                }
+            for (phrase, cursor) in plan.phrases.iter().zip(&mut self.cursors) {
+                phrase.append(parent, text, cursor);
             }
-            // A directive can match a structural arm but never a state test.
-            let direct = if parent.collect_text && matches!(kind, Syntax::Text(_)) {
-                active
-            } else {
-                0
-            };
-            let found = self.matches(kind, direct, 0, parent.visibility);
-            parent.descendants |= found;
-            if found & self.results != 0 {
-                emit(position, kind, found);
-            }
-            if let Syntax::Property { key, value } = kind {
-                let cursor = &mut parent.cursor;
-                cursor.region = advance_region(cursor.region, parent.entry.region, key);
-                for (prop, bit) in &self.properties {
-                    if prop.key == key {
-                        if matches_property(value, prop) {
-                            cursor.styles |= *bit;
-                        } else {
-                            cursor.styles &= !bit;
-                        }
+        }
+        // A directive can match a structural arm but never a state test.
+        let direct = if parent.collect_text && matches!(kind, Syntax::Text(_)) {
+            active
+        } else {
+            0
+        };
+        let found = plan.matches(kind, direct, 0, parent.visibility);
+        parent.descendants |= found;
+        if found & plan.results != 0 {
+            emit(position, kind, found);
+        }
+        if let Syntax::Property { key, value } = kind {
+            let cursor = &mut parent.cursor;
+            cursor.region = advance_region(cursor.region, parent.entry.region, key);
+            for (prop, bit) in &plan.properties {
+                if prop.key == key {
+                    if matches_property(value, prop) {
+                        cursor.styles |= *bit;
+                    } else {
+                        cursor.styles &= !bit;
                     }
                 }
             }
-        })?;
-        self.close(&mut frames, 0, &mut emit);
-        Ok(())
+        }
     }
 
-    fn close<'a>(
-        &self,
-        frames: &mut Vec<Frame<'a>>,
-        depth: usize,
-        emit: &mut impl FnMut(usize, Syntax<'a>, u64),
-    ) {
-        while frames.len() > depth + 1 {
-            let mut frame = frames.pop().unwrap();
+    fn close(&mut self, depth: usize, emit: &mut impl FnMut(usize, Syntax<'a>, u64)) {
+        while self.frames.len() > depth + 1 {
+            let (kind, mut frame) = self.frames.pop().unwrap();
             let contains = frame.hits.finish(frame.entry.region);
-            let found = self.matches(
-                frame.kind,
-                self.active(frame.entry) | frame.prose | contains,
+            let found = self.plan.matches(
+                kind,
+                self.plan.active(frame.entry) | frame.prose | contains,
                 frame.descendants,
                 frame.visibility,
             );
-            if found & self.results != 0 {
-                emit(frame.position, frame.kind, found);
+            if found & self.plan.results != 0 {
+                emit(frame.position, kind, found);
             }
             // Only prose propagates. An empty styled inset matches its own
             // property filter but supplies no matching text to its parent.
-            let parent = frames.last_mut().unwrap();
+            let parent = &mut self.frames.last_mut().unwrap().1;
             parent.hits.include(frame.hits);
             parent.prose |= frame.prose;
             parent.descendants |= frame.descendants | found;

@@ -4,7 +4,7 @@
 use super::Frame;
 use crate::text_utils::{TextRegion, literal::Literal};
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub(super) struct Hits {
     accepted: u64,
     original: u64,
@@ -47,7 +47,7 @@ impl Phrase {
         }
     }
 
-    pub fn append(&self, frame: &mut Frame<'_>, text: &str, cursor: &mut [usize; 2]) {
+    pub fn append(&self, frame: &mut Frame, text: &str, cursor: &mut [usize; 2]) {
         if !frame.visibility.permits(self.filter) {
             return;
         }

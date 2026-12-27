@@ -11,8 +11,12 @@ pub(crate) struct HiddenInsets {
 }
 
 impl HiddenInsets {
+    pub fn needs_scan(text: &str) -> bool {
+        text.contains("Branch ")
+    }
+
     pub fn scan(text: &str) -> Result<Self, ParseError> {
-        if !text.contains("Branch ") {
+        if !Self::needs_scan(text) {
             return Ok(Self::default());
         }
         let mut declarations = HashMap::new();

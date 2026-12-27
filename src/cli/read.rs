@@ -3,16 +3,16 @@
 mod text;
 
 use super::common::{
-    CliError, Sequence, assert_no_selector_mistakes, load_lyx_full, print_json, read_lyx_source,
-    visit_lyx_windows,
+    CliError, Sequence, assert_no_selector_mistakes, large_lyx_file, load_lyx_full, print_json,
+    read_lyx_source, visit_lyx_windows,
 };
 use crate::annotated::Annotated;
-use crate::ast::{Document, NodeLabel};
+use crate::ast::Document;
 use crate::parser::ParseError;
-use crate::query::{FlatSelector, query_in_document_order};
+use crate::query::{FlatSelector, Tally, query_in_document_order};
 use crate::text_utils::{TextRegion, traversal_region};
 use crate::traversal::TraversalIndex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 #[derive(serde::Serialize)]
 struct Read<T> {
@@ -20,31 +20,9 @@ struct Read<T> {
     data: T,
 }
 
-#[derive(Default, serde::Serialize)]
+#[derive(serde::Serialize)]
 struct Counts {
     count: BTreeMap<String, usize>,
-}
-
-#[derive(Default)]
-struct Tally<'a>(HashMap<NodeLabel<'a>, usize>);
-
-impl<'a> Tally<'a> {
-    fn add(&mut self, label: NodeLabel<'a>, amount: usize) {
-        *self.0.entry(label).or_default() += amount;
-    }
-
-    fn merge(self, total: &mut Counts) {
-        // Format each distinct label once per batch, in the same key order as JSON.
-        for (label, amount) in self.0 {
-            *total.count.entry(label.to_string()).or_default() += amount;
-        }
-    }
-
-    fn print(self) {
-        let mut total = Counts::default();
-        self.merge(&mut total);
-        print_json(total);
-    }
 }
 
 pub(super) fn run_read(
@@ -59,20 +37,15 @@ pub(super) fn run_read(
         let ast = load_lyx_full(file_path, false)?.ast;
         return read_tree(&ast, selector, count, text_only, source_lines);
     };
-    if count_only && let Some(mut selected) = plan.direct() {
-        let mut total = Counts::default();
-        visit_lyx_windows(file_path, |window| {
-            let mut batch = Tally::default();
-            window.visit(|_, _, kind| {
-                if selected.next_matches(kind) {
-                    batch.add(kind.label(), 1);
-                }
-            })?;
-            batch.merge(&mut total);
-            Ok(())
-        })?;
-        print_json(total);
-        return Ok(());
+    if count_only
+        && large_lyx_file(file_path)
+        && let Some(mut counter) = plan.counter()
+    {
+        visit_lyx_windows(file_path, |window| counter.visit(window))?;
+        if let Some(count) = counter.finish() {
+            print_json(Counts { count });
+            return Ok(());
+        }
     }
     let source = read_lyx_source(file_path)?;
     let parse_error = |e: ParseError| CliError::new("PARSE_ERROR", e.message);
@@ -80,7 +53,9 @@ pub(super) fn run_read(
         let mut tally = Tally::default();
         plan.counts(&source, |label, amount| tally.add(label, amount))
             .map_err(parse_error)?;
-        tally.print();
+        print_json(Counts {
+            count: tally.finish(),
+        });
         return Ok(());
     }
     let selected = plan.select(&source).map_err(parse_error)?;
@@ -120,7 +95,9 @@ fn read_tree(
         for &node in &nodes {
             tally.add(ast.kind(node).label(), 1);
         }
-        tally.print();
+        print_json(Counts {
+            count: tally.finish(),
+        });
         return Ok(());
     }
     let traversal = TraversalIndex::regions(ast);

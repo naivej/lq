@@ -424,4 +424,52 @@ proptest! {
         ]);
         prop_assert_eq!(&counts["count"], &tally);
     }
+
+    #[test]
+    fn large_counts_preserve_branch_inversions_and_validate_the_last_byte(
+        offset in 1..420usize,
+        selected in any::<bool>(),
+        inverted in any::<bool>(),
+        kind in prop::sample::select(vec!["Branch Draft", "Note Note", "Foot"]),
+        arm in prop::sample::select(vec![
+            "layout",
+            "text",
+            "text:property(emph)",
+            "layout:contains('leftΩ')",
+            "layout:contains('target')",
+            "inset[Branch]:contains('target')",
+            "inset:change(deleted)",
+            "text:not(:change(inserted)), layout[Plain]",
+        ]),
+        tail in 0..5u8,
+    ) {
+        let env = MutationSession::new();
+        let doc = format!(
+            "\n\\begin_document\n\\begin_header\n\\branch Draft\n\\selected {}\n\\end_branch\n\
+            \\end_header\n\\begin_body\n\\begin_layout Standard\nleft\n\\emph on\nΩ\n\
+            \\begin_inset {kind}\ninverted {inverted}\n\\begin_layout Plain Layout\ntarget\n\
+            \\change_deleted 1 10\nold\n\\change_unchanged\n\\end_layout\n\\end_inset\n\
+            right\n\\end_layout\n\\end_body\n\\end_document\n",
+            i32::from(selected),
+        );
+        let path = env.write_file("large.lyx", "");
+        let run = |size| {
+            let mut bytes = format!("#LyX {}\n#{doc}#{}\n", ".".repeat(size), "v".repeat(512)).into_bytes();
+            if tail >= 3 {
+                bytes.extend_from_slice(b"\\end_layout\n");
+            }
+            if tail == 4 {
+                bytes.push(0xff);
+            }
+            fs::write(&path, bytes).unwrap();
+            env.run(&["read", path_arg(&path), arm, "--count"])
+        };
+        let expected = run(8);
+        if tail >= 3 {
+            prop_assert_eq!(&expected["code"], "PARSE_ERROR");
+        } else {
+            prop_assert!(expected["count"].is_object(), "{}", expected);
+        }
+        prop_assert_eq!(run(256 * 1024 - offset), expected);
+    }
 }
