@@ -838,4 +838,84 @@ proptest! {
             .collect::<Vec<_>>();
         prop_assert_eq!(actual, expected, "{}", raw);
     }
+
+    #[test]
+    fn strict_descendant_ranks_use_the_same_ancestor_order_as_path_expansion(
+        rows in prop::collection::vec(
+            (
+                0..5usize,
+                0..3usize,
+                0..3usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..9,
+        ),
+        selected in any::<bool>(),
+        prefix in prop::collection::vec(
+            prop::sample::select(vec![
+                "body",
+                "layout",
+                "layout[Standard]",
+                "layout",
+                "layout:contains('word')",
+                "inset",
+                "inset[Note]",
+                "layout:not(:note)",
+                "inset[Foot]",
+                "layout:property(emph)",
+                "inset:change(inserted)",
+                "property",
+                "text",
+            ]),
+            1..5,
+        ),
+        end in prop::sample::select(vec![
+            "text",
+            "property[emph]",
+            "layout",
+            "inset",
+            "layout:change(inserted)",
+            "text:property(emph)",
+            "inset:note",
+            "layout:contains('suffix')",
+            "emph",
+        ]),
+        rank in prop::sample::select(vec![
+            "",
+            ":last",
+            ":first",
+            ":last:first",
+            ":last:nth-match(2)",
+            ":first:nth-match(odd)",
+            ":nth-match(3n+1):last",
+        ]),
+    ) {
+        let source = source(rows, selected).replace(
+            "prefix\n",
+            "prefix\n\\text fake\n\\layout alternate\n\\inset fake\n",
+        );
+        let plain = parse(&source, false).unwrap();
+        let saved = crate::parser::parse_saved(std::sync::Arc::new(source), false)
+            .unwrap()
+            .document;
+        let mut selectors = vec![format!("{} {end}{rank}", prefix.join(" "))];
+        for anchor in [
+            "layout",
+            "body layout",
+            "layout inset",
+            "inset layout",
+            "layout layout",
+        ] {
+            selectors.push(format!("{anchor} {end}{rank}"));
+        }
+        let selector = selectors.join(", ");
+        let groups = crate::query::parse_selector(&selector).unwrap();
+        prop_assert_eq!(
+            crate::query::select_groups(&saved, &groups),
+            crate::query::select_groups(&plain, &groups),
+            "{}",
+            selector
+        );
+    }
 }
