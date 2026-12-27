@@ -6,7 +6,18 @@ use proptest::prelude::*;
 
 fn excerpts(projection: &Projection) -> Vec<serde_json::Value> {
     let mut trees = Vec::new();
-    projection.visit(|doc, id, region| {
+    projection.visit(|item| {
+        let mut tree = TreeBuilder::new();
+        let (doc, id, region) = match item {
+            Item::Node(doc, id, region) => (doc, id, region),
+            Item::Flat(root, children) => {
+                let id = tree.push(0, root.line, root.kind);
+                for child in children {
+                    tree.push(1, child.line, child.kind);
+                }
+                (&tree.doc, id, TextRegion::Current)
+            }
+        };
         trees.push(serde_json::to_value(Annotated::node(doc, id, region, doc.line(id))).unwrap());
     });
     trees

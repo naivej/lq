@@ -8,7 +8,7 @@ use crate::annotated::OutputNode;
 use crate::ast::{Document, NodeId, Syntax};
 use crate::parser::TreeBuilder;
 use crate::query::{ReadBatch, Selection};
-use crate::text_utils::TextRegion;
+use crate::text_utils::{TextRegion, is_change_marker_key};
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use std::cell::RefCell;
 use std::iter::Peekable;
@@ -26,6 +26,21 @@ pub(super) struct Row<'a> {
     connected: bool,
     inherited: TextRegion,
     pub selected: Option<TextRegion>,
+}
+
+impl Row<'_> {
+    fn plain_leaf(&self) -> bool {
+        match self.kind {
+            Syntax::Text(_) => true,
+            Syntax::Property { key, .. } => !is_change_marker_key(key),
+            _ => false,
+        }
+    }
+}
+
+pub(super) enum Item<'a> {
+    Flat(Row<'a>, &'a [Row<'a>]),
+    Node(&'a Document, NodeId, TextRegion),
 }
 
 impl Projection {
@@ -68,25 +83,48 @@ impl Projection {
             })
     }
 
-    /// Excerpts need an editable-style view of at most one selected tree.
-    /// Nested matches share that tree in their original order.
-    pub fn visit(&self, mut emit: impl FnMut(&Document, NodeId, TextRegion)) {
+    /// A text run or a paragraph of ordinary lines and font directives
+    /// needs no editable tree. If we encounter an inset, another match or
+    /// a change, feed the prefix into the normal subtree builder.
+    pub fn visit(&self, mut emit: impl FnMut(Item<'_>)) {
         let mut tree = TreeBuilder::new();
         let mut selected = Vec::new();
+        let mut leaves = Vec::new();
         let mut rows = self.rows().peekable();
         while let Some(row) = rows.next() {
             let Some(region) = row.selected else { continue };
+            let inside = |child: &Row<'_>| child.connected && child.depth > row.depth;
+            if region == TextRegion::Current {
+                if row.plain_leaf() {
+                    emit(Item::Flat(row, &[]));
+                    continue;
+                }
+                if matches!(row.kind, Syntax::Block { tag: "layout", .. }) {
+                    while let Some(child) = rows.next_if(|next| {
+                        inside(next) && next.selected.is_none() && next.plain_leaf()
+                    }) {
+                        leaves.push(child);
+                    }
+                    if !rows.peek().is_some_and(inside) {
+                        emit(Item::Flat(row, &leaves));
+                        leaves.clear();
+                        continue;
+                    }
+                }
+            }
             let id = tree.push(0, row.line, row.kind);
             selected.push((id, region));
-            while let Some(child) = rows.next_if(|child| child.connected && child.depth > row.depth)
-            {
+            for child in leaves.drain(..) {
+                tree.push(1, child.line, child.kind);
+            }
+            while let Some(child) = rows.next_if(inside) {
                 let id = tree.push(child.depth - row.depth, child.line, child.kind);
                 if let Some(region) = child.selected {
                     selected.push((id, region));
                 }
             }
             for (id, region) in selected.drain(..) {
-                emit(&tree.doc, id, region);
+                emit(Item::Node(&tree.doc, id, region));
             }
             tree.clear();
         }

@@ -714,4 +714,67 @@ proptest! {
         prop_assert!(expected.get("code").is_none(), "{}", expected);
         prop_assert_eq!(read(case), expected, "{}", case);
     }
+
+    #[test]
+    fn plain_paragraphs_keep_internal_whitespace_escapes_and_wrapped_words(
+        layouts in prop::collection::vec(
+            (
+                any::<bool>(),
+                prop::collection::vec(
+                    prop::sample::select(vec![
+                        "",
+                        "  ",
+                        "\t",
+                        "\u{a0} ",
+                        "あé 🙂",
+                        "  word  ",
+                        "Y",
+                        "x",
+                        "\\backslash",
+                        "\\emph on",
+                        "\\emph default",
+                        "\\series bold",
+                        "\\series default",
+                        "\\SpecialChar \\ldots{}",
+                        "\\change_deleted 3 67",
+                        "\\change_unchanged",
+                    ]),
+                    0..15,
+                ),
+            ),
+            1..9,
+        ),
+        pad in prop::sample::select(vec![0usize, 261_950, 262_102]),
+        selector in prop::sample::select(vec![
+            "layout",
+            "layout:property(emph)",
+            "layout[Standard]",
+            "layout,property",
+            "text",
+            "property",
+            "layout text",
+        ]),
+        crlf in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({"sourceLines":true}));
+        let mut doc = format!("#{}\n\\begin_document\n\\begin_body\n", "x".repeat(pad));
+        for (heading, parts) in layouts {
+            let name = if heading { "Section" } else { "Standard" };
+            doc.push_str(&format!(
+                "\\begin_layout {name}\n{}\n\\end_layout\n",
+                parts.join("\n")
+            ));
+        }
+        doc.push_str("\\end_body\n\\end_document\n");
+        let path = env.write_file(
+            "plain.lyx",
+            &if crlf { doc.replace('\n', "\r\n") } else { doc },
+        );
+        let full = format!("{selector}, absent[Missing] ~ layout");
+        let read =
+            |selector| env.run(&["read", path_arg(&path), selector, "--text-only", "--count"]);
+        let expected = read(&full);
+        prop_assert!(expected.get("code").is_none(), "{}", expected);
+        prop_assert_eq!(read(selector), expected, "{}", selector);
+    }
 }

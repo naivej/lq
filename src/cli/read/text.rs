@@ -2,7 +2,7 @@
 //! same excerpt formatter, count semantics and UTF-16 output warning.
 use crate::ast::{Document, NodeId, Syntax};
 use crate::cli::common::{print_json, push_warning};
-use crate::cli::projection::Projection;
+use crate::cli::projection::{Item, Projection};
 use crate::excerpt::extract_all_text;
 use crate::query::Tally;
 use crate::text_utils::{
@@ -10,7 +10,7 @@ use crate::text_utils::{
 };
 use serde::{Serialize, Serializer};
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write};
 
 #[derive(Serialize)]
 struct Output<T> {
@@ -21,7 +21,7 @@ struct Output<T> {
     text: T,
 }
 
-type Emit<'a> = dyn FnMut(&Document, NodeId, TextRegion) + 'a;
+type Emit<'a> = dyn FnMut(&str) + 'a;
 
 struct Excerpts<F>(F);
 
@@ -37,19 +37,18 @@ impl<F: Fn(&mut Emit<'_>)> fmt::Display for Excerpts<F> {
         let mut units = 0;
         let mut matches = 0;
         let mut result = Ok(());
-        (self.0)(&mut |doc, id, region| {
+        (self.0)(&mut |text| {
             if result.is_err() {
                 return;
             }
             matches += 1;
-            let text = text_of_node(doc, id, region);
             if !text.is_empty() {
                 if units != 0 {
                     units += 2;
                     result = out.write_str("\n\n");
                 }
                 units += text.encode_utf16().count();
-                result = result.and_then(|()| out.write_str(&text));
+                result = result.and_then(|()| out.write_str(text));
             }
         });
         result?;
@@ -93,7 +92,7 @@ pub(super) fn read_nodes(
     };
     print(count, line, |emit| {
         for &id in nodes {
-            emit(doc, id, region(id));
+            emit(&text_of_node(doc, id, region(id)));
         }
     });
 }
@@ -113,7 +112,27 @@ pub(super) fn read_selected(rows: &Projection, count: bool, source_lines: bool) 
             }
         }
     }
-    print(tally.map(Tally::finish), line, |emit| rows.visit(emit));
+    print(tally.map(Tally::finish), line, |emit| {
+        let mut paragraph = String::new();
+        rows.visit(|item| match item {
+            Item::Node(doc, id, region) => emit(&text_of_node(doc, id, region)),
+            Item::Flat(row, children) if matches!(row.kind, Syntax::Block { .. }) => {
+                paragraph.clear();
+                write!(paragraph, "{} ", row.kind.label()).unwrap();
+                let prefix = paragraph.len();
+                for text in children.iter().filter_map(|line| line.kind.prose_text()) {
+                    paragraph.push_str(if paragraph.len() == prefix {
+                        text.trim_start()
+                    } else {
+                        text
+                    });
+                }
+                let end = paragraph.trim_end().len().max(prefix);
+                emit(&paragraph[..end]);
+            }
+            Item::Flat(row, _) => emit(row.kind.prose_text().unwrap_or_default().trim()),
+        });
+    });
 }
 
 fn block_prefix(doc: &Document, id: NodeId) -> String {
