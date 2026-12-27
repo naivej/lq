@@ -8,7 +8,7 @@ use super::common::{
 use crate::address::{QueryIndex, build_query_index, node_selector};
 use crate::ast::{Document, NodeId, Syntax};
 use crate::prose::{ErtLines, Prose, search_text};
-use crate::query::{BlockScope, ScopedNodes};
+use crate::query::{ScanPlan, ScopedNodes};
 use crate::text_utils::{ChangeContext, NonOutputIndex, find_body, inset_args, literal::Literal};
 use regex::{Regex, RegexBuilder};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
@@ -372,15 +372,18 @@ pub(super) fn run_find(
     let count = flags.bool("count");
     let word = flags.bool("word");
     let scope = flags.str("scope");
-    let mut blocks = scope.and_then(BlockScope::parse);
+    let blocks = scope.and_then(|raw| ScanPlan::parse(raw, true));
     let streamable = scope.is_none() || blocks.is_some();
     let pattern = Pattern::from_flags(flags);
-    if streamable && let Ok(pattern) = &pattern {
+    if streamable
+        && blocks.as_ref().is_none_or(ScanPlan::immediate_scope)
+        && let Ok(pattern) = &pattern
+    {
         let mut capture = scan::Capture::default();
         let mut search = scan::WindowSearch::new(
             pattern,
             word,
-            blocks.as_mut(),
+            blocks.as_ref().map(ScanPlan::blocks),
             (!count).then_some(&mut capture),
         );
         if visit_lyx_windows(file_path, true, |window| search.visit(window))?
@@ -402,7 +405,7 @@ pub(super) fn run_find(
             &source,
             pattern,
             word,
-            blocks.as_mut(),
+            blocks.as_ref(),
             (!count).then_some(&mut hits),
         )
         .map_err(error)?

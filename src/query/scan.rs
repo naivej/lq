@@ -61,36 +61,56 @@ struct Frame {
 struct Ranks<'p> {
     plan: &'p ScanPlan,
     union: Matches,
+    separate: u64,
     candidates: Vec<Matches>,
 }
 
 impl<'p> Ranks<'p> {
     fn new(plan: &'p ScanPlan) -> Self {
+        Self::separate(
+            plan,
+            if plan.arm_order {
+                plan.results
+            } else {
+                plan.ordered
+            },
+        )
+    }
+
+    fn separate(plan: &'p ScanPlan, separate: u64) -> Self {
         let mut candidates = Vec::new();
-        if plan.ordered != 0 || plan.arm_order {
+        if separate != 0 {
             candidates.resize_with(plan.filters.len(), Matches::default);
         }
         Self {
             plan,
             union: Matches::default(),
+            separate,
             candidates,
         }
     }
 
     fn record(&mut self, index: usize, mask: u64) {
-        let separate = if self.plan.arm_order {
-            self.plan.results
-        } else {
-            self.plan.ordered
-        };
-        if mask & self.plan.results & !separate != 0 {
+        if mask & self.plan.results & !self.separate != 0 {
             self.union.insert(index);
         }
-        let mut arms = mask & separate;
+        let mut arms = mask & self.separate;
         while arms != 0 {
             self.candidates[arms.trailing_zeros() as usize].insert(index);
             arms &= arms - 1;
         }
+    }
+
+    // A scope union needs the identity of every winning arm. Two arms
+    // that agree on a parent can permit different private descendants.
+    fn resolved(self) -> Vec<Matches> {
+        let mut candidates = self.candidates;
+        for (index, hits) in candidates.iter_mut().enumerate() {
+            if self.plan.ordered & (1 << index) != 0 && !hits.is_empty() {
+                self.plan.filters[index].apply_positions(std::mem::take(hits), hits);
+            }
+        }
+        candidates
     }
 
     /// Text unions keep arm order. Resolve each arm's ordinals before
@@ -98,15 +118,7 @@ impl<'p> Ranks<'p> {
     fn in_arm_order(self) -> Vec<Selection> {
         let mut emitted = Matches::default();
         let mut groups = Vec::new();
-        for (index, mut hits) in self.candidates.into_iter().enumerate() {
-            if hits.is_empty() {
-                continue;
-            }
-            if self.plan.ordered & (1 << index) != 0 {
-                let mut ranked = Matches::default();
-                self.plan.filters[index].apply_positions(hits, &mut ranked);
-                hits = ranked;
-            }
+        for mut hits in self.resolved() {
             if hits.take_new(&mut emitted) {
                 groups.push(Selection(hits));
             }

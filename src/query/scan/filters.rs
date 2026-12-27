@@ -254,8 +254,10 @@ impl ScanPlan {
 /// A search owner is in scope if it or an ancestor matched, and the
 /// matching arm permits every intervening hidden inset. Keep one mask
 /// per open block, including blocks outside the main body.
-pub(crate) struct BlockScope {
-    plan: ScanPlan,
+pub(crate) struct BlockScope<'p> {
+    plan: &'p ScanPlan,
+    roots: Vec<Matches>,
+    next: usize,
     open: Vec<ScopeFrame>,
 }
 
@@ -266,26 +268,50 @@ struct ScopeFrame {
     selected: u64,
 }
 
-impl BlockScope {
-    pub(crate) fn parse(selector: &str) -> Option<Self> {
-        let plan = ScanPlan::parse(selector, true)?;
-        // Ordinals, exclusions and tests on descendant prose are decided
-        // too late to know whether to search a paragraph on entry.
-        if plan.ordered != 0
-            || plan
+impl ScanPlan {
+    pub(crate) fn immediate_scope(&self) -> bool {
+        self.ordered == 0
+            && self
                 .filters
                 .iter()
-                .any(|f| f.required != 0 || f.excluded != 0)
-        {
-            return None;
-        }
-        Some(Self {
-            plan,
-            open: Vec::new(),
-        })
+                .all(|f| f.required == 0 && f.excluded == 0)
     }
 
-    pub(crate) fn enter(&mut self, depth: usize, kind: Syntax<'_>, hidden: bool) -> bool {
+    pub(crate) fn blocks(&self) -> BlockScope<'_> {
+        BlockScope {
+            plan: self,
+            roots: Vec::new(),
+            next: 0,
+            open: Vec::new(),
+        }
+    }
+
+    pub(crate) fn scoped_blocks(
+        &self,
+        source: &str,
+    ) -> Result<Option<BlockScope<'_>>, crate::parser::ParseError> {
+        let mut scope = self.blocks();
+        if !self.immediate_scope() {
+            let mut ranks = super::Ranks::separate(self, self.results);
+            if !self.scan(source, |index, _, mask| ranks.record(index, mask))? {
+                return Ok(None);
+            }
+            scope.roots = ranks.resolved();
+        }
+        Ok(Some(scope))
+    }
+}
+
+impl BlockScope<'_> {
+    pub(crate) fn includes(
+        &mut self,
+        depth: usize,
+        line: u32,
+        kind: Syntax<'_>,
+        hidden: &crate::text_utils::branches::HiddenInsets,
+    ) -> bool {
+        let index = self.next;
+        self.next += 1;
         let Syntax::Block { tag, args, .. } = kind else {
             return false;
         };
@@ -295,10 +321,25 @@ impl BlockScope {
             visibility: Visibility::ROOT,
             selected: 0,
         });
-        let visibility = parent.visibility.enter(&self.plan, tag, args, hidden);
-        let matches = self.plan.matches(kind, 0, 0, visibility, parent.path);
+        let visibility =
+            parent
+                .visibility
+                .enter(self.plan, tag, args, hidden.hidden(line, tag, args));
+        let (matches, path) = if self.roots.is_empty() {
+            (
+                self.plan.matches(kind, 0, 0, visibility, parent.path),
+                self.plan.enter(parent.path, kind).0,
+            )
+        } else {
+            let mut matches = 0;
+            for (arm, roots) in self.roots.iter().enumerate() {
+                if roots.contains(index) {
+                    matches |= 1 << arm;
+                }
+            }
+            (matches, 0)
+        };
         let selected = (parent.selected | matches) & visibility.permitted;
-        let (path, _) = self.plan.enter(parent.path, kind);
         self.open.push(ScopeFrame {
             path,
             visibility,

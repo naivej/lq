@@ -79,8 +79,8 @@ proptest! {
         let expected = owners(&doc, &find_body(&doc), &visibility, selected.as_ref())
             .filter(|&node| matches_owner(&doc, node, &pattern, word))
             .count();
-        let mut blocks = scope.map(|raw| BlockScope::parse(raw).unwrap());
-        let mut counter = WindowSearch::new(&pattern, word, blocks.as_mut(), None);
+        let plan = scope.map(|raw| ScanPlan::parse(raw,true).unwrap());
+        let mut counter = WindowSearch::new(&pattern, word, plan.as_ref().map(ScanPlan::blocks), None);
         let complete = windows(
             source.as_bytes(),
             capacity,
@@ -136,19 +136,19 @@ proptest! {
             text = text.replace('\n', "\r\n");
         }
         let pattern = Pattern::new("hit", regex, false).unwrap_or_else(|e| panic!("{}", e.message));
-        let mut scope = raw.map(|s| BlockScope::parse(s).unwrap());
+        let scope = raw.map(|s| ScanPlan::parse(s,true).unwrap());
         let query = || Query {
             pattern: &pattern,
             word: false,
             source_lines: true,
         };
         let mut hits = Vec::new();
-        let (n, hidden) = search(&text, &pattern, false, scope.as_mut(), Some(&mut hits))
+        let (n, hidden) = search(&text, &pattern, false, scope.as_ref(), Some(&mut hits))
             .unwrap()
             .unwrap();
         let expected = excerpts(&text, &mut hits, query(), hidden).unwrap();
         let mut captured = Capture::default();
-        let mut stream = WindowSearch::new(&pattern, false, scope.as_mut(), Some(&mut captured));
+        let mut stream = WindowSearch::new(&pattern, false, scope.as_ref().map(ScanPlan::blocks), Some(&mut captured));
         let complete = windows(text.as_bytes(), capacity, HiddenInsets::needs_index, |w| {
             stream.visit(w)
         })

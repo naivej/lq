@@ -756,25 +756,36 @@ proptest! {
                 "layout text",
                 "text:note",
                 "inset:note(Note)",
+                "layout:property(emph)",
+                "layout:contains(prefix):not(inset[Foot])",
+                "body layout:change(inserted):last",
+                "inset[Branch] layout:property(emph):nth-match(odd)",
+                "inset[Note] layout:contains(word):first",
+                "inset[Note]:not(text:change(deleted))",
+                "layout:note(Comment):contains(prefix)",
+                "inset:note(Note):last",
+                "body text:nth-match(3)",
+                "property:change(current), layout:not(inset[Note]):nth-match(2n+3)",
             ]),
             1..7,
         ),
     ) {
-        use crate::query::{BlockScope, scoped_nodes};
+        use crate::query::scoped_nodes;
         let text = source(rows, selected);
         let selector = arms.join(", ");
         let doc = parse(&text, false).unwrap();
         let visibility = crate::text_utils::NonOutputIndex::new(&doc, doc.root());
         let expected = scoped_nodes(&doc, &selector, &visibility).unwrap();
-        let mut scope = BlockScope::parse(&selector).unwrap();
+        let plan = ScanPlan::parse(&selector, true).unwrap();
         let hidden = HiddenInsets::scan(&text).unwrap();
         for _ in 0..2 {
+            let mut scope = plan.scoped_blocks(&text).unwrap().unwrap();
             let mut index = 0;
             visit_document(&text, |depth, line, kind| {
                 index += 1;
-                if let Syntax::Block { tag, args, .. } = kind {
+                let selected = scope.includes(depth,line,kind,&hidden);
+                if matches!(kind, Syntax::Block { .. }) {
                     let id = crate::ast::NodeId::from_index(index);
-                    let selected = scope.enter(depth, kind, hidden.hidden(line, tag, args));
                     assert_eq!(selected, expected.contains(id), "{selector} at line {line}");
                 }
             })

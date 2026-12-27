@@ -11,7 +11,7 @@ use super::{Pattern, Query, Search};
 use crate::ast::Syntax;
 use crate::parser::stream::Window;
 use crate::parser::{DocumentSection, ParseError, visit_document};
-use crate::query::BlockScope;
+use crate::query::{BlockScope, ScanPlan};
 use crate::text_utils::{ChangeContext, branches::HiddenInsets};
 
 struct Frame<'a> {
@@ -26,7 +26,7 @@ struct Walker<'p> {
     pattern: &'p Pattern<'p>,
     word: bool,
     hidden: HiddenInsets,
-    scope: Option<&'p mut BlockScope>,
+    scope: Option<BlockScope<'p>>,
     hits: Option<&'p mut Vec<u32>>,
     section: DocumentSection,
     body: bool,
@@ -38,7 +38,7 @@ impl<'p> Walker<'p> {
         pattern: &'p Pattern<'p>,
         word: bool,
         hidden: HiddenInsets,
-        scope: Option<&'p mut BlockScope>,
+        scope: Option<BlockScope<'p>>,
         hits: Option<&'p mut Vec<u32>>,
     ) -> Self {
         Self {
@@ -76,12 +76,10 @@ impl<'p> Walker<'p> {
     ) {
         // An enclosing document or body can be the selected root. An
         // explicit arm may also start inside a private branch or note.
-        let selected = match (self.scope.as_mut(), kind) {
-            (Some(scope), Syntax::Block { tag, args, .. }) => {
-                scope.enter(depth, kind, self.hidden.hidden(line, tag, args))
-            }
-            _ => true,
-        };
+        let selected = self
+            .scope
+            .as_mut()
+            .is_none_or(|scope| scope.includes(depth, line, kind, &self.hidden));
         if !self.section.visit(depth, kind, "body") {
             return;
         }
@@ -129,9 +127,18 @@ pub(super) fn search(
     source: &str,
     pattern: &Pattern<'_>,
     word: bool,
-    scope: Option<&mut BlockScope>,
+    plan: Option<&ScanPlan>,
     hits: Option<&mut Vec<u32>>,
 ) -> Result<Option<(usize, HiddenInsets)>, ParseError> {
+    let scope = match plan {
+        None => None,
+        Some(plan) => {
+            let Some(scope) = plan.scoped_blocks(source)? else {
+                return Ok(None);
+            };
+            Some(scope)
+        }
+    };
     let mut walk = Walker::new(pattern, word, HiddenInsets::scan(source)?, scope, hits);
     let mut frames = Vec::new();
     visit_document(source, |depth, line, kind| {
@@ -151,7 +158,7 @@ impl<'p> WindowSearch<'p> {
     pub(super) fn new(
         pattern: &'p Pattern<'p>,
         word: bool,
-        scope: Option<&'p mut BlockScope>,
+        scope: Option<BlockScope<'p>>,
         capture: Option<&'p mut Capture>,
     ) -> Self {
         let (hits, windows) = capture.map(|c| (&mut c.hits, &mut c.windows)).unzip();
