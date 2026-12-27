@@ -685,6 +685,19 @@ if ('1k toolbar icons' -match $Filter -and $InstalledLyX) {
 if ($DeepPreview) {
     $cases['80 boxes preview'] = 'preview', $boxedText
     $cases['80 boxes preview pipe'] = 'preview', $boxedText
+    # Isolate script handling from general expression length. Consecutive
+    # scripts expose repeated copying of a growing MathML subtree.
+    $expressions = [ordered]@{
+        '16k primes' = 'f' + ("'" * 16000)
+        '16k chemical scripts' = '\ce{H' + ('^{2}_{3}' * 8000) + '}'
+        '24k scripted terms' = ('x_{2}^3+' * 24000) + '0'
+    }
+    foreach ($entry in $expressions.GetEnumerator()) {
+        $file = Join-Path $dir ($entry.Key + '.lyx')
+        $display = "\begin_layout Standard`n\begin_inset Formula \[$($entry.Value)\]`n\end_inset`n\end_layout`n"
+        Set-Content -LiteralPath $file -Encoding utf8NoBOM -Value $sample.Replace($body, $display)
+        $cases[$entry.Key] = 'preview', $file
+    }
 }
 # A million syntax nodes. Keep this optional for builds that allocate a
 # full document and traversal state even when asked for just one match.

@@ -660,4 +660,51 @@ proptest! {
         };
         prop_assert_eq!(latex_to_mathml(&source, None, 0), expected, "{}", source);
     }
+
+    #[test]
+    fn successive_chemical_scripts_wrap_only_their_term_in_input_order(
+        labels in prop::collection::vec(
+            (
+                any::<bool>(),
+                any::<bool>(),
+                prop::sample::select(vec![
+                    ("3", "<mn>3</mn>"),
+                    ("λ", "<mi>λ</mi>"),
+                    ("b", "<mi>b</mi>"),
+                    ("{12}", "<mn>12</mn>"),
+                ]),
+                prop::sample::select(vec!["", " ", "\t"]),
+            ),
+            1..92,
+        ),
+        index in any::<bool>(),
+        before in any::<bool>(),
+    ) {
+        let mut tex = String::from(if before { "\\ce{N+H" } else { "\\ce{H" });
+        let mut expected = String::from("<mi mathvariant=\"normal\">H</mi>");
+        if index {
+            tex.push('2');
+            expected = format!("<msub>{expected}<mn>2</mn></msub>");
+        }
+        for (upper, group, (raw, term), space) in labels {
+            let (operator, wrapper) = if upper { ('^', "msup") } else { ('_', "msub") };
+            tex.push_str(space);
+            tex.push(operator);
+            if group && !raw.starts_with('{') {
+                tex.push_str(&format!("{{{raw}}}"));
+            } else {
+                tex.push_str(raw);
+            }
+            expected = format!("<{wrapper}>{expected}{term}</{wrapper}>");
+        }
+        tex.push_str("+O}");
+        let first = if before {
+            "<mi mathvariant=\"normal\">N</mi><mo>+</mo>"
+        } else {
+            ""
+        };
+        let html =
+            format!("<mrow>{first}{expected}<mo>+</mo><mi mathvariant=\"normal\">O</mi></mrow>");
+        prop_assert_eq!(latex_to_mathml(&tex, None, 0), html, "{}", tex);
+    }
 }
