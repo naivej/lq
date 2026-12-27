@@ -762,8 +762,18 @@ proptest! {
         if via_find {
             retry.extend(["--find", name.as_str()]);
         }
+        // A byte-identical retry should not make editors reload the file.
+        let earlier = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(earlier)
+            .unwrap();
+        let stamped = fs::metadata(&file).unwrap().modified().unwrap();
         let result = env.run(&retry);
         prop_assert_eq!(&result["modified_nodes"], 1, "{}", result);
+        prop_assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), stamped);
         prop_assert_eq!(fs::read_to_string(&file).unwrap(), saved);
         prop_assert!(
             fs::read(&entry).unwrap() == old,

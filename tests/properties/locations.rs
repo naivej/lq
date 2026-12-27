@@ -49,6 +49,47 @@ fn assert_stream_matches_columns(env: &MutationSession, args: &[&str]) {
 proptest! {
     #![proptest_config(crate::common::property_cases(12))]
 
+    // There may be a long span of unchanged bytes between two writes,
+    // even when their paragraphs are next to one another in the selector.
+    #[test]
+    fn separated_writes_keep_intervening_batches_and_seek_to_each_changed_span(
+        before in 0usize..37,
+        width in prop::sample::select(vec![65535usize, 131072, 262145]),
+        gap in 0usize..10,
+        unit in prop::sample::select(vec!["x", "é", "字", "😀"]),
+        replacement in prop::sample::select(vec!["NEW", "é!", "字", "A", "longer"]),
+        trailing in any::<bool>(),
+    ) {
+        let env = MutationSession::new();
+        let paragraph = |text: &str| format!("\\begin_layout Standard\n{text}\n\\end_layout\n");
+        let spacer = paragraph(&unit.repeat(width / unit.len() + gap));
+        let mut body = paragraph(&"p".repeat(before));
+        for _ in 0..2 {
+            body.push_str(&paragraph("OLD"));
+            body.push_str(&spacer);
+        }
+        body.push_str(&paragraph("OLD"));
+        if trailing {
+            body.push_str(&spacer);
+        }
+        let file = env.write_lyx("batch.lyx", &body, "");
+        let input = path_arg(&file);
+        let initial = fs::read_to_string(&file).unwrap();
+        let edit = env.run(&["set", input, "layout", replacement, "--find", "OLD"]);
+        prop_assert_eq!(&edit["modified_nodes"], 3, "{}", edit);
+        let expected = initial.replace("OLD", replacement);
+        let path = env
+            .home
+            .path()
+            .join(".lq/undo")
+            .join(format!("{}.json", lq::hash_text(&expected)));
+        prop_assert!(path.is_file());
+        prop_assert!(fs::read_to_string(&file).unwrap() == expected);
+        let undo = env.run(&["undo", input]);
+        prop_assert_eq!(&undo["method"], "snapshot", "{}", undo);
+        prop_assert!(fs::read_to_string(&file).unwrap() == initial);
+    }
+
     // Flushes can separate a directive from its value, a UTF-8 run
     // from the next separator or a layout from its closing marker.
     #[test]

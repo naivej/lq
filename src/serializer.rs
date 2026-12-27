@@ -3,7 +3,7 @@ use crate::ast::{Document, NodeId, Syntax};
 use crate::cache::hex_digest;
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub fn serialize(doc: &Document) -> String {
@@ -80,7 +80,6 @@ impl<'a> Destination<'a> {
                 return Err(conflict());
             }
         }
-        file.rewind()?;
         Ok(Self {
             file,
             original: Some(original),
@@ -130,43 +129,65 @@ impl<'a> Save<'a> {
     }
 
     /// When making a snapshot, return a key only if the bytes changed.
-    /// Stop comparing after the first difference, even across short writes.
+    /// Leave equivalent batches on disk. Only shorten the original file
+    /// after successfully writing the entire new revision.
     pub(crate) fn write(
         self,
         destination: &mut Destination<'_>,
         snapshot: bool,
     ) -> io::Result<(SavedLines, Option<String>)> {
-        destination.file.set_len(0)?;
         let file = SavedFile {
             file: &mut destination.file,
             digest: snapshot.then(Sha256::new),
-            remaining: destination.original,
+            remaining: destination.original.unwrap_or_default(),
+            position: 0,
+            seek: destination.original.is_some(),
+            changed: destination.original.is_none(),
         };
         let mut out = Output::new(BufWriter::with_capacity(128 * 1024, file), self.lines);
         out.nodes(self.doc, self.doc.children(self.doc.root()))?;
-        let file = out.writer.into_inner().map_err(|e| e.into_error())?;
-        let hash = file
+        let written = out.writer.into_inner().map_err(|e| e.into_error())?;
+        let shorter = !written.remaining.is_empty();
+        if shorter {
+            written.file.set_len(written.position)?;
+        }
+        let hash = written
             .digest
-            .filter(|_| file.remaining != Some(&[]))
+            .filter(|_| written.changed || shorter)
             .map(|h| hex_digest(&h.finalize()));
         Ok((out.lines, hash))
     }
 }
 
-// Hash batches, including a short write's exact prefix, rather than
-// keeping a second copy of the document or reopening the saved path.
+// The open file was verified against the original bytes. The output
+// cursor advances through skipped batches too, independently of where
+// verification or the last physical write left the handle.
 struct SavedFile<'a> {
-    remaining: Option<&'a [u8]>,
+    remaining: &'a [u8],
+    position: u64,
+    seek: bool,
+    changed: bool,
     file: &'a mut File,
     digest: Option<Sha256>,
 }
 
 impl Write for SavedFile<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let n = self.file.write(bytes)?;
+        let n = if self.remaining.starts_with(bytes) {
+            self.seek = true;
+            bytes.len()
+        } else {
+            if self.seek {
+                self.file.seek(SeekFrom::Start(self.position))?;
+                self.seek = false;
+            }
+            self.changed = true;
+            self.file.write(bytes)?
+        };
+        self.position += n as u64;
+        self.remaining = self.remaining.get(n..).unwrap_or_default();
         if let Some(hash) = &mut self.digest {
             hash.update(&bytes[..n]);
-            self.remaining = self.remaining.and_then(|old| old.strip_prefix(&bytes[..n]));
         }
         Ok(n)
     }
