@@ -547,4 +547,108 @@ proptest! {
             !fits
         );
     }
+
+    #[test]
+    fn interleaved_label_groups_keep_their_saved_reference_order_even_when_only_one_is_selected(
+        known in 2..10usize,
+        sequence in prop::collection::vec(0..14usize, 5..72),
+        stride in 1..10usize,
+        rank in any::<usize>(),
+        label_pick in any::<bool>(),
+        title in prop::sample::select(vec![
+            "RÉSUMÉ 字",
+            "Chapter & Part",
+            "A tab\tinside",
+            "Straße",
+        ]),
+    ) {
+        let session = MutationSession::new();
+        let name = |n: usize| format!("id{n}X");
+        let mut body = layout("Section", &format!("{title}\n"));
+        let mut groups = vec![Vec::new(); known];
+        let mut missing = Vec::new();
+        let mut refs = Vec::new();
+        for i in 0..known {
+            body.push_str(&layout("Standard", &label(&name(i))));
+        }
+        for (p, block) in sequence.chunks(stride).enumerate() {
+            let mut paragraph = format!("Paragraph {p}🙂\n");
+            for (offset, &n) in block.iter().enumerate() {
+                let nth = known + p * stride + offset + 1;
+                if n < known {
+                    groups[n].push(nth);
+                    refs.push(nth);
+                } else {
+                    missing.push(nth);
+                }
+                paragraph.push_str(&reference(&name(n)));
+            }
+            body.push_str(&layout("Standard", &paragraph));
+        }
+        let file = session.write_lyx("groups.lyx", &body, "\\textclass article\n");
+        let report = outline(&session, &file, &["label"]);
+        let ordinals = |rows: &Value| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v["nth"].as_u64().unwrap() as usize)
+                .collect::<Vec<_>>()
+        };
+        prop_assert_eq!(ordinals(&report["missing"]), missing);
+        prop_assert_eq!(report["references"].as_array().unwrap().len(), 0);
+        for (i, expected) in groups.iter().enumerate() {
+            let row = &report["labels"][i];
+            prop_assert_eq!(&row["key"], &name(i));
+            prop_assert_eq!(&row["use_count"], expected.len());
+            prop_assert_eq!(&ordinals(&row["references"]), expected);
+            for reference in row["references"].as_array().unwrap() {
+                prop_assert!(reference.get("key").is_none());
+                let n = reference["nth"].as_u64().unwrap() as usize - known - 1;
+                let text = reference["excerpt"].as_str().unwrap();
+                let start = reference["start"].as_u64().unwrap() as usize;
+                let end = reference["end"].as_u64().unwrap() as usize;
+                prop_assert_eq!(
+                    text.chars()
+                        .skip(start)
+                        .take(end - start)
+                        .collect::<String>(),
+                    format!("inset[CommandInset ref] ({})", name(sequence[n]))
+                );
+            }
+        }
+        // With the definitions outside the scope, each surviving reference
+        // owns the same target title that the grouped report printed once.
+        let caption = report["labels"][0]["caption"].as_str().unwrap();
+        let by_title = outline(
+            &session,
+            &file,
+            &[
+                "label",
+                "--scope",
+                "inset[CommandInset ref]",
+                "--filter",
+                &caption.to_lowercase(),
+            ],
+        );
+        prop_assert_eq!(ordinals(&by_title["references"]), refs);
+        prop_assert_eq!(&by_title["unused"], &report["unused"]);
+        let pos = if label_pick {
+            rank % known + 1
+        } else {
+            known + rank % sequence.len() + 1
+        };
+        let picked = outline(&session, &file, &["label", "--nth", &pos.to_string()]);
+        if label_pick {
+            prop_assert_eq!(&picked["labels"], &json!([report["labels"][pos - 1]]));
+        } else {
+            let key = sequence[pos - known - 1];
+            let field = if key < known { "references" } else { "missing" };
+            prop_assert_eq!(ordinals(&picked[field]), vec![pos]);
+            prop_assert_eq!(&picked[field][0]["key"], &name(key));
+            if key < known {
+                prop_assert_eq!(&picked[field][0]["target"]["caption"], caption);
+                prop_assert_eq!(&picked[field][0]["target"]["use_count"], groups[key].len());
+            }
+        }
+    }
 }
