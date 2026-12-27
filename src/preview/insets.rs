@@ -2156,7 +2156,10 @@ fn render_graphics(block: NodeId, ctx: &mut RenderCtx<'_>) -> String {
         .unwrap_or(&filename)
         .to_string();
     let mut src_attrs = String::new();
-    let owner = token_owner(ctx, block);
+    let owner = ctx
+        .current_inset
+        .clone()
+        .unwrap_or_else(|| token_owner(ctx, block));
     let id = owner.claim(ctx, None);
     if find_property(ctx.doc(), block, "display").as_deref() == Some("false") {
         return format!(

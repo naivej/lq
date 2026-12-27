@@ -4,7 +4,7 @@ use super::{collect_visible_text, is_zero_length, render_layout_inline, width_to
 use crate::ast::{Document, NodeId, Syntax};
 use crate::preview::flow::flatten_into;
 use crate::preview::inline::{Inline, render_children};
-use crate::preview::mapping::{self, TokenOwner, token_owner, with_layout};
+use crate::preview::mapping::{self, TokenOwner, token_owner};
 use crate::preview::{FlowItem, RenderCtx, escape_live_html};
 use crate::table::{attributes, xml_attr};
 use crate::text_utils::inset_args;
@@ -639,7 +639,7 @@ impl Grid<'_> {
         write!(html, "{}>", id.attrs()).unwrap();
         if let Some(node) = cell.node {
             let start = html.len();
-            write_cell_contents(node, layouts, parent_state, ctx, html);
+            write_cell_contents(node, owner, layouts, parent_state, ctx, html);
             if let Some((plain, pos)) = decimal
                 && let Some(offset) = html[start..].find(&plain)
             {
@@ -723,6 +723,7 @@ pub(super) fn render_tabular(
 
 fn write_cell_contents(
     block: NodeId,
+    first: TokenOwner,
     nested: &[FlowItem],
     parent_state: &Inline<'_>,
     ctx: &mut RenderCtx<'_>,
@@ -738,8 +739,10 @@ fn write_cell_contents(
     } else {
         ""
     };
+    let mut first = Some(first);
     for item in nested {
-        with_layout(ctx, item, |ctx, owner| {
+        let owner = first.take().unwrap_or_else(|| token_owner(ctx, item.node));
+        owner.with_layout(ctx, item, |ctx, owner| {
             let id = owner.claim(ctx, None);
             write!(html, "<span{extra}{}>", id.attrs()).unwrap();
             html.push_str(&render_layout_inline(item.node, ctx, Some(parent_state)));

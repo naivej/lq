@@ -55,6 +55,24 @@ impl TokenOwner {
         }
     }
 
+    /// A table cell and its first paragraph share this address even
+    /// though they have separate elements and IDs.
+    pub(super) fn with_layout<T>(
+        &self,
+        ctx: &mut RenderCtx<'_>,
+        item: &FlowItem,
+        f: impl FnOnce(&mut RenderCtx<'_>, &TokenOwner) -> T,
+    ) -> T {
+        debug_assert_eq!(self.node, Some(item.node));
+        let previous = ctx.current_layout.replace(self.clone());
+        let previous_title = ctx.in_title;
+        ctx.in_title |= item.style.in_title;
+        let out = f(ctx, self);
+        ctx.in_title = previous_title;
+        ctx.current_layout = previous;
+        out
+    }
+
     /// Assign the DOM identity and publish its saved location together.
     /// An occupied heading slug falls back to the ordinary token sequence.
     pub(super) fn claim(&self, ctx: &mut RenderCtx<'_>, preferred: Option<&str>) -> OwnerId {
@@ -123,13 +141,7 @@ pub(crate) fn with_layout<T>(
     f: impl FnOnce(&mut RenderCtx<'_>, &TokenOwner) -> T,
 ) -> T {
     let owner = token_owner(ctx, item.node);
-    let previous = ctx.current_layout.replace(owner.clone());
-    let previous_title = ctx.in_title;
-    ctx.in_title |= item.style.in_title;
-    let out = f(ctx, &owner);
-    ctx.in_title = previous_title;
-    ctx.current_layout = previous;
-    out
+    owner.with_layout(ctx, item, f)
 }
 
 pub(crate) fn layout_slug(name: &str) -> String {
