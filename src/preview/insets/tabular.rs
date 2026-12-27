@@ -264,7 +264,7 @@ fn lyx_paint_color(name: &str) -> Option<String> {
     if n.is_empty() || n.eq_ignore_ascii_case("default") || n.eq_ignore_ascii_case("none") {
         return None;
     }
-    Some(mapping::css_lyx_color(n))
+    Some(mapping::css_lyx_color(n).into_owned())
 }
 
 fn row_space_css(value: Option<&str>) -> Option<&str> {

@@ -6,6 +6,7 @@ use super::{FlowItem, ForeignInclude, RenderCtx, escape_live_html};
 use crate::address::{QueryIndex, Selector};
 use crate::ast::{Document, NodeId, Syntax};
 use crate::text_utils::header_value;
+use std::borrow::Cow;
 
 pub(crate) fn inset_kind(ast: &Document, block: NodeId) -> String {
     crate::text_utils::inset_args(ast, block)
@@ -207,42 +208,40 @@ pub(crate) fn is_omitted_inset_kind(kind: &str) -> bool {
         || kind.starts_with("Phantom ")
 }
 
-pub(crate) fn css_lyx_color(name: &str) -> String {
-    let lower = name.trim().to_ascii_lowercase();
-    let key = lower
-        .strip_prefix("svg:")
-        .or_else(|| lower.strip_prefix("dvips:"))
-        .unwrap_or(&lower);
-    match key {
-        "red" => "red".into(),
-        "green" => "green".into(),
-        "blue" => "blue".into(),
-        "cyan" => "cyan".into(),
-        "magenta" => "magenta".into(),
-        "yellow" => "yellow".into(),
-        "black" => "black".into(),
-        "white" => "white".into(),
-        "brown" => "brown".into(),
-        "gray" | "grey" => "gray".into(),
-        "darkgray" => "#404040".into(),
-        "lightgray" => "#c0c0c0".into(),
-        "lime" => "lime".into(),
-        "olive" => "olive".into(),
-        "orange" => "orange".into(),
-        "pink" => "pink".into(),
-        "purple" => "purple".into(),
-        "teal" => "teal".into(),
-        "violet" => "violet".into(),
-        "darkred" => "#8b0000".into(),
-        "darkgreen" => "#008000".into(),
-        "darkblue" => "#00008b".into(),
-        other => other.to_string(),
+// The spelling in a saved file is usually already the normalized value.
+// Let nested font runs refer to that spelling for their entire lifetime.
+fn lowercase(s: &str) -> Cow<'_, str> {
+    if s.as_bytes().iter().any(u8::is_ascii_uppercase) {
+        s.to_ascii_lowercase().into()
+    } else {
+        s.into()
     }
 }
 
-pub(crate) fn html_lang_from_lyx(name: &str) -> String {
-    let key = name.trim().to_ascii_lowercase();
-    match key.as_str() {
+pub(crate) fn css_lyx_color(name: &str) -> Cow<'_, str> {
+    let name = name.trim();
+    let lower = lowercase(match name.split_once(':') {
+        Some((palette, key))
+            if palette.eq_ignore_ascii_case("svg") || palette.eq_ignore_ascii_case("dvips") =>
+        {
+            key
+        }
+        _ => name,
+    });
+    match lower.as_ref() {
+        "grey" => "gray".into(),
+        "darkgray" => "#404040".into(),
+        "lightgray" => "#c0c0c0".into(),
+        "darkred" => "#8b0000".into(),
+        "darkgreen" => "#008000".into(),
+        "darkblue" => "#00008b".into(),
+        _ => lower,
+    }
+}
+
+pub(crate) fn html_lang_from_lyx(name: &str) -> Cow<'_, str> {
+    let key = lowercase(name.trim());
+    match key.as_ref() {
         "english" => "en".into(),
         "american" => "en-US".into(),
         "british" => "en-GB".into(),
@@ -279,7 +278,7 @@ pub(crate) fn html_lang_from_lyx(name: &str) -> String {
 }
 
 pub(crate) fn font_size_css(size: &str) -> Option<&'static str> {
-    Some(match size {
+    Some(match lowercase(size).as_ref() {
         "tiny" | "scriptsize" | "footnotesize" => "x-small",
         "small" => "small",
         "large" => "large",

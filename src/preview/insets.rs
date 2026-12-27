@@ -2869,9 +2869,7 @@ fn layout_font_style(font: Option<&crate::schema::LayoutFont>) -> String {
     } else if family == "sans" {
         parts.push("font-family:sans-serif".into());
     }
-    if let Some(css) =
-        mapping::font_size_css(&font.size.as_deref().unwrap_or("").to_ascii_lowercase())
-    {
+    if let Some(css) = mapping::font_size_css(font.size.as_deref().unwrap_or("")) {
         parts.push(format!("font-size:{css}"));
     }
     if parts.is_empty() {
