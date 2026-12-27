@@ -408,6 +408,7 @@ proptest! {
 
     #[test]
     fn document_lookup_finds_only_bibliography_parameters_before_nested_blocks(
+        padding in prop::sample::select(vec![0usize, 262_100, 524_160, 320_000]),
         paragraphs in 0..30usize,
         depth in 0..5usize,
         property in any::<bool>(),
@@ -425,6 +426,14 @@ proptest! {
             ))
             .replace("\\end_inset\n\\end_layout\n\\end_body",
                 "\\begin_layout Plain Layout\nbibfiles \"later\"\n\\end_layout\n\\end_inset\n\\end_layout\n\\end_body");
+        source = source.replace(
+            "LatexCommand bibtex",
+            &format!(
+                "LatexCommand bibtex\n{}\n{}",
+                " ".repeat(padding / 2),
+                "x".repeat(padding - padding / 2)
+            ),
+        );
         if property {
             source = source.replace("bibfiles \"good\"", "\\bibfiles good");
         }

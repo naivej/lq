@@ -2,7 +2,7 @@
 
 use crate::ast::{Document, NodeId, Syntax};
 use std::collections::HashMap;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 
 pub(crate) mod branches;
 pub(crate) mod direct;
@@ -469,20 +469,25 @@ fn text_parameter<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     )
 }
 
-pub(crate) fn inset_param<'a>(doc: &'a Document, node: NodeId, key: &str) -> Option<&'a str> {
-    for &child in doc.children(node) {
-        match doc.kind(child) {
-            Syntax::Block { .. } => break,
-            Syntax::Property { key: k, value } if k == key => return value,
-            Syntax::Text(text) => {
-                if let Some(value) = text_parameter(text, key) {
-                    return (!value.is_empty()).then_some(value);
-                }
-            }
-            _ => {}
+/// Only the parameter prefix of an inset can contain settings. A blank
+/// value also ends the lookup, even if a later line uses the same key.
+pub(crate) fn inset_parameter<'a>(kind: Syntax<'a>, key: &str) -> ControlFlow<Option<&'a str>> {
+    match kind {
+        Syntax::Block { .. } => ControlFlow::Break(None),
+        Syntax::Property { key: k, value } if k == key => ControlFlow::Break(value),
+        Syntax::Text(text) if let Some(value) = text_parameter(text, key) => {
+            ControlFlow::Break((!value.is_empty()).then_some(value))
         }
+        _ => ControlFlow::Continue(()),
     }
-    None
+}
+
+pub(crate) fn inset_param<'a>(doc: &'a Document, node: NodeId, key: &str) -> Option<&'a str> {
+    doc.children(node)
+        .iter()
+        .try_for_each(|&child| inset_parameter(doc.kind(child), key))
+        .break_value()
+        .flatten()
 }
 
 /// Each owner is searched independently. Insets contribute child paragraphs only.

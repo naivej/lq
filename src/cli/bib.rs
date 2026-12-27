@@ -1,15 +1,18 @@
 //! `lq bib` (Deno `cli.ts` bib branches).
 
-use super::common::{CliError, ParsedArgs, Sequence, print_json, read_lyx_source};
-use super::projection::visit_selected;
+use super::common::{
+    CliError, ParsedArgs, Sequence, print_json, read_lyx_source, visit_lyx_windows,
+};
+use crate::ast::Syntax;
 use crate::bib::{bibliography_filenames, for_each_record};
+use crate::parser::visit_document;
 use crate::paths::resolve_document_asset;
-use crate::query::ScanPlan;
-use crate::text_utils::inset_param;
+use crate::text_utils::inset_parameter;
 use regex::RegexSetBuilder;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 fn search_filter(search: Option<&str>) -> Result<impl Fn([&str; 4]) -> bool, CliError> {
@@ -129,20 +132,42 @@ fn lyx_dir(file_path: &str) -> PathBuf {
     abs.parent().map(Path::to_path_buf).unwrap_or(abs)
 }
 
-fn collect_bib_paths(file_path: &str) -> Result<Vec<PathBuf>, CliError> {
-    let source = read_lyx_source(file_path)?;
-    let plan =
-        ScanPlan::parse("inset[CommandInset bibtex]", false).expect("a structural inset selector");
-    let selected = plan.direct().expect("an inset match is decided on entry");
-    let mut found = false;
-    let mut databases = Vec::new();
-    visit_selected(&source, &selected, |doc, node, _| {
-        found = true;
-        if let Some(value) = inset_param(doc, node, "bibfiles") {
-            databases.push(value.to_owned());
+#[derive(Default)]
+struct BibFiles {
+    found: bool,
+    parameters: Option<usize>,
+    databases: Vec<String>,
+}
+
+impl BibFiles {
+    fn visit(&mut self, depth: usize, kind: Syntax<'_>) {
+        if self.parameters == Some(depth) {
+            if let ControlFlow::Break(value) = inset_parameter(kind, "bibfiles") {
+                self.databases.extend(value.map(str::to_owned));
+                self.parameters = None;
+            }
+        } else {
+            self.parameters = None;
         }
-    })?;
-    if !found {
+        if kind.inset_args() == Some("CommandInset bibtex") {
+            self.found = true;
+            self.parameters = Some(depth + 1);
+        }
+    }
+}
+
+fn collect_bib_paths(file_path: &str) -> Result<Vec<PathBuf>, CliError> {
+    let mut references = BibFiles::default();
+    if !visit_lyx_windows(file_path, false, |window| {
+        window.visit(|depth, _, kind| references.visit(depth, kind))
+    })? {
+        references = BibFiles::default();
+        visit_document(&read_lyx_source(file_path)?, |depth, _, kind| {
+            references.visit(depth, kind)
+        })
+        .map_err(|e| CliError::new("PARSE_ERROR", e.message))?;
+    }
+    if !references.found {
         return Err(CliError::new(
             "NO_BIBLIO",
             format!(
@@ -152,7 +177,7 @@ fn collect_bib_paths(file_path: &str) -> Result<Vec<PathBuf>, CliError> {
     }
     let lyx_dir = lyx_dir(file_path);
     let mut bib_paths = Vec::new();
-    for value in databases {
+    for value in references.databases {
         bib_paths.extend(
             bibliography_filenames(&value, |name| {
                 resolve_document_asset(name, [lyx_dir.as_path()]).is_file()
