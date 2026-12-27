@@ -64,35 +64,44 @@ impl<'a> Save<'a> {
         Ok(Self { doc, lines })
     }
 
+    /// When making a snapshot, return a key only if the bytes changed.
+    /// Stop comparing after the first difference, even across short writes.
     pub(crate) fn write(
         self,
         path: &Path,
         snapshot: bool,
+        input: Option<&str>,
     ) -> io::Result<(SavedLines, Option<String>)> {
         let file = SavedFile {
             file: File::create(path)?,
             digest: snapshot.then(Sha256::new),
+            remaining: input.map(str::as_bytes),
         };
         let mut out = Output::new(BufWriter::with_capacity(128 * 1024, file), self.lines);
         out.nodes(self.doc, self.doc.children(self.doc.root()))?;
         let file = out.writer.into_inner().map_err(|e| e.into_error())?;
-        let hash = file.digest.map(|h| hex_digest(&h.finalize()));
+        let hash = file
+            .digest
+            .filter(|_| file.remaining != Some(&[]))
+            .map(|h| hex_digest(&h.finalize()));
         Ok((out.lines, hash))
     }
 }
 
 // Hash batches, including a short write's exact prefix, rather than
 // keeping a second copy of the document or reopening the saved path.
-struct SavedFile {
+struct SavedFile<'a> {
+    remaining: Option<&'a [u8]>,
     file: File,
     digest: Option<Sha256>,
 }
 
-impl Write for SavedFile {
+impl Write for SavedFile<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let n = self.file.write(bytes)?;
         if let Some(hash) = &mut self.digest {
             hash.update(&bytes[..n]);
+            self.remaining = self.remaining.and_then(|old| old.strip_prefix(&bytes[..n]));
         }
         Ok(n)
     }

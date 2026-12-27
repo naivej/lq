@@ -55,7 +55,7 @@ struct ResultEnvelope {
 
 pub fn run_table(
     doc: &mut Document,
-    env: &MutationEnv<'_>,
+    mut env: MutationEnv<'_>,
     config: &UserConfig,
 ) -> Result<(), CliError> {
     let (selector, operation) = parse_positionals(env.rest)?;
@@ -109,23 +109,28 @@ pub fn run_table(
         index,
         data: data.as_deref(),
     };
+    let refresh = |doc: &mut Document, env: &mut MutationEnv<'_>| -> Result<(), CliError> {
+        handle_refresh_pre(env.file_path, env.refresh)?;
+        let loaded = load_lyx_full(env.file_path, false)?;
+        *doc = loaded.ast;
+        env.input = loaded.text;
+        Ok(())
+    };
     let save_reload = env.refresh == RefreshMode::SaveReload;
     if save_reload && operation.is_some_and(|op| op != "set") {
-        handle_refresh_pre(env.file_path, env.refresh)?;
-        *doc = load_lyx_full(env.file_path, false)?.ast;
+        refresh(doc, &mut env)?;
     }
-    let mut result = execute(doc, env, config, &request)?;
+    let mut result = execute(doc, &env, config, &request)?;
     if save_reload && operation == Some("set") && result.snapshots.is_some() {
-        handle_refresh_pre(env.file_path, env.refresh)?;
         // Reapply against the saved buffer. The payload, including stdin, is read once.
-        *doc = load_lyx_full(env.file_path, false)?.ast;
-        result = execute(doc, env, config, &request)?;
+        refresh(doc, &mut env)?;
+        result = execute(doc, &env, config, &request)?;
     }
     for warning in result.warnings {
         push_warning(warning);
     }
     let line = match result.snapshots {
-        Some(pre) => commit_and_refresh(doc, &pre, env)?.line(result.grid),
+        Some(pre) => commit_and_refresh(doc, &pre, &env)?.line(result.grid),
         None => env
             .source_lines
             .then_some(&*doc)

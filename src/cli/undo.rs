@@ -480,7 +480,7 @@ fn snapshot_undo(doc: &mut Document, env: &MutationEnv<'_>) -> Result<(), CliErr
             let revision = Save::prepare(doc, env.source_lines)
                 .map_err(|error| CliError::new("WRITE_ERROR", error.to_string()))?;
             let (lines, _) = revision
-                .write(Path::new(env.file_path), false)
+                .write(Path::new(env.file_path), false, None)
                 .map_err(|e| {
                     CliError::new(
                         "WRITE_ERROR",

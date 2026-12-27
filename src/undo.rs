@@ -253,6 +253,16 @@ impl PendingSnapshot {
     }
 }
 
+// With few snapshots we can read the owners directly. Only pay for a
+// second whole-document digest when it can avoid a large directory scan.
+// The probe is a hint outside the lock. Publication always verifies ownership.
+fn previous_key(input: &str, state: &StatePaths) -> Option<String> {
+    if input.len() > 256 * 1024 && std::fs::read_dir(&state.undo).ok()?.nth(8).is_none() {
+        return None;
+    }
+    Some(hash_text(input))
+}
+
 // One-level undo means the pre-edit bytes identify the only snapshot to
 // prune on a consecutive save. Recheck its owner, including the alternate
 // slot for a different document with the same content. An external change
@@ -353,15 +363,19 @@ pub(crate) fn commit_mutation_with_lines(
     pre_snapshots: &[SnapshotEntry],
     state: &StatePaths,
     source_lines: bool,
-    before: Option<&str>,
+    input: Option<&str>,
 ) -> std::io::Result<(CommitResult, SavedLines)> {
     let revision = Save::prepare(doc, source_lines)?;
     let pending = PendingSnapshot::prepare(doc, file_path, pre_snapshots, state).ok();
-    let (lines, hash) = revision.write(file_path, pending.is_some())?;
-    let snapshot_ok = pending.zip(hash).is_some_and(|(snapshot, hash)| {
+    let (lines, hash) = revision.write(file_path, pending.is_some(), input)?;
+    let snapshot_ok = pending.is_some_and(|snapshot| {
         // Retrying the same edit can leave the file byte-identical.
         // Keep the last useful snapshot, including its original owner.
-        before == Some(hash.as_str()) || snapshot.publish(&hash, before, state).is_ok()
+        let Some(hash) = hash else {
+            return true;
+        };
+        let hint = input.and_then(|input| previous_key(input, state));
+        snapshot.publish(&hash, hint.as_deref(), state).is_ok()
     });
     Ok((CommitResult { snapshot_ok }, lines))
 }

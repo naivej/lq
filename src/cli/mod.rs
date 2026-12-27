@@ -338,13 +338,6 @@ or create a local .lq directory and run the command from that project.",
         return preview::run_preview(file_path, loaded, &user_config, &state_paths);
     }
     let mut ast = loaded.ast;
-    // A table operation can ask LyX to save and then reload the document
-    // after parsing its arguments. Only use the hash of a known input.
-    let previous_hash = (is_mutation
-        && !(command == "table" && refresh_mode == RefreshMode::SaveReload)
-        && !(command == "undo" && selector.is_none()))
-    .then(|| crate::cache::hash_text(&loaded.text));
-    drop(loaded.text);
 
     if command == "schema" {
         return schema::run_schema(&ast, &user_config);
@@ -416,7 +409,7 @@ or create a local .lq directory and run the command from that project.",
 
     let env = MutationEnv {
         file_path,
-        previous_hash: previous_hash.as_deref(),
+        input: loaded.text,
         selector,
         rest: rest_args,
         flags: &parsed,
@@ -430,7 +423,7 @@ or create a local .lq directory and run the command from that project.",
     };
 
     match command {
-        "table" => table::run_table(&mut ast, &env, &user_config)?,
+        "table" => table::run_table(&mut ast, env, &user_config)?,
         "set" => set::run_set(&mut ast, &nodes, &env, &text_parents)?,
         "delete" => delete::run_delete(&mut ast, &nodes, &env)?,
         "insert" => insert::run_insert(&mut ast, &nodes, &env, &user_config)?,
