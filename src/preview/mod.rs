@@ -646,7 +646,11 @@ pub(crate) struct PreviewSourceOptions {
 pub(crate) enum PreviewAssetOutput<'a> {
     Embedded,
     Directory(&'a Path),
-    Stream(&'a Path, &'a mut dyn FnMut(&str)),
+    Stream {
+        dir: &'a Path,
+        previous: Option<&'a str>,
+        send: &'a mut dyn FnMut(&str),
+    },
     LegacyCache(&'a Path),
 }
 
@@ -713,10 +717,19 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     let mut rasters = graphics::RasterImages::new(
         raster_dir,
         match asset_output {
-            PreviewAssetOutput::Directory(dir) | PreviewAssetOutput::Stream(dir, _) => Some(dir),
+            PreviewAssetOutput::Directory(dir) | PreviewAssetOutput::Stream { dir, .. } => {
+                Some(dir)
+            }
             _ => None,
         },
     );
+    if let PreviewAssetOutput::Stream {
+        previous: Some(leaf),
+        ..
+    } = asset_output
+    {
+        rasters.reuse_previous(leaf);
+    }
     if let PreviewAssetOutput::LegacyCache(cache) = asset_output
         && let Some(document) = options.file_path.as_deref()
     {
@@ -784,7 +797,7 @@ fn render_html<T: From<PreviewTokens>, C: From<PreviewChanges>>(
     let mut page = fragment::Page {
         buffer: format!("<article{}>", article_par_attrs(ast, ctx.par_indent)).into(),
         send: match asset_output {
-            PreviewAssetOutput::Stream(_, send) => Some(send),
+            PreviewAssetOutput::Stream { send, .. } => Some(send),
             _ => None,
         },
     };

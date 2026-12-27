@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { COLUMN_FORMAT } from "./previewTokens";
 import { AdapterError, parseLiveStdout, type LiveRender } from "./previewSession";
 
@@ -32,6 +32,7 @@ export function runLivePreview(
   maxStderrBytes = DEFAULT_MAX_STDERR_BYTES,
   spawnFn: SpawnFn = spawn,
   assetDir?: string,
+  previousAssets?: string,
 ): Promise<LiveRender> {
   return new Promise((resolve, reject) => {
     const cancelled = () => new AdapterError("CANCELLED", "Preview superseded or panel closed.");
@@ -51,7 +52,13 @@ export function runLivePreview(
         cwd: dirname(filePath),
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
-        ...(assetDir ? { env: { ...process.env, LQ_PREVIEW_ASSET_DIR: assetDir, LQ_PREVIEW_FORMAT: COLUMN_FORMAT, LQ_PREVIEW_HTML: "raw-1" } } : {}),
+        ...(assetDir ? { env: {
+          ...process.env,
+          LQ_PREVIEW_ASSET_DIR: assetDir,
+          LQ_PREVIEW_PREVIOUS_ASSETS: previousAssets ? basename(previousAssets) : "",
+          LQ_PREVIEW_FORMAT: COLUMN_FORMAT,
+          LQ_PREVIEW_HTML: "raw-1",
+        } } : {}),
       });
     } catch (error) {
       reject(new AdapterError("MISSING_BINARY", missingBinaryMessage(lqPath, error)));

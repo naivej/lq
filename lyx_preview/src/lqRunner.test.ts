@@ -104,6 +104,7 @@ describe("runLivePreview", () => {
         assert.equal(options.env?.LQ_PREVIEW_ASSET_DIR, dir);
         assert.equal(options.env?.LQ_PREVIEW_FORMAT, "lyx-preview/columns-1");
         assert.equal(options.env?.LQ_PREVIEW_HTML, "raw-1");
+        assert.equal(options.env?.LQ_PREVIEW_PREVIOUS_ASSETS, "");
         const child = base(command, args, options);
         child.once("close", () => { closed = true; });
         return child;
@@ -238,8 +239,15 @@ describe("Preview transport properties", () => {
         const payload = Buffer.from(variant === "legacy" ? VALID_PAYLOAD :
           body + (variant === "truncated" ? metadata.slice(0,-1) : metadata) + (variant === "extra" ? "\0" : "") + "\n");
         const p = pipe();
+        const previous = "render-" + step;
+        let source: string | undefined;
+        const launch: SpawnFn = (cmd,args,options) => {
+          source = options.env?.LQ_PREVIEW_PREVIOUS_ASSETS;
+          return p.spawn(cmd,args,options);
+        };
         const result = runLivePreview("lq","sample.lyx",5000,undefined,
-          payload.length - Number(variant === "limit"), 256, p.spawn, "assets");
+          payload.length - Number(variant === "limit"), 256, launch, join(tmpdir(),"assets"), join(tmpdir(),previous));
+        assert.equal(source, previous);
         for (let i=0; i<payload.length; i+=step) p.stdout.write(payload.subarray(i,i+step));
         p.close();
         if (variant === "ok") {

@@ -25,6 +25,56 @@ pub(super) fn validated_png_width(mut png: impl BufRead + Seek, size: u64) -> Op
     (png.stream_position().ok()? == size).then_some(width)
 }
 
+/// A file in a panel's private directory survives eviction from the
+/// document cache. Only link between two generations under that panel
+/// root, never to the workspace or the persistent cache.
+pub(super) struct RenderAssets {
+    pub dir: PathBuf,
+    previous: Option<PathBuf>,
+}
+
+impl RenderAssets {
+    pub fn new(path: &Path) -> Self {
+        Self {
+            dir: path.to_owned(),
+            previous: None,
+        }
+    }
+
+    pub fn reuse_previous(&mut self, leaf: &str) {
+        fn generation(name: &str) -> bool {
+            name.strip_prefix("render-")
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        }
+        if generation(leaf)
+            && let Some(current) = self.dir.file_name().and_then(|s| s.to_str())
+            && generation(current)
+            && !current.eq_ignore_ascii_case(leaf)
+        {
+            self.previous = Some(self.dir.with_file_name(leaf));
+        }
+    }
+
+    pub fn link_previous(&self, dest: &Path) -> Option<RasterFile> {
+        let dir = self.previous.as_ref()?;
+        let source = dir.join(dest.file_name()?);
+        if !dir.symlink_metadata().ok()?.is_dir()
+            || !self.dir.symlink_metadata().ok()?.is_dir()
+            || !source.symlink_metadata().ok()?.is_file()
+        {
+            return None;
+        }
+        // The previous page might be retired while a cancelled process
+        // is still running. Validate our own link after taking it.
+        fs::hard_link(source, dest).ok()?;
+        let raster = open_cached_raster(dest);
+        if raster.is_none() {
+            let _ = fs::remove_file(dest);
+        }
+        raster
+    }
+}
+
 pub(super) struct RasterFile {
     file: File,
     pub len: u64,

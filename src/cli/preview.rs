@@ -44,6 +44,7 @@ pub fn run_preview(
     let columns =
         asset_dir.is_some() && env::var("LQ_PREVIEW_FORMAT").as_deref() == Ok(COLUMN_FORMAT);
     let stream = columns && env::var("LQ_PREVIEW_HTML").as_deref() == Ok("raw-1");
+    let previous = env::var("LQ_PREVIEW_PREVIOUS_ASSETS").ok();
     let rendered = with_render_stack(&ast, || {
         let mut html_bytes = 0;
         let mut send = |html: &str| {
@@ -51,7 +52,11 @@ pub fn run_preview(
             html_bytes += html.len();
         };
         let assets = match asset_dir.as_deref() {
-            Some(dir) if stream => PreviewAssetOutput::Stream(dir, &mut send),
+            Some(dir) if stream => PreviewAssetOutput::Stream {
+                dir,
+                previous: previous.as_deref(),
+                send: &mut send,
+            },
             Some(dir) => PreviewAssetOutput::Directory(dir),
             None => PreviewAssetOutput::LegacyCache(&state.cache),
         };

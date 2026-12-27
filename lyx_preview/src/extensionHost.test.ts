@@ -46,7 +46,7 @@ const treeReveals: any[][] = [];
 let outlineProvider: vscode.TreeDataProvider<vscode.TreeItem>;
 let provider: vscode.CustomTextEditorProvider;
 let providerOptions: any;
-let pending: ((file: string, assetDir: string | undefined) => Promise<LiveRender>) | undefined;
+let pending: ((file: string, assetDir: string | undefined, previous?: string) => Promise<LiveRender>) | undefined;
 const context = { subscriptions: [] as any[] };
 const windowHost: any = {
   activeTextEditor: undefined,
@@ -107,8 +107,8 @@ try {
     if (request === "./lqClient") return { ensureCompanionLq: async () => {}, discoverLqBinary: () => "fake-lq" };
     if (request === "./lqRunner") return { runLivePreview: async (
       _exe: string, file: string, _timeout: number, _signal: AbortSignal,
-      _stdout: undefined, _stderr: undefined, _spawn: undefined, assetDir?: string,
-    ) => { rendered.push(file); return pending ? pending(file, assetDir) : render(file); } };
+      _stdout: undefined, _stderr: undefined, _spawn: undefined, assetDir?: string, previous?: string,
+    ) => { rendered.push(file); return pending ? pending(file, assetDir, previous) : render(file); } };
     if (request === "./liveSelection") return { ...liveSelection, LiveSelectionPersister: class {
       persist(file: string, record: liveSelection.LiveSelectionRecord | undefined) {
         persisted.push(file);
@@ -342,7 +342,9 @@ describe("native Preview provider and commands", () => {
 
   it("keeps displayed rasters through failed and concurrent renders, then retires them on replacement or close", async () => {
     const dirs: string[] = [];
-    pending = async (file, dir) => {
+    const sources: (string | undefined)[] = [];
+    pending = async (file, dir, previous) => {
+      sources.push(previous);
       if (!dir) throw new Error("missing preview asset directory");
       dirs.push(dir);
       const asset = join(dir, "converted.png");
@@ -375,6 +377,7 @@ describe("native Preview provider and commands", () => {
     await doc.save();
     await new Promise<void>(done => setImmediate(done));
     assert.equal(first.webview.options, options);
+    assert.deepEqual(sources, [undefined, undefined, dirs[0], dirs[0]]);
     assert.equal(dirname(dirs[3]),dirname(dirs[0]));
     assert.notEqual(dirs[3],dirs[0]);
     assert.ok(hasRoot(first, dirname(dirs[3])));
@@ -943,7 +946,9 @@ describe("native Preview provider and commands", () => {
       const splits = Array.from({ length: count }, (_, i) => panel(i === 0));
       const dirs: string[] = [];
       const finishes: (() => void)[] = [];
-      pending = (file, dir) => new Promise<LiveRender>(done => {
+      const previous: (string | undefined)[] = [];
+      pending = (file, dir, source) => new Promise<LiveRender>(done => {
+        previous.push(source);
         dirs.push(dir!);
         const name = "revision " + dirs.length;
         finishes.push(() => {
@@ -965,6 +970,7 @@ describe("native Preview provider and commands", () => {
         await doc.save();
         await new Promise<void>(done => setImmediate(done));
         assert.equal(dirs.length, 2);
+        assert.deepEqual(previous, [undefined, dirs[0]]);
         assert.equal(splits[0]!.webview.html, before, "keep the current webview during refresh");
         splits[0]!.message.fire({ type: "ready" });
         for (const p of splits) assert.deepEqual(p.webview.messages.at(-1), { type: "pending" });

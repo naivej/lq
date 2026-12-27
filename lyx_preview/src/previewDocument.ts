@@ -179,7 +179,7 @@ export class PreviewDocument {
       this.root ??= mkdtempSync(join(tmpdir(), "lyx-preview-"));
       directory = mkdtempSync(join(this.root, "render-"));
       const render = await runLivePreview(
-        path, this.filePath, timeoutMs, abort.signal, undefined, undefined, undefined, directory,
+        path, this.filePath, timeoutMs, abort.signal, undefined, undefined, undefined, directory, this.assetDir,
       );
       const prior = this.session.lastValid;
       if (abort.signal.aborted || !this.session.applySuccess(generation, render)) return;

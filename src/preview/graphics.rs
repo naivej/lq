@@ -2,7 +2,7 @@
 
 mod files;
 mod icons;
-use files::{PendingRaster, open_cached_raster, publish_raster, validated_png_width};
+use files::{PendingRaster, RenderAssets, open_cached_raster, publish_raster, validated_png_width};
 pub(crate) use icons::Icons;
 
 use super::insets::{graphic_file_attrs, graphic_inline_attrs};
@@ -200,7 +200,7 @@ impl RasterImage {
 
 pub(crate) struct RasterImages {
     cache_dir: Option<PathBuf>,
-    asset_dir: Option<PathBuf>,
+    assets: Option<RenderAssets>,
     max_entries: usize,
     memo: HashMap<PathBuf, Option<RasterImage>>,
     legacy: Option<LegacyRasters>,
@@ -211,10 +211,18 @@ impl RasterImages {
         let max_entries = max_cache_entries();
         Self {
             cache_dir: cache_dir.filter(|_| max_entries > 0),
-            asset_dir: asset_dir.map(Path::to_path_buf),
+            assets: asset_dir.map(RenderAssets::new),
             max_entries,
             memo: HashMap::new(),
             legacy: None,
+        }
+    }
+
+    pub(crate) fn reuse_previous(&mut self, leaf: &str) {
+        if self.max_entries > 0
+            && let Some(assets) = &mut self.assets
+        {
+            assets.reuse_previous(leaf);
         }
     }
 
@@ -243,7 +251,7 @@ impl RasterImages {
                     source,
                     magick,
                     self.cache_dir.as_deref(),
-                    self.asset_dir.as_deref(),
+                    self.assets.as_ref(),
                     self.max_entries,
                     self.legacy.as_mut(),
                 )
@@ -271,21 +279,21 @@ fn resolve_raster(
     source: &Path,
     magick: Option<&Path>,
     cache_dir: Option<&Path>,
-    asset_dir: Option<&Path>,
+    assets: Option<&RenderAssets>,
     max_entries: usize,
     mut legacy: Option<&mut LegacyRasters>,
 ) -> Option<RasterImage> {
     if !source.is_file() {
         return None;
     }
-    let filename = (cache_dir.is_some() || asset_dir.is_some() || legacy.is_some())
+    let filename = (cache_dir.is_some() || assets.is_some() || legacy.is_some())
         .then(|| raster_name(source))
         .flatten();
-    let asset = asset_dir
+    let asset = assets
         .zip(filename.as_deref())
-        .map(|(dir, name)| dir.join(name));
+        .map(|(assets, name)| assets.dir.join(name));
     if let Some(path) = &asset
-        && let Some(file) = open_cached_raster(path)
+        && let Some(file) = open_cached_raster(path).or_else(|| assets?.link_previous(path))
     {
         return Some(RasterImage::file(path.clone(), file.width));
     }
@@ -338,8 +346,8 @@ fn resolve_raster(
         // images, even when a directory is blocked by a regular file.
         let png = magick_png_bytes(source, magick)?;
         let width = validated_png_width(Cursor::new(&png), png.len() as u64)?;
-        if let Some(dir) = asset_dir {
-            let asset = dir.join(
+        if let Some(assets) = assets {
+            let asset = assets.dir.join(
                 filename
                     .clone()
                     .unwrap_or_else(|| format!("{}-{RASTER_RECIPE}.png", hash_bytes(&png))),
@@ -681,6 +689,66 @@ mod tests {
             let _ = fs::remove_dir_all(&dir);
             prop_assert!(warnings.finish().is_empty());
             prop_assert_eq!(html, format!("<template data-lq-icons>{}</template>", expected.join("\n")));
+        }
+
+        #[test]
+        fn only_valid_requested_rasters_follow_the_displayed_revision(
+            change in prop::sample::select(vec!["same", "same", "modified", "truncated", "disabled", "escape", "locked"]),
+            bytes in prop::collection::vec(any::<u8>(), 1..256),
+            cut in 0..PNG_FIXTURE.len(),
+        ) {
+            let base = temp_dir("displayed");
+            let cache = base.join("cache");
+            let dir = base.join("doc");
+            let previous = dir.join("render-held");
+            let fresh = dir.join("render-next");
+            fs::create_dir_all(&previous).unwrap();
+            fs::create_dir(&fresh).unwrap();
+            fs::create_dir(&cache).unwrap();
+            let source = base.join("shown.eps");
+            fs::write(&source, &bytes).unwrap();
+            let original = raster_name(&source).unwrap();
+            let prior = previous.join(&original);
+            let existing = if change == "truncated" { &PNG_FIXTURE[..cut] } else { PNG_FIXTURE };
+            fs::write(&prior, existing).unwrap();
+            fs::write(previous.join("unused.png"), PNG_FIXTURE).unwrap();
+            let links = fs::hard_link(&prior, base.join("probe")).is_ok();
+            if change == "modified" {
+                let mut updated = bytes;
+                updated[0] ^= 1;
+                fs::write(&source, updated).unwrap();
+            }
+            let name = raster_name(&source).unwrap();
+            let output = fresh.join(&name);
+            let allowed = change == "same" && links;
+            if change == "locked" {
+                fs::write(&output, b"invalid").unwrap();
+            }
+            let mut next = RasterImages::new(Some(cache.clone()), Some(&fresh));
+            if change == "disabled" {
+                next.max_entries = 0;
+                next.cache_dir = None;
+            }
+            let leaf = if change == "escape" { "../doc/render-held" } else { "render-held" };
+            next.reuse_previous(leaf);
+            if !allowed && change != "disabled" {
+                let mut no_cache = RasterImages::new(None, Some(&fresh));
+                no_cache.reuse_previous(leaf);
+                prop_assert!(no_cache.get(&source, None).is_none());
+                // The normal cache must remain usable, even after a failed link.
+                fs::write(cache.join(&name), PNG_FIXTURE).unwrap();
+            }
+            let image = next.get(&source, None);
+            prop_assert_eq!(image.is_some(), change != "disabled");
+            prop_assert_eq!(fs::read(&prior).unwrap(), existing);
+            prop_assert!(!fresh.join("unused.png").exists());
+            fs::remove_dir_all(&previous).unwrap();
+            if let Some(image) = image {
+                prop_assert!(matches!(&image.source,RasterSource::File(p) if p == &output));
+                prop_assert_eq!(fs::read(&output).unwrap(), PNG_FIXTURE);
+                prop_assert_eq!(fs::read_dir(&fresh).unwrap().count(), 1);
+            }
+            fs::remove_dir_all(base).unwrap();
         }
 
         // Cached data is never a partial frame. A corrupt entry or failed
