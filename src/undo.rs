@@ -446,8 +446,10 @@ pub(crate) fn commit_mutation_with_lines(
     let revision = Save::prepare(doc, source_lines)?;
     let pending = PendingSnapshot::prepare(doc, file_path, pre_snapshots, state).ok();
     let (lines, hash) = revision.write(file_path, pending.is_some())?;
-    let snapshot_ok = pending
-        .zip(hash)
-        .is_some_and(|(snapshot, hash)| snapshot.publish(&hash, before, state).is_ok());
+    let snapshot_ok = pending.zip(hash).is_some_and(|(snapshot, hash)| {
+        // Retrying the same edit can leave the file byte-identical.
+        // Keep the last useful snapshot, including its original owner.
+        before == Some(hash.as_str()) || snapshot.publish(&hash, before, state).is_ok()
+    });
     Ok((CommitResult { snapshot_ok }, lines))
 }

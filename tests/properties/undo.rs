@@ -573,6 +573,70 @@ proptest! {
         prop_assert_eq!(fs::read(&file).unwrap(), before);
     }
 
+    // Retrying a replacement with the same bytes must not displace
+    // the snapshot of the last edit that actually changed the file.
+    #[test]
+    fn identical_saves_preserve_the_previous_edit(
+        name in "[a-z]{2,9}",
+        via_find in any::<bool>(),
+        direct in any::<bool>(),
+        long in any::<bool>(),
+        siblings in 0usize..5,
+        busy in any::<bool>(),
+    ) {
+        let env = MutationSession::with_config(json!({
+            "sourceLines": true, "trackChanges": false, "refresh": "none"
+        }));
+        let mut body = String::from("\\begin_layout Standard\nOriginal\n\\end_layout\n");
+        for n in 0..siblings {
+            body.push_str(&format!(
+                "\\begin_layout Standard\nOther {n}\n\\end_layout\n"
+            ));
+        }
+        if long {
+            body.push_str("\\begin_layout Standard\n");
+            body.push_str(&"字a".repeat(72000));
+            body.push_str("\n\\end_layout\n");
+        }
+        let file = env.write_lyx("identical.lyx", &body, "\\textclass article\n");
+        let path = path_arg(&file);
+        let before = fs::read_to_string(&file).unwrap();
+        let directory = env.home.path().join(".lq/undo");
+        if busy {
+            fs::create_dir_all(&directory).unwrap();
+            for i in 0..20 {
+                let entry = json!({"filePath":format!("other{i}.lyx"), "entries":[]});
+                fs::write(directory.join(format!("other{i}.json")), entry.to_string()).unwrap();
+            }
+        }
+        let selector = if direct {
+            "layout text:first"
+        } else {
+            "layout:first"
+        };
+        let edit = env.run(&["set", path, selector, &name]);
+        prop_assert_eq!(&edit["modified_nodes"], 1, "{}", edit);
+        let saved = fs::read_to_string(&file).unwrap();
+        prop_assert_ne!(&before, &saved);
+        let entry = directory.join(format!("{}.json", lq::hash_text(&saved)));
+        let old = fs::read(&entry).unwrap();
+        let mut retry = vec!["set", path, selector, &name];
+        if via_find {
+            retry.extend(["--find", name.as_str()]);
+        }
+        let result = env.run(&retry);
+        prop_assert_eq!(&result["modified_nodes"], 1, "{}", result);
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+        prop_assert!(
+            fs::read(&entry).unwrap() == old,
+            "lost the previous snapshot"
+        );
+        let restored = env.run(&["undo", path]);
+        prop_assert_eq!(&restored["method"], "snapshot", "{}", restored);
+        prop_assert_eq!(fs::read_to_string(&file).unwrap(), before);
+        prop_assert!(!entry.exists());
+    }
+
     // DL87 F6 also applies to the rows in changes and the undo file.
     // A missing paragraph must not turn into a reported edit merely
     // because another member of the selector had an occurrence.
