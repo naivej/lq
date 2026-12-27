@@ -572,8 +572,8 @@ fn index_generated_inset(
         } else if kind == "Formula" || kind.starts_with("Formula ") {
             let source = insets::formula_source(doc, id);
             let plan = crate::latex_math::plan_formula_lines(&source);
-            for name in plan.lines.into_iter().flat_map(|line| line.labels) {
-                ctx.labels.page(id, name, ctx.foreign.as_ref());
+            for name in plan.lines().iter().flat_map(|line| &line.labels) {
+                ctx.labels.page(id, name.clone(), ctx.foreign.as_ref());
             }
         }
     }

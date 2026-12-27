@@ -616,7 +616,7 @@ fn formula_numbers(
     if !deleted && let Some(numbers) = ctx.document_numbers().formula(block) {
         numbers.to_vec()
     } else {
-        plan.lines
+        plan.lines()
             .iter()
             .map(|line| line.consumes_number.then(|| ctx.counters.equation(deleted)))
             .collect()
@@ -625,7 +625,7 @@ fn formula_numbers(
 
 pub(super) fn index_formula(block: NodeId, plan: &FormulaLinePlan<'_>, ctx: &mut RenderCtx<'_>) {
     let numbers = formula_numbers(block, plan, ctx, false);
-    for (line, number) in plan.lines.iter().zip(&numbers) {
+    for (line, number) in plan.lines().iter().zip(&numbers) {
         for label in &line.labels {
             if let Some(number) = number {
                 ctx.labels.define(
@@ -700,7 +700,7 @@ fn render_formula_navigate(
     // Keep one slot per rendered row. An unnumbered row can still be the
     // destination of a page reference, without becoming an Outline equation.
     let mut rows = Vec::new();
-    for (i, line) in plan.lines.iter().enumerate() {
+    for (i, line) in plan.lines().iter().enumerate() {
         let number = no_refs
             .get(i)
             .copied()

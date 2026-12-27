@@ -528,7 +528,7 @@ impl<'a, 'doc> Audit<'a, 'doc> {
         } else {
             let (text, spans) = formula_source_parts(doc, node, true);
             let plan = plan_formula_lines(&text);
-            for (index, line) in plan.lines.iter().enumerate() {
+            for (index, line) in plan.lines().iter().enumerate() {
                 let target =
                     (self.report == Report::Labels && !line.labels.is_empty()).then(|| {
                         let mut target = file.source.equation_number(node, index, line);

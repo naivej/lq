@@ -439,13 +439,30 @@ pub(crate) struct FormulaTag {
 #[derive(Clone, Debug)]
 pub(crate) struct FormulaLinePlan<'a> {
     pub display: bool,
-    pub lines: Vec<FormulaLine<'a>>,
+    lines: FormulaRows<'a>,
+}
+
+// The overwhelmingly common inline or single display needs no row
+// allocation. The same view feeds numbering, labels, audit and MathML.
+#[derive(Clone, Debug)]
+enum FormulaRows<'a> {
+    Single(FormulaLine<'a>),
+    Multiple(Vec<FormulaLine<'a>>),
+}
+
+impl<'a> FormulaLinePlan<'a> {
+    pub(crate) fn lines(&self) -> &[FormulaLine<'a>] {
+        match &self.lines {
+            FormulaRows::Single(line) => std::slice::from_ref(line),
+            FormulaRows::Multiple(lines) => lines,
+        }
+    }
 }
 
 struct Peeled<'a> {
     display: bool,
     numbered: bool,
-    env: String,
+    env: &'a str,
     raw_body: &'a str,
 }
 
@@ -455,7 +472,7 @@ fn peel_latex_source(source: &str) -> Peeled<'_> {
         return Peeled {
             display: true,
             numbered: is_numbered_env(env_name),
-            env: env_name.to_string(),
+            env: env_name,
             raw_body: body.trim(),
         };
     }
@@ -465,7 +482,7 @@ fn peel_latex_source(source: &str) -> Peeled<'_> {
         return Peeled {
             display: true,
             numbered: false,
-            env: "$$".into(),
+            env: "$$",
             // LyX also reads a lone double dollar as an empty display formula.
             raw_body: rest.strip_suffix("$$").unwrap_or(rest).trim(),
         };
@@ -474,7 +491,7 @@ fn peel_latex_source(source: &str) -> Peeled<'_> {
         return Peeled {
             display: true,
             numbered: false,
-            env: "[".into(),
+            env: "[",
             raw_body: s[2..s.len() - 2].trim(),
         };
     }
@@ -482,14 +499,14 @@ fn peel_latex_source(source: &str) -> Peeled<'_> {
         return Peeled {
             display: false,
             numbered: false,
-            env: "$".into(),
+            env: "$",
             raw_body: s[1..s.len() - 1].trim(),
         };
     }
     Peeled {
         display: false,
         numbered: false,
-        env: String::new(),
+        env: "",
         raw_body: s,
     }
 }
@@ -558,7 +575,7 @@ pub fn unwrap_latex_source(source: &str) -> UnwrappedLatex {
     UnwrappedLatex {
         display: peeled.display,
         numbered: peeled.numbered,
-        env: peeled.env,
+        env: peeled.env.to_owned(),
         body: without_controls(peeled.raw_body, |name, after| {
             if name != "label" {
                 return None;
@@ -816,27 +833,27 @@ impl<'a> FormulaLine<'a> {
     }
 }
 
-pub(crate) fn plan_formula_lines(source: &str) -> FormulaLinePlan<'_> {
+pub(crate) fn plan_formula_lines<'a>(source: &'a str) -> FormulaLinePlan<'a> {
     let peeled = peel_latex_source(source);
-    let chunks = if is_multi_line_env(&peeled.env) {
-        split_top_level(peeled.raw_body, "\\\\")
-    } else {
-        vec![peeled.raw_body]
+    let parse = |tex: &'a str, last: bool| {
+        let numbered = peeled.numbered && (peeled.env != "multline" || last);
+        FormulaLine::parse(tex, tex.as_ptr().addr() - source.as_ptr().addr(), numbered)
     };
-    let chunks = if chunks.is_empty() {
-        vec![&peeled.raw_body[..0]]
+    let lines = if is_multi_line_env(peeled.env) {
+        let chunks = split_top_level(peeled.raw_body, "\\\\");
+        match chunks.as_slice() {
+            [] => FormulaRows::Single(parse(&peeled.raw_body[..0], true)),
+            [one] => FormulaRows::Single(parse(one, true)),
+            many => FormulaRows::Multiple(
+                many.iter()
+                    .enumerate()
+                    .map(|(i, line)| parse(line, i + 1 == many.len()))
+                    .collect(),
+            ),
+        }
     } else {
-        chunks
+        FormulaRows::Single(parse(peeled.raw_body, true))
     };
-    let n = chunks.len();
-    let lines = chunks
-        .into_iter()
-        .enumerate()
-        .map(|(i, tex)| {
-            let numbered = peeled.numbered && (peeled.env != "multline" || i == n - 1);
-            FormulaLine::parse(tex, tex.as_ptr().addr() - source.as_ptr().addr(), numbered)
-        })
-        .collect();
     FormulaLinePlan {
         display: peeled.display,
         lines,
@@ -949,12 +966,12 @@ impl FormulaLinePlan<'_> {
         macros: Option<&MathMacroMap>,
         mut cache: Option<&mut MathCache>,
     ) -> String {
-        let multiline = self.lines.len() > 1;
+        let multiline = self.lines().len() > 1;
         let mut out = String::new();
         if multiline {
             out.push_str(r#"<span class="formula">"#);
         }
-        for (i, line) in self.lines.iter().enumerate() {
+        for (i, line) in self.lines().iter().enumerate() {
             out.push_str(if multiline {
                 r#"<span class="formula-row""#
             } else {

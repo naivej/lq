@@ -498,14 +498,14 @@ impl<'a> Source<'a> {
         if !plan.display {
             return;
         }
-        let size = plan.lines.len();
+        let size = plan.lines().len();
         let count = size + usize::from(size != 1);
         let Some(first) = catalog.register("equation", node, Group::Independent(count)) else {
             return;
         };
         let at = self.at(node);
         let row_value = |index: usize| {
-            let line = &plan.lines[index];
+            let line = &plan.lines()[index];
             let mut value = self.equation_number(node, index, line);
             value["tex"] = json!(line.tex);
             value["labels"] = json!(line.labels);
@@ -516,7 +516,7 @@ impl<'a> Source<'a> {
             catalog.push(first, Entry::leaf(node, row_value(0)));
             return;
         }
-        let mut numbers = plan.lines.iter().enumerate().filter_map(|(i, line)| {
+        let mut numbers = plan.lines().iter().enumerate().filter_map(|(i, line)| {
             self.equation_display(node, i, line)
                 .ok()
                 .filter(|s| !s.is_empty())
@@ -533,7 +533,7 @@ impl<'a> Source<'a> {
                 ..Entry::leaf(node, json!({"number": "", "text": summary, "at": at}))
             },
         );
-        for (index, row) in plan.lines.iter().enumerate() {
+        for (index, row) in plan.lines().iter().enumerate() {
             let position = first + 1 + index;
             if let Output::List { nth: Some(n), .. } = catalog.output
                 && n != first

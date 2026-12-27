@@ -931,7 +931,7 @@ impl Pass<'_> {
         }
         let plan = plan_formula_lines(src);
         let numbers = plan
-            .lines
+            .lines()
             .iter()
             .map(|line| {
                 if !line.consumes_number {
