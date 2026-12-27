@@ -292,7 +292,7 @@ proptest! {
                 .or_default() += 1;
         }
         let plan = FlatSelector::parse(&selector, true).unwrap();
-        let mut counts = plan.counter().unwrap();
+        let mut counts = plan.counter();
         let indexed = plan.needs_visibility && text.contains("Branch ");
         let completed = crate::parser::stream::windows(
             text.as_bytes(),
@@ -302,7 +302,113 @@ proptest! {
         ).unwrap();
         prop_assert_eq!(completed, !indexed);
         if completed {
-            prop_assert_eq!(counts.finish(), expected, "{}", selector);
+            prop_assert_eq!(counts.finish(), Some(expected), "{}", selector);
         }
+    }
+
+    #[test]
+    fn streamed_ordinals_share_opening_order_and_keep_each_labels_count(
+        rows in prop::collection::vec(
+            (
+                0..4usize,
+                0..3usize,
+                0..3usize,
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            1..10,
+        ),
+        size in 1..189usize,
+        arms in prop::collection::vec(
+            (
+                prop::sample::select(vec![
+                    "layout",
+                    "inset",
+                    "inset[Note]",
+                    "text",
+                    "text:property(emph)",
+                    "property",
+                    "body:not(layout:note)",
+                    "layout:contains('prefix')",
+                    "inset:change(deleted)",
+                    "layout:note",
+                ]),
+                prop::sample::select(vec![
+                    ":first",
+                    ":last",
+                    ":nth-match(odd)",
+                    ":nth-match(-2n+7)",
+                    ":nth-match(2n+3):last",
+                    ":nth-match(5):first",
+                    ":nth-match(n)",
+                    ":nth-match(99999)",
+                ]),
+            ),
+            1..9,
+        ),
+        overlap in any::<bool>(),
+    ) {
+        let text = source(rows, false);
+        let mut query = arms
+            .into_iter()
+            .map(|(tag, ps)| format!("{tag}{ps}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if overlap {
+            query.push_str(", text:property(emph), inset[Note]");
+        }
+        let plan = FlatSelector::parse(&query, true).unwrap();
+        let mut counter = plan.counter();
+        let mut expected = BTreeMap::<String, usize>::new();
+        plan.counts(&text, |label, n| {
+            *expected.entry(label.to_string()).or_default() += n
+        })
+        .unwrap();
+        let complete = crate::parser::stream::windows(
+            text.as_bytes(),
+            size,
+            |_| false,
+            |window| counter.visit(window),
+        )
+        .unwrap();
+        prop_assert!(complete);
+        prop_assert_eq!(counter.finish(), Some(expected), "{}", query);
+    }
+
+    #[test]
+    fn diverse_labels_replay_without_wrapping_an_ordinal_to_another_name(
+        distinct in prop::sample::select(vec![1usize, 2, 32, 254, 255, 256, 257, 258, 513]),
+        shift in 0..513usize,
+        stride in 1..17usize,
+        size in 100..2500usize,
+    ) {
+        let mut text = String::from("#LyX\n");
+        let mut expected = BTreeMap::<String, usize>::new();
+        for i in 0..(distinct * 2) {
+            let code = (i + shift) % distinct;
+            text.push_str(&format!("\\begin_layout Code{code}\n#{i}\n\\end_layout\n"));
+            if i % stride == 0 || i == distinct * 2 - 1 {
+                *expected.entry(format!("layout[Code{code}]")).or_default() += 1;
+            }
+        }
+        let query = format!("layout:nth-match({stride}n+1), layout:last");
+        let plan = FlatSelector::parse(&query, true).unwrap();
+        let mut counter = plan.counter();
+        let completed = crate::parser::stream::windows(
+            text.as_bytes(),
+            size,
+            |_| false,
+            |window| counter.visit(window),
+        )
+        .unwrap();
+        prop_assert!(completed);
+        let fast = counter.finish();
+        prop_assert_eq!(fast.is_some(), distinct <= 256);
+        let actual = fast.unwrap_or_else(|| {
+            let mut counts = super::counts::Tally::default();
+            plan.counts(&text, |label, n| counts.add(label, n)).unwrap();
+            counts.finish()
+        });
+        prop_assert_eq!(actual, expected);
     }
 }

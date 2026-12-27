@@ -1,16 +1,23 @@
 //! Reduce matches to displayed labels without retaining the source.
-use super::{FlatSelector, NodeKind, Scan};
+use super::{FlatSelector, NodeKind, Ranks, Scan};
 use crate::ast::{NodeLabel, Syntax};
 use crate::parser::{ParseError, stream::Window};
 use crate::text_utils::branches::HiddenInsets;
 use std::collections::{BTreeMap, HashMap};
 
 impl FlatSelector {
-    pub(crate) fn counter(&self) -> Option<Counter<'_>> {
-        (self.ordered == 0).then(|| Counter {
+    pub(crate) fn counter(&self) -> Counter<'_> {
+        Counter {
             scan: Scan::new(self, NodeKind::Document),
-            count: BTreeMap::new(),
-        })
+            labels: if self.ordered == 0 {
+                Labels::Unordered(BTreeMap::new())
+            } else {
+                Labels::Ordered {
+                    ranks: Ranks::new(self),
+                    names: Names::default(),
+                }
+            },
+        }
     }
 }
 
@@ -39,15 +46,47 @@ impl<'a> Tally<'a> {
 
 pub(crate) struct Counter<'p> {
     scan: Scan<'p, NodeKind>,
-    count: BTreeMap<String, usize>,
+    labels: Labels<'p>,
+}
+
+enum Labels<'p> {
+    Unordered(BTreeMap<String, usize>),
+    Ordered { ranks: Ranks<'p>, names: Names },
+    Replay,
 }
 
 impl Counter<'_> {
     pub(crate) fn visit(&mut self, window: Window<'_>) -> Result<(), ParseError> {
-        let mut tally = Tally::default();
         let mut scan = self.scan.resume();
-        scan.tally(window, &mut tally)?;
-        tally.merge(&mut self.count);
+        match &mut self.labels {
+            Labels::Unordered(count) => {
+                let mut tally = Tally::default();
+                scan.window(window, |_, kind, _| tally.add(kind.label(), 1))?;
+                tally.merge(count);
+            }
+            Labels::Ordered { ranks, names } => {
+                let mut local = HashMap::new();
+                let mut overflow = false;
+                scan.window(window, |index, kind, mask| {
+                    if overflow {
+                        return;
+                    }
+                    let label = kind.label();
+                    if let Some(id) = *local.entry(label).or_insert_with(|| names.intern(label)) {
+                        names.remember(index, id);
+                        ranks.record(index, mask);
+                    } else {
+                        // Replay the original file for a document with more
+                        // distinct candidate labels than fit in a byte.
+                        overflow = true;
+                    }
+                })?;
+                if overflow {
+                    self.labels = Labels::Replay;
+                }
+            }
+            Labels::Replay => return window.visit(|_, _, _| {}),
+        }
         self.scan = scan.save();
         Ok(())
     }
@@ -56,23 +95,79 @@ impl Counter<'_> {
         self.scan.plan.needs_visibility
     }
 
-    pub(crate) fn finish(self) -> BTreeMap<String, usize> {
-        self.count
+    pub(crate) fn finish(self) -> Option<BTreeMap<String, usize>> {
+        match self.labels {
+            Labels::Unordered(count) => Some(count),
+            Labels::Replay => None,
+            Labels::Ordered { ranks, names } => Some(names.count(ranks.finish())),
+        }
+    }
+}
+
+/// Ordinal filters are resolved after the final block closes. Keep
+/// one byte per position for mixed labels, with zero as the implicit
+/// first label. A single-label result needs only the match bits.
+#[derive(Default)]
+struct Names {
+    ids: BTreeMap<String, u8>,
+    positions: Vec<u8>,
+}
+
+impl Names {
+    fn intern(&mut self, label: NodeLabel<'_>) -> Option<u8> {
+        use std::collections::btree_map::Entry;
+        let next = self.ids.len();
+        Some(match self.ids.entry(label.to_string()) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => *entry.insert(u8::try_from(next).ok()?),
+        })
+    }
+
+    fn remember(&mut self, index: usize, id: u8) {
+        if id != 0 {
+            if index >= self.positions.len() {
+                self.positions.resize(index + 1, 0);
+            }
+            self.positions[index] = id;
+        }
+    }
+
+    fn count(self, selected: super::Matches) -> BTreeMap<String, usize> {
+        let mut counts = [0usize; 256];
+        if self.positions.is_empty() {
+            counts[0] = selected.count();
+        } else {
+            for index in selected.positions() {
+                let id = self.positions.get(index).copied().unwrap_or(0);
+                counts[usize::from(id)] += 1;
+            }
+        }
+        self.ids
+            .into_iter()
+            .filter_map(|(label, id)| {
+                let n = counts[usize::from(id)];
+                (n > 0).then_some((label, n))
+            })
+            .collect()
     }
 }
 
 impl<'a> Scan<'_, Syntax<'a>> {
-    fn tally(&mut self, window: Window<'a>, tally: &mut Tally<'a>) -> Result<(), ParseError> {
-        if let Some(mut direct) = self.plan.direct() {
-            window.visit(|_, _, kind| {
-                if direct.next_matches(kind) {
-                    tally.add(kind.label(), 1);
+    fn window(
+        &mut self,
+        window: Window<'a>,
+        mut emit: impl FnMut(usize, Syntax<'a>, u64),
+    ) -> Result<(), ParseError> {
+        if self.plan.structural {
+            return window.visit(|_, _, kind| {
+                let found = self.plan.structural_hits(kind);
+                if found != 0 {
+                    emit(self.next, kind, found);
                 }
-            })?;
-            return Ok(());
+                self.next += 1;
+            });
         }
         let hidden = self.plan.needs_visibility.then(HiddenInsets::default);
-        let mut emit = |_, kind: Syntax<'a>, _| tally.add(kind.label(), 1);
         let depth = window
             .scan(|depth, line, kind| self.event(depth, line, kind, hidden.as_ref(), &mut emit))?;
         if self.frames.len() > depth + 1 {

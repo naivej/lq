@@ -37,16 +37,15 @@ pub(super) fn run_read(
         let ast = load_lyx_full(file_path, false)?.ast;
         return read_tree(&ast, selector, count, text_only, source_lines);
     };
-    if count_only
-        && let Some(mut counter) = plan.counter()
-        && visit_lyx_windows(file_path, counter.needs_visibility(), |window| {
+    if count_only {
+        let mut counter = plan.counter();
+        if visit_lyx_windows(file_path, counter.needs_visibility(), |window| {
             counter.visit(window)
-        })?
-    {
-        print_json(Counts {
-            count: counter.finish(),
-        });
-        return Ok(());
+        })? && let Some(count) = counter.finish()
+        {
+            print_json(Counts { count });
+            return Ok(());
+        }
     }
     let source = read_lyx_source(file_path)?;
     let parse_error = |e: ParseError| CliError::new("PARSE_ERROR", e.message);

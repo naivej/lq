@@ -93,6 +93,46 @@ impl Matches {
     }
 }
 
+/// Only positional arms need independent ranks. Other arms contribute
+/// directly to the final set, even when the same node satisfies both.
+struct Ranks<'p> {
+    plan: &'p FlatSelector,
+    union: Matches,
+    candidates: Vec<Matches>,
+}
+
+impl<'p> Ranks<'p> {
+    fn new(plan: &'p FlatSelector) -> Self {
+        let mut candidates = Vec::new();
+        if plan.ordered != 0 {
+            candidates.resize_with(plan.filters.len(), Matches::default);
+        }
+        Self {
+            plan,
+            union: Matches::default(),
+            candidates,
+        }
+    }
+
+    fn record(&mut self, index: usize, mask: u64) {
+        if mask & self.plan.results & !self.plan.ordered != 0 {
+            self.union.insert(index);
+        }
+        let mut arms = mask & self.plan.ordered;
+        while arms != 0 {
+            self.candidates[arms.trailing_zeros() as usize].insert(index);
+            arms &= arms - 1;
+        }
+    }
+
+    fn finish(mut self) -> Matches {
+        for (filter, hits) in self.plan.filters.iter().zip(self.candidates) {
+            filter.apply_positions(hits, &mut self.union);
+        }
+        self.union
+    }
+}
+
 /// Structural tests can decide on entry. A block's style predicates may
 /// first be satisfied by its last descendant. In that case replay the
 /// same scanner events using the matches recorded on the first pass.
@@ -134,28 +174,12 @@ impl FlatSelector {
         text: &'a str,
         mut observe: impl FnMut(Syntax<'a>),
     ) -> Result<Matches, ParseError> {
-        let mut matches = Matches::default();
-        // Only positional arms need independent ranks. All other arms
-        // can contribute directly to the final set, even when they overlap.
-        let mut candidates = Vec::new();
-        if self.ordered != 0 {
-            candidates.resize_with(self.filters.len(), Matches::default);
-        }
+        let mut ranks = Ranks::new(self);
         self.scan(text, |index, kind, mask| {
             observe(kind);
-            if mask & self.results & !self.ordered != 0 {
-                matches.insert(index);
-            }
-            let mut arms = mask & self.ordered;
-            while arms != 0 {
-                candidates[arms.trailing_zeros() as usize].insert(index);
-                arms &= arms - 1;
-            }
+            ranks.record(index, mask);
         })?;
-        for (filter, hits) in self.filters.iter().zip(candidates) {
-            filter.apply_positions(hits, &mut matches);
-        }
-        Ok(matches)
+        Ok(ranks.finish())
     }
 
     pub(crate) fn counts<'a>(
