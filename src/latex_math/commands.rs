@@ -299,7 +299,7 @@ impl<'a> Parser<'a> {
         let mut rows = String::from("<mtable>");
         for line in raw.split("\\\\") {
             rows.push_str("<mtr><mtd>");
-            rows.push_str(&mathml_with_work(line.trim(), None, 0, self.work));
+            write_subexpression(&mut rows, line.trim(), None, 0, self.work);
             rows.push_str("</mtd></mtr>");
         }
         rows.push_str("</mtable>");

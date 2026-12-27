@@ -858,14 +858,13 @@ fn write_math_html(
     if multiline && body.contains('&') {
         out.push_str("<mtable><mtr>");
         for cell in split_top_level(body, "&") {
-            let inner = latex_to_mathml(cell, macros, 0);
             out.push_str("<mtd>");
-            out.push_str(if inner.is_empty() { "<mrow/>" } else { &inner });
+            write_mathml(out, cell, macros, 0);
             out.push_str("</mtd>");
         }
         out.push_str("</mtr></mtable>");
     } else {
-        out.push_str(&latex_to_mathml(body, macros, 0));
+        write_mathml(out, body, macros, 0);
     }
     out.push_str("<annotation encoding=\"application/x-tex\">");
     crate::html_escape::push_escaped(out, body);
@@ -1089,13 +1088,24 @@ impl MathWork {
 }
 
 pub fn latex_to_mathml(source: &str, macros: Option<&MathMacroMap>, macro_depth: usize) -> String {
+    let mut out = String::new();
+    write_mathml(&mut out, source, macros, macro_depth);
+    out
+}
+
+fn write_mathml(out: &mut String, source: &str, macros: Option<&MathMacroMap>, macro_depth: usize) {
     let mut work = MathWork::new(source);
-    let html = mathml_with_work(source, macros, macro_depth, &mut work);
+    write_subexpression(out, source, macros, macro_depth, &mut work);
     if work.too_deep {
-        format!("<mtext>{}</mtext>", escape_live_html(source))
-    } else {
-        html
+        // Only the outermost call preserves the complete formula.
+        write_literal(out, source);
     }
+}
+
+fn write_literal(out: &mut String, source: &str) {
+    out.push_str("<mtext>");
+    push_escaped(out, source);
+    out.push_str("</mtext>");
 }
 
 fn mathml_with_work(
@@ -1104,15 +1114,24 @@ fn mathml_with_work(
     macro_depth: usize,
     work: &mut MathWork,
 ) -> String {
-    let mut p = Parser::new(source, macros, macro_depth, work);
-    let body = p.parse_expr();
+    let mut out = String::new();
+    write_subexpression(&mut out, source, macros, macro_depth, work);
+    out
+}
+
+fn write_subexpression(
+    out: &mut String,
+    source: &str,
+    macros: Option<&MathMacroMap>,
+    macro_depth: usize,
+    work: &mut MathWork,
+) {
+    let start = out.len();
+    Parser::new(source, macros, macro_depth, work).write_expr(out);
     if work.too_deep {
-        // The outermost call preserves the complete formula once.
-        String::new()
-    } else if body.is_empty() {
-        format!("<mtext>{}</mtext>", escape_live_html(source))
-    } else {
-        body
+        out.truncate(start);
+    } else if out.len() == start {
+        write_literal(out, source);
     }
 }
 

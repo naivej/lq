@@ -82,17 +82,30 @@ fn expand_chem_expr(tex: &str, work: &mut MathWork) -> String {
             continue;
         }
         if matches!(b[i], b'^' | b'_') {
-            let tag = if b[i] == b'^' { "msup" } else { "msub" };
-            i += 1;
-            let script = take_group(s, &mut i, '{', '}').unwrap_or_else(|| take_scalar(s, &mut i));
+            // Each new script wraps the entire previous term. Collect the
+            // arguments first so we can emit the opening tags from outside
+            // in and then render each argument once, in source order.
+            let mut scripts = Vec::new();
+            while i < b.len() && matches!(b[i], b'^' | b'_') {
+                let upper = b[i] == b'^';
+                i += 1;
+                let script =
+                    take_group(s, &mut i, '{', '}').unwrap_or_else(|| take_scalar(s, &mut i));
+                scripts.push((upper, script));
+                while i < b.len() && (b[i] as char).is_whitespace() {
+                    i += 1;
+                }
+            }
             let prev = parts.take_last();
-            let prev = prev.as_deref().unwrap_or("<mrow/>");
-            write!(
-                parts.next(),
-                "<{tag}>{prev}{}</{tag}>",
-                mathml_with_work(script, None, 0, work)
-            )
-            .unwrap();
+            let dest = parts.next();
+            for &(upper, _) in scripts.iter().rev() {
+                dest.push_str(if upper { "<msup>" } else { "<msub>" });
+            }
+            dest.push_str(prev.as_deref().unwrap_or("<mrow/>"));
+            for (upper, script) in scripts {
+                write_subexpression(dest, script, None, 0, work);
+                dest.push_str(if upper { "</msup>" } else { "</msub>" });
+            }
             continue;
         }
         if b[i].is_ascii_digit() {
@@ -133,9 +146,7 @@ fn expand_chem_expr(tex: &str, work: &mut MathWork) -> String {
             continue;
         }
         if b[i] == b'\\' {
-            parts
-                .next()
-                .push_str(&mathml_with_work(&s[i..], None, 0, work));
+            write_subexpression(parts.next(), &s[i..], None, 0, work);
             break;
         }
         let ch = take_scalar(s, &mut i);
@@ -462,7 +473,7 @@ impl<'a> Parser<'a> {
                 let end = line[i..].find('@').map_or(line.len(), |at| i + at);
                 let cell = line[i..end].trim();
                 if !cell.is_empty() {
-                    table.push_str(&mathml_with_work(cell, None, 0, self.work));
+                    write_subexpression(table, cell, None, 0, self.work);
                 }
                 i = end;
             }
