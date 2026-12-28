@@ -62,15 +62,37 @@ describe("LyX work area layout", () => {
         assert.equal(inner.fontStyle, "normal");
         assert.equal(inner.fontVariant, "normal");
         assert.equal(inner.lineHeight, "1.45");
-        assert.equal(inner.fontSize, foot ? "0.95rem" : "1rem");
+        const size = foot ? "footnotesize" : kind === "marginal" ? "small" : "normal";
+        assert.equal(inner.fontSize, `var(--lyx-size-${size})`);
+        assert.equal(style("summary").fontSize, "var(--lyx-size-small)");
         assert.equal(inner.fontFamily, "var(--vscode-font-family)");
         assert.equal(style("details").maxWidth, "100%");
         assert.equal(style("details").verticalAlign, foot ? "baseline" : "top");
         if (foot) assert.equal(style("summary").verticalAlign, "super");
         details.open = false;
+        assert.equal(style("summary").fontSize, "var(--lyx-size-small)");
         assert.equal(style("details").verticalAlign, foot ? "super" : "baseline");
       });
     }), { numRuns: 24 });
+  });
+
+  it("keeps ordinary note text on the editor background in dark themes", () => {
+    const notes = ["note-note", "note-comment", "note-greyedout"].map(kind =>
+      `<details open class="disclose note ${kind}"><summary>Note</summary><span class="disclose-body">Text</span></details>`);
+    const body = `<details open class="disclose foot"><summary>1</summary><span class="foot_inner">Text</span></details>
+      <details open class="disclose foot foot_intitle"><summary>*</summary><span class="foot_intitle_inner">Text</span></details>
+      ${notes.join("")}`;
+    const { window } = new JSDOM(renderPacked("clean", [], body));
+    try {
+      for (const theme of ["vscode-dark", "vscode-high-contrast"]) {
+        window.document.body.className = theme;
+        for (const el of window.document.querySelectorAll("details > span")) {
+          assert.equal(window.getComputedStyle(el).background, "var(--vscode-editor-background)", el.className);
+        }
+      }
+    } finally {
+      window.close();
+    }
   });
 
   // DL150/151, ad7b7b4. Caption rows and additional body paragraphs

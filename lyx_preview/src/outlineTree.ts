@@ -68,7 +68,6 @@ export class NavigateTreeItem extends vscode.TreeItem {
           ? vscode.TreeItemCollapsibleState.Expanded
           : vscode.TreeItemCollapsibleState.None,
       );
-      this.description = node.entry.id;
       this.iconPath = new vscode.ThemeIcon("symbol-namespace");
       this.command = {
         command: "lyx-preview.revealOutline",
@@ -110,7 +109,7 @@ export class NavigateTreeItem extends vscode.TreeItem {
           ? vscode.TreeItemCollapsibleState.Expanded
           : vscode.TreeItemCollapsibleState.None,
       );
-      this.description = e.name ? `${e.name} → #${e.id}` : `#${e.id}`;
+      if (e.name && e.name !== label && e.name !== e.text) this.description = e.name;
       this.iconPath = new vscode.ThemeIcon(
         e.kind === "figure"
           ? "file-media"

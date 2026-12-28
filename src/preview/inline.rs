@@ -20,6 +20,7 @@ pub(crate) struct Inline<'a> {
     pub(super) html: Fragment,
     pub(super) fonts: Fonts<'a>,
     pub(super) changes: ChangeContext,
+    inset_inherits_size: bool,
     change: Option<Run<'a>>,
 }
 
@@ -102,9 +103,10 @@ fn render(
     let mut out = Inline {
         html: ctx.buffers.start(),
         fonts: outer
-            .map(|parent| parent.fonts.inherited())
+            .map(|parent| parent.fonts.inherited(parent.inset_inherits_size))
             .unwrap_or_default(),
         changes: outer.map_or(ChangeContext::CURRENT, |parent| parent.changes.enter()),
+        inset_inherits_size: true,
         change: None,
     };
     for &child in doc.children(parent) {
@@ -160,12 +162,12 @@ fn render(
                 }
             }
             Syntax::Block { tag, args, .. } => {
+                let inset_type = match tag {
+                    "inset" => args.and_then(|s| s.split_whitespace().next()),
+                    _ => None,
+                };
                 if !out.changes.locally_deleted()
-                    && tag == "inset"
-                    && matches!(
-                        args.and_then(|s| s.split_whitespace().next()),
-                        Some("Newline" | "Separator")
-                    )
+                    && matches!(inset_type, Some("Newline" | "Separator"))
                     && matches!(split, Some(Split::Description(_)))
                     && let Some(Split::Description(term)) = split.take()
                 {
@@ -176,6 +178,9 @@ fn render(
                     && args.is_some_and(|a| a.trim().starts_with("Wrap "))
                     && out.html.is_blank();
                 let before = out.html.end();
+                // stdinsets.inc sets an independent size for these bodies,
+                // including footnotes inside a title.
+                out.inset_inherits_size = !matches!(inset_type, Some("Foot" | "Marginal" | "Note"));
                 render_inset(doc, child, &mut out, ctx);
                 let visible = before != out.html.end();
                 // A label occupies a destination, but draws no content.

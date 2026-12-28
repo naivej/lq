@@ -50,6 +50,7 @@ let pending: ((file: string, assetDir: string | undefined, previous?: string, ch
 const context = { subscriptions: [] as any[] };
 const windowHost: any = {
   activeTextEditor: undefined,
+  visibleTextEditors: [],
   tabGroups: { activeTabGroup: { activeTab: undefined } },
   registerCustomEditorProvider(_view: string, p: vscode.CustomTextEditorProvider, options: any) {
     provider = p; providerOptions = options; return { dispose() {} };
@@ -73,7 +74,8 @@ const fakeVscode = {
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
   ThemeIcon: class { constructor(public id: string) {} },
   Uri, TabInputText: TextInput, TabInputCustom: CustomInput,
-  ViewColumn: { Active: -1 }, UIKind: { Desktop: 1 }, ConfigurationTarget: { Global: 1 }, StatusBarAlignment: { Right: 2 },
+  ViewColumn: { Active: -1 }, TextEditorRevealType: { InCenterIfOutsideViewport: 2 },
+  UIKind: { Desktop: 1 }, ConfigurationTarget: { Global: 1 }, StatusBarAlignment: { Right: 2 },
   RelativePattern: class { constructor(_base: any, name: string) { pattern = name; } },
   window: windowHost, env,
   commands: {
@@ -168,6 +170,7 @@ afterEach(() => {
   for (const calls of [executed, opened, rendered, launched, persisted, errors, selectionWrites, treeReveals]) calls.length = 0;
   pending = undefined; env.remoteName = undefined; env.uiKind = 1;
   windowHost.tabGroups.activeTabGroup.activeTab = undefined; windowHost.activeTextEditor = undefined;
+  windowHost.visibleTextEditors = [];
   configEvent.fire({ affectsConfiguration: () => true });
 });
 
@@ -247,6 +250,7 @@ describe("native Preview provider and commands", () => {
     assert.equal(author!.label, "Alice (3)");
     const rows = (await outlineProvider.getChildren(author))!;
     assert.deepEqual(rows.map(row => row.label), ["1 Inserted — ¶", "2 Deleted — Gone ¶", "3 Inserted — Added"]);
+    assert.match(String(rows[0]!.description), /^Alice\b/);
     assert.match(rows[0]!.accessibilityInformation!.label, /Inserted paragraph break/);
     assert.match(rows[1]!.accessibilityInformation!.label, /Deleted paragraph break/);
     assert.deepEqual(rows[0]!.command?.arguments, ["change-1"]);
@@ -266,6 +270,7 @@ describe("native Preview provider and commands", () => {
     assert.ok((await outlineProvider.getChildren())!.includes(group));
     const [caption] = (await outlineProvider.getChildren(group))!;
     assert.equal(group.label, "Listings");
+    assert.equal(caption!.description, undefined);
     assert.equal(await outlineProvider.getParent!(caption!), group);
     assert.deepEqual(caption!.command?.arguments, ["listing-101", 126]);
   });
@@ -285,10 +290,13 @@ describe("native Preview provider and commands", () => {
       p.activate();
       const [toc, figures] = (await outlineProvider.getChildren())!;
       const rows = (await outlineProvider.getChildren(toc))!;
-      assert.deepEqual(rows.map(row => row.command?.arguments?.[1]), lines);
+      assert.deepEqual(rows.map(row => [row.label, row.description, row.id, row.command?.arguments]),
+        lines.map((line, i) => ["Duplicate", undefined, "h:s-" + i, ["s-" + i, line]]));
       const [figure] = (await outlineProvider.getChildren(figures))!;
       const [child] = (await outlineProvider.getChildren(figure))!;
-      assert.equal(child!.command?.arguments?.[1], lines[1]);
+      assert.equal(figure!.description, undefined);
+      assert.equal(child!.description, undefined);
+      assert.deepEqual(child!.command?.arguments, ["sub", lines[1]]);
       assert.equal(reads, 0);
       p.dispose();
     }), { numRuns: 16 });
@@ -1412,6 +1420,38 @@ describe("native Preview provider and commands", () => {
 
 describe("Explorer tree identity", () => {
   const { LyxOutlineTreeProvider } = require("./outlineTree") as typeof import("./outlineTree");
+
+  it("shows authored labels once and reveals the current target in both panes after a save", async () => {
+    const doc = document(A), p = panel(true), revealed: number[] = [];
+    windowHost.visibleTextEditors = [{
+      document: { ...doc, lineCount: 50, lineAt: (line: number) => ({ range: line }) },
+      revealRange: (line: number) => revealed.push(line),
+    }];
+    let line = 5;
+    pending = async file => {
+      const result = render(file);
+      result.outline = [{ level: 1, number: "1", text: "Intro", id: "sec-1", line: 1 }];
+      result.navigate.equations = [{ kind: "equation", number: "1", text: "x", name: "eq:x", id: "eq_x", line }];
+      result.navigate.labels = [{ kind: "label", number: "", text: "", name: "note:one", id: "note_one", line: 40 }];
+      return result;
+    };
+    await resolve(doc, p);
+    line = 23;
+    await doc.save();
+    await new Promise<void>(done => setImmediate(done));
+    p.message.fire({ type: "ready" });
+    const groups = (await outlineProvider.getChildren())!;
+    const rows = (await Promise.all(groups.map(group => outlineProvider.getChildren(group)))).flat();
+    assert.deepEqual(rows.map(row => [row!.label, row!.description, row!.command?.arguments]), [
+      ["1 Intro", undefined, ["sec-1", 1]],
+      ["1 x", "eq:x", ["eq_x", 23]],
+      ["note:one", undefined, ["note_one", 40]],
+    ]);
+    const reveal = rows[1]!.command!;
+    await commands.get(reveal.command)!(...reveal.arguments!);
+    assert.deepEqual(p.webview.messages.at(-1), { type: "scrollToId", id: "eq_x" });
+    assert.deepEqual(revealed, [23]);
+  });
 
   it("only constructs requested rows and reuses them when the same render regains focus", () => {
     fc.assert(fc.property(fc.integer({min: 2, max: 100}), fc.integer({min: 1, max: 12}), (count, branches) => {

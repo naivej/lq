@@ -306,7 +306,23 @@ article.lyx-live [id] { scroll-margin-top: 3.5rem; }
 .banner, .diagnostics { --banner-accent: var(--vscode-editorWarning-foreground); padding: 0.4rem 0.6rem; margin-bottom: 0.75rem; border: 1px solid var(--vscode-panel-border); border-left: 3px solid var(--banner-accent); border-radius: 4px; background: color-mix(in srgb, var(--banner-accent) 8%, var(--vscode-editor-background)); }
 .banner.error { --banner-accent: var(--vscode-errorForeground); }
 .banner.pending { --banner-accent: var(--vscode-editorInfo-foreground); }
-article.lyx-live { line-height: 1.45; overflow-x: auto; }
+/* LyX screen sizes relative to Normal. VS Code sets the body font independently
+   of the HTML root, and the surrounding paragraph may have its own size. */
+article.lyx-live {
+  --lyx-size-normal: var(--vscode-font-size, 1rem);
+  --lyx-size-tiny: calc(var(--lyx-size-normal) * 0.5);
+  --lyx-size-scriptsize: calc(var(--lyx-size-normal) * 0.7);
+  --lyx-size-footnotesize: calc(var(--lyx-size-normal) * 0.8);
+  --lyx-size-small: calc(var(--lyx-size-normal) * 0.9);
+  --lyx-size-large: calc(var(--lyx-size-normal) * 1.2);
+  --lyx-size-larger: calc(var(--lyx-size-normal) * 1.44);
+  --lyx-size-largest: calc(var(--lyx-size-normal) * 1.726);
+  --lyx-size-huge: calc(var(--lyx-size-normal) * 2.074);
+  --lyx-size-giant: calc(var(--lyx-size-normal) * 2.488);
+  font-size: var(--lyx-size-normal);
+  line-height: 1.45;
+  overflow-x: auto;
+}
 /* A scrolling article would trap sticky child labels above the visible page. */
 article.lyx-live:has(.included-document) { overflow: visible; }
 article.lyx-live:has(.included-document) :is(.standard, figure):has(table, img):not(:has(.included-document)) { overflow-x: auto; }
@@ -627,7 +643,6 @@ details.disclose.foot_intitle {
 }
 details.disclose.foot > summary,
 details.disclose.foot_intitle > summary {
-  font-size: 0.75em;
   vertical-align: super;
   background: #ffd0d0;
   border-color: #c44;
@@ -698,12 +713,18 @@ details.disclose.note-greyedout[open] > .disclose-body {
   color: #A0A0A0;
   padding: 0.25em 0.4em;
 }
+body:is(.vscode-dark, .vscode-high-contrast) details.disclose:is(.foot, .note)[open]
+  > :is(.foot_inner, .foot_intitle_inner, .disclose-body) {
+  background: var(--vscode-editor-background);
+}
 /*
  * DL050: LyX InheritFont false for Foot / Note / Marginal — open body must not
  * pick up host layout align/size (Author center+Large, Title, Standard align /
- * paragraph_spacing, …). Chip still sits on the host line; only the open box
- * is shielded. rem sizes are relative to the preview root, not the host em.
+ * paragraph_spacing, …). The inset label uses Small even inside a title.
  */
+details.disclose:is(.foot, .foot_intitle, .marginal, .note-note, .note-comment, .note-greyedout) > summary {
+  font-size: var(--lyx-size-small);
+}
 details.disclose.foot[open] > .foot_inner,
 details.disclose.foot_intitle[open] > .foot_intitle_inner,
 details.disclose.note-note[open] > .disclose-body,
@@ -716,16 +737,14 @@ details.disclose.marginal[open] > .disclose-body {
   font-variant: normal;
   line-height: 1.45;
   font-family: var(--vscode-font-family);
+  font-size: var(--lyx-size-normal);
 }
 details.disclose.foot[open] > .foot_inner,
 details.disclose.foot_intitle[open] > .foot_intitle_inner {
-  font-size: 0.95rem;
+  font-size: var(--lyx-size-footnotesize);
 }
-details.disclose.note-note[open] > .disclose-body,
-details.disclose.note-comment[open] > .disclose-body,
-details.disclose.note-greyedout[open] > .disclose-body,
 details.disclose.marginal[open] > .disclose-body {
-  font-size: 1rem;
+  font-size: var(--lyx-size-small);
 }
 details.disclose.note-greyedout[open] .plain_layout,
 details.disclose.note-greyedout[open] .note_greyedout {

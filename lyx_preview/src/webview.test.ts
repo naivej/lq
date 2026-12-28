@@ -1318,18 +1318,29 @@ describe("renderWebviewHtml change views", () => {
       html,
       /details\.disclose\.foot\[open\]\s*>\s*\.foot_inner,[\s\S]*?font-family:\s*var\(--vscode-font-family\)/,
     );
-    assert.match(
-      html,
-      /details\.disclose\.foot\[open\]\s*>\s*\.foot_inner,[\s\S]*?font-size:\s*0\.95rem/,
-    );
-    assert.match(
-      html,
-      /details\.disclose\.note-note\[open\]\s*>\s*\.disclose-body,[\s\S]*?font-size:\s*1rem/,
-    );
-    assert.doesNotMatch(
-      html,
-      /details\.disclose\.foot\[open\]\s*>\s*\.foot_inner[^}]*font-size:\s*0\.95em/,
-    );
+  });
+
+  it("scales LyX's screen font sizes from VS Code's body font", () => {
+    const { window } = new JSDOM(renderPacked("tracked"));
+    try {
+      // jsdom exposes custom properties without resolving var() to pixels.
+      const style = window.getComputedStyle(window.document.querySelector("article")!);
+      const size = (name: string) => style.getPropertyValue("--lyx-size-" + name).replace(/\s/g, "");
+      assert.equal(style.fontSize, "var(--lyx-size-normal)");
+      assert.equal(size("normal"), "var(--vscode-font-size,1rem)");
+      // LyXRC.h screen sizes in points, with Normal at 10 pt.
+      const points = {
+        tiny: 5, scriptsize: 7, footnotesize: 8, small: 9,
+        large: 12, larger: 14.4, largest: 17.26, huge: 20.74, giant: 24.88,
+      };
+      for (const [name, pt] of Object.entries(points)) {
+        const multiplier = /^calc\(var\(--lyx-size-normal\)\*([\d.]+)\)$/.exec(size(name));
+        assert.ok(multiplier, name);
+        assert.ok(Math.abs(Number(multiplier[1]) * 10 - pt) < 0.001, name);
+      }
+    } finally {
+      window.close();
+    }
   });
 
   it("uses the saved width and side for open wraps", () => {

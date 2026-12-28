@@ -491,6 +491,100 @@ fn live_renderer_alignment_leaves_plain_inset_paragraphs_to_their_owner() {
 }
 
 #[test]
+fn live_renderer_notes_start_at_their_own_size_and_restore_the_outer_run() {
+    // Stock LyX 2.5.0 reports Smaller for both footnotes, Small for Marginal
+    // and Default → Large → Default inside a private note in a Large run.
+    let inset = |kind: &str, text: &str| {
+        format!(
+            "\\begin_inset {kind}\nstatus open\n\\begin_layout Plain Layout\n{text}\n\\end_layout\n\\end_inset\n"
+        )
+    };
+    let mut body = String::from("\\begin_layout Title\n\\size large\nTitle\n");
+    body += &inset("Foot", "TitleFoot");
+    body += "\\end_layout\n\\begin_layout Standard\n\\size large\nBefore\n";
+    for (kind, word) in [
+        ("Foot", "BodyFoot"),
+        ("Marginal", "MarginBody"),
+        ("Note Comment", "CommentBody"),
+        ("Note Greyedout", "GreyBody"),
+    ] {
+        body += &inset(kind, word);
+    }
+    body += &inset(
+        "Note Note",
+        "NoteBody\n\\size large\nLocalLarge\n\\size default\nReset",
+    );
+    body += &inset("Phantom Phantom", "Inherited");
+    body += "After\n\\end_layout\n";
+    let html = alignment_html("", &body, "Style Standard\nEnd\nStyle Title\nEnd\n");
+    assert!(html.contains("foot_intitle_inner"), "{html}");
+    for word in [
+        "TitleFoot",
+        "BodyFoot",
+        "MarginBody",
+        "CommentBody",
+        "GreyBody",
+        "NoteBody",
+    ] {
+        let opening = paragraph_opening(&html, word);
+        assert!(
+            html.contains(&format!("{opening}{word}")),
+            "unexpected span before {word}: {html}"
+        );
+    }
+    let large = r#"<span style="font-size: var(--lyx-size-large, large)">"#;
+    for text in ["Before", "LocalLarge</span>Reset", "Inherited</span>"] {
+        assert!(html.contains(&format!("{large}{text}")), "{html}");
+    }
+    assert!(html.contains("After</span>"), "{html}");
+}
+
+#[test]
+fn live_renderer_named_sizes_match_lyx_runs_and_inset_layouts() {
+    let mut body = String::from("\\begin_layout Standard\n");
+    let sizes = [
+        "tiny",
+        "scriptsize",
+        "footnotesize",
+        "small",
+        "normal",
+        "large",
+        "larger",
+        "largest",
+        "huge",
+        "giant",
+    ];
+    for size in sizes {
+        body += &format!("\\size {size}\n{size}\n");
+    }
+    body += "\\size default\nPlain\n\\begin_inset Foot\nstatus open\n\\begin_layout Plain Layout\nFoot\n\\size normal\nBodySize\n\\size default\nFootAgain\n\\end_layout\n\\end_inset\n\\end_layout\n";
+    body += "\\begin_layout Standard\n\\begin_inset Flex Probe\nstatus open\n\\begin_layout Plain Layout\nTagged\n\\end_layout\n\\end_inset\n\\end_layout\n";
+    let html = alignment_html(
+        "\\begin_local_layout\nInsetLayout Flex:Probe\nLyxType charstyle\nHTMLTag mark\nFont\n  Size Huger\nEndFont\nEnd\n\\end_local_layout\n",
+        &body,
+        "Style Standard\nEnd\n",
+    );
+    for size in sizes {
+        let before = html
+            .split_once(&format!(">{size}</span>"))
+            .unwrap_or_else(|| panic!("{size}: {html}"))
+            .0;
+        let tag = before.rsplit_once('<').unwrap().1;
+        assert!(
+            tag.contains(&format!("var(--lyx-size-{size},")),
+            "{size}: {tag}"
+        );
+    }
+    assert!(html.contains("</span>Plain<details"), "{html}");
+    assert!(
+        html.contains("Foot<span style=\"font-size: var(--lyx-size-normal,"),
+        "{html}"
+    );
+    assert!(html.contains(">BodySize</span>FootAgain"), "{html}");
+    assert!(html.contains("font-size:var(--lyx-size-giant,"), "{html}");
+}
+
+#[test]
 fn live_cli_justification_fixture_preserves_contract_mapping_and_bytes() {
     let Some(layouts) = host_layouts_dir() else {
         return;
@@ -3612,7 +3706,7 @@ fn live_renderer_help_userguide_lyx_script_line_nomencl_flex_emph() {
     assert!(html.contains("This is text with Wavy underlining on."));
     assert!(html.contains(r#"class="dline""#));
     assert!(html.contains("This is text with Double underlining on."));
-    assert!(html.contains("font-size: x-small"));
+    assert!(html.contains("font-size: var(--lyx-size-tiny,"));
     assert!(html.contains("This is the"));
     assert!(html.contains("font-style: oblique"));
     assert!(html.contains("This is the Slanted font shape"));

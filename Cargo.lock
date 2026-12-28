@@ -160,7 +160,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "lq"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "flate2",
  "memchr",

@@ -69,8 +69,11 @@ pub(super) struct Fonts<'a> {
 }
 
 impl<'a> Fonts<'a> {
-    pub fn inherited(&self) -> Self {
+    pub fn inherited(&self, inherit_size: bool) -> Self {
         let mut child = self.clone();
+        if !inherit_size {
+            child.active.retain(|span| span.slot != Slot::Size);
+        }
         child.active.sort_unstable_by_key(|span| span.slot);
         child.open = 0;
         child

@@ -285,12 +285,19 @@ pub(crate) fn html_lang_from_lyx(name: &str) -> Cow<'_, str> {
 }
 
 pub(crate) fn font_size_css(size: &str) -> Option<&'static str> {
+    // The webview defines LyX's screen scale. Keep CSS keyword fallbacks
+    // for readers of the HTML fragment and earlier Preview releases.
     Some(match lowercase(size).as_ref() {
-        "tiny" | "scriptsize" | "footnotesize" => "x-small",
-        "small" => "small",
-        "large" => "large",
-        "larger" | "largest" => "x-large",
-        "huge" | "huger" => "xx-large",
+        "tiny" => "var(--lyx-size-tiny, x-small)",
+        "scriptsize" => "var(--lyx-size-scriptsize, x-small)",
+        "footnotesize" => "var(--lyx-size-footnotesize, x-small)",
+        "small" => "var(--lyx-size-small, small)",
+        "normal" => "var(--lyx-size-normal, medium)",
+        "large" => "var(--lyx-size-large, large)",
+        "larger" => "var(--lyx-size-larger, x-large)",
+        "largest" => "var(--lyx-size-largest, x-large)",
+        "huge" => "var(--lyx-size-huge, xx-large)",
+        "giant" | "huger" => "var(--lyx-size-giant, xxx-large)",
         "increase" => "larger",
         "decrease" => "smaller",
         _ => return None,

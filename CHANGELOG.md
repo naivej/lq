@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.1
+
+Fixes in LyX Preview 0.1.12 with `lq` 0.10.1
+- LyX Outline hides generated navigation IDs beside headings, captions and other entries. Named labels remain visible and clicking a row still jumps to the same place.
+- Footnotes, margin notes, private notes, comments and greyed-out text use their LyX sizes even in a title or enlarged paragraph. Preview respects size changes within notes and distinguishes all ten LyX text sizes.
+- In dark themes, expanded notes and footnotes use the editor background to keep light text readable.
+
 ## 0.10.0
 
 Performance

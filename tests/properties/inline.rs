@@ -13,7 +13,11 @@ const STYLES: [(&str, &str, &str); 12] = [
     ("noun", "on", r#"span class="noun""#),
     ("lang", "german", r#"span lang="de""#),
     ("color", "red", r#"span style="color: red""#),
-    ("size", "small", r#"span style="font-size: small""#),
+    (
+        "size",
+        "small",
+        r#"span style="font-size: var(--lyx-size-small, small)""#,
+    ),
     (
         "shape",
         "smallcaps",
@@ -409,9 +413,9 @@ proptest! {
     }
 
     #[test]
-    fn inset_fonts_inherit_effective_styles_and_reset_independently_of_parent_changes(
+    fn note_bodies_reset_size_and_keep_other_styles_independent_of_parent_changes(
         slots in prop::collection::btree_set(1usize..11, 0..10),
-        kind in prop::sample::select(vec!["Foot", "Note Note", "Marginal", "Note Comment"]),
+        kind in prop::sample::select(vec!["Foot", "Note Note", "Marginal", "Note Comment", "Note Greyedout"]),
         deleted in any::<bool>(),
         reversed in any::<bool>(),
     ) {
@@ -447,6 +451,7 @@ proptest! {
             .iter()
             .enumerate()
             .filter(|(i, _)| matches!(i, 0 | 5) || slots.contains(i))
+            .filter(|(_, style)| style.0 != "size")
             .map(|(_, style)| style.2)
             .collect();
         let html = &response.html;
@@ -536,9 +541,10 @@ proptest! {
             ("Test&A\"<字", "test&amp;a&quot;&lt;字"),
         ]),
         font_size in prop::sample::select(vec![
-            ("small", "small"),
-            ("tiny", "x-small"),
-            ("Larger", "x-large"),
+            ("small", "var(--lyx-size-small, small)"),
+            ("tiny", "var(--lyx-size-tiny, x-small)"),
+            ("Larger", "var(--lyx-size-larger, x-large)"),
+            ("increase", "larger"),
             ("decrease", "smaller"),
         ]),
         reset in prop::sample::select(vec!["default", "Inherit", "NONE", "ignore"]),
@@ -569,7 +575,10 @@ proptest! {
             result.html
         );
         let nested = inline_stack(&result.html, "ChildWord");
-        prop_assert!(nested.ends_with(&expected), "{}", result.html);
+        // The surrounding size still wraps the entire note. Only language
+        // and colour are reopened inside its own text.
+        prop_assert!(nested.ends_with(&expected[..2]), "{}", result.html);
+        prop_assert_eq!(nested.iter().filter(|&&s| s == expected[2]).count(), 1);
         let plain = inline_stack(&result.html, "PlainWord");
         prop_assert_eq!(plain.last(), Some(&"span lang=\"de\""));
         prop_assert_eq!(
